@@ -70,7 +70,7 @@ def _input_processing():
 
 from .molecule_viewer import (
     apply_molecule_view_style, build_molecule_view_style, get_viewer_profile,
-    submit_manip_bootstrap_js, submit_manip_version,
+    js_string_literal, submit_manip_bootstrap_js, submit_manip_version,
 )
 
 
@@ -1157,9 +1157,10 @@ def _external_build_prompt(tool, display_name):
 def _etkdg_button():
     """The ETKDG button: the metal-free organic SMILES as a conformer
     ensemble, built in THIS interpreter (no environment, no install step)."""
+    from delfin.common.etkdg_builder import can_run
     return widgets.Button(
         description='ETKDG', button_style='warning',
-        layout=widgets.Layout(width='150px'),
+        layout=widgets.Layout(width='150px', display='' if can_run() else 'none'),
         tooltip='ETKDG (RDKit): build the metal-free organic SMILES as a '
                 'conformer ensemble -- ETKDGv3 embedding, fixed seed, MMFF94s '
                 'relaxation, RMSD pruning. Runs in this interpreter; no '
@@ -8915,14 +8916,25 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 state['thermal_good_peak'] = 0.0
                 state.pop('thermal_over', None)
                 # An optimisation takes as long as it takes, and the editor is
-                # not frozen while it runs.  Writing its answer into the box
-                # unconditionally overwrote whatever had been done since --
-                # so the anchor is only allowed to move the structure it was
-                # actually measuring.  When it has moved on, the anchor stands
-                # for the structure it priced and the budget stays off until
-                # one is taken here: which is what the fingerprint already
-                # decides, so all that is needed is to say so.
+                # not frozen while it runs, so its answer only moves the
+                # structure it measured.  An edit made meanwhile keeps the
+                # molecule (the element fingerprint), so the anchor stands for
+                # the geometry it priced and the budget prices the edit from
+                # it; another molecule leaves the anchor inert.
                 moved_on = _current_xyz() != xyz
+                if moved_on and state['thermal_for'] != _structure_fingerprint(
+                        _current_xyz() or ''):
+                    _set_mol_status(
+                        'A different structure arrived while the energy was '
+                        'being measured, so that anchor '
+                        'belongs to the older one. '
+                        'Press Set here to take one for this.')
+                    return
+                said = note
+                if moved_on:
+                    said = ('The structure was edited while its energy was '
+                            'being measured; the budget measures the edit '
+                            'from the structure as it was pressed')
                 if wants_relax and not moved_on:
                     lines = [line for line in outcome['xyz'].splitlines()[2:]
                              if line.strip()]
@@ -8935,18 +8947,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         _remember('measuring the budget from a relaxed structure')
                         _write_coords(xyz_document(
                             lines, 'Relaxed, and the budget measured from here'))
-                if moved_on:
-                    _set_mol_status(
-                        'The structure changed while its energy was being '
-                        'measured, so that anchor belongs to the older one. '
-                        'Press Set here to take one for this.')
-                    return
                 # The zero is also the last geometry the budget agreed
                 # to, and its way here cost nothing by construction.  Left
                 # pointing at an earlier drag's structure, the maximum would
                 # be measured against a geometry this anchor knows nothing
                 # about.
                 state['thermal_good'] = _current_xyz() or xyz
+                if moved_on:        # what was measured, not the edit since
+                    state['thermal_good'] = outcome.get('xyz') or xyz
                 # And how many separate pieces it was measured on, so that a
                 # refusal can say when the drag has changed that.  Taken here
                 # and once: it belongs to the anchor the way the fingerprint
@@ -8955,7 +8963,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 state['thermal_pieces'] = _pieces_in(state['thermal_good'])
                 _, ceiling = _thermal_budget()
                 _set_mol_status(
-                    f'{note}. At {float(submit_temperature.value):g} K '
+                    f'{said}. At {float(submit_temperature.value):g} K '
                     f'this structure has {ceiling:.1f} kcal/mol to spend '
                     f'within {_timescale_label()}.{note_after}',
                     _THERMAL_QUANTITY_SHORT)
@@ -10868,6 +10876,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # is a value to walk and go away again when there is not, so the row
         # does not carry two empty boxes about for the whole session.
         _refresh_scan()
+        _offer_for_selection(indices)
+
+    def _offer_for_selection(indices):
+        """The polyhedron and hybridisation boxes, for the atoms picked now.
+
+        Also asked by :func:`_refresh_method_controls` when a browser method
+        is chosen again, since the server method hid both boxes."""
         xyz = _current_xyz()
         options = None
         perceived = None
@@ -15714,7 +15729,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         wanted = int(submit_mode_dd.value or 0)
         return wanted if 0 <= wanted < int(found.get('order') or 1) else 0
 
-    def _modes_for(xyz, method, charge, uhf, wet, on_wait=None):
+    def _modes_for(xyz, method, charge, uhf, wet, model, on_wait=None):
         """xtb's modes and their shapes for this structure, paid for once.
 
         Both presses need the same thing and neither needs it until it is
@@ -15732,7 +15747,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         inside a frame is a flicker, and a user reads it as something having
         gone wrong.
         """
-        under = (str(method).lower(), int(charge), int(uhf), str(wet or ''))
+        under = (str(method).lower(), int(charge), int(uhf), str(wet or ''),
+                 str(model or ''))
         kept = state.get('saddle_modes')
         if (kept and kept.get('under') == under and kept.get('xyz')
                 and len(_gfn.atom_lines(kept['xyz'])) == len(
@@ -15741,11 +15757,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return kept['modes']
         if on_wait is not None:
             on_wait()
-        # The cores every other climb this editor starts asks for, which is
-        # the module's own default: this is one xtb of the same kind, and a
-        # second opinion about how much of a login node to take would only be
-        # a second number to keep in step with the first.
-        got = _climb.modes_of(xyz, method, charge=charge, uhf=uhf, solvent=wet)
+        # The cores are the module's own default, as for every other climb
+        # this editor starts; the continuum is the one Optimise runs under.
+        got = _climb.modes_of(xyz, method, charge=charge, uhf=uhf, solvent=wet,
+                              solvation_model=model or None)
         if got is not None:
             state['saddle_modes'] = {'xyz': xyz, 'under': under, 'modes': got}
         return got
@@ -15800,13 +15815,13 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         method = str(submit_ff_dd.value)
         charge = int(submit_gfn_charge.value or 0)
         uhf = _gfn_uhf_now()
-        wet = str(submit_gfn_solvent.value or '') or None
+        wet, model = str(submit_gfn_solvent.value or '') or None, _solv_model()
         chosen = _which_mode()
         state['mode_run'] = True
 
         def _work():
             modes = _modes_for(
-                xyz, method, charge, uhf, wet,
+                xyz, method, charge, uhf, wet, model,
                 on_wait=lambda: schedule_ui_update(
                     _set_mol_status, 'Taking a Hessian to find the mode...',
                     spinner=True))
@@ -15935,20 +15950,20 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         method = str(submit_ff_dd.value)
         charge = int(submit_gfn_charge.value or 0)
         uhf = _gfn_uhf_now()
-        wet = str(submit_gfn_solvent.value or '') or None
+        wet, model = str(submit_gfn_solvent.value or '') or None, _solv_model()
         chosen = _which_mode()
         state['down_run'] = True
         _set_mol_status('Following the mode down both ways...', spinner=True)
 
         def _work():
             modes = _modes_for(
-                xyz, method, charge, uhf, wet,
+                xyz, method, charge, uhf, wet, model,
                 on_wait=lambda: schedule_ui_update(
                     _set_mol_status, 'Taking a Hessian to find the mode...',
                     spinner=True))
             got = _climb.follow_the_mode_down(
                 xyz, method, mode=chosen, charge=charge, uhf=uhf,
-                solvent=wet, modes=modes,
+                solvent=wet, modes=modes, solvation_model=model or None,
                 # No clock here either.  Two relaxations of a structure the
                 # search has already converged on -- usually seconds, and when
                 # it is not, the answer is worth waiting for rather than
@@ -16722,7 +16737,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             book = {'structure': here, 'points': []}
         points = list(book['points'])
         if value is not None:
-            state['best_last'] = {'key': _geometry_key(xyz), 'energy': value}
+            state['best_last'] = {'key': _geometry_key(xyz), 'energy': value,
+                                  'under': under}
         for at, one in enumerate(points):
             if one.get('kind') == kind and _is_the_same_point(one, xyz, value):
                 one = dict(one, seen=int(one.get('seen') or 1) + 1)
@@ -16814,6 +16830,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # which of two things it will do.
             gap = (None
                    if last.get('key') != here or last.get('energy') is None
+                   or last.get('under') != _best_conditions()
                    or kept.get('energy') is None
                    else _apart_in_kcal(
                        float(kept['energy']) - float(last['energy'])))
@@ -20247,6 +20264,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                            submit_poly_turn_btn):
                 widget.layout.display = 'none'
                 widget.disabled = True
+        else:
+            # Back under the browser's field: what was hidden for the server
+            # method is offered again, for the selection standing now.
+            _offer_for_selection(list(state.get('picked') or []))
+            _refresh_poly_turn()
         # A method without solvation gets no solvent box: a control that can
         # only produce a refusal is worse than no control.  Which models and
         # which solvents a method does have is the solvents module's answer,
@@ -21270,7 +21292,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             '    try{\n'
             '      if(window.__delfinAtomNumbers)window.__delfinAtomNumbers.clear(viewer);\n'
             '      viewer.removeAllModels();\n'
-            f'      viewer.addModel({json.dumps(xyz_data)},"xyz");\n'
+            f'      viewer.addModel({js_string_literal(xyz_data)},"xyz");\n'
             f'      viewer.setStyle({{}},{style_js});\n'
             f'      {labels}\n'
             '      viewer.render();\n'
@@ -21437,47 +21459,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _offer_isomers(isomers)
 
 
-    def on_xyz_copy(button):
-        content = state['current_xyz_for_copy'].get('content')
-        if not content:
-            xyz_copy_status.value = '<span style="color:#d32f2f;">No XYZ to copy</span>'
-            return
-        text_payload = json.dumps(str(content))
-        js_code = (
-            "(function(){"
-            f"const text={text_payload};"
-            "function _manualPrompt(){"
-            "try{window.prompt('Copy to clipboard (Cmd+C/Ctrl+C, Enter):', text);}catch(_e){}"
-            "}"
-            "function _legacyCopy(){"
-            "try{"
-            "const ta=document.createElement('textarea');"
-            "ta.value=text;"
-            "ta.setAttribute('readonly','readonly');"
-            "ta.style.position='fixed';"
-            "ta.style.top='-1000px';"
-            "ta.style.left='-1000px';"
-            "ta.style.opacity='0';"
-            "document.body.appendChild(ta);"
-            "ta.focus();"
-            "ta.select();"
-            "ta.setSelectionRange(0, ta.value.length);"
-            "const ok=document.execCommand('copy');"
-            "document.body.removeChild(ta);"
-            "return !!ok;"
-            "}catch(_e){return false;}"
-            "}"
-            "if(navigator.clipboard && navigator.clipboard.writeText){"
-            "navigator.clipboard.writeText(text).catch(function(){"
-            "if(!_legacyCopy()) _manualPrompt();"
-            "});"
-            "}else{"
-            "if(!_legacyCopy()) _manualPrompt();"
-            "}"
-            "})();"
-        )
-        ctx.run_js(js_code)
-        xyz_copy_status.value = '<span style="color:#388e3c;">Copied to clipboard</span>'
+    on_xyz_copy = _editor_download.copy_handler(
+        lambda: state['current_xyz_for_copy'].get('content'), ctx.run_js,
+        xyz_copy_status)
 
     #: How the switches read on an editor that has just been built, taken from
     #: the widgets themselves rather than written down a second time. A
@@ -21607,7 +21591,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         The parameters are worked out again here, and again when the page says
         the new viewer is ready: a viewer appearing clears the parameters it
         finds, so whichever of the two comes second is the one that counts.
+
+        The multiplicity an auto-M scan settled on goes too: it was the lowest
+        of the last molecule, and read for this one it is a guess.
         """
+        state['gfn_scanned_uhf'] = None
         if state.get('thermal_e0') is not None:
             state['thermal_e0'] = None
             state.pop('thermal_etemp', None)
@@ -22113,8 +22101,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _convert_smiles(apply_uff=True)
 
     def _start_external_build(tool):
-        """ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED / MOLASSEMBLER / METALLOGEN: the SMILES
-        in the box, built by that tool.
+        """ARCHITECTOR / MOLSIMPLIFY / MACE / RXEMBED / MOLASSEMBLER / METALLOGEN /
+        MECOBI / ETKDG: the SMILES in the box, built by that tool.
 
         The input is read the way the convert buttons read it, and the result
         goes through the same ``_apply_smiles_conversion_result`` as MANTA's
