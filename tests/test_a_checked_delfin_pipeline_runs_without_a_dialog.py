@@ -75,21 +75,9 @@ def test_delfin_s_own_control_check_decides(tmp_path, cluster):
 
 def test_a_multiplicity_the_electrons_cannot_have_is_refused(tmp_path,
                                                             cluster):
-    """method=manually runs its initial job with multiplicity_0."""
-    v = C.judge_delfin_submission(_folder(tmp_path, mult="2", method="manually"),
-                                  48, 4500, "12:00:00")
-    assert not v.admit and "multiplicity 2" in v.reason
-
-
-def test_classic_on_coordinates_admits_an_unread_multiplicity_0(tmp_path,
-                                                               cluster):
-    """classic on coordinates starts from multiplicity_global_opt or the parity
-    default and never reads multiplicity_0 (no ESD S0 job, no SMILES build):
-    the rule of Submit and the run start, a note and no refusal."""
     v = C.judge_delfin_submission(_folder(tmp_path, mult="2"), 48, 4500,
                                   "12:00:00")
-    assert v.admit, v.reason
-    assert [n for n in v.notes if n.startswith("multiplicity_0=2 is impossible")], v.notes
+    assert not v.admit and "multiplicity 2" in v.reason
 
 
 def test_occupier_takes_its_multiplicity_from_the_sequence(tmp_path,
@@ -188,7 +176,7 @@ def test_the_submit_tab_sends_a_checked_job_unasked(cluster):
 
 def test_the_submit_tab_asks_for_a_wrong_spin(cluster):
     from delfin.dashboard.tab_agent import _submit_tab_verdict
-    v = _submit_tab_verdict(_refs(_control(mult="2", method="manually"), WATER))
+    v = _submit_tab_verdict(_refs(_control(mult="2"), WATER))
     assert v is not None and not v.admit and "multiplicity 2" in v.reason
 
 

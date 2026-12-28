@@ -2134,21 +2134,32 @@ def main(argv: list[str] | None = None) -> int:
         # the check after the build repeats it on the built structure.
         smiles_converts = False
         pre_build = None
+        parity_notes_logged = set()
         try:
-            from delfin.utils import _parse_control_for_input_file, _smiles_of_a_named_line
-            input_lines = [line for line in _parse_control_for_input_file(str(control_file_path))
-                           .read_text(encoding="utf-8", errors="ignore").splitlines() if line.strip()]
-            smiles_converts = (len(input_lines) == 1
-                               and _smiles_of_a_named_line(input_lines[0]) is not None)
+            from delfin.utils import _parse_control_for_input_file, _smiles_the_build_reads
+            from delfin.workflows import gpu_stage as _gpu_stage
+            input_text = _parse_control_for_input_file(str(control_file_path)).read_text(
+                encoding="utf-8", errors="ignore")
+            # The build's own detector (pipeline.normalize_input_file).
+            smiles_converts = _smiles_the_build_reads(input_text) is not None
             if smiles_converts:
-                # start.txt when an earlier build left one, else the SMILES itself.
-                pre_build = calculate_total_electrons_txt(str(control_file_path), with_source=True)
+                # The SMILES itself: a start.txt here may be a stale one. Only
+                # where the structure is kept (a recalc, the CPU job after a
+                # GPU job's GOAT) is start.txt what the run goes on from.
+                kept = (os.environ.get("DELFIN_RECALC") == "1"
+                        or _gpu_stage.current_stage() == _gpu_stage.AFTER_GLOBAL_OPT)
+                pre_build = calculate_total_electrons_txt(
+                    str(control_file_path), with_source=True, before_build=not kept)
         except Exception:  # noqa: BLE001 - the run-start check below reports an unreadable input
             pre_build = None
         if pre_build is not None and len(pre_build) > 2:
             from delfin.common.spin_parity import run_start_parity_findings
-            pre_errors, _pre_warnings = run_start_parity_findings(
+            pre_errors, pre_warnings = run_start_parity_findings(
                 config, pre_build[0], pre_build[2], converts_smiles=True)
+            # Logged now, so a build that fails still leaves them in the log.
+            for note in pre_warnings:
+                parity_notes_logged.add(note)
+                logger.warning("CONTROL.txt: %s", note)
             if pre_errors:
                 for problem in pre_errors:
                     logger.error("CONTROL.txt: %s", problem)
@@ -2269,6 +2280,8 @@ def main(argv: list[str] | None = None) -> int:
             config, total_electrons_txt, count_source,
             converts_smiles=smiles_converts or str(count_source).startswith("smiles"))
         for note in parity_warnings:
+            if note in parity_notes_logged:
+                continue
             logger.warning("CONTROL.txt: %s", note)
         if parity_errors:
             for problem in parity_errors:

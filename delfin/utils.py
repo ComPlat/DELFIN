@@ -781,25 +781,36 @@ def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
     return _smiles_electrons_with_source(smiles)[0]
 
 
-def _smiles_of_a_named_line(line: str) -> Optional[str]:
-    """The SMILES of a one-line input, or None when the line is a coordinate line.
+def _smiles_the_build_reads(content: str) -> Optional[str]:
+    """The SMILES DELFIN builds its structure from, given the input text; None for coordinates.
 
-    The SMILES is the first token; a name may follow it ("CCO ethanol"), as
-    RDKit reads it. When every token after the first is a number the line is
-    one atom's coordinates ("Cl 0.0 0.0 0.0"), not a SMILES.
+    The one detector of the parity checks, the detector the build itself
+    uses (pipeline.normalize_input_file: is_smiles_string, which accepts a
+    SMILES with up to two more lines, e.g. a name line, and turns away a
+    line of an element and three numbers). The build hands the first line
+    that is no comment to the converter; RDKit reads its first token as the
+    SMILES and the rest as a name ("CCO ethanol"), so that token is
+    returned. A one-line, one-token text counts as a SMILES as well, as it
+    did before (main's rule; [H][H] has no C, N, O ... for is_smiles_string).
     """
-    tokens = str(line or "").split()
-    if not tokens:
-        return None
-    rest = tokens[1:]
-    if rest:
+    text = str(content or "")
+    lines = [line for line in text.splitlines() if line.strip()]
+    # One line of one token was read as a SMILES before (main's rule, e.g.
+    # [H][H], which is_smiles_string turns away for want of C/N/O...); it stays one.
+    is_smiles = len(lines) == 1 and len(lines[0].split()) == 1
+    if not is_smiles:
         try:
-            for token in rest:
-                float(token)
-        except ValueError:
-            return tokens[0]
+            from delfin.manta.mol_prep import is_smiles_string
+            is_smiles = bool(is_smiles_string(text))
+        except Exception:  # noqa: BLE001 - without the SMILES module: the plain rule
+            is_smiles = False
+    if not is_smiles:
         return None
-    return tokens[0]
+    for line in text.split("\n"):
+        line = line.strip()
+        if line and not line.startswith("#") and not line.startswith("*"):
+            return line.split()[0]
+    return None
 
 
 def _smiles_electrons_with_source(smiles: str) -> Tuple[Optional[int], str]:
@@ -890,7 +901,8 @@ def _smiles_electrons_with_source(smiles: str) -> Tuple[Optional[int], str]:
 
 
 def calculate_total_electrons_txt(control_file_path: str, *,
-                                  with_source: bool = False) -> Optional[Tuple[int, ...]]:
+                                  with_source: bool = False,
+                                  before_build: bool = False) -> Optional[Tuple[int, ...]]:
     """Calculate total electron count and suggest spin multiplicity.
 
     Reads molecular geometry from CONTROL-referenced file and sums
@@ -899,13 +911,18 @@ def calculate_total_electrons_txt(control_file_path: str, *,
     Suggests initial spin multiplicity based on even/odd electron number
     AFTER charge correction.
 
-    A single line is read as a SMILES only when it is one token (the rule of
-    calc_policy.geometry_text_is_smiles) and no start.txt holds the built
-    structure; a one-atom coordinate line ("Cl 0.0 0.0 0.0") is coordinates.
+    Whether the input is a SMILES is decided by the build's own detector
+    (_smiles_the_build_reads). For a SMILES the built structure in start.txt
+    is counted; without one, or ``before_build``, the SMILES itself (its
+    first token). A line DELFIN cannot read as an atom of a coordinate input
+    ("ammonia" under a lone "N") makes the count inexact; it is never
+    counted as if it were coordinates of a SMILES.
 
     Args:
         control_file_path: Path to CONTROL.txt file
         with_source: also return where the count came from (see Returns)
+        before_build: count the SMILES, not an existing start.txt (the run
+            start before the build, when start.txt may be a stale one)
 
     Returns:
         Tuple of (total_electrons_neutral, suggested_multiplicity) or None on error
@@ -919,13 +936,14 @@ def calculate_total_electrons_txt(control_file_path: str, *,
         "coordinates_with_unknown_symbols" (a symbol DELFIN cannot count was
         left out, not exact). spin_parity.EXACT_COUNT_SOURCES lists the exact ones.
     """
-    result = _total_electrons_with_source(control_file_path)
+    result = _total_electrons_with_source(control_file_path, before_build=before_build)
     if result is None or with_source:
         return result
     return result[0], result[1]
 
 
-def _total_electrons_with_source(control_file_path: str) -> Optional[Tuple[int, int, str]]:
+def _total_electrons_with_source(control_file_path: str, *,
+                                 before_build: bool = False) -> Optional[Tuple[int, int, str]]:
     """calculate_total_electrons_txt with its source, always."""
     # Read charge from CONTROL.txt
     control_path = resolve_path(control_file_path)
@@ -978,26 +996,25 @@ def _total_electrons_with_source(control_file_path: str) -> Optional[Tuple[int, 
         logger.error(f"Error reading the file '{input_file_path}': {e}")
         return None
 
-    # Check if input is SMILES (simple heuristic: single line = SMILES)
-    non_empty_lines = [l for l in lines if l.strip()]
+    # A SMILES by the build's own detector (pipeline.normalize_input_file).
     source = "coordinates"
-    if len(non_empty_lines) == 1:
-        logger.info(f"Single line detected in {input_file_path.name}, treating as SMILES")
+    smiles_text = _smiles_the_build_reads(file_content)
+    if smiles_text is not None:
+        logger.info(f"SMILES detected in {input_file_path.name}")
 
-        # Fast path for DELFIN workflows that already normalized SMILES to start.txt.
+        # Fast path for DELFIN workflows that already normalized SMILES to
+        # start.txt; before the build it may be a stale one, so the SMILES counts.
         start_path = input_file_path.parent / "start.txt"
-        if start_path.exists():
+        start_lines = None
+        if start_path.exists() and not before_build:
             try:
-                lines = start_path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
+                start_lines = start_path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
                 logger.debug("Using existing start.txt for electron counting")
             except Exception as e:
                 logger.warning(f"Could not read start.txt for electron counting: {e}")
-        elif _smiles_of_a_named_line(non_empty_lines[0]) is not None:
-            # A SMILES is the line's first token, a name may follow ("CCO
-            # ethanol", which RDKit and the converter read as CCO named
-            # ethanol). "Cl 0.0 0.0 0.0" is a one-atom geometry, which RDKit
-            # would read as HCl named "0.0 0.0 0.0".
-            smiles_text = _smiles_of_a_named_line(non_empty_lines[0])
+        if start_lines is not None:
+            lines = start_lines
+        else:
             smiles_electrons, source = _smiles_electrons_with_source(smiles_text)
             if smiles_electrons is not None:
                 if source == "smiles":
@@ -1032,6 +1049,11 @@ def _total_electrons_with_source(control_file_path: str) -> Optional[Tuple[int, 
             continue
         m = _ELEM_FROM_TOKEN.match(parts[0])
         if not m:
+            if ls[0].isalpha() and source == "coordinates":
+                # A word, not an atom ("ammonia" under a lone "N"): the text
+                # is no coordinate block DELFIN can count, so not exact.
+                logger.warning(f"Not an atom line: {ls}")
+                source = "coordinates_with_unknown_symbols"
             continue
         sym = m.group(1)
         sym = sym[0].upper() + (sym[1].lower() if len(sym) > 1 else "")

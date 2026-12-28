@@ -446,8 +446,17 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
     * multiplicity_global_opt: every method starts from it when it is set
       (cli.py; the pre-optimisation, classic's states, the empty slots).
     * ``converts_smiles`` (the run builds its structure from a SMILES, any
-      method): the structure build reads multiplicity_global_opt, else
+      method): the constructor funnel reads multiplicity_global_opt, else
       multiplicity_0 (constructor_funnel._funnel_multiplicity_override).
+      QUICK, NORMAL and the legacy MANTA path do not (pipeline.py routes
+      only some converters through the funnel); counting multiplicity_0 as
+      read for every SMILES build is deliberately conservative: the check
+      does not follow the converter routing, which can change, and a value
+      of the wrong parity is wrong for the state whoever reads it.
+    * co2_coordination=on with a method other than OCCUPIER: the CO2 module
+      reads multiplicity and BrokenSym of co2_species_delta for certain (no
+      state JSON and no OCCUPIER.txt without the OCCUPIER phase,
+      co2/chain_setup.py).
     * method=manually: multiplicity_0 (its initial job runs without
       BrokenSym_0) and the keys of every
       oxidation or reduction step that is switched on.
@@ -463,7 +472,8 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
       re-runs (initial with calc_initial, ox/red steps with IMAG_scope=all).
 
     Keys a run may read only on a fallback (OCCUPIER without OCCUPIER.txt,
-    the CO2 module) are not in the set; _not_read_note names them.
+    the CO2 module after an OCCUPIER run) are not in the set; _not_read_note
+    names them.
     """
     method = _parity_method_of(config)
     keys = {"multiplicity_global_opt"}
@@ -485,6 +495,19 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
                 and str(config.get("reorganisation_energy") or "").strip("[]' \"")
                 and (_parity_steps_on_for(config, 1) or _parity_steps_on_for(config, -1))):
             keys.add("multiplicity_0")
+    if _parity_flag_on(config.get("co2_coordination")) and method != "occupier":
+        # co2/chain_setup.py: no state JSON and no OCCUPIER.txt without the
+        # OCCUPIER phase, so it falls through to the CONTROL keys of
+        # co2_species_delta (_MANUAL_KEY_MAP) for certain.
+        # A set co2_multiplicity overrides the multiplicity it found there
+        # (the key must still be set, or the setup aborts); BrokenSym stays.
+        co2_delta = _whole_number(config.get("co2_species_delta")) or 0
+        overridden = _whole_number(config.get("co2_multiplicity")) is not None
+        for mult_key, bs_key, delta in REDOX_STATE_KEYS:
+            if delta == co2_delta:
+                keys.add(bs_key)
+                if not overridden:
+                    keys.add(mult_key)
     if _parity_flag_on(config.get("IMAG")):
         scope = str(config.get("IMAG_scope") or "all").strip().lower()
         calc_initial = str(config.get("calc_initial") or "yes").strip().lower() == "yes"
@@ -518,8 +541,11 @@ def _not_read_note(config: Mapping[str, Any], key: str, converts_smiles: bool = 
                    "of this state is missing")
     if _parity_flag_on(config.get("co2_coordination")) and delta is not None:
         co2_delta = _whole_number(config.get("co2_species_delta"))
-        if delta == (co2_delta or 0):
+        if delta == (co2_delta or 0) and method == "occupier":
             may.append("the CO2 module reads it when it finds no OCCUPIER.txt")
+        elif delta == (co2_delta or 0):
+            may.append(f"the CO2 module always reads it with method={method}, which writes "
+                       f"no OCCUPIER.txt")
     if key.startswith("BrokenSym_") and not _parity_flag_on(config.get("IMAG")):
         may.append("IMAG (IMAG=yes, --imag) reads it with any method")
     if method == "manually" and key == "BrokenSym_0":

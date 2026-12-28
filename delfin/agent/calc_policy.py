@@ -1298,20 +1298,27 @@ def geometry_text_symbols(text: str) -> Optional[list]:
     if not lines:
         return None
     if geometry_text_is_smiles(text):
-        return _smiles_symbols(lines[0])
+        return _smiles_symbols(_smiles_of_geometry_text(text))
     return _xyz_symbols("\n".join(lines))
 
 
 def geometry_text_is_smiles(text: str) -> bool:
-    """Whether DELFIN's geometry text is a SMILES on its own (one line, one token).
+    """Whether DELFIN's geometry text is a SMILES, by the build's own detector.
 
-    Its hydrogens are then RDKit's, which can differ from the structure the
-    SMILES converter builds (an unbracketed phosphorus bound to a metal gets
-    one H from RDKit, none in the built complex), so an electron count taken
-    from it is not exact.
+    utils._smiles_the_build_reads, the rule of the run start and of
+    pipeline.normalize_input_file: a SMILES, possibly with a name after it
+    ("CCO ethanol") or on a line below. Its hydrogens are RDKit's, which can
+    differ from the structure the SMILES converter builds next to a metal
+    (spin_parity.smiles_count_is_exact).
     """
-    lines = [l for l in (text or "").splitlines() if l.strip()]
-    return len(lines) == 1 and len(lines[0].split()) == 1
+    return _smiles_of_geometry_text(text) is not None
+
+
+def _smiles_of_geometry_text(text: str) -> Optional[str]:
+    """The SMILES the build reads from DELFIN's geometry text (its first token), or None."""
+    from delfin.utils import _smiles_the_build_reads
+
+    return _smiles_the_build_reads(text or "")
 
 
 def check_delfin_control(text: str, base_dir: Path,
@@ -1327,9 +1334,11 @@ def check_delfin_control(text: str, base_dir: Path,
     the same structure as Submit and the run start: an error for a key the
     run reads (spin_parity.redox_keys_the_run_reads, multiplicity_0 also
     when the run builds its structure from a SMILES), a note otherwise and
-    on a SMILES that names a metal (delfin_parity_notes). OCCUPIER takes its
-    multiplicities from the sequence of the electron count's parity, which
-    occupier_sequence_problems checks.
+    on a SMILES that names a metal (delfin_parity_notes). On top, main's
+    rule stays as it was: for classic and manually a set multiplicity_0
+    must fit the electrons at `charge` (not on a SMILES that names a metal).
+    OCCUPIER takes its multiplicities from the sequence of the electron
+    count's parity, which occupier_sequence_problems checks.
     """
     try:
         from delfin.config import (occupier_sequence_problems,
@@ -1370,9 +1379,22 @@ def check_delfin_control(text: str, base_dir: Path,
     charge = _int(cfg.get("charge"))
     if charge is None:
         return 0, None, "CONTROL.txt: charge is not a whole number"
-    # The multiplicities against these electrons were judged by
-    # validate_control_text above, on this geometry, by the rules of Submit
-    # and the run start (no second, stricter rule here).
+    n = electrons - charge
+    mult = _int(cfg.get("multiplicity_0"))
+    # main's rule, kept as it is (user rule 28.12.: no relaxed refusal
+    # without a decision): for classic and manually a set multiplicity_0
+    # must fit, also where Submit and the run start only warn because
+    # classic does not read it on coordinates. A count on a SMILES that
+    # names a metal carries RDKit's hydrogens, which the built structure can
+    # lack (spin_parity.smiles_count_is_exact): a note then
+    # (delfin_parity_notes), and the run start checks on the built structure.
+    from delfin.common.spin_parity import smiles_count_is_exact
+    exact = not geometry_text_is_smiles(geometry_text) or smiles_count_is_exact(
+        _smiles_of_geometry_text(geometry_text))
+    if method in ("classic", "manually") and mult is not None and exact and (
+            mult < 1 or not spin_allowed(n, mult - 1)):
+        return 0, None, (f"CONTROL.txt: {n} electrons at charge {charge} "
+                         f"cannot have multiplicity {mult}")
     return (_int(cfg.get("PAL")) or 1), _int(cfg.get("maxcore")), ""
 
 

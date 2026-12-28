@@ -351,12 +351,39 @@ def test_imag_makes_the_broken_symmetry_keys_read():
     assert errors
 
 
-def test_the_co2_module_is_named_as_a_possible_reader():
+@pytest.mark.parametrize("method", ["classic", "manually"])
+def test_the_co2_module_reads_its_key_for_certain_without_occupier(method):
+    """Without the OCCUPIER phase there is no state JSON and no OCCUPIER.txt, so
+    co2/chain_setup.py takes the CONTROL keys of co2_species_delta: an error.
+    A set co2_multiplicity overrides the multiplicity, not the BrokenSym."""
+    from delfin.common.spin_parity import redox_keys_the_run_reads, redox_parity_findings
+
+    config = {"charge": 0, "method": method, "co2_coordination": "on",
+              "co2_species_delta": -1, "multiplicity_red1": 1}
+    assert {"multiplicity_red1", "BrokenSym_red1"} <= redox_keys_the_run_reads(config)
+    errors, _ = redox_parity_findings(config, 26)
+    assert _parity_errors_named(errors, "multiplicity_red1"), errors
+    overridden = redox_keys_the_run_reads({**config, "co2_multiplicity": 2})
+    assert "BrokenSym_red1" in overridden
+    assert method == "manually" or "multiplicity_red1" not in overridden
+    assert "multiplicity_0" in redox_keys_the_run_reads({**config, "co2_species_delta": 0})
+
+
+def test_a_classic_co2_run_is_refused_at_submit():
+    text = _parity_ethanol_control("classic", co2_coordination="on", co2_species_delta=0,
+                                   multiplicity_0=2)
+    errors = validate_control_text(text, converts_smiles=False,
+                                   geometry_text=ETHANOL_COORDS_PARITY)
+    assert _parity_errors_named(errors, "multiplicity_0"), errors
+
+
+def test_the_co2_module_may_read_its_key_after_an_occupier_run():
     from delfin.common.spin_parity import redox_parity_findings
 
-    config = {"charge": 0, "method": "classic", "co2_coordination": "on",
+    config = {"charge": 0, "method": "OCCUPIER", "co2_coordination": "on",
               "co2_species_delta": -1, "multiplicity_red1": 1}
-    _errors, warnings = redox_parity_findings(config, 26)
+    errors, warnings = redox_parity_findings(config, 26)
+    assert errors == []
     assert [w for w in warnings if "the CO2 module reads it when it finds no OCCUPIER.txt" in w]
 
 
@@ -427,11 +454,30 @@ def _parity_cli_folder(tmp_path: Path, geometry: str, **keys) -> Path:
 def test_the_run_stops_before_the_build_on_a_misfit_multiplicity_0(tmp_path, monkeypatch,
                                                                    mult, stops):
     """cli.py checks the SMILES count before normalize_input_file builds start.txt."""
+    rc, built = _parity_cli_run(_parity_cli_folder(tmp_path, "O", multiplicity_0=mult),
+                                monkeypatch)
+    if stops:
+        assert rc == 1 and built == [], rc
+    else:
+        assert built == [True], rc
+
+
+def test_a_stale_start_txt_is_not_counted_before_the_build(tmp_path, monkeypatch):
+    """Input C (methane, 10 electrons) over an old start.txt of CH3 (9): the
+    build makes methane from the SMILES, so multiplicity_0=1 passes."""
+    run = _parity_cli_folder(tmp_path, "C", multiplicity_0=1)
+    (run / "start.txt").write_text("C 0.0 0.0 0.0\nH 0.0 0.0 1.08\nH 1.02 0.0 -0.36\n"
+                                   "H -0.51 0.88 -0.36\n", encoding="utf-8")
+    rc, built = _parity_cli_run(run, monkeypatch)
+    assert built == [True], rc
+
+
+def _parity_cli_run(run: Path, monkeypatch):
+    """(exit code, [True] if the build was reached) of cli.main on ``run``."""
     import os
 
     import delfin.cli as cli_mod
 
-    run = _parity_cli_folder(tmp_path, "O", multiplicity_0=mult)
     before = {k: v for k, v in os.environ.items() if k.startswith("DELFIN_")}
     monkeypatch.setenv("DELFIN_GLOBAL_LOG", str(run / "delfin_run.log"))
     monkeypatch.setenv("DELFIN_RECALC", "0")
@@ -454,10 +500,37 @@ def test_the_run_stops_before_the_build_on_a_misfit_multiplicity_0(tmp_path, mon
             os.environ.pop(key, None)
         for key, value in before.items():
             os.environ[key] = value
-    if stops:
-        assert rc == 1 and built == [], rc
-    else:
-        assert built == [True], rc
+    return rc, built
+
+
+def test_a_smiles_with_a_name_line_counts_its_smiles(tmp_path):
+    """The build's detector takes c1ccncc1 with a name line and builds pyridine;
+    the count is the SMILES (42), never its lines read as coordinates."""
+    from delfin.utils import calculate_total_electrons_txt
+
+    control = _run_folder(tmp_path, "c1ccncc1\npyridine")
+    assert calculate_total_electrons_txt(str(control), with_source=True) == (42, 1, "smiles")
+
+
+@pytest.mark.parametrize("text,wrong", [("N\nammonia", 7), ("CCO\nethanol", 0)])
+def test_a_lone_atom_with_a_name_line_is_never_a_confident_count(tmp_path, text, wrong):
+    """The build's detector does not take "N" over "ammonia" (nor "CCO" over
+    "ethanol") as a SMILES, so the build would not make ammonia either: the
+    line count (7, 0) is marked not exact, never taken as certain."""
+    from delfin.common.spin_parity import EXACT_COUNT_SOURCES
+    from delfin.utils import _smiles_the_build_reads, calculate_total_electrons_txt
+
+    assert _smiles_the_build_reads(text) is None
+    control = _run_folder(tmp_path, text)
+    neutral, _guess, source = calculate_total_electrons_txt(str(control), with_source=True)
+    assert neutral == wrong and source not in EXACT_COUNT_SOURCES, (neutral, source)
+
+
+def test_the_agent_reads_a_named_smiles_like_the_run_start():
+    from delfin.agent.calc_policy import electrons_of, geometry_text_symbols
+
+    assert electrons_of(geometry_text_symbols("CCO ethanol")) == 26
+    assert electrons_of(geometry_text_symbols("c1ccncc1\npyridine")) == 42
 
 
 # --- the agent's folder route reads the folder's structure ----------------------

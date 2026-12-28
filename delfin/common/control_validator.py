@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import difflib
 import math
+import os
 import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
@@ -3027,7 +3028,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
              help="How OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures)."),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the state at charge (the CONTROL's own charge). Empty lets the starting multiplicity stand (multiplicity_global_opt, else the parity of the electron count). With method=OCCUPIER the initial OCCUPIER run picks multiplicity and broken symmetry of this state itself from its sequence and reads multiplicity_0 only for the reorganisation-energy single point (as a fallback when OCCUPIER has no result) or when OCCUPIER.txt is missing; method=classic starts from multiplicity_global_opt or the parity default and reads it only for the ESD S0 IP/EA job. With any method, the structure build from a SMILES reads it when multiplicity_global_opt is empty. A set value must fit the electron count (odd multiplicity for an even count): otherwise validation names the allowed neighbours M-1 / M+1 and never changes the value. The ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
+             help="MANUALLY mode: multiplicity of the state at charge (the CONTROL's own charge). Empty lets the starting multiplicity stand (multiplicity_global_opt, else the parity of the electron count). With method=OCCUPIER the initial OCCUPIER run picks multiplicity and broken symmetry of this state itself from its sequence and reads multiplicity_0 only for the reorganisation-energy single point (as a fallback when OCCUPIER has no result) or when OCCUPIER.txt is missing; method=classic starts from multiplicity_global_opt or the parity default and reads it only for the ESD S0 IP/EA job. With any method, the structure build from a SMILES reads it when multiplicity_global_opt is empty (the constructor funnel does; QUICK, NORMAL and legacy MANTA do not, but the check treats every SMILES build alike on purpose: it does not follow the converter routing, and a value of the wrong parity is wrong for the state whoever reads it). With co2_coordination=on and a method other than OCCUPIER the CO2 module always reads the key of co2_species_delta. A set value must fit the electron count (odd multiplicity for an even count): otherwise validation names the allowed neighbours M-1 / M+1 and never changes the value. The ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),
     FieldSpec("BrokenSym_0", _as_str, default="",
              help="MANUALLY mode: broken-symmetry orbital pairing for the neutral state, e.g. 1,1 means occupy alpha orbital 1 and beta orbital 1 in exchange. Empty = plain multiplicity calculation without BS.",
@@ -3466,18 +3467,24 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
     # <species>_OCCUPIER/OCCUPIER.txt from delfin/co2/chain_setup.py:83-92,
     # job_dir/<species>.xyz copied inside run_occuper_phase only,
     # delfin/workflows/pipeline.py:327-331). A classic or manually run
-    # spends its whole DFT chain and then the CO2 setup aborts with
-    # "Could not determine multiplicity for species ..." because all three
-    # sources are empty (delfin/co2/chain_setup.py:371-375).
+    # writes neither, so the CO2 setup falls through to the CONTROL keys of
+    # co2_species_delta (multiplicity_0, or multiplicity_oxN / _redN, with
+    # its BrokenSym_*; delfin/co2/chain_setup.py:358-369). Only when that
+    # multiplicity is empty does it abort with "Could not determine
+    # multiplicity for species ..." (delfin/co2/chain_setup.py:371-375),
+    # after the whole DFT chain. A set value is used as written (the parity
+    # check refuses one that cannot fit, spin_parity.redox_keys_the_run_reads).
     co2 = str(config.get("co2_coordination", "") or "").strip().lower()
     if method and method != "occupier" and co2 == "on":
         notes.append(
-            f"co2_coordination=on but method={method}: the CO2 setup reads its "
-            f"spin and geometry artifacts from the OCCUPIER phase only, so this "
-            f"run reaches the CO2 step without them and aborts with \"Could not "
-            f"determine multiplicity\" (delfin/co2/chain_setup.py:371-375, "
-            f"delfin/occupier_auto.py:135, delfin/workflows/pipeline.py:327-331). "
-            f"Set method=OCCUPIER to feed the CO2 setup."
+            f"co2_coordination=on but method={method}: without the OCCUPIER phase "
+            f"the CO2 setup finds no spin artifacts and takes the multiplicity and "
+            f"BrokenSym of co2_species_delta from CONTROL.txt (multiplicity_0, or "
+            f"multiplicity_oxN / multiplicity_redN). If that multiplicity is empty it "
+            f"aborts with \"Could not determine multiplicity\" after the DFT chain "
+            f"(delfin/co2/chain_setup.py:358-375, delfin/occupier_auto.py:135, "
+            f"delfin/workflows/pipeline.py:327-331). Set it, or use method=OCCUPIER "
+            f"to feed the CO2 setup."
         )
 
     return notes
@@ -3823,7 +3830,6 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     # A recalc (cli.py sets DELFIN_RECALC=1 before it reads the CONTROL)
     # re-reads a folder that already ran, possibly before this rule: there
     # it is a warning, and the manual job keeps the value it ran with.
-    import os
 
     empty_slots = manual_empty_slot_errors(validated)
     if empty_slots and os.environ.get("DELFIN_RECALC") == "1":
