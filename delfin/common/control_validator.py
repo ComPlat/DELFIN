@@ -3634,6 +3634,155 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     return errors, notes
 
 
+# --- consistency checks between keys: warnings only, the run is unchanged ---
+
+def brokensym_ladder_multiplicity(na: int, nb: int) -> int:
+    """The multiplicity DELFIN's ladder pairs with ``BrokenSym NA,NB``: m = NA - NB + 1.
+
+    ORCA 7.0 manual 5.28: NA spin-up electrons on site A, NB spin-down
+    electrons on site B, M_S = (NA - NB)/2 for the broken-symmetry state. The
+    OCCUPIER template ladder (delfin/define.py, even_seq/odd_seq) writes the
+    multiplicity of that M_S next to the pair (m=1 with 1,1; m=3 with 3,1).
+    Which multiplicity belongs in the ORCA xyz line together with BrokenSym is
+    not settled: the manual's 5.28 example writes the high-spin one
+    (``BrokenSym 1,1`` with ``* xyz 0 3``), its 5.1.10 examples the
+    broken-symmetry one (``brokensym 3,3`` with ``* xyz 0 1``). Every check of a
+    multiplicity against a BrokenSym pair reads it from here, so a change of
+    convention is this one line.
+    """
+    return na - nb + 1
+
+
+def brokensym_pair_problems(m: Any, bs: Any, parity: str | None = None) -> list[str]:
+    """What contradicts itself in a multiplicity / BrokenSym pair; [] when nothing does.
+
+    ``parity`` ("even"/"odd", the electron count) adds the check that NA+NB
+    unpaired electrons fit the electron count; without it that is not checked.
+    """
+    text = _pair_text(bs)
+    if not text:
+        return []
+    try:
+        na, nb = (int(x) for x in text.split(","))
+    except ValueError:
+        return [f"BS {text!r} is not two numbers NA,NB"]
+    problems: list[str] = []
+    if parity is not None and ((na + nb) % 2 == 0) != (parity == "even"):
+        problems.append(
+            f"BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
+            f"{parity} number of electrons; ORCA stops this run ('multiplicity ... -> impossible')"
+        )
+    else:
+        try:
+            m_val = int(m)
+        except (TypeError, ValueError):
+            m_val = None
+        expected = brokensym_ladder_multiplicity(max(na, nb), min(na, nb))
+        if m_val is not None and m_val != expected:
+            problems.append(
+                f"multiplicity {m_val} does not match BrokenSym {na},{nb} under DELFIN's "
+                f"ladder convention m=NA-NB+1 (= {expected})"
+            )
+    if na < nb:
+        problems.append(
+            f"BrokenSym {na},{nb}: ORCA wants site A to carry the larger number of unpaired "
+            f"electrons (NA >= NB, ORCA 7.0 manual 5.28)"
+        )
+    return problems
+
+
+def _pair_text(bs: Any) -> str:
+    """A BrokenSym value as text: the CONTROL parser reads "3,1" as the list [3, 1]."""
+    if isinstance(bs, (list, tuple)):
+        return ",".join(str(x).strip() for x in bs)
+    return str(bs or "").strip()
+
+
+#: The MANUALLY spin slots: multiplicity_<slot> with BrokenSym_<slot>.
+_SPIN_SLOTS = ("0", "ox1", "ox2", "ox3", "red1", "red2", "red3")
+
+
+def manual_spin_pair_notes(config: Mapping[str, Any]) -> list[str]:
+    """A note per MANUALLY slot whose multiplicity and BrokenSym pair contradict each other.
+
+    Only a slot that sets both is checked: an empty multiplicity leaves the
+    spin to the run, an empty BrokenSym is a plain spin state.
+    """
+    notes = []
+    for slot in _SPIN_SLOTS:
+        m = config.get(f"multiplicity_{slot}")
+        bs = config.get(f"BrokenSym_{slot}")
+        pair = _pair_text(bs)
+        if m is None or str(m).strip() == "" or not pair:
+            continue
+        if _is_placeholder_text(m) or _is_placeholder_text(pair):
+            continue
+        for problem in brokensym_pair_problems(m, pair):
+            notes.append(f"multiplicity_{slot}={m}, BrokenSym_{slot}={pair}: {problem}")
+    return notes
+
+
+def _is_placeholder_text(value: Any) -> bool:
+    text = str(value).strip()
+    return text.startswith("[") and text.endswith("]")
+
+
+def esd_list_notes(config: Mapping[str, Any]) -> list[str]:
+    """ESD lists that contradict each other (ESD_modul=yes only); warnings, nothing is changed.
+
+    An ISC couples states of different spin through spin-orbit coupling, an
+    IC two states of the same spin (ORCA 7.0 manual, ESD module). Both start
+    from the optimised geometry and Hessian of their two states, which only a
+    state named in ``states`` (or S0, always computed) gets.
+    """
+    if str(config.get("ESD_modul", "no")).strip().lower() != "yes":
+        return []
+    states = {"S0"} | {s.strip().upper() for s in esd_list_items(config.get("states"))}
+    notes: list[str] = []
+    for key, must_change in (("ISCs", True), ("ICs", False)):
+        for item in esd_list_items(config.get(key)):
+            match = re.match(r"^([ST])(\d+)>([ST])(\d+)$", normalized_transition(item))
+            if not match:
+                continue
+            a, b = f"{match.group(1)}{match.group(2)}", f"{match.group(3)}{match.group(4)}"
+            changes = match.group(1) != match.group(3)
+            if must_change and not changes:
+                notes.append(f"ISCs={item}: keeps its spin; an ISC changes it (S<->T), "
+                             f"did you mean ICs={item}?")
+            elif not must_change and changes:
+                notes.append(f"ICs={item}: changes its spin; an IC keeps it (S->S, T->T), "
+                             f"did you mean ISCs={item}?")
+            missing = [s for s in (a, b) if s not in states]
+            if missing:
+                notes.append(
+                    f"{key}={item}: {', '.join(missing)} not in states; the {key[:-1]} needs "
+                    f"the optimised geometry and Hessian of both states, which only a state "
+                    f"in states= gets"
+                )
+    return list(dict.fromkeys(notes))
+
+
+def eref_precedence_note(written: Mapping[str, Any]) -> str | None:
+    """A note when E_ref is a number and potential_reference is written as well.
+
+    A number in E_ref is subtracted as it stands, and potential_reference is
+    then not applied; the file says two things and one is ignored without a
+    word. ``written`` are the lines the CONTROL itself writes, before any
+    default is filled: a default potential_reference says nothing.
+    """
+    raw_ref = str(written.get("potential_reference", "") or "").strip()
+    raw_eref = str(written.get("E_ref", "") or "").strip()
+    if not raw_ref or not raw_eref or _is_placeholder_text(raw_ref):
+        return None
+    try:
+        value = float(raw_eref.replace(",", "."))
+    except ValueError:
+        return None
+    return (f"E_ref={raw_eref} and potential_reference={raw_ref} are both set: the number "
+            f"{value:g} V is subtracted and potential_reference is not applied. Clear E_ref "
+            f"to report against {raw_ref}, or drop potential_reference.")
+
+
 def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     """The warnings validate_control_config logs about values it does not refuse.
 
@@ -3649,6 +3798,7 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     inert = inert_keys(config)
     notes = [_advisory_note(spec, config.get(spec.name)) for spec in CONTROL_FIELD_SPECS
              if spec.advisory and spec.name not in inert]
+    notes += manual_spin_pair_notes(config)
     return [n for n in notes if n] + _aux_ri_findings(config)[1] + _orca_value_notes(config)
 
 
@@ -3951,7 +4101,13 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     errors.extend(_aux_ri_findings(validated)[0])
     # Values the checks above do not refuse but a reader or ORCA would not
     # take as meant: warnings, each one once per process.
-    for note in control_value_notes(validated):
+    # The ESD list checks show on the Submit tab under ESD (config.get_esd_hints);
+    # the E_ref note reads the lines as written, before defaults are filled.
+    run_start_notes = control_value_notes(validated) + esd_list_notes(validated)
+    eref_note = eref_precedence_note(config)
+    if eref_note:
+        run_start_notes.append(eref_note)
+    for note in run_start_notes:
         if note not in _LOGGED_NOTES:
             _LOGGED_NOTES.add(note)
             logger.warning("CONTROL validation: %s", note)

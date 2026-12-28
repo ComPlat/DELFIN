@@ -14,6 +14,13 @@ from ..utils import (
     get_git_commit_info,
 )
 from ..esd_results import ESDSummary, ISCResult, isc_total_note, observed_isc_rate, sublevel_rates
+from ..imag import imaginary_mode_mark
+
+
+#: The outputs whose Gibbs free energies the redox potentials are computed
+#: from (workflows/pipeline.py, compute_summary).
+_REDOX_STATE_OUTPUTS = ("initial.out", "ox_step_1.out", "ox_step_2.out", "ox_step_3.out",
+                        "red_step_1.out", "red_step_2.out", "red_step_3.out")
 
 
 def _not_a_result(record) -> str:
@@ -212,6 +219,15 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
         "E_ref": (fmt_num(E_ref) if E_ref is not None else "need to be referenced!"),
     }
     calculated_block = format_block(calculated_properties)
+    # Every G the potentials are computed from that comes from a structure
+    # with an imaginary mode is named, with the mode (a mark, no change).
+    imag_marks = []
+    for state_out in _REDOX_STATE_OUTPUTS:
+        mark = imaginary_mode_mark(output_dir / state_out, config)
+        if mark:
+            imag_marks.append(f"G({state_out[:-4]}){mark}")
+    if imag_marks and calculated_block:
+        calculated_block += "\n" + "\n".join(imag_marks)
 
     exp_pairs = [
         ("E_00", str(config.get("E_00_exp", "")).strip()),
@@ -278,7 +294,8 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
                 esd_lines.append("")  # Empty line
                 esd_lines.append("Gibbs Free Energies (Hartree):")
                 for state, gibbs in gibbs_data:
-                    esd_lines.append(f"  {state} = {fmt_hartree(gibbs)}")
+                    mark = imaginary_mode_mark(esd_summary.states[state].source, config)
+                    esd_lines.append(f"  {state} = {fmt_hartree(gibbs)}{mark}")
         if esd_summary.isc:
             if esd_lines:  # Add empty line before ISC section if there's already content
                 esd_lines.append("")

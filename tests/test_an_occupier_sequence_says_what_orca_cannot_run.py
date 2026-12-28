@@ -68,7 +68,8 @@ def test_a_broken_symmetry_state_listed_as_another_multiplicity_is_named():
     text = "method=OCCUPIER\neven_seq = [\n  {\"index\": 1, \"m\": 3, \"BS\": \"2,2\"}\n]\n"
 
     assert get_occupier_hints(text) == [
-        "sequence, even_seq index 1: BrokenSym 2,2 is a multiplicity-1 state, listed as m=3"]
+        "sequence, even_seq index 1: multiplicity 3 does not match BrokenSym 2,2 under "
+        "DELFIN's ladder convention m=NA-NB+1 (= 1)"]
 
 
 def test_it_is_a_hint_and_the_file_still_validates():
