@@ -107,6 +107,10 @@ def test_a_branch_verified_merged_reads_merged(repo, sessions):
     _git(repo, "commit", "-qm", "work")
     _git(repo, "checkout", "-q", "main")
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "swarm/notes-builder")
+    # The exact merge evidence the fix reads: _package_merged verifies the
+    # branch through git, not the member's health, and the phase follows it.
+    assert swarm_status._package_merged(
+        str(repo), [{"health": "ended", "name": "notes-builder"}]) is True
     assert _phase(repo) == "merged"
 
 
