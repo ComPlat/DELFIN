@@ -168,6 +168,19 @@ building and reports need the chemistry stack: `delfin-complat[chem]` for
 the stack, `delfin-complat[full]` for stack + agent + documents (the set
 the bare install used to resolve), as above.
 
+| Extra | What it adds |
+|---|---|
+| `[agent]` | model clients (anthropic, openai), YAML, and the document readers for .xlsx, .docx and .pdf (openpyxl, python-docx, pypdf, reportlab) |
+| `[office]` | the same readers plus formula results in the spreadsheet view (formulas, with schedula; EUPL-1.1+) and reading .ods/.odt (odfpy; GPL in part) |
+| `[docs]` | the MCP servers (mcp, pypdf) |
+| `[chem]` | the chemistry stack: RDKit, Open Babel, ASE, the dashboard |
+| `[full]` | `[chem]` + `[agent]` + `[docs]` + `[office]` |
+
+formulas, schedula and odfpy are deliberately not in `[agent]`, so an agent
+install carries no EUPL or GPL code (`THIRD_PARTY_NOTICES.md` section 3).
+Without them a spreadsheet cell shows its formula and an .ods/.odt is
+refused, each with `pip install "delfin-complat[office]"`.
+
 **Development install (from source):**
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
