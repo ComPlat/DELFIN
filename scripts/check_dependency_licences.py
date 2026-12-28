@@ -21,7 +21,11 @@ extras):
 - with ``--extras``, every requirement of the core and of those extras (with
   the extras they name in turn, ``delfin-complat[x]``) must appear in the
   licence report. A package the report lacks was never judged, whatever its
-  licence, so it is a finding.
+  licence, so it is a finding;
+- with ``--extras``, an allow-list entry with ``only_in_extras`` fails when
+  the core or any extra outside that list requires the package (EUPL
+  formulas and schedula, GPL odfpy: ``[office]`` and ``[full]`` only, never
+  ``[agent]``).
 
 Which extras the CI job does not install is declared in the allow-list as
 ``[[unchecked_extra]]`` with a reason; ``unchecked_packages`` lists every
@@ -151,6 +155,32 @@ def unchecked_packages(project: dict, checked: list[str],
     return out
 
 
+def out_of_scope(project: dict, allowlist: dict[str, dict]) -> list[str]:
+    """A finding for each scoped allow-list package required out of scope.
+
+    An entry's ``only_in_extras`` names the extras that may require the
+    package; the core, or any other extra (followed through the extras it
+    names), requiring it is a finding.
+    """
+    optional = project.get("optional-dependencies", {})
+    sources = {"core": required_packages(project, [])}
+    sources.update((f"[{e}]", required_packages(project, [e])) for e in optional)
+    out = []
+    for key, entry in sorted(allowlist.items()):
+        allowed = entry.get("only_in_extras")
+        if not allowed:
+            continue
+        for where, packages in sorted(sources.items()):
+            if where.strip("[]") in allowed or key not in packages:
+                continue
+            if where != "core" and packages[key] == "core":
+                continue  # reported once, under core
+            out.append(f"{entry['name']} is allowed only in "
+                       f"{', '.join(f'[{e}]' for e in allowed)} but "
+                       f"{where} requires it")
+    return out
+
+
 def load_unchecked_extras(path: Path) -> dict[str, str]:
     """``{extra: reason}`` of the ``[[unchecked_extra]]`` entries.
 
@@ -214,16 +244,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         packages = json.loads(args.licences_json.read_text(encoding="utf-8"))
         allowlist = load_allowlist(args.allowlist)
-        required = {}
+        required, scope = {}, []
         if args.extras:
             project = tomllib.loads(args.pyproject.read_text(encoding="utf-8"))["project"]
             required = required_packages(
                 project, [e.strip() for e in args.extras.split(",") if e.strip()])
+            scope = out_of_scope(project, allowlist)
     except (OSError, ValueError, KeyError) as exc:
         print(f"usage error: {exc}", file=sys.stderr)
         return 2
     failures, notes = check(packages, allowlist)
-    failures += check_complete(packages, required)
+    failures += check_complete(packages, required) + scope
     for line in notes + failures:
         print(line)
     print(f"{len(packages)} packages, {len(failures)} findings")

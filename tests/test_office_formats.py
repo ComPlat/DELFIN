@@ -696,6 +696,17 @@ def test_a_missing_odfpy_is_reported_as_a_missing_package(ws, buch,
         assert "odfpy" in str(exc.value)
 
 
+def test_without_odfpy_a_read_names_the_office_extra(buch, monkeypatch):
+    """odfpy is in [office], not in [agent]: an agent install that meets an
+    .ods gets the line that installs it, not an ImportError out of odf."""
+    import sys
+    monkeypatch.setitem(sys.modules, "odf", None)  # import odf -> ImportError
+    with pytest.raises(office.OfficeError) as exc:
+        office.read_sheet(buch)
+    assert "'odfpy' package" in str(exc.value)
+    assert 'pip install "delfin-complat[office]"' in str(exc.value)
+
+
 def test_read_file_points_at_the_reader_for_odf(ws):
     for name in ("haushalt.ods", "bescheid.odt"):
         path = ws / name
