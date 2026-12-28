@@ -131,10 +131,11 @@ class MDPanel:
             # T/K is the editor's own box (linked in wire), on screen through
             # editor_temperature whenever this toggle is on the row.
             [widgets.HBox([self.friction, self.mark, self.line],
-                          layout=widgets.Layout(gap='6px',
+                          layout=widgets.Layout(gap='6px', flex_flow='row wrap',
                                                 align_items='center')),
              self.timeline, self.limits],
-            layout=widgets.Layout(width='100%', display='none'))
+            layout=widgets.Layout(width='100%', display='none',
+                                  flex_flow='column wrap'))
         self.hooks: Dict[str, Any] = {}
         self.session: Optional[_imd.Session] = None
         self.marks: List[Dict[str, Any]] = []
