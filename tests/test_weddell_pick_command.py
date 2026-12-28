@@ -219,6 +219,15 @@ def test_J5_out_writes_the_picked_frames_in_pick_order_with_comments(tmp_path, c
     for k, (_c, s, p) in zip(api["picked"], back):
         assert s == list(frames[k][0])
         assert np.allclose(p, frames[k][1], atol=1e-6)
+    # (c) the writer itself, with a pick order that is NOT ascending: through the CLI the
+    # pick order is always ascending without a COD table or judge readings (fine order is
+    # a stable sort over unjudged frames), so the order contract of _write_frames is
+    # pinned here directly -- a mutant that writes sorted(picked) is killed by this case.
+    from delfin.cli_weddell_pick import _write_frames
+    out3 = tmp_path / "order.xyz"
+    _write_frames(out3, frames_xy, [f"frame {k}" for k in range(4)], [2, 0, 1])
+    back = [(c, s, p) for c, s, p in _fine.frames_of_xyz(out3.read_text(encoding="utf-8"))]
+    assert [c for c, _s, _p in back] == ["frame 2", "frame 0", "frame 1"]
 
 
 # ---------------------------------------------------------------- J6
