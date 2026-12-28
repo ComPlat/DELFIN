@@ -8,23 +8,20 @@ whose licence the policy says passes (``scripts/check_dependency_licences.py``
 docstring: "a licence string that is permissive ... or LGPL passes").
 
 Input: a pip-licenses JSON report under ``tmp_path``, driven through
-``scripts/check_dependency_licences.py``'s CLI (``main``).  Output: exit
-code.  Controls: a GPL, an AGPL and ``UNKNOWN`` still fail.
+``scripts/check_dependency_licences.py``'s real CLI entry point as a
+subprocess — the same ``python scripts/check_dependency_licences.py`` route
+CI runs (``.github/workflows/packaging.yml`` "Check the licences").  Output:
+the process exit code.  Controls: a GPL, an AGPL and ``UNKNOWN`` still fail.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location(
-    "check_dependency_licences_lgpl",
-    REPO / "scripts" / "check_dependency_licences.py")
-CDL = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = CDL
-_spec.loader.exec_module(CDL)
+SCRIPT = REPO / "scripts" / "check_dependency_licences.py"
 
 EMPTY_ALLOWLIST = ""
 
@@ -43,8 +40,14 @@ def _allowlist(tmp_path: Path) -> Path:
 
 
 def _run(tmp_path: Path, licence: str) -> int:
-    return CDL.main([str(_report(tmp_path, licence)),
-                     "--allowlist", str(_allowlist(tmp_path))])
+    """Drive the script's own ``__main__`` (``sys.exit(main())``), not a
+    copy or an aliased import: the subprocess is the caller CI uses."""
+    return subprocess.run(
+        [sys.executable, str(SCRIPT),
+         str(_report(tmp_path, licence)),
+         "--allowlist", str(_allowlist(tmp_path))],
+        capture_output=True, text=True, check=False,
+    ).returncode
 
 
 def test_the_historical_library_general_public_licence_passes(tmp_path):
