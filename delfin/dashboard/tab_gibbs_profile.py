@@ -437,7 +437,10 @@ class GibbsProfilePanel:
         self.figure_hint.layout.display = ""
         self._run_js(PICK_JS)
         self.table.value = table_html(export.table(profile))
-        self._fill_edit(profile.route)
+        # The edit section edits the route *file*: the built profile's route
+        # is normalised (a closed cycle loses a repeated reference), and
+        # filling the box from it read as an unsaved edit at once.
+        self._fill_edit(self._saved)
         self._fill_structures(profile)
         self.export_button.disabled = False
         self.export_note.value = ("<span style='color:#666'>into %s</span>"
