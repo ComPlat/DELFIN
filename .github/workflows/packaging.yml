@@ -103,9 +103,11 @@ jobs:
     timeout-minutes: 20
     # The licences of what `pip install "delfin-complat[full]"` puts into an
     # environment: the agent core, the chemistry stack (openbabel-wheel and
-    # rdkit among it, moved into `[chem]` in 1.5.0) and the agent's own
-    # extras (formulas, schedula, odfpy), so neither the split nor an extra
-    # takes a dependency out of this check. Read from the installed metadata with
+    # rdkit among it, moved into `[chem]` in 1.5.0) and the document extra
+    # `[office]` (formulas, schedula, odfpy; not in `[agent]`), so neither
+    # the split nor an extra takes a dependency out of this check. An
+    # allow-list entry's only_in_extras fails it when the core or another
+    # extra requires such a package. Read from the installed metadata with
     # pip-licenses and
     # judged by scripts/check_dependency_licences.py against the reviewed
     # allow-list scripts/dependency_licences.toml: AGPL, SSPL, a GPL,

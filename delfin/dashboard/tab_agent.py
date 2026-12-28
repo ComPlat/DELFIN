@@ -3813,11 +3813,9 @@ def _command_tier(cmd: str) -> int:
         if len(_ui_sub) >= 2 and _ui_sub[1] in ("show", "options"):
             return 0
         if len(_ui_sub) >= 2 and _ui_sub[1] == "click":
-            # Clicking submit/recalc/transfer buttons = Tier 3
-            _btn = _ui_sub[0] if _ui_sub else ""
-            if any(k in _btn for k in ("submit", "recalc", "ssh", "archive", "transfer", "cancel", "override")):
-                return 3
-            return 2  # other button clicks = Tier 2
+            # Per-alias risk table (delfin.dashboard.ui_click_policy).
+            from delfin.dashboard.ui_click_policy import click_tier
+            return click_tier(_ui_sub[0])
         if len(_ui_sub) >= 2 and _ui_sub[1] in ("value", "replace"):
             return 2
         return 1  # style, text, visible, width, height, disabled
@@ -7610,17 +7608,11 @@ def create_tab(ctx):
 
     # Widgets that require user confirmation before the agent can click them.
     # The agent CAN click these, but only after the user confirms.
-    _CONFIRM_WIDGETS = frozenset({
-        "calc-delete-btn", "remote-delete-btn",
-        "submit-btn",              # submits real job
-        "orca-submit-btn",         # submits real ORCA job
-        "calc-recalc-btn",         # triggers recalculation
-        "calc-submit-recalc-btn",  # submits recalc
-    })
+    # Both sets come from the per-alias table in ui_click_policy.
+    from delfin.dashboard import ui_click_policy as _ui_policy
+    _CONFIRM_WIDGETS = _ui_policy.confirm_aliases()
     # Hard-blocked: agent can NEVER click these, even with confirmation
-    _BLOCKED_WIDGETS = frozenset({
-        "calc-delete-btn", "remote-delete-btn",
-    })
+    _BLOCKED_WIDGETS = _ui_policy.blocked_aliases()
 
     def _build_full_widget_registry() -> dict[str, widgets.Widget]:
         """Build the registry including widgets from all dashboard tabs.
@@ -15540,30 +15532,18 @@ def create_tab(ctx):
                     f"Available: {', '.join(sorted(_all_w))}"
                 )
                 return True
+            # The Perms/Mode selectors are the person's; Send must not
+            # carry a command only the person may run.
+            _ui_refused = _ui_policy.refusal(
+                _ui_wname, _ui_prop, input_textarea.value, _slash_is_user_only)
+            if _ui_refused:
+                _append_system_message(_ui_refused)
+                return True
 
             # show — display current properties
             if _ui_prop == "show":
-                _props = []
-                if hasattr(_ui_w, "value"):
-                    v = str(_ui_w.value)
-                    _props.append(f"value: {v[:200]}{'...' if len(v) > 200 else ''}")
-                if hasattr(_ui_w, "description"):
-                    _props.append(f"text: {_ui_w.description}")
-                if hasattr(_ui_w, "button_style"):
-                    _props.append(f"style: {_ui_w.button_style}")
-                if hasattr(_ui_w, "options"):
-                    opts = list(_ui_w.options) if _ui_w.options else []
-                    _props.append(f"options: {opts[:20]}{'...' if len(opts) > 20 else ''}")
-                if hasattr(_ui_w, "disabled"):
-                    _props.append(f"disabled: {_ui_w.disabled}")
-                if hasattr(_ui_w, "layout"):
-                    _props.append(f"width: {_ui_w.layout.width}")
-                    _props.append(f"height: {_ui_w.layout.height}")
-                _props.append(f"visible: {getattr(_ui_w.layout, 'display', '') != 'none'}")
-                _props.append(f"type: {type(_ui_w).__name__}")
-                _append_system_message(
-                    f"Widget '{_ui_wname}':\n" + "\n".join(f"  {p}" for p in _props)
-                )
+                from delfin.dashboard.ui_widget_show import describe
+                _append_system_message(describe(_ui_wname, _ui_w))
                 return True
 
             # options — show dropdown options

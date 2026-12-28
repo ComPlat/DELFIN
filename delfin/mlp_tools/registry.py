@@ -490,6 +490,15 @@ def check_availability(name: str) -> tuple[bool, str]:
     except ImportError as exc:
         return False, f"broken install: {exc}"
     if ok:
+        # Package importable is not usable: a backend whose factory raises
+        # NotImplementedError is not usable, so it is refused here with the
+        # reason, not advertised as available (the factory decides, not the
+        # package).
+        if not _has_implemented_factory(spec):
+            return False, (
+                f"backend '{spec.name}' has no implemented factory — "
+                f"create_calculator would raise NotImplementedError; "
+                f"refusing instead of advertising it as usable")
         return True, ""
     return False, "packages not importable"
 
@@ -660,13 +669,22 @@ def create_calculator(
     return _factory_for(spec)(device=resolved, charge=charge, mult=mult, **kwargs)
 
 
+def _has_implemented_factory(spec: BackendSpec) -> bool:
+    """True when ``_factory_for`` returns a real factory, not the stub that
+    raises NotImplementedError. The one predicate both the factory and
+    :func:`check_availability` read, so availability and creation agree."""
+    from delfin.mlp_tools import calculators as legacy
+
+    return spec.name in legacy._FACTORIES
+
+
 def _factory_for(spec: BackendSpec) -> Callable:
     """The real factory: dispatch to legacy calculators.py for the eight
     legacy backends (single implementation, no second copy); dedicated
     factories for the new state-of-the-art models."""
     from delfin.mlp_tools import calculators as legacy
 
-    if spec.name in legacy._FACTORIES:
+    if _has_implemented_factory(spec):
         return legacy._FACTORIES[spec.name]
 
     def _unsupported(*args, **kwargs):

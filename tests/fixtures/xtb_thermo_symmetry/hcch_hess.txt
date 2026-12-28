@@ -1,0 +1,131 @@
+Molecule has the following symmetry elements: (i) (Cinf) (C2) 2*(sigma) 
+It seems to be the Dinfh point group
+     3   6 C        1.908    -0.079    33.277     9.316
+     4   1 H        0.927     0.079     1.985     2.203
+
+ Mol. C6AA /au·bohr⁶  :        206.033032
+ Mol. C8AA /au·bohr⁸  :       5160.774166
+ Mol. α(0) /au        :         23.039230
+
+
+Wiberg/Mayer (AO) data.
+largest (>0.10) Wiberg bond orders for each atom
+
+ ---------------------------------------------------------------------------
+     #   Z sym  total        # sym  WBO       # sym  WBO       # sym  WBO
+ ---------------------------------------------------------------------------
+     1   1 H    0.994 --     2 C    0.969
+     2   6 C    3.974 --     3 C    2.997     1 H    0.969
+     3   6 C    3.974 --     2 C    2.997     4 H    0.969
+     4   1 H    0.994 --     3 C    0.969
+ ---------------------------------------------------------------------------
+
+Topologies differ in total number of bonds
+Writing topology from bond orders to xtbtopo.mol
+
+molecular dipole:
+                 x           y           z       tot (Debye)
+ q only:        0.000       0.000       0.000
+   full:        0.000      -0.000       0.000       0.000
+molecular quadrupole (traceless):
+                xx          xy          yy          xz          yz          zz
+ q only:       -0.679       0.000      -0.679       0.000       0.000       1.358
+  q+dip:       -2.801       0.000      -2.801       0.000       0.000       5.602
+   full:       -1.581       0.000      -1.581       0.000       0.000       3.162
+
+           -------------------------------------------------
+          |               Frequency Printout                |
+           -------------------------------------------------
+ vibrational frequencies (cm⁻¹)
+eigval :        0.00     0.00     0.00     0.00     0.00   571.93
+eigval :      571.93   896.85   896.85  2111.80  3238.32  3315.09
+ reduced masses (amu)
+   1: 11.16   2: 11.16   3: 11.16   4:  8.58   5:  8.58   6:  4.43   7:  4.43   8:  1.86
+   9:  1.86  10:  9.83  11:  1.86  12:  3.19
+ IR intensities (km·mol⁻¹)
+   1:  0.00   2:  0.00   3:  0.00   4:  0.00   5:  0.00   6:  0.00   7:  0.00   8: 36.68
+   9: 36.68  10:  0.00  11:  1.06  12:  0.00
+ Raman intensities (Ä⁴*amu⁻¹)
+   1:  0.00   2:  0.00   3:  0.00   4:  0.00   5:  0.00   6:  0.00   7:  0.00   8:  0.00
+   9:  0.00  10:  0.00  11:  0.00  12:  0.00
+ output can be read by thermo (or use thermo option).
+ writing <g98.out> molden fake output.
+ recommended (thermochemical) frequency scaling factor: 1.0
+           -------------------------------------------------
+          |             Thermodynamic Functions             |
+           -------------------------------------------------
+
+din symmetry found (for desy threshold:  0.10E+00) used in thermo
+
+          ...................................................
+          :                      SETUP                      :
+          :.................................................:
+          :  # frequencies                           7      :
+          :  # imaginary freq.                       0      :
+          :  linear?                              true      :
+          :  only rotor calc.                    false      :
+          :  symmetry                              din      :
+          :  rotational number                       2      :
+          :  scaling factor                  1.0000000      :
+          :  rotor cutoff                   50.0000000 cm⁻¹ :
+          :  imag. cutoff                  -20.0000000 cm⁻¹ :
+          :.................................................:
+
+    mode    ω/cm⁻¹     T·S(HO)/kcal·mol⁻¹    T·S(FR)/kcal·mol⁻¹   T·S(vib)
+   ------------------------------------------------------------------------
+   ------------------------------------------------------------------------
+
+   temp. (K)  partition function   enthalpy   heat capacity  entropy
+                                   cal/mol     cal/K/mol   cal/K/mol   J/K/mol
+ 298.15  VIB   1.17                  289.804      3.201      1.285
+         ROT   87.3                  592.502      1.987     10.869
+         INT   102.                  882.305      5.188     12.154
+Note: The following floating-point exceptions are signalling: IEEE_DENORMAL
+normal termination of xtb
+         TR   0.129E+27             1481.254      4.968     35.691
+         TOT                        2363.5592    10.1560    47.8445   200.1813
+
+       T/K    H(0)-H(T)+PV         H(T)/Eh          T*S/Eh         G(T)/Eh
+   ------------------------------------------------------------------------
+    298.15    0.376657E-02    0.301996E-01    0.227325E-01    0.746717E-02
+   ------------------------------------------------------------------------
+
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         ::                  THERMODYNAMIC                  ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         :: total free energy          -5.199070171492 Eh   ::
+         ::.................................................::
+         :: total energy               -5.206537337962 Eh   ::
+         :: zero point energy           0.026433048561 Eh   ::
+         :: G(RRHO) w/o ZPVE           -0.018965882092 Eh   ::
+         :: G(RRHO) contrib.            0.007467166469 Eh   ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+           -------------------------------------------------
+          | TOTAL ENERGY               -5.206537337962 Eh   |
+          | TOTAL ENTHALPY             -5.176337718072 Eh   |
+          | TOTAL FREE ENERGY          -5.199070171492 Eh   |
+          | GRADIENT NORM               0.014382565034 Eh/α |
+          | HOMO-LUMO GAP               7.190525339808 eV   |
+           -------------------------------------------------
+########################################################################
+[WARNING] Runtime exception occurred
+-1- hessian_numhess: Hessian on incompletely optimized geometry!
+########################################################################
+
+------------------------------------------------------------------------
+ * finished run on 2026/12/23 at 16:04:16.175     
+------------------------------------------------------------------------
+ total:
+ * wall-time:     0 d,  0 h,  0 min,  0.024 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.024 sec
+ * ratio c/w:     0.994 speedup
+ SCF:
+ * wall-time:     0 d,  0 h,  0 min,  0.002 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.002 sec
+ * ratio c/w:     0.999 speedup
+ analytical hessian:
+ * wall-time:     0 d,  0 h,  0 min,  0.015 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.015 sec
+ * ratio c/w:     0.993 speedup
+
