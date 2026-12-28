@@ -337,15 +337,12 @@ def _branch_merged(repo: str, branch: str) -> bool:
 
 def _branch_committed(repo: str, branch: str) -> bool:
     """Whether *branch*'s reflog records a commit made on it (fail-closed)."""
-    import subprocess
-    try:
-        out = subprocess.run(
-            ["git", "reflog", "show", "--format=%gs", f"refs/heads/{branch}"],
-            cwd=repo, capture_output=True, text=True, timeout=10, check=True,
-        ).stdout
-    except Exception:
+    from delfin.agent import safe_git
+    res = safe_git.run(["reflog", "show", "--format=%gs",
+                        f"refs/heads/{branch}"], repo)
+    if res.returncode != 0:
         return False
-    return any(line.startswith("commit") for line in out.splitlines())
+    return any(line.startswith("commit") for line in res.stdout.splitlines())
 
 
 def _phase_of(members: list[dict[str, Any]],

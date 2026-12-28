@@ -119,14 +119,11 @@ def _stays_in_tests(path: str, worktree_root: Path) -> bool:
     """True when ``path`` resolves inside ``worktree_root/tests`` -- never
     out via ``..`` or a symlink (finding F2: a raw ``tests/`` prefix let
     ``tests/../outside/x.py`` through as a plain test run)."""
-    try:
-        p = Path(path)
-        if not p.is_absolute():
-            p = worktree_root / p
-        p.resolve().relative_to((worktree_root / "tests").resolve())
-        return True
-    except (ValueError, OSError):
-        return False
+    from delfin.common.paths import is_within
+    p = Path(path)
+    if not p.is_absolute():
+        p = worktree_root / p
+    return is_within(p, worktree_root / "tests")
 
 
 def _classify_command(item: dict[str, Any]) -> dict[str, Any]:
