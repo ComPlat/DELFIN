@@ -1,28 +1,39 @@
-"""OPI 2.0.0 would write the viewer's OptTS and NEB-TS inputs semantically
-identically -- every variant, built both ways and compared.
+"""OPI would write the viewer's OptTS and NEB-TS inputs semantically
+identically -- every variant, built both ways and compared, with the OPI the
+``orca`` extra pins (``orca-pi`` 3.0.0, :data:`delfin.doctor.OPI_VERSION`).
 
 The viewer writes its own ORCA input for :func:`delfin.dashboard.saddle.
 optimise_to_saddle` and :func:`~delfin.dashboard.saddle.neb_to_saddle`.  OPI
-(``orca-pi``, pinned 2.0.0) may write them only if the input it builds is the
-same calculation: the same simple keywords, the same blocks with the same
-values, the same geometry reference, charge, multiplicity and process count.
-Each variant below is written by the viewer's real code path (a stand-in ORCA
-keeps the ``in.inp`` it was handed) and by OPI, and the two are compared
-after parsing: ORCA reads keywords and block keys without regard to case, one
-``!`` line or several, and ``True`` as ``true``.
+may write them only if the input it builds is the same calculation: the same
+simple keywords, the same blocks with the same values, the same geometry
+reference, charge, multiplicity and process count.  Each variant below is
+written by the viewer's real code path (a stand-in ORCA keeps the ``in.inp``
+it was handed) and by OPI, and the two are compared after parsing: ORCA reads
+keywords and block keys without regard to case, one ``!`` line or several,
+and ``True`` as ``true``.
 
-What OPI cannot do on its own is recorded here as well, because it is why the
-viewer keeps its own writer:
+Equal in everything but one name: OPI 3 refuses to hand ORCA ``in.xyz``
+under the base name ``in``, which is what the viewer does on purpose (an
+OptTS writes the geometry it reached back over that file, and the viewer reads
+it there), so OPI is given ``start.xyz`` and the file name alone is set
+aside in the comparison.  That refusal is pinned too.
 
-* OPI 2.0.0 has no keyword for ORCA's ``XTB2``, ``XTB1`` or ``XTBFF`` (its
-  ``GFN2_XTB`` is spelled ``gfn2-xtb``) and no ALPB at all (its solvation
-  models are CPCM and SMD), so those go in as free ``SimpleKeyword`` strings
-  and OPI is only formatting them;
-* it adds an ``%output jsonpropfile/jsongbwfile`` block unless told not to --
-  a different run, so it is switched off here;
+OPI 3 has typed keywords for everything the viewer asks for -- ``XTB2``,
+``XTB1``, ``OptTS``, ``NEB-TS``, ``ExtOpt`` and ``ALPB(<solvent>)`` -- except
+GFN-FF, which it spells ``gfn-ff`` and knows ``xtbff`` only as an alias; the
+viewer's ``XTBFF`` goes in as a raw keyword so the comparison stays exact.
+The viewer keeps its own writer all the same, and the reasons are recorded
+here:
+
+* OPI 3 cannot write the viewer's geometry reference (above);
+* OPI adds an ``%output jsonpropfile/jsongbwfile`` block unless told not to
+  -- a different run, so it is switched off here;
 * OPI is the optional ``orca`` extra, not a core dependency, so a writer
   through it would leave a host without the extra with no saddle search, or
-  need the viewer's writer beside it as a second copy.
+  need the viewer's writer beside it as a second copy;
+* OPI 3's ``Calculator`` refuses an ORCA older than 7.0.0 unless its version
+  check is switched off, and the system ORCA here is 6.1.1.  Writing an input
+  needs no ORCA, so the check is off in this test.
 """
 
 from __future__ import annotations
@@ -38,9 +49,20 @@ from delfin.dashboard import saddle, solvents
 
 opi_core = pytest.importorskip('opi.core')
 from opi.input.blocks import BlockGeom, BlockNeb  # noqa: E402
-from opi.input.simple_keywords import ExternalTools, Neb, Opt  # noqa: E402
-from opi.input.simple_keywords.base import SimpleKeyword  # noqa: E402
+from opi.input.simple_keywords import (  # noqa: E402
+    ExternalTools,
+    Opt,
+    SolvationModel,
+    Solvent,
+    Sqm,
+)
 from opi.input.structures import XyzFile  # noqa: E402
+
+from delfin import opi_compat  # noqa: E402
+
+Neb = opi_compat.neb_keywords()
+#: The viewer's method keyword, as the typed OPI keyword of the same spelling.
+_TYPED = {'XTB2': Sqm.XTB2, 'XTB1': Sqm.XTB1, 'ExtOpt': ExternalTools.EXTOPT}
 
 _A = ('4\nammonia\n'
       'N   0.0000   0.0000   0.00\n'
@@ -54,7 +76,7 @@ def test_the_pinned_opi_is_the_one_compared():
     import opi
 
     from delfin import doctor
-    assert opi.__version__ == doctor.OPI_VERSION == '2.0.0'
+    assert opi.__version__ == doctor.OPI_VERSION == '3.0.0'
 
 
 def canonical(text: str) -> dict:
@@ -115,15 +137,21 @@ def recorded(tmp_path, monkeypatch):
     return last
 
 
+#: The geometry file OPI is given.  The viewer's is ``in.xyz`` beside the base
+#: name ``in``, which OPI 3 refuses (see
+#: :func:`test_opi_refuses_the_geometry_file_the_viewer_hands_orca`).
+_OPI_START = 'start.xyz'
+
+
 def _opi(tmp_path: Path, keywords: list, blocks: list, ranks: int,
-         charge: int, mult: int) -> str:
+         charge: int, mult: int, start: str = _OPI_START) -> str:
     work = tmp_path / 'opi'
     work.mkdir(exist_ok=True)
-    (work / 'in.xyz').write_text(_A, encoding='utf-8')
-    calc = opi_core.Calculator(basename='in', working_dir=work)
+    (work / start).write_text(_A, encoding='utf-8')
+    calc = opi_core.Calculator(basename='in', working_dir=work,
+                               version_check=False)
     calc.json_via_input = False
-    calc.structure = XyzFile(work / 'in.xyz', charge=charge,
-                             multiplicity=mult)
+    calc.structure = XyzFile(work / start, charge=charge, multiplicity=mult)
     calc.input.add_simple_keywords(*keywords)
     calc.input.ncores = ranks
     calc.input.memory = 2000
@@ -133,14 +161,35 @@ def _opi(tmp_path: Path, keywords: list, blocks: list, ranks: int,
     return (work / 'in.inp').read_text(encoding='utf-8')
 
 
+def _same_calculation(viewer: str, built: str) -> None:
+    """Equal as ORCA reads them, the geometry file's name apart."""
+    mine, theirs = canonical(viewer), canonical(built)
+    assert mine['geometry'][-1] == 'in.xyz'
+    assert theirs['geometry'][-1] == _OPI_START
+    theirs['geometry'][-1] = 'in.xyz'
+    assert mine == theirs, (viewer, built)
+
+
+def test_opi_refuses_the_geometry_file_the_viewer_hands_orca(tmp_path):
+    """The viewer hands ORCA ``in.xyz`` under the base name ``in`` on purpose:
+    an OptTS writes the geometry it reached back over that file, and that is
+    where :func:`saddle.optimise_to_saddle` reads it.  OPI 3 refuses exactly
+    that pairing, so it cannot write the viewer's input as it is."""
+    with pytest.raises(ValueError, match='would be overwritten'):
+        _opi(tmp_path, [Sqm.XTB2, Opt.OPTTS], [], 1, 0, 1, start='in.xyz')
+
+
 def _method(key: str):
-    return (ExternalTools.EXTOPT if key == 'gxtb'
-            else SimpleKeyword(saddle.SADDLE_METHODS[key]))
+    word = saddle.SADDLE_METHODS[key]
+    return _TYPED.get(word) or opi_compat.make_keyword(word)
 
 
 def _wet(key: str, solvent):
     liquid = '' if key == 'gxtb' else solvents.orca_keyword(solvent)
-    return [SimpleKeyword(liquid)] if liquid else []
+    if not liquid:
+        return []
+    name = re.fullmatch(r'ALPB\((.+)\)', liquid).group(1)
+    return [SolvationModel.ALPB(Solvent(name.upper()))]
 
 
 _OPTTS = [(m, s, cores, steps, ch, uhf)
@@ -162,7 +211,7 @@ def test_optts_input_is_the_same_both_ways(recorded, tmp_path, key, solvent,
                      maxiter=max(5, steps), numhess=True if own else None)
     built = _opi(tmp_path, [_method(key), Opt.OPTTS, *_wet(key, solvent)],
                  [geom], 1 if own else min(cores, 16), charge, uhf + 1)
-    assert canonical(viewer) == canonical(built), (viewer, built)
+    _same_calculation(viewer, built)
 
 
 _NEB = [(m, s, cores, images, ch, uhf)
@@ -187,7 +236,7 @@ def test_neb_ts_input_is_the_same_both_ways(recorded, tmp_path, key, solvent,
         blocks.append(BlockGeom(numhess=True))
     built = _opi(tmp_path, [_method(key), Neb.NEB_TS, *_wet(key, solvent)],
                  blocks, 1 if own else min(cores, band), charge, uhf + 1)
-    assert canonical(viewer) == canonical(built), (viewer, built)
+    _same_calculation(viewer, built)
 
 
 def test_the_comparison_sees_a_difference():
