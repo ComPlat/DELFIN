@@ -643,7 +643,11 @@ def build_occupier_jobs(
     def read_occ_from_control(step_type: str, step: Optional[int] = None) -> tuple[int, str, Optional[int]]:
         return _control_multiplicity(step_type, step), _control_broken_sym(step_type, step), None
 
-    def read_occ(folder: str, step_type: str, step: Optional[int]) -> tuple[int, str, Optional[int]]:
+    def read_occ(folder: str, step_type: str, step: Optional[int],
+                 *, copy_files: bool = True) -> tuple[int, str, Optional[int]]:
+        # copy_files=False only looks the winner up: no geometry/GBW hand-over
+        # into the parent folder and no cache entry (a cached entry would make
+        # a later reader skip that hand-over).
         folder_path = Path(folder)
         report_path = folder_path / "OCCUPIER.txt"
         cached = occ_results.get(folder)
@@ -678,6 +682,7 @@ def build_occupier_jobs(
             config,
             verbose=False,
             preferred_index_override=preferred_override,
+            skip_file_copy=not copy_files,
         )
         if not result:
             raise RuntimeError(
@@ -693,6 +698,8 @@ def build_occupier_jobs(
             ) from None
 
         broken_sym_str = broken_sym.strip() if isinstance(broken_sym, str) else ""
+        if not copy_files:
+            return multiplicity_int, broken_sym_str, min_fspe_index
         occ_results[folder] = {
             "multiplicity": multiplicity_int,
             "broken_sym": broken_sym_str,
@@ -705,8 +712,22 @@ def build_occupier_jobs(
     metal_basis = context.metal_basisset
     main_basis = context.main_basisset
     base_charge = context.charge
-    neutral_multiplicity = _control_multiplicity("initial")
     functional = config.get('functional', 'ORCA')
+
+    def _neutral_spin_state() -> tuple[int, str]:
+        """Multiplicity and broken symmetry of the neutral species.
+
+        The neutral single points appended after the spin search (lambda_p,
+        lambda_m) belong to the state initial_OCCUPIER selected; CONTROL
+        (multiplicity_0 / BrokenSym_0, else the parity default) is used only
+        when there is no initial_OCCUPIER result.  Read when the input is
+        written, so the selection is finished by then.
+        """
+        try:
+            mult, adds, _ = read_occ("initial_OCCUPIER", "initial", None, copy_files=False)
+        except RuntimeError:
+            mult, adds, _ = read_occ_from_control("initial", None)
+        return mult, adds
     esd_enabled = str(config.get('ESD_modul', 'no')).strip().lower() == 'yes'
 
     # Cache OCCUPIER outcomes (multiplicity/broken_sym/index) for reuse by post-jobs
@@ -1007,10 +1028,12 @@ def build_occupier_jobs(
 
                         calc_prop = str(config.get('calc_prop_of_interest', 'no')).strip().lower()
                         if idx == 1 and calc_prop in ('yes', 'true', '1', 'on'):
+                            neutral_mult, neutral_adds = _neutral_spin_state()
                             append_reorganisation_energy_jobs(
                                 inp_file=str(inp_abs),
                                 neutral_charge=base_charge,
-                                neutral_multiplicity=neutral_multiplicity,
+                                neutral_multiplicity=neutral_mult,
+                                neutral_broken_sym=neutral_adds,
                                 reorganisation_energy=config.get('reorganisation_energy', ''),
                                 config=config,
                                 solvent=solvent,
@@ -1200,10 +1223,12 @@ def build_occupier_jobs(
 
                         calc_prop = str(config.get('calc_prop_of_interest', 'no')).strip().lower()
                         if idx == 1 and calc_prop in ('yes', 'true', '1', 'on'):
+                            neutral_mult, neutral_adds = _neutral_spin_state()
                             append_reorganisation_energy_jobs(
                                 inp_file=str(inp_abs),
                                 neutral_charge=base_charge,
-                                neutral_multiplicity=neutral_multiplicity,
+                                neutral_multiplicity=neutral_mult,
+                                neutral_broken_sym=neutral_adds,
                                 reorganisation_energy=config.get('reorganisation_energy', ''),
                                 config=config,
                                 solvent=solvent,
