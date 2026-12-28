@@ -300,6 +300,37 @@ def test_j6_the_metal_branch_is_untouched_in_both_switch_positions():
 
 # --- helpers used above ---------------------------------------------------------
 
+def test_j3b_the_expected_count_counts_exactly_the_large_fragments():
+    """Kills the off-by-one on the LARGE threshold (mutant M2).
+
+    The salt frame above cannot see it: every fragment there is >= 7 heavy, so
+    ">= 6" and "> 6" give the same answer.  This one mixes a fragment of exactly
+    ALL_ORGANIC_SPLIT_HEAVY (6) heavy atoms with two of 11 and 14, so the expected
+    count is 3 under the rule and 2 under the off-by-one.  The frame carries all
+    three components, so the rule says "no break" (3 large components against 3
+    declared) and the off-by-one says "3 > 2 -> broken".  Either half of that
+    sentence fails the test.
+    """
+    from delfin.weddell.detectors import find_geometry_faults as G
+
+    six = _embed("CCCCCC")              # exactly 6 heavy atoms
+    anilinium = _embed("Nc1ccccc1")     # 7 heavy
+    tosylate = _embed("Cc1ccc(cc1)S(=O)(=O)[O-]")   # 11 heavy
+    smiles = "CCCCCC.Nc1ccccc1.Cc1ccc(cc1)S(=O)(=O)[O-]"
+    frags = sorted(G.smiles_fragment_sizes(smiles))
+    assert frags == [6, 7, 11], "the reader must report the fragment sizes it is given"
+    assert sum(1 for k in frags if k >= G.ALL_ORGANIC_SPLIT_HEAVY) == 3
+
+    atoms = _frame([six, anilinium, tosylate])
+    os.environ["WEDDELL2_ORGANIC_SALT"] = "1"
+    try:
+        r = G.analyze_frame(atoms, smiles_fragments=frags)
+    finally:
+        os.environ.pop("WEDDELL2_ORGANIC_SALT", None)
+    assert r["fragmented"] is False, (
+        "three components against a SMILES declaring three large fragments is not a break")
+
+
 def _smiles_large_fragments(smiles: str):
     """The heavy-atom count of each dot-separated fragment of the SMILES."""
     from rdkit import Chem
