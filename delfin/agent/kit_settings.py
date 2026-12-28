@@ -26,11 +26,14 @@ can edit the JSON by hand, or the agent updates it in response to
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+from .state_file import read_json_for_write, write_json_atomic
 
 
 USER_SETTINGS_PATH = Path("~/.delfin/settings.json").expanduser()
@@ -117,12 +120,20 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, path)
+    """Write the settings file through the one atomic JSON writer.
+
+    ``state_file.write_json_atomic`` owns the temp-file-then-rename: a
+    unique temporary name (this used the fixed ``settings.json.tmp``, a
+    name shared with ``user_settings._write_json_atomic``, so two saves
+    could rename each other's half-written file) and mode 0600 set on the
+    temporary before any byte. The old writer created the temp under the
+    umask with no chmod, so saving the KIT block widened a 0600
+    ``settings.json`` to the umask's mode. ``sort_keys``, the 2-space
+    indent, the trailing newline and ``ensure_ascii`` are exactly what
+    this writer produced before the mechanism moved to the owner.
+    """
+    write_json_atomic(path, data, ensure_ascii=True, indent=2,
+                      sort_keys=True, newline=True)
 
 
 def _normalize_kit_block(block: Any) -> dict[str, Any]:
@@ -235,9 +246,26 @@ def load(repo_dir: Optional[Path | str] = None,
 
 
 def _save_block(path: Path, block: dict[str, Any]) -> None:
-    """Write the kit block back to ``path`` while preserving non-kit keys."""
+    """Write the kit block back to ``path`` while preserving non-kit keys.
+
+    The read is the strict writer read (``state_file.read_json_for_write``),
+    not the lenient ``_read_json``: a file that exists but does not parse
+    is moved aside with its bytes intact, a warning names where, and the
+    save proceeds on a fresh file. Under the old lenient read a corrupt JSON file read as ``{}``,
+    and one KIT save replaced the WHOLE file -- every other namespace's
+    keys -- with only the kit block. An absent file is still not an error:
+    nothing was stored, so nothing can be lost.
+    """
     with _lock:
-        existing = _read_json(path)
+        # Valid JSON that is not an object is as unwritable-over as one
+        # that does not parse: the owner rescues those bytes too.
+        existing, aside = read_json_for_write(
+            path, default={}, valid=lambda data: isinstance(data, dict))
+        if aside is not None:
+            logging.getLogger(__name__).warning(
+                "%s could not be read and was moved to %s; the settings it "
+                "held are in the file kept aside and no longer in use",
+                path, aside.name)
         existing[_KIT_KEY] = block
         _atomic_write_json(path, existing)
 

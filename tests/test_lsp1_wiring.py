@@ -107,8 +107,13 @@ def test_wiring_seams_present_in_source():
     of the installed module — no parsing games."""
     src = open(api.__file__, encoding="utf-8").read()
     fired = src.count("_diagnostics_note(")
-    # 1 definition + 4 call sites (write, fuzzy edit, exact edit, multi_edit)
-    assert fired == 5, f"expected 1 def + 4 seams, found {fired}"
+    # 4 call sites (write, fuzzy edit, exact edit, multi_edit); the
+    # definition lives in local_tools/write_notes.py, re-exported here.
+    assert fired == 4, f"expected 4 seams, found {fired}"
+    from delfin.agent.local_tools import write_notes
+    home = open(write_notes.__file__, encoding="utf-8").read()
+    assert home.count("_diagnostics_note(") == 1, "expected 1 definition"
+    assert api._diagnostics_note is write_notes._diagnostics_note
     # diff_approval stage path stays silent
     for line_no, line in enumerate(src.splitlines(), start=1):
         if "_stage_pending_change(" in line and "diagnostics" in line:

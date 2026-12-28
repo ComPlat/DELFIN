@@ -8,7 +8,9 @@ assertions.
 
 The gap this closes: ``[agent]`` pulled in formulas, schedula and odfpy for
 months while the licence job installed only core + ``[chem]``, and nothing
-failed. Now an extra's package is either in what the job installs, or its
+failed. Since 2026-12-27 the three are ``[office]`` (and ``[full]``) only,
+and an allow-list entry's ``only_in_extras`` fails the job when another
+extra requires them. Now an extra's package is either in what the job installs, or its
 extra is declared ``[[unchecked_extra]]`` with a reason; the default extras
 can never be declared away; and the job itself fails when a requirement of
 the extras it names is missing from the licence report.
@@ -86,12 +88,70 @@ def test_every_declared_extra_exists_and_has_a_reason():
         assert len(reason.split()) >= 10, name
 
 
-def test_agent_formulas_schedula_and_odfpy_are_checked():
+def test_office_formulas_schedula_and_odfpy_are_checked():
     covered = CDL.required_packages(_project(), _checked_extras())
     assert {"formulas", "odfpy"} <= set(covered)
     # schedula is a dependency of formulas, not a requirement of DELFIN: the
     # job sees it because pip installs it, and its entry must exist.
     assert {"formulas", "schedula", "odfpy"} <= set(CDL.load_allowlist(CDL.DEFAULT_ALLOWLIST))
+
+
+_SCOPED = {"formulas", "schedula", "odfpy"}
+
+
+def test_the_agent_extra_resolves_without_eupl_or_odfpy():
+    """`pip install .[agent]` brings no EUPL (formulas, schedula) and no odfpy.
+
+    Read from pyproject, core included and self-references followed. schedula
+    is never a direct requirement; it arrives only with formulas, so formulas
+    being absent keeps it out too.
+    """
+    resolved = CDL.required_packages(_project(), ["agent"])
+    assert "openai" in resolved  # the list is really the agent's
+    assert not _SCOPED & set(resolved), sorted(_SCOPED & set(resolved))
+
+
+def test_eupl_and_odfpy_are_allowed_only_in_office_and_full():
+    allowlist = CDL.load_allowlist(CDL.DEFAULT_ALLOWLIST)
+    for name in _SCOPED:
+        assert allowlist[name]["only_in_extras"] == ["office", "full"], name
+    assert CDL.out_of_scope(_project(), allowlist) == []
+
+
+def test_a_scoped_package_in_another_extra_or_the_core_fails():
+    allow = {"formulas": {"name": "formulas", "only_in_extras": ["full"]}}
+    # _FAKE's [agent] lists formulas; [full] may.
+    assert CDL.out_of_scope(_FAKE, allow) == [
+        "formulas is allowed only in [full] but [agent] requires it"]
+    via = {"dependencies": [], "optional-dependencies": {
+        "office": ["formulas"], "agent": ["delfin-complat[office]"]}}
+    assert CDL.out_of_scope(via, {"formulas": {
+        "name": "formulas", "only_in_extras": ["office"]}}) == [
+        "formulas is allowed only in [office] but [agent] requires it"]
+    core = {"dependencies": ["formulas"], "optional-dependencies": {"x": ["y"]}}
+    assert CDL.out_of_scope(core, allow) == [
+        "formulas is allowed only in [full] but core requires it"]
+
+
+def test_the_job_fails_when_a_scoped_package_leaves_its_extra(tmp_path, capsys):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "x"\ndependencies = []\n'
+        '[project.optional-dependencies]\noffice = ["formulas"]\n'
+        'agent = ["formulas"]\n')
+    allow = tmp_path / "allow.toml"
+    allow.write_text(
+        '[[package]]\nname = "formulas"\nlicence = "EUPL"\nspdx = "EUPL-1.1+"\n'
+        'reviewed = "x"\nreason = "r"\nonly_in_extras = ["office"]\n')
+    report = tmp_path / "deps.json"
+    report.write_text(json.dumps([{"Name": "formulas", "Version": "1", "License": "EUPL"}]))
+    args = [str(report), "--pyproject", str(pyproject), "--allowlist", str(allow),
+            "--extras", "office"]
+    assert CDL.main(args) == 1
+    assert "formulas is allowed only in [office] but [agent] requires it" in (
+        capsys.readouterr().out)
+    pyproject.write_text(pyproject.read_text().replace('agent = ["formulas"]', 'agent = []'))
+    assert CDL.main(args) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -134,19 +194,19 @@ def test_the_job_fails_when_a_required_package_is_missing_from_the_report(tmp_pa
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
         '[project]\nname = "x"\ndependencies = ["numpy"]\n'
-        '[project.optional-dependencies]\nagent = ["odfpy>=1.4"]\n')
+        '[project.optional-dependencies]\noffice = ["odfpy>=1.4"]\n')
     report = tmp_path / "deps.json"
     report.write_text(json.dumps([{"Name": "numpy", "Version": "2", "License": "BSD License"}]))
     args = [str(report), "--pyproject", str(pyproject)]
     assert CDL.main(args) == 0
-    assert CDL.main(args + ["--extras", "agent"]) == 1
-    assert "odfpy ([agent]): not in the licence report" in capsys.readouterr().out
+    assert CDL.main(args + ["--extras", "office"]) == 1
+    assert "odfpy ([office]): not in the licence report" in capsys.readouterr().out
     report.write_text(json.dumps([
         {"Name": "numpy", "Version": "2", "License": "BSD License"},
         {"Name": "odfpy", "Version": "1.4.1", "License": "Apache Software License; "
          "GNU General Public License (GPL); GNU Library or Lesser General Public License (LGPL)"},
     ]))
-    assert CDL.main(args + ["--extras", "agent"]) == 0
+    assert CDL.main(args + ["--extras", "office"]) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +226,7 @@ def test_the_reviewed_entry_matches_the_installed_metadata(dist):
     try:
         importlib.metadata.distribution(dist)
     except importlib.metadata.PackageNotFoundError:
-        pytest.skip(f"{dist} is not installed (extra [agent] or [office])")
+        pytest.skip(f"{dist} is not installed (extra [office])")
     entry = CDL.load_allowlist(CDL.DEFAULT_ALLOWLIST)[dist]
     assert entry["licence"] == _mixed_licence(dist)
     assert CDL.check([{"Name": dist, "Version": "x", "License": _mixed_licence(dist)}],
