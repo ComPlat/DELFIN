@@ -16,6 +16,7 @@ from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
+from delfin.common.orca_input import job_requests_broken_symmetry, split_jobs
 from delfin.utils import def2_ecp_tag, resolve_level_of_theory
 
 logger = get_logger(__name__)
@@ -2494,6 +2495,35 @@ def create_phosp_input(
     return str(input_file)
 
 
+#: Switches ORCA's broken-symmetry machinery off for one job.
+BROKEN_SYM_OFF_LINE = "%scf BrokenSym 0,0 end"
+
+
+def appended_job_broken_sym_line(inp_file: str, own_broken_sym: str = "") -> str:
+    """The ``%scf BrokenSym`` line a job appended to *inp_file* needs.
+
+    ORCA (6.1.1 and 7.0.0, measured) keeps ``%scf BrokenSym NA,NB`` for every
+    later ``$new_job`` job of the same file.  A job without its own line
+    after a broken-symmetry job runs broken symmetry too.  So:
+
+    * the appended job's own state is broken symmetry -> its own line;
+    * an earlier job of the file is broken symmetry -> ``BrokenSym 0,0``;
+    * otherwise nothing, and the file stays byte-identical to before.
+
+    Read *inp_file* before the new job is appended.
+    """
+    own = str(own_broken_sym or "").strip()
+    if own:
+        return own
+    try:
+        text = Path(inp_file).read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        return ""
+    if any(job_requests_broken_symmetry(job) for job in split_jobs(text)):
+        return BROKEN_SYM_OFF_LINE
+    return ""
+
+
 def append_properties_of_interest_jobs(
     inp_file: str,
     xyz_file: str,
@@ -2577,6 +2607,10 @@ def append_properties_of_interest_jobs(
     # Build output blocks (same as main job)
     output_blocks = collect_output_blocks(config)
 
+    # The vertical ions are plain doublets: no broken symmetry of their own,
+    # but switched off when the job before them was broken symmetry.
+    broken_sym_line = appended_job_broken_sym_line(inp_file)
+
     # Append to input file
     with open(inp_file, 'a') as f:
         for prop_name, charge, mult in jobs_to_add:
@@ -2601,6 +2635,8 @@ def append_properties_of_interest_jobs(
 
             # SCF settings
             f.write(f"%scf maxiter {maxiter} end\n")
+            if broken_sym_line:
+                f.write(f"{broken_sym_line}\n")
 
             # Output blocks
             for block in output_blocks:
@@ -2633,8 +2669,15 @@ def append_reorganisation_energy_jobs(
     main_basisset: str,
     metal_basisset: str,
     mode: str,
+    neutral_broken_sym: str = "",
 ) -> None:
-    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file."""
+    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file.
+
+    ``neutral_broken_sym`` is the neutral's own ``%scf BrokenSym a,b end``
+    line when the neutral is a broken-symmetry state.  Without one, the job
+    switches broken symmetry off if the charged job before it was broken
+    symmetry (:func:`appended_job_broken_sym_line`).
+    """
     if not reorganisation_energy:
         return
 
@@ -2676,6 +2719,7 @@ def append_reorganisation_energy_jobs(
     xyz_filename = f"{Path(inp_file).stem}.xyz"
 
     logger.info("Adding reorganisation_energy job %s to %s", job_base, inp_file)
+    broken_sym_line = appended_job_broken_sym_line(inp_file, neutral_broken_sym)
 
     with open(inp_file, 'a', encoding='utf-8') as handle:
         handle.write("\n$new_job\n")
@@ -2688,6 +2732,8 @@ def append_reorganisation_energy_jobs(
         handle.write(f"%pal nprocs {pal} end\n")
         handle.write(f"%maxcore {maxcore}\n")
         handle.write(f"%scf maxiter {maxiter} end\n")
+        if broken_sym_line:
+            handle.write(f"{broken_sym_line}\n")
 
         if metals and metal_basis:
             handle.write("\n%basis\n")

@@ -24,6 +24,7 @@ $new_job
 %pal nprocs 8 end
 %maxcore 2000
 %scf maxiter 125 end
+%scf BrokenSym 0,0 end
 
 %basis
   NewGTO Co "def2-TZVP" end

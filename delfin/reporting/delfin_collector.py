@@ -24,7 +24,8 @@ from typing import Any, Dict, Optional
 from delfin.common.logging import get_logger
 from delfin.common.units import HARTREE_TO_EV
 from delfin.orca_read import _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS
-from delfin.smart_recalc import _OPT_GAVE_UP_MARKER
+from delfin.common.orca_input import job_requests_broken_symmetry, split_jobs
+from delfin.smart_recalc import _OPT_GAVE_UP_MARKER, echoed_input
 from delfin.uv_vis_spectrum import parse_absorption_spectrum
 from delfin.utils import get_git_commit_info
 from delfin.config import read_control_file, _parse_control_file, get_E_ref
@@ -1063,6 +1064,55 @@ def parse_orbitals(
     return None
 
 
+_ORCA_BROKEN_SYM_BANNER_RE = re.compile(
+    r"^\s*The Broken Symmetry feature is operative", flags=re.IGNORECASE | re.MULTILINE,
+)
+
+
+def warn_unrequested_broken_symmetry(output_file: Path, inp_file: Optional[Path] = None) -> list[int]:
+    """Jobs of *output_file* that ran broken symmetry without asking for it.
+
+    ORCA (6.1.1 and 7.0.0, measured) keeps ``%scf BrokenSym`` for every later
+    job of a ``$new_job`` file, so a job without its own BrokenSym line after
+    a broken-symmetry job runs broken symmetry as well and reports a state
+    nobody chose.  Such a job shows ORCA's banner "The Broken Symmetry feature
+    is operative" while its own input asks for no broken symmetry.  Each one
+    is logged as a WARNING and its job number returned.
+
+    What a job asked for is read from the input ORCA echoed into the output
+    (what it ran), else from *inp_file*.  Without either, nothing is judged.
+    """
+    content = _read_text_file(output_file)
+    if not content or not _ORCA_BROKEN_SYM_BANNER_RE.search(content):
+        return []
+    echoed = echoed_input(output_file)
+    if echoed:
+        input_text = "\n".join(echoed) + "\n"
+    elif inp_file is not None and Path(inp_file).exists():
+        input_text = _read_text_file(Path(inp_file)) or ""
+    else:
+        return []
+    requested = dict(enumerate(split_jobs(input_text), start=1))
+
+    leaked: list[int] = []
+    for job_number, job_text in sorted(_split_orca_output_jobs(content).items()):
+        if not _ORCA_BROKEN_SYM_BANNER_RE.search(job_text):
+            continue
+        job_input = requested.get(job_number)
+        if job_input is None or job_requests_broken_symmetry(job_input):
+            continue
+        leaked.append(job_number)
+        logger.warning(
+            "%s job %d ran broken symmetry but its input requests none: ORCA carried "
+            "%%scf BrokenSym over from an earlier job of the file. Its energy and "
+            "<S**2> belong to a broken-symmetry state, not to the state written in "
+            "the input.",
+            Path(output_file).name,
+            job_number,
+        )
+    return leaked
+
+
 def parse_properties_of_interest_jobs(
     output_file: Path,
     inp_file: Path,
@@ -1680,6 +1730,7 @@ def collect_esd_data(project_dir: Path) -> Dict[str, Any]:
         else:
             geometry_file = "S0.xyz"
             s0_inp = s0_out.parent / "S0.inp"
+        warn_unrequested_broken_symmetry(s0_out, s0_inp)
 
         data["ground_state_S0"]["optimization"] = {
             "converged": _optimization_converged_from_output(s0_out, job_number=1),
@@ -1769,6 +1820,7 @@ def collect_esd_data(project_dir: Path) -> Dict[str, Any]:
 
             logger.info(f"Parsing {prefix} state step {step}")
             inp_file = project_dir / f"{base}.inp"
+            warn_unrequested_broken_symmetry(out_file, inp_file)
             entry = {
                 "optimization": {
                     "converged": _optimization_converged_from_output(out_file, job_number=1),

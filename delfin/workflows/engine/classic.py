@@ -2455,7 +2455,10 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
     base_charge = _parse_int(config.get('charge'))
     base_multiplicity = _parse_int(kwargs.get('ground_multiplicity'), fallback=1)
     esd_enabled = str(config.get('ESD_modul', 'no')).strip().lower() == 'yes'
-    ground_broken_sym = kwargs.get('ground_broken_sym', '')
+    # The initial job takes CONTROL BrokenSym_0, as the ox/red steps take
+    # BrokenSym_oxN/redN; an OCCUPIER result handed in by the caller wins.
+    ground_broken_sym = (kwargs.get('ground_broken_sym', '')
+                         or _extract_manual_broken_sym(config.get('BrokenSym_0', '')))
     initial_job_id: Optional[str] = None
 
     def _filtered_neutral_properties() -> str:

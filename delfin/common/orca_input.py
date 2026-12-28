@@ -42,7 +42,7 @@ __all__ = [
     "job_keywords", "add_keywords", "remove_keywords", "replace_in_family", "keyword_family",
     "block_value", "set_block_values", "remove_block_values", "has_block",
     "setting_value", "set_setting", "remove_setting",
-    "geometry_atoms", "with_coordinates", "apply_to_job",
+    "geometry_atoms", "with_coordinates", "apply_to_job", "job_requests_broken_symmetry",
 ]
 
 #: Table 2.2 of the manual: '%' keywords with no closing 'end'.
@@ -692,6 +692,28 @@ def split_jobs(text: str) -> List[str]:
             current.append(line)
     jobs.append("".join(current))
     return jobs
+
+
+_BROKEN_SYM = re.compile(r"\bBrokenSym\s*=?\s*(\d+)\s*,\s*(\d+)", re.IGNORECASE)
+_FLIP_SPIN = re.compile(r"\bFlipSpin\b", re.IGNORECASE)
+
+
+def job_requests_broken_symmetry(text: str) -> bool:
+    """True when one ORCA job asks for a broken-symmetry solution.
+
+    That is ``BrokenSym NA,NB`` in its ``%scf`` with NA + NB > 0, or the
+    ``FlipSpin`` route.  ``BrokenSym 0,0`` is a request to switch it off.
+    Comments (``#`` to the end of the line) are ignored.  Pass one job
+    (:func:`split_jobs`), not a whole ``$new_job`` file.
+    """
+    for line in str(text or "").splitlines():
+        code = line.split("#", 1)[0]
+        for match in _BROKEN_SYM.finditer(code):
+            if int(match.group(1)) + int(match.group(2)) > 0:
+                return True
+        if _FLIP_SPIN.search(code):
+            return True
+    return False
 
 
 # ------------------------------------------------------------ block variables
