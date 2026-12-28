@@ -4018,8 +4018,13 @@ def validate_orca_input(inp_text: str) -> list[ValidationIssue]:
                 if f.code in ("charge_multiplicity_parity",
                               "negative_electron_count")
             ]
-        except Exception:
+        except Exception as exc:  # the check broke: say so, never drop it silently
             parity_findings = []
+            issues.append(ValidationIssue(
+                severity="warning", code="parity_check_unavailable",
+                message=f"Electron/multiplicity parity was not checked: {type(exc).__name__}: {exc}",
+                suggestion="Check charge and multiplicity by hand before submitting.",
+            ))
         for f in parity_findings:
             issues.append(ValidationIssue(
                 severity=f.severity, code=f.code,
@@ -4752,8 +4757,8 @@ def _extract_pal_maxcore(folder: "Path") -> tuple[int | None, int | None]:
 
     "Largest" is by file size. Both values are read from that one .inp; a
     smaller input is consulted only for a value the largest one does not
-    name (and never supplies a value the largest already named, so PAL and
-    maxcore cannot come from two unrelated inputs).
+    name (and never supplies a value the largest already named). PAL and
+    maxcore may therefore come from two different inputs.
     """
     import re as _re
     pal = maxcore = None

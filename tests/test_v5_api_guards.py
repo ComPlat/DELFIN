@@ -304,3 +304,17 @@ def test_validate_orca_input_clean_singlet_water_stays_clean():
     # exact reproduction. Branch -> charge_multiplicity_parity reported.
     odd = v("! PBE0 def2-SVP OPT\n* xyz 0 1\nO 0 0 0\nH 0 0 1\n*\n")
     assert any("parity" in i.code or "electron" in i.code for i in odd), odd
+
+def test_validate_orca_input_says_so_when_the_parity_check_breaks(monkeypatch):
+    """A broken parity checker must not make the check vanish silently: the
+    caller gets a warning that parity was not checked."""
+    import delfin.common.orca_input_precheck as pre
+
+    def _boom(_text):
+        raise RuntimeError("checker broke")
+
+    monkeypatch.setattr(pre, "check_text", _boom)
+    from delfin.api import validate_orca_input as v
+    issues = v("! PBE0 def2-SVP OPT\n* xyz 0 1\nO 0 0 0\nH 0 0 1\n*\n")
+    hit = [i for i in issues if i.code == "parity_check_unavailable"]
+    assert hit and hit[0].severity == "warning", issues
