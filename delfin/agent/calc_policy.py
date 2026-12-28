@@ -1297,9 +1297,21 @@ def geometry_text_symbols(text: str) -> Optional[list]:
     lines = [l for l in (text or "").splitlines() if l.strip()]
     if not lines:
         return None
-    if len(lines) == 1 and len(lines[0].split()) == 1:
+    if geometry_text_is_smiles(text):
         return _smiles_symbols(lines[0])
     return _xyz_symbols("\n".join(lines))
+
+
+def geometry_text_is_smiles(text: str) -> bool:
+    """Whether DELFIN's geometry text is a SMILES on its own (one line, one token).
+
+    Its hydrogens are then RDKit's, which can differ from the structure the
+    SMILES converter builds (an unbracketed phosphorus bound to a metal gets
+    one H from RDKit, none in the built complex), so an electron count taken
+    from it is not exact.
+    """
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    return len(lines) == 1 and len(lines[0].split()) == 1
 
 
 def check_delfin_control(text: str, base_dir: Path,

@@ -767,11 +767,16 @@ def _looks_like_xyz(lines: List[str]) -> bool:
 
 
 def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
-    """Return the neutral electron count implied by a SMILES atom list.
+    """Return the neutral electron count implied by a SMILES, hydrogens included.
 
-    The count is simply the sum of atomic numbers of all parsed atoms and is
-    therefore independent of any formal charge annotations. This avoids
-    expensive 3D conversion when a single-line SMILES is used as DELFIN input.
+    The count is the sum of the atomic numbers of all parsed atoms plus one
+    per hydrogen, written ([CH3]) or implicit (CCO), and is therefore
+    independent of any formal charge annotations. This avoids expensive 3D
+    conversion when a single-line SMILES is used as DELFIN input. The
+    hydrogens are RDKit's: sanitised as calc_policy counts the Submit
+    structure (MolFromSmiles + AddHs), else from the valence model of the
+    unsanitised molecule. Without RDKit, or for a text RDKit cannot parse,
+    the character scan below counts the heavy atoms only.
     """
     text = str(smiles or "").strip()
     if not text:
@@ -780,13 +785,21 @@ def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
     try:
         from rdkit import Chem
 
-        params = Chem.SmilesParserParams()
-        params.sanitize = False
-        params.removeHs = False
-        params.strictParsing = False
-        mol = Chem.MolFromSmiles(text, params)
+        mol = Chem.MolFromSmiles(text)
+        if mol is None:
+            params = Chem.SmilesParserParams()
+            params.sanitize = False
+            params.removeHs = False
+            try:
+                params.strictParsing = False
+            except AttributeError:  # RDKit 2025.03 no longer offers it
+                pass
+            mol = Chem.MolFromSmiles(text, params)
+            if mol is not None:
+                mol.UpdatePropertyCache(strict=False)
         if mol is not None:
-            total = sum(int(atom.GetAtomicNum()) for atom in mol.GetAtoms())
+            total = sum(int(atom.GetAtomicNum()) + int(atom.GetTotalNumHs())
+                        for atom in mol.GetAtoms())
             return total if total > 0 else None
     except Exception:
         pass

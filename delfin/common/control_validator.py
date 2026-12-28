@@ -2726,8 +2726,10 @@ _REDOX_MULTIPLICITY_HELP = (
     "per charge itself from its sequence. Needed only for method=manually; "
     "empty = parity-correct default (the run's starting multiplicity when its parity "
     "fits this charge, otherwise 1 or 2). A set value that does not fit the "
-    "electron count of this charge is refused with the allowed neighbours M-1 / M+1, "
-    "never changed.")
+    "electron count of this charge is refused with the allowed neighbours M-1 / M+1 "
+    "when the run uses it (method=manually with this step switched on), otherwise "
+    "it is a warning; DELFIN never changes it. Counted on a SMILES alone (RDKit's "
+    "hydrogens) a misfit is a warning too, and the run checks on the built structure.")
 
 
 CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (

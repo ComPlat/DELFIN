@@ -3,7 +3,8 @@
 N electrons with multiplicity M = 2S+1 leave N - (M-1) electrons to pair, so M
 is odd exactly when N is even. The redox state of multiplicity_oxK sits at
 charge + K, multiplicity_redK at charge - K, with N_q = N_0 - q electrons.
-A set value that misfits is refused, names the allowed neighbours M-1 / M+1
+A set value that misfits is refused when the run reads the key and the count
+is taken on coordinates, names the allowed neighbours M-1 / M+1
 and is never changed; an empty value is not refused. The BrokenSym_* pair of
 a state is checked by the rules the OCCUPIER sequences are checked with.
 
@@ -21,14 +22,16 @@ import pytest
 from delfin.common.control_validator import CONTROL_FIELD_SPECS, validate_control_config
 from delfin.config import occupier_sequence_problems, validate_control_text
 
-# Ethanol, C2H6O: 2*6 + 6*1 + 8 = 26 electrons at charge 0.
+# Ethanol, C2H6O: 2*6 + 6*1 + 8 = 26 electrons at charge 0, its steps ox1, ox2,
+# red1, red2 switched on so method=manually reads their keys.
 ETHANOL_CONTROL = """\
 NAME=demo
-SMILES=CCO
+input_file=input.txt
+oxidation_steps=1,2
+reduction_steps=1,2
 charge=0
 implicit_solvation_model=CPCM
 solvent=water
-smiles_converter=QUICK
 method=manually
 functional=PBE0
 disp_corr=D4
@@ -54,6 +57,7 @@ charge=3
 implicit_solvation_model=CPCM
 solvent=water
 method=manually
+reduction_steps=1
 functional=PBE0
 disp_corr=D4
 relativity=none
@@ -65,8 +69,19 @@ maxcore=2000
 """
 
 
+ETHANOL_XYZ = "\n".join([
+    "C -0.748 -0.015 0.024", "C 0.558 0.420 -0.596", "O 0.716 1.807 -0.360",
+    "H -1.593 0.502 -0.442", "H -0.856 -1.093 -0.122", "H -0.770 0.208 1.096",
+    "H 1.398 -0.123 -0.152", "H 0.589 0.237 -1.674", "H 1.645 2.044 -0.519"])
+
+
 def _ethanol(**keys) -> str:
     return ETHANOL_CONTROL + "".join(f"{k}={v}\n" for k, v in keys.items())
+
+
+def _validate_on_ethanol_coordinates(text: str) -> list:
+    """validate_control_text on ``text`` with the ethanol coordinates as the Submit geometry."""
+    return validate_control_text(text, converts_smiles=False, geometry_text=ETHANOL_XYZ)
 
 
 def _mine(errors, key):
@@ -74,7 +89,7 @@ def _mine(errors, key):
 
 
 def test_the_control_without_redox_multiplicities_is_clean():
-    assert validate_control_text(_ethanol()) == []
+    assert _validate_on_ethanol_coordinates(_ethanol()) == []
 
 
 @pytest.mark.parametrize("key,value,neighbours", [
@@ -85,7 +100,7 @@ def test_the_control_without_redox_multiplicities_is_clean():
     ("multiplicity_0", 2, "Use 1 or 3 "),      # 26 electrons
 ])
 def test_a_multiplicity_of_the_wrong_parity_is_refused_with_its_neighbours(key, value, neighbours):
-    errors = validate_control_text(_ethanol(**{key: value}))
+    errors = _validate_on_ethanol_coordinates(_ethanol(**{key: value}))
     mine = _mine(errors, key)
     assert len(mine) == 1, errors
     assert "is impossible" in mine[0] and neighbours in mine[0], mine[0]
@@ -98,12 +113,12 @@ def test_a_multiplicity_of_the_wrong_parity_is_refused_with_its_neighbours(key, 
     ("multiplicity_0", 3),
 ])
 def test_a_multiplicity_of_the_right_parity_passes(key, value):
-    assert validate_control_text(_ethanol(**{key: value})) == []
+    assert _validate_on_ethanol_coordinates(_ethanol(**{key: value})) == []
 
 
 def test_an_empty_multiplicity_passes():
     text = _ethanol(multiplicity_ox1="", multiplicity_red1="", multiplicity_0="")
-    assert validate_control_text(text) == []
+    assert _validate_on_ethanol_coordinates(text) == []
 
 
 def test_the_submit_geometry_decides_the_electron_count():
@@ -130,7 +145,8 @@ def test_the_run_start_check_counts_with_delfins_own_electrons():
     """cli.py calls this with calculate_total_electrons_txt's neutral count."""
     from delfin.common.spin_parity import redox_parity_errors
 
-    config = {"charge": 3, "multiplicity_red1": 1, "multiplicity_ox1": None,
+    config = {"charge": 3, "method": "manually", "reduction_steps": "1",
+              "multiplicity_red1": 1, "multiplicity_ox1": None,
               "multiplicity_0": 1}
     assert redox_parity_errors(config, 87) == [
         "multiplicity_red1=1 is impossible: charge +2 leaves 85 electrons (odd), which "
@@ -145,7 +161,8 @@ def test_the_messages_split_cleanly_where_the_errors_are_joined():
 
     assert ";" not in multiplicity_parity_error("multiplicity_ox1", 3, 1, 25)
     errors, warnings = redox_broken_sym_findings(
-        {"multiplicity_ox1": 2, "BrokenSym_ox1": "1,1",
+        {"method": "manually", "oxidation_steps": "1", "reduction_steps": "1",
+         "multiplicity_ox1": 2, "BrokenSym_ox1": "1,1",
          "multiplicity_red1": 4, "BrokenSym_red1": "1,2"})
     assert errors and warnings
     assert not any(";" in text for text in errors + warnings)
@@ -155,20 +172,20 @@ def test_the_messages_split_cleanly_where_the_errors_are_joined():
 
 def test_a_broken_symmetry_pair_of_the_wrong_parity_is_refused():
     """BrokenSym 1,1 has 2 unpaired electrons (even count), multiplicity 2 an odd count."""
-    errors = validate_control_text(_ethanol(multiplicity_ox1=2, BrokenSym_ox1="1,1"))
+    errors = _validate_on_ethanol_coordinates(_ethanol(multiplicity_ox1=2, BrokenSym_ox1="1,1"))
     assert [e for e in errors if e.startswith("BrokenSym_ox1=1,1 and multiplicity_ox1=2")], errors
 
 
 def test_a_broken_symmetry_pair_that_fits_passes():
-    assert validate_control_text(_ethanol(multiplicity_ox1=2, BrokenSym_ox1="2,1")) == []
-    assert validate_control_text(_ethanol(multiplicity_ox2=1, BrokenSym_ox2="1,1")) == []
+    assert _validate_on_ethanol_coordinates(_ethanol(multiplicity_ox1=2, BrokenSym_ox1="2,1")) == []
+    assert _validate_on_ethanol_coordinates(_ethanol(multiplicity_ox2=1, BrokenSym_ox2="1,1")) == []
 
 
 def test_a_broken_symmetry_pair_without_a_multiplicity_meets_the_electron_count():
     """ox1 of ethanol has 25 electrons: BrokenSym 1,1 (2 unpaired) cannot run."""
-    errors = validate_control_text(_ethanol(BrokenSym_ox1="1,1"))
+    errors = _validate_on_ethanol_coordinates(_ethanol(BrokenSym_ox1="1,1"))
     assert [e for e in errors if e.startswith("BrokenSym_ox1=1,1 is impossible")], errors
-    assert validate_control_text(_ethanol(BrokenSym_ox1="2,1")) == []
+    assert _validate_on_ethanol_coordinates(_ethanol(BrokenSym_ox1="2,1")) == []
 
 
 def test_another_multiplicity_or_a_swapped_pair_is_a_warning(caplog):
@@ -176,7 +193,7 @@ def test_another_multiplicity_or_a_swapped_pair_is_a_warning(caplog):
         validate_control_config({"multiplicity_red1": 4, "BrokenSym_red1": "2,1",
                                  "multiplicity_red2": 3, "BrokenSym_red2": "1,3"})
     said = " ".join(r.getMessage() for r in caplog.records)
-    assert "BrokenSym_red1=2,1 is a broken-symmetry state of multiplicity 2" in said
+    assert "BrokenSym_red1=2,1 with multiplicity_red1=4: 4 is the high-spin spelling" in said
     assert "BrokenSym_red2=1,3: ORCA wants site A to carry the larger number" in said
 
 
@@ -195,9 +212,10 @@ def test_the_manual_pair_is_judged_by_the_rules_of_the_occupier_sequences(na, nb
     seq = occupier_sequence_problems(
         {f"{parity}_seq": [{"index": 1, "m": m, "BS": f"{na},{nb}"}]})
     errors, warnings = redox_broken_sym_findings(
-        {"multiplicity_ox1": m, "BrokenSym_ox1": f"{na},{nb}"})
+        {"method": "manually", "oxidation_steps": "1",
+         "multiplicity_ox1": m, "BrokenSym_ox1": f"{na},{nb}"})
     assert bool(errors) == any("unpaired electrons, impossible" in p for p in seq)
-    assert any("multiplicity" in w and "names another one" in w for w in warnings) == any(
+    assert any("spelling" in w and "Both spellings run the same" in w for w in warnings) == any(
         "listed as m=" in p for p in seq)
     assert any("site A" in w for w in warnings) == any("site A" in p for p in seq)
 

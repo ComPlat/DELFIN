@@ -16,7 +16,9 @@ key K has N_q = N_0 - (charge + delta) electrons, N_0 being the sum of the
 atomic numbers of the structure.
 
 Nothing here changes a value. A multiplicity that does not fit is reported
-with its allowed neighbours, never replaced.
+with its allowed neighbours, never replaced. It is an error only for a key
+the run reads (redox_keys_the_run_reads) and an electron count taken on
+coordinates; otherwise it is a warning.
 """
 
 from __future__ import annotations
@@ -126,43 +128,69 @@ def multiplicity_parity_error(key: str, multiplicity: int, charge: int,
             f"(DELFIN never changes a multiplicity you set)")
 
 
-def redox_parity_errors(config: Mapping[str, Any],
-                        neutral_electrons: Optional[int]) -> List[str]:
-    """Errors for the set multiplicity_0/oxN/redN (and BrokenSym_* without one) that misfit the electrons.
+def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional[int], *,
+                          count_is_exact: bool = True,
+                          keys_read: Optional[frozenset] = None) -> Tuple[List[str], List[str]]:
+    """(errors, warnings) for the set multiplicity_0/oxN/redN (and BrokenSym_* without one) that misfit the electrons.
 
     ``neutral_electrons`` is the sum of the atomic numbers of the structure;
     without it, or without a whole-number charge, nothing is said (the run
     checks again where DELFIN counts the electrons itself, cli.py).
+
+    A misfit is an error only when the count is exact (``count_is_exact``:
+    counted on coordinates) and the run reads the key (``keys_read``,
+    default redox_keys_the_run_reads of the config). A count taken from a
+    SMILES alone adds RDKit's hydrogens, which can differ from the structure
+    DELFIN builds (an unbracketed phosphorus on a metal gets one more), so
+    there every misfit is a warning and the run start checks on the built
+    structure.
     """
     charge = _whole_number(config.get("charge"))
     if charge is None or neutral_electrons is None or int(neutral_electrons) <= 0:
-        return []
-    errors: List[str] = []
+        return [], []
+    found: List[str] = []
     for mult_key, bs_key, delta in REDOX_STATE_KEYS:
         state_charge = charge + delta
         electrons = int(neutral_electrons) - state_charge
         mult = _whole_number(config.get(mult_key))
         if mult is not None:
             if not multiplicity_fits_electrons(mult, electrons):
-                errors.append(multiplicity_parity_error(mult_key, mult, state_charge, electrons))
+                found.append(multiplicity_parity_error(mult_key, mult, state_charge, electrons))
             continue
         pair = parse_broken_sym_pair(config.get(bs_key))
         if pair and "parity" in broken_symmetry_misfits(*pair, None, _parity_word(electrons)):
             na, nb = pair
-            errors.append(
+            found.append(
                 f"{bs_key}={na},{nb} is impossible: BrokenSym {na},{nb} has {na + nb} "
                 f"unpaired electrons and charge {state_charge:+d} leaves {electrons} "
                 f"electrons ({_parity_word(electrons)}), ORCA stops such a run")
-    return errors
+    if not count_is_exact:
+        return [], [text + SMILES_COUNT_NOTE for text in found]
+    return _split_by_keys_read(config, found, [], keys_read)
 
 
-def redox_broken_sym_findings(config: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+#: What a misfit counted on a SMILES alone adds to its warning.
+SMILES_COUNT_NOTE = (
+    " (warning only: the electron count comes from the SMILES with RDKit's hydrogens, "
+    "the structure DELFIN builds can differ, and the run checks again on it at its start)")
+
+
+def redox_parity_errors(config: Mapping[str, Any],
+                        neutral_electrons: Optional[int]) -> List[str]:
+    """The errors of redox_parity_findings on an exact count, for the keys the run reads."""
+    return redox_parity_findings(config, neutral_electrons)[0]
+
+
+def redox_broken_sym_findings(config: Mapping[str, Any],
+                              keys_read: Optional[frozenset] = None) -> Tuple[List[str], List[str]]:
     """(errors, warnings) for set BrokenSym_* keys against their multiplicity, no electrons needed.
 
     Error: the pair and the set multiplicity disagree in parity, so one of
-    them misfits the electron count and ORCA stops the run. Warnings: the
-    pair is a state of another multiplicity than the one set (|NA-NB|+1),
-    or site A carries the smaller number.
+    them misfits the electron count and ORCA stops the run; only for a key
+    the run reads (``keys_read`` as in redox_parity_findings), a warning
+    otherwise. Warnings: the multiplicity set is not |NA-NB|+1 (the
+    high-spin spelling NA+NB+1 runs the same), or site A carries the
+    smaller number.
     """
     errors: List[str] = []
     warnings: List[str] = []
@@ -181,15 +209,107 @@ def redox_broken_sym_findings(config: Mapping[str, Any]) -> Tuple[List[str], Lis
                 f"{_parity_word(na + nb)} electron count, multiplicity {mult} needs an "
                 f"{parity} one, so ORCA stops the run")
         if "multiplicity" in misfits:
-            warnings.append(
-                f"{bs_key}={na},{nb} is a broken-symmetry state of multiplicity "
-                f"{abs(na - nb) + 1} (|NA-NB|+1, ORCA 6.1.1 manual 5.27), "
-                f"{mult_key}={mult} names another one")
+            warnings.append(_broken_sym_spelling_note(bs_key, na, nb, mult_key, mult))
         if "order" in misfits:
             warnings.append(
                 f"{bs_key}={na},{nb}: ORCA wants site A to carry the larger number "
                 f"(BrokenSym {nb},{na})")
-    return errors, warnings
+    return _split_by_keys_read(config, errors, warnings, keys_read)
+
+
+def _broken_sym_spelling_note(bs_key: str, na: int, nb: int, mult_key: str,
+                              mult: Optional[int]) -> str:
+    """The warning for a BrokenSym pair set with a multiplicity other than |NA-NB|+1.
+
+    Two spellings are in use and run the same: the high-spin multiplicity
+    NA+NB+1 (the ORCA manual's examples) and the broken-symmetry
+    multiplicity |NA-NB|+1. ORCA converges the high-spin state with NA+NB+1
+    unpaired electrons first, whatever multiplicity of the right parity the
+    input names, and then flips to the broken-symmetry state.
+    """
+    bs_mult, hs_mult = abs(na - nb) + 1, na + nb + 1
+    both = (f"Both spellings run the same: the high-spin multiplicity NA+NB+1 = {hs_mult} "
+            f"and the broken-symmetry multiplicity |NA-NB|+1 = {bs_mult}. ORCA converges "
+            f"the high-spin state with NA+NB+1 first and then flips to the "
+            f"broken-symmetry state (ORCA 6.1.1 manual 5.27)")
+    if mult == hs_mult:
+        return (f"{bs_key}={na},{nb} with {mult_key}={mult}: {mult} is the high-spin "
+                f"spelling. {both}")
+    return (f"{bs_key}={na},{nb} with {mult_key}={mult}: {mult} is neither spelling of "
+            f"BrokenSym {na},{nb}, so check which state is meant. {both}")
+
+
+# --- which keys a run reads ---------------------------------------------------
+
+def _parity_method_of(config: Mapping[str, Any]) -> str:
+    """The CONTROL's method, lower case ("" when not set)."""
+    return str(config.get("method") or "").strip().lower()
+
+
+def _parity_step_on(raw: Any, step: int) -> bool:
+    """Whether ``oxidation_steps`` / ``reduction_steps`` value ``raw`` lists ``step``.
+
+    Read as the manual jobs read it (classic._step_enabled): tokens split on
+    commas, semicolons and blanks, a list's items likewise.
+    """
+    if raw is None or raw == "":
+        return False
+    items = raw if isinstance(raw, (list, tuple, set)) else [raw]
+    tokens = set()
+    for item in items:
+        if item is None:
+            continue
+        tokens.update(t.strip() for t in re.split(r"[;,\s\[\]'\"]+", str(item)) if t.strip())
+    return str(step) in tokens
+
+
+def redox_keys_the_run_reads(config: Mapping[str, Any]) -> frozenset:
+    """The multiplicity_* / BrokenSym_* keys the configured run reads.
+
+    method=manually reads multiplicity_0 / BrokenSym_0 and the keys of every
+    oxidation or reduction step that is switched on; method=classic reads
+    multiplicity_0 for its starting state. OCCUPIER picks multiplicity and
+    broken symmetry of every charge from its sequence and reads none of them.
+    """
+    method = _parity_method_of(config)
+    if method == "classic":
+        return frozenset({"multiplicity_0"})
+    if method != "manually":
+        return frozenset()
+    keys = {"multiplicity_0", "BrokenSym_0"}
+    for mult_key, bs_key, delta in REDOX_STATE_KEYS:
+        if delta == 0:
+            continue
+        steps = config.get("oxidation_steps" if delta > 0 else "reduction_steps")
+        if _parity_step_on(steps, abs(delta)):
+            keys.update((mult_key, bs_key))
+    return frozenset(keys)
+
+
+def _not_read_note(config: Mapping[str, Any], key: str) -> str:
+    method = _parity_method_of(config) or "not set"
+    if method == "manually":
+        why = "its step is not switched on"
+    elif method == "classic":
+        why = "method=classic reads only multiplicity_0"
+    else:
+        why = f"method={method} does not read it"
+    return f" (warning only: {why}, so this run does not use {key})"
+
+
+def _split_by_keys_read(config: Mapping[str, Any], errors: List[str], warnings: List[str],
+                        keys_read: Optional[frozenset]) -> Tuple[List[str], List[str]]:
+    """Errors whose key the run does not read become warnings, saying why."""
+    if keys_read is None:
+        keys_read = redox_keys_the_run_reads(config)
+    kept: List[str] = []
+    for text in errors:
+        key = text.split("=", 1)[0]
+        if key in keys_read:
+            kept.append(text)
+        else:
+            warnings = warnings + [text + _not_read_note(config, key)]
+    return kept, warnings
 
 
 __all__ = [
@@ -200,6 +320,9 @@ __all__ = [
     "multiplicity_parity_error",
     "parity_default_multiplicity",
     "parse_broken_sym_pair",
+    "SMILES_COUNT_NOTE",
     "redox_broken_sym_findings",
+    "redox_keys_the_run_reads",
     "redox_parity_errors",
+    "redox_parity_findings",
 ]

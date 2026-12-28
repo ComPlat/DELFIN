@@ -194,19 +194,22 @@ def split_viewer_css() -> str:
 _VALID = "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
 
 
-def _hints_by_title(control_text: str):
-    """The non-blocking hints on a CONTROL: ESD, ORCA override, OCCUPIER sequence, ORCA name."""
-    from delfin.config import (get_esd_hints, get_occupier_hints, get_orca_name_hints,
-                               get_orca_override_hints)
+def _hints_by_title(control_text: str, geometry_text=None):
+    """The non-blocking hints on a CONTROL: ESD, ORCA override, OCCUPIER sequence, ORCA name,
+    and a multiplicity that misfits a SMILES-only electron count or a key the run does not
+    read (against *geometry_text*, the structure in the input box)."""
+    from delfin.config import (get_esd_hints, get_multiplicity_hints, get_occupier_hints,
+                               get_orca_name_hints, get_orca_override_hints)
     return (("ESD", get_esd_hints(control_text)),
             ("ORCA override", get_orca_override_hints(control_text)),
             ("OCCUPIER sequence", get_occupier_hints(control_text)),
-            ("ORCA name", get_orca_name_hints(control_text)))
+            ("ORCA name", get_orca_name_hints(control_text)),
+            ("Multiplicity", get_multiplicity_hints(control_text, geometry_text)))
 
 
-def hints_for_the_check_line(control_text: str) -> list:
+def hints_for_the_check_line(control_text: str, geometry_text=None) -> list:
     """The hints VALIDATE printed, for the line under the CONTROL, each named."""
-    return [f"{title}: {hint}" for title, hints in _hints_by_title(control_text)
+    return [f"{title}: {hint}" for title, hints in _hints_by_title(control_text, geometry_text)
             for hint in hints]
 
 
@@ -227,7 +230,7 @@ def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
                                     geometry_text=geometry_text)
               + _submit_form.entry_problems(calculation, control_text))
     notes = [_tool_install.missing_note(control_text, input_is_smiles=input_is_smiles),
-             *hints_for_the_check_line(control_text),
+             *hints_for_the_check_line(control_text, geometry_text),
              _submit_plan.why_step2_and_the_line_differ(step2_method, control_text)]
     if input_is_smiles and not _submit_plan.value_of(field_text, "smiles_converter"):
         notes.append(_submit_plan.converter_note(control_text, step2_method).strip("()")
@@ -254,7 +257,7 @@ def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = Tru
               + _submit_form.entry_problems(calculation, control_text))
     lines = (["CONTROL.txt validation failed:"] + [f"- {err}" for err in errors] if errors
              else ["CONTROL.txt looks valid."] if ok_line else [])
-    for title, hints in _hints_by_title(control_text):
+    for title, hints in _hints_by_title(control_text, geometry_text):
         if hints:
             lines += [f"{title} hints (non-blocking):"] + [f"  ℹ {hint}" for hint in hints]
     try:

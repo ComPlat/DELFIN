@@ -788,40 +788,71 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
     # counts. Known here only from the structure: the geometry the caller
     # hands over (the Submit tab's input), else the CONTROL's SMILES. Without
     # either the run checks at its start, where DELFIN counts the electrons
-    # itself (cli.py, after calculate_total_electrons_txt).
-    from delfin.common.spin_parity import redox_parity_errors
-
+    # itself (cli.py, after calculate_total_electrons_txt). Counted on
+    # coordinates, a misfit of a key the run reads is an error; counted on a
+    # SMILES alone, or for a key the run does not read, it is a warning
+    # (get_multiplicity_hints shows it).
     if "charge" not in placeholder_keys:
-        for err in redox_parity_errors(
-                config, _neutral_electrons_of_structure(config, geometry_text)):
+        for err in _redox_parity_findings_of_text(config, geometry_text)[0]:
             if err not in all_errors:
                 all_errors.append(err)
 
     return all_errors
 
 
+def _redox_parity_findings_of_text(config: Dict[str, Any],
+                                   geometry_text: Optional[str]) -> Tuple[List[str], List[str]]:
+    """(errors, warnings) of spin_parity.redox_parity_findings for a parsed CONTROL and its structure."""
+    from delfin.common.spin_parity import redox_parity_findings
+
+    neutral, from_coordinates = _neutral_electrons_of_structure(config, geometry_text)
+    return redox_parity_findings(config, neutral, count_is_exact=from_coordinates)
+
+
+def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = None) -> List[str]:
+    """The non-blocking multiplicity notes on a CONTROL and its structure.
+
+    A set multiplicity that misfits an electron count taken from a SMILES
+    alone, or misfits for a key the run does not read: the run is not
+    refused for it, but the person sees it before SUBMIT.
+    """
+    try:
+        _load_template_defaults()
+        config = _parse_control_file("<in-memory>", keep_steps_literal=True, content=control_text)
+        if _is_placeholder_value(config.get("charge")):
+            return []
+        return _redox_parity_findings_of_text(config, geometry_text)[1]
+    except Exception:  # noqa: BLE001 - a hint never breaks validation
+        return []
+
+
 def _neutral_electrons_of_structure(config: Dict[str, Any],
-                                    geometry_text: Optional[str]) -> Optional[int]:
-    """Sum of the atomic numbers (hydrogens included) of the run's structure, None when unknown.
+                                    geometry_text: Optional[str]) -> Tuple[Optional[int], bool]:
+    """(sum of the atomic numbers, hydrogens included, of the run's structure; counted on coordinates).
 
     ``geometry_text`` (coordinate lines, or a SMILES on its own) wins over the
     CONTROL's SMILES key; read with the agent's CONTROL policy readers
     (calc_policy.geometry_text_symbols / electrons_of), the count the Submit
-    check of a DELFIN job already uses.
+    check of a DELFIN job already uses. The count is None when unknown; the
+    flag is False for a SMILES, whose hydrogens come from RDKit and can
+    differ from the structure the converter builds.
     """
     text = geometry_text if geometry_text and str(geometry_text).strip() else None
     if text is None:
         smiles = str(config.get("SMILES") or "").strip()
         if not smiles or _is_placeholder_value(smiles):
-            return None
+            return None, False
         text = smiles
     try:
-        from delfin.agent.calc_policy import electrons_of, geometry_text_symbols
+        from delfin.agent.calc_policy import (electrons_of, geometry_text_is_smiles,
+                                              geometry_text_symbols)
 
         symbols = geometry_text_symbols(str(text))
-        return electrons_of(symbols) if symbols else None
+        if not symbols:
+            return None, False
+        return electrons_of(symbols), not geometry_text_is_smiles(str(text))
     except Exception:  # noqa: BLE001 - an unread structure is an unchecked parity, not an error
-        return None
+        return None, False
 
 
 def _esd_parse_transitions(val: Any) -> List[str]:

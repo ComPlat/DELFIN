@@ -69,13 +69,10 @@ def _is_placeholder(value: Any) -> bool:
 def _neutral_electrons(smiles: Any) -> "tuple[Optional[int], Optional[str]]":
     """Neutral-system electron count of a SMILES, implicit Hs included.
 
-    ``delfin.utils._sum_atomic_numbers_from_smiles`` parses with
-    ``sanitize=False``, so implicit hydrogens are never materialised and
-    "CCO" counts as 20 rather than 26. Spin parity depends on the total
-    electron count, so the gate needs the H-inclusive sum; this is a
-    local correction, not a change to that function's many callers.
-    Formal charges in the SMILES are honoured (they change the electron
-    count): ``[NH4+]`` is 10, not 11.
+    ``delfin.utils._sum_atomic_numbers_from_smiles`` counts the hydrogens
+    too, but ignores formal charges (the run takes the charge from the
+    CONTROL). The gate reads the SMILES as written: formal charges in it
+    are honoured (they change the electron count), ``[NH4+]`` is 10, not 11.
 
     Returns ``(count, None)`` on success and ``(None, reason)`` when the
     SMILES cannot be read. The reason is NOT swallowed: the adapter

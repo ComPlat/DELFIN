@@ -2231,8 +2231,12 @@ def main(argv: list[str] | None = None) -> int:
         # state's electron count. Validation without a structure (a CONTROL
         # text alone) cannot count the electrons; DELFIN does here, so the
         # run stops before any job, with the message the Submit check gives.
-        from delfin.common.spin_parity import redox_parity_errors
-        parity_errors = redox_parity_errors(config, total_electrons_txt)
+        # Only for a key this run reads (spin_parity.redox_keys_the_run_reads);
+        # a misfit in a key it ignores is logged as a warning.
+        from delfin.common.spin_parity import redox_parity_findings
+        parity_errors, parity_warnings = redox_parity_findings(config, total_electrons_txt)
+        for note in parity_warnings:
+            logger.warning("CONTROL.txt: %s", note)
         if parity_errors:
             for problem in parity_errors:
                 logger.error("CONTROL.txt: %s", problem)
