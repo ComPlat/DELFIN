@@ -19,9 +19,19 @@ Transforms (exact: each carries the inverse, verified in tests):
   element_case     element symbols re-cased where the reader accepts them
   bohr             one frame given in Bohr (all coordinates x 1.8897)
 
+The three ensemble transforms are judged frame by frame (``frames="all"``):
+the transformed ensemble's per-frame verdicts must equal the base's,
+carried through the same reordering.  They have no per-detector reading
+(run_full judges one frame), so the per-detector table marks them n/a.
+
 CLI:
   python -m delfin.weddell.bench.invariance --frames DIR [--smiles FILE]
       --transforms all --workers N --out DIR
+
+--smiles FILE holds one SMILES per line, in the order of the sorted *.xyz
+files (one line = that SMILES for every frame); an empty line means "no
+SMILES" for its frame and keeps its place (trailing empty lines are
+dropped); --limit thins both alike.
 """
 from __future__ import annotations
 
@@ -41,6 +51,8 @@ CHIRALITY_FINDING_TYPES = {
     "chirality", "stereo", "atropisomer_sign", "ez_stereo",
     "metal_chirality", "delta_lambda",
 }
+
+ENSEMBLE_TRANSFORMS = ("frame_reverse", "frame_shuffle", "duplicate_frame")
 
 TRANSFORM_NAMES = [
     "permutation", "rotation", "translation", "reflection", "round4",
@@ -237,6 +249,22 @@ def _frames_to_text(frames):
     return "".join(f"{len(r)}\n{c}\n" + "\n".join(r) + "\n" for c, r in frames)
 
 
+def _frame_signatures(record):
+    """Per judged frame: (n_hard, sorted finding types), in frame order."""
+    return [(int(fr.get("n_hard") or 0),
+             tuple(sorted({f["type"] for f in fr.get("findings") or [] if f.get("type")})))
+            for fr in _frame_records(record)]
+
+
+def _ensemble_order(name, n, seed):
+    """Base frame index of every frame of the transformed ensemble."""
+    if name == "frame_reverse":
+        return list(reversed(range(n)))
+    if name == "frame_shuffle":
+        return random.Random(seed).sample(range(n), n)
+    return list(range(n)) + [0]
+
+
 def run_probe(frame_text, smiles=None, seed=0):
     """Run every transform on frame_text; compare the judge's record on the
     base and on each transformed frame.
@@ -258,12 +286,34 @@ def run_probe(frame_text, smiles=None, seed=0):
     base_types = finding_types(base)
 
     results = {}
+    base_all = None
     for name in TRANSFORM_NAMES:
-        if name in ("frame_reverse", "frame_shuffle", "duplicate_frame"):
+        if name in ENSEMBLE_TRANSFORMS:
+            # Judge every frame of both ensembles: frame 0 of a reordered
+            # ensemble is another structure, so a first-frame comparison
+            # measured the frames, not the order.
             tf = TRANSFORMS[name]
             new_frames = tf(frames, seed) if name == "frame_shuffle" else tf(frames)
-            new_text = _frames_to_text(new_frames)
-        elif name == "permutation":
+            if base_all is None:
+                base_all = _frame_signatures(
+                    judge_xyz(_frames_to_text(frames), smiles=smiles, mode="full",
+                              frames="all"))
+            rec = judge_xyz(_frames_to_text(new_frames), smiles=smiles, mode="full",
+                            frames="all")
+            got = _frame_signatures(rec)
+            order = _ensemble_order(name, len(frames), seed)
+            want = ([base_all[k] for k in order]
+                    if len(base_all) == len(frames) else None)
+            results[name] = {
+                "base_hard": sum(h for h, _ in base_all),
+                "trans_hard": sum(h for h, _ in got),
+                "base_types": sorted({t for _, ts in base_all for t in ts}),
+                "trans_types": sorted({t for _, ts in got for t in ts}),
+                "invariant": want is not None and got == want,
+                "chirality_flip": [],
+            }
+            continue
+        if name == "permutation":
             new_rows, _inv = atom_permutation(rows, seed)
             new_syms = [r.split()[0] for r in new_rows]
             new_xyz = _parse_rows(new_rows)[1]
@@ -295,6 +345,13 @@ def run_probe(frame_text, smiles=None, seed=0):
     return results
 
 
+def _smiles_for(smiles, k):
+    """The SMILES of frame k: one string for all, or the k-th of a list."""
+    if isinstance(smiles, (list, tuple)):
+        return smiles[k] if k < len(smiles) else None
+    return smiles
+
+
 def per_detector_table(frame_texts, smiles=None, seed=0):
     """Per-detector invariance table.
 
@@ -313,20 +370,28 @@ def per_detector_table(frame_texts, smiles=None, seed=0):
 
     table = {}
     for name in TRANSFORM_NAMES:
+        if name in ENSEMBLE_TRANSFORMS:
+            # run_full judges one frame: frame order has no per-detector
+            # reading.  None, not 0 of 0: the report must not show a clean row.
+            table[name] = {"n_frames": 0, "changed": None, "share": None,
+                           "first_failure": None,
+                           "note": "ensemble transform: judged per frame in runs"}
+            continue
         changed = 0
         n_frames = 0
         first_failure = None
-        for text in frame_texts:
+        for k, text in enumerate(frame_texts):
             frames = xyz_frames(text)
             if not frames:
                 continue
+            smi = _smiles_for(smiles, k)
             syms, xyz = _parse_rows(frames[0][1])
-            base = run_full(syms, xyz, smiles)
+            base = run_full(syms, xyz, smi)
             trans_rows = _transform_rows(name, frames, seed)
             if trans_rows is None:
                 continue
             t_syms, t_xyz = _parse_rows(trans_rows)
-            trans = run_full(t_syms, t_xyz, smiles)
+            trans = run_full(t_syms, t_xyz, smi)
             n_frames += 1
             base_d = detector_types(base)
             trans_d = detector_types(trans)
@@ -355,7 +420,7 @@ def _transform_rows(name, frames, seed):
     comment, rows = frames[0]
     if name == "permutation":
         return atom_permutation(rows, seed)[0]
-    if name in ("frame_shuffle", "frame_reverse", "duplicate_frame"):
+    if name in ENSEMBLE_TRANSFORMS:
         return None
     fn = TRANSFORMS.get(name)
     if fn is None:
@@ -375,10 +440,11 @@ def probe(frame_texts, smiles=None, seed=0, workers=1):
         with Pool(min(workers, 4)) as pool:
             runs = pool.starmap(
                 _probe_one,
-                [(t, smiles, seed) for t in frame_texts],
+                [(t, _smiles_for(smiles, k), seed) for k, t in enumerate(frame_texts)],
             )
     else:
-        runs = [run_probe(t, smiles=smiles, seed=seed) for t in frame_texts]
+        runs = [run_probe(t, smiles=_smiles_for(smiles, k), seed=seed)
+                for k, t in enumerate(frame_texts)]
     table = per_detector_table(frame_texts, smiles=smiles, seed=seed)
     return {"runs": runs, "per_detector": table}
 
@@ -400,7 +466,9 @@ def main(argv=None):
         prog="python -m delfin.weddell.bench.invariance",
         description="Invariance probes for every detector.")
     ap.add_argument("--frames", required=True, help="folder of .xyz frames")
-    ap.add_argument("--smiles", default=None, help="SMILES file, one per line")
+    ap.add_argument("--smiles", default=None,
+                    help="SMILES file, one per line in the order of the sorted "
+                         "*.xyz files (a single line: that SMILES for every frame)")
     ap.add_argument("--transforms", default="all",
                     help="comma-separated transform names or 'all'")
     ap.add_argument("--seed", type=int, default=0)
@@ -410,14 +478,29 @@ def main(argv=None):
                     help="take every k-th frame only (reproducible subset)")
     ap.add_argument("--out", default="invariance_out",
                     help="output folder for JSON + markdown")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     texts = _load_frames_dir(Path(args.frames))
-    if args.limit:
-        texts = texts[:: args.limit]
     smiles = None
     if args.smiles:
-        smiles = Path(args.smiles).read_text(encoding="utf-8").strip() or None
+        # an empty line keeps its place as "no SMILES for this frame" (None),
+        # so it never shifts the mapping; only trailing empty lines go
+        lines = [ln.strip() for ln in
+                 Path(args.smiles).read_text(encoding="utf-8").splitlines()]
+        while lines and not lines[-1]:
+            lines.pop()
+        lines = [ln or None for ln in lines]
+        if len(lines) == 1:
+            smiles = lines[0]
+        elif lines:
+            if len(lines) != len(texts):
+                ap.error(f"--smiles has {len(lines)} lines for {len(texts)} frames: "
+                         "one SMILES per frame (sorted *.xyz), or a single line")
+            smiles = lines
+    if args.limit:
+        texts = texts[:: args.limit]
+        if isinstance(smiles, list):
+            smiles = smiles[:: args.limit]
     if args.transforms != "all":
         wanted = [t.strip() for t in args.transforms.split(",") if t.strip()]
         TRANSFORM_NAMES[:] = [t for t in wanted if t in TRANSFORMS]
@@ -431,10 +514,13 @@ def main(argv=None):
              "| transform | frames | changed | share | first failure |",
                                    "|---|---|---|---|---|"]
     for name, row in results.get("per_detector", {}).items():
+        if row.get("share") is None:
+            lines.append(f"| {name} | n/a | n/a | n/a | {row.get('note', 'n/a')} |")
+            continue
         ff = row.get("first_failure") or {}
         fail = f"{ff.get('detector', '?')}/{ff.get('finding_type', '?')}" if ff else "-"
         lines.append(f"| {name} | {row['n_frames']} | {row['changed']} | "
-                                f"{row['share']:.3f} | {fail} |")
+                     f"{row['share']:.3f} | {fail} |")
     (out_dir / "invariance.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {out_dir / 'invariance.json'} and {out_dir / 'invariance.md'}")
     return 0
