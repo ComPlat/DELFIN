@@ -601,7 +601,15 @@ BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("Molassembler", "MOLASSEMBLER", "molassembler_button", "MOLASSEMBLER"),
     ("MetalloGen", "METALLOGEN", "metallogen_button", "METALLOGEN"),
     ("MeCoBi", "MECOBI", "mecobi_button", "MECOBI"),
+    # Metal-free organic SMILES as a conformer ensemble, built here in this
+    # interpreter; CONTROL's smiles_converter has no such mode, so a job
+    # builds with its own line (as for UFF).
+    ("ETKDG - organic conformer ensemble", "ETKDG", "etkdg_button", None),
 )
+
+#: The tool the constructor preview line knows a method by, where it is not
+#: the method's job converter.
+_PREVIEW_TOOLS = {"ETKDG": "etkdg"}
 
 #: Methods worth handing to the cluster when the dashboard runs on a login
 #: node: the metal-complex constructors -- every converter of the one list
@@ -611,6 +619,14 @@ BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
 #: SMILES_CONVERTER_ROUTES rather than listed here twice.
 _HEAVY_METHODS = frozenset(mode for mode in SMILES_CONVERTER_MODES
                            if mode not in ("QUICK", "NORMAL")) | set(SMILES_CONVERTER_ROUTES)
+
+
+def build_methods() -> Tuple[Tuple[str, str, str, Optional[str]], ...]:
+    """The rows of :data:`BUILD_METHODS` this interpreter can build with:
+    ETKDG only where :func:`delfin.common.etkdg_builder.can_run` says so."""
+    from delfin.common.etkdg_builder import can_run
+    return tuple(row for row in BUILD_METHODS
+                 if row[1] != "ETKDG" or can_run())
 
 
 def build_button_name(method: str) -> str:
@@ -630,6 +646,8 @@ def converter_for(method: str) -> Optional[str]:
 
 def preview_tool(method: str) -> str:
     """The tool name the constructor preview line knows *method* by."""
+    if method in _PREVIEW_TOOLS:
+        return _PREVIEW_TOOLS[method]
     return (converter_for(method) or "NORMAL").lower()
 
 

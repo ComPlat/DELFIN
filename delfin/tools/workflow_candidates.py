@@ -109,7 +109,10 @@ def workflow_candidates(task_text: str,
                      if w.name.lower() == name.lower()), None)
         if flow is None:
             continue
-        scored.append((len(hits), -order, _candidate(flow, reason, hits)))
+        # The rule's index is the tie-break: an ascending sort of it puts
+        # the first entry of _RULES first on equal hit counts, as the module
+        # comment documents (it used to store -order, which inverted it).
+        scored.append((len(hits), order, _candidate(flow, reason, hits)))
     scored.sort(key=lambda s: (-s[0], s[1]))
     return [c for _, _, c in scored]
 

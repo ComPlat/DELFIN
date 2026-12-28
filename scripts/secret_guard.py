@@ -30,7 +30,8 @@ Allow-list: only an inline marker with a reason on the offending line,
 plus the guard's own files (this script and its test, which quote the
 patterns). A rule never exempts a whole directory.
 
-Exit code 0 = clean, 1 = findings, 2 = usage error.
+Exit code 0 = clean, 1 = findings, 2 = usage error or git could not answer
+(not a work tree — fail closed, point at --tree).
 """
 from __future__ import annotations
 
@@ -95,14 +96,42 @@ _PLACEHOLDER = re.compile(
 # Binary files are scanned by the literal fast-path only.
 
 
+# The ratings reviewer mark is secrets.token_hex(12) -- 24 lowercase hex
+# characters (delfin/review_team.py `_token`), a public name mark rather
+# than a credential. Only that exact length is skipped, in the ':' form
+# only, so a longer lowercase hex value under a credential key is reported.
+_REVIEWER_MARK = re.compile(r"^[0-9a-f]{24}$")
+# A shell default expansion (`${SLURM_JOB_ID:-0}`) is resolved from the
+# environment at run time: it is not a literal credential. Measured on the
+# tree: the only such assignment is export DELFIN_RUN_TOKEN="slurm_${...}".
+_SHELL_DEFAULT = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-[^}]*\}")
+
+
+def _not_a_literal(value: str, *, colon: bool = False) -> bool:
+    """True when a matched value is not a literal credential at all."""
+    if _PLACEHOLDER.match(value):
+        return True
+    if _SHELL_DEFAULT.search(value):
+        return True
+    return colon and bool(_REVIEWER_MARK.match(value))
+
+
 def _assignment_rule() -> tuple[str, re.Pattern]:
     names = (r"(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|"
              r"auth|access[_-]?key|private[_-]?key)")
     key = r"(?:[A-Za-z0-9_.-]*[A-Za-z0-9])?"
-    value = r"['\"]?([^\s'\"]{8,})['\"]?"
+    value = r"['\"]?(?P<value>[^\s'\"]{8,})['\"]?"
+    # env-style names (KIT_TOOLBOX_API_KEY, OPENAI_API_KEY, MY_DB_PASSWORD)
+    # carry an arbitrary identifier before the keyword, not 1-3 characters.
+    eq_key = rf"(?:[A-Za-z0-9_]*\s*)?{names}{key}"
+    # JSON/YAML `key: value` (SECRET_GUARD.md lists .json/.yaml/.yml): the
+    # keyword must be a whole name segment so `authoritative_source:` is not
+    # read as `auth`, and the key may be quoted.
+    colon_key = rf"['\"]?(?:[A-Za-z0-9]+[_.-])*{names}['\"]?"
     return ("credential_assignment", re.compile(
-        rf"^\s*(?:export\s+|set\s+)?(?:[A-Za-z_]{{1,3}}\s*)?{names}{key}"
-        rf"\s*=\s*{value}", re.IGNORECASE))
+        rf"^\s*(?:export\s+|set\s+)?"
+        rf"(?:{colon_key}\s*(?P<colon>:)|{eq_key}\s*=)\s*{value}",
+        re.IGNORECASE))
 
 
 _ASSIGN_RE_NAME, _ASSIGN_RE = _assignment_rule()
@@ -149,7 +178,7 @@ _PRIVATE_NET_RE = re.compile(
 
 # Tracked file names that are key material or credential stores by name.
 _SECRET_PATH_RE = re.compile(
-    r"(?:^|/)(?:\.env(?:\.\w+)?|id_rsa(?:\.\w+)?|id_ed25519(?:\.\w+)?"
+    r"(?:^|/)(?:\.env(?:[._]\w+)?|id_rsa(?:\.\w+)?|id_ed25519(?:\.\w+)?"
     r"|credentials[^/]*\.json)$|(?:^|/)[^/]*\.p(?:em|12|fx)$")
 
 # ---------------------------------------------------------------------------
@@ -201,8 +230,16 @@ def _looks_like_credential_token(token: str) -> bool:
 
 def _is_config(relpath: str) -> bool:
     base = os.path.basename(relpath)
-    name, _, ext = base.partition(".")
-    return base == ".env" or (ext and f".{ext.lower()}" in CONFIG_SUFFIXES)
+    if base == ".env" or base.startswith(".env.") or base.startswith(".env_"):
+        return True
+    # the LAST suffix decides: deploy.prod.yaml is a yaml config, not a
+    # file whose extension is "prod.yaml".
+    ext = os.path.splitext(base)[1].lower()
+    if ext in CONFIG_SUFFIXES:
+        return True
+    # SECRET_GUARD.md promises a `configs/` directory counts as config-like
+    # even when the file has no config suffix (configs/app).
+    return "configs" in relpath.split("/")[:-1]
 
 
 def _in_private_net_scope(relpath: str) -> bool:
@@ -239,7 +276,8 @@ def scan_line(relpath: str, lineno: int, line: str) -> list[tuple[str, str]]:
         m = pattern.search(line)
         if m is None:
             continue
-        if name == "credential_assignment" and _PLACEHOLDER.match(m.group(1)):
+        if name == "credential_assignment" and _not_a_literal(
+                m.group("value"), colon=bool(m.group("colon"))):
             continue
         out.append((name, m.group(0)[:40]))
     return out
@@ -319,9 +357,23 @@ def scan_binary(relpath: str, blob: bytes) -> list[tuple[int, str, str]]:
 # ---------------------------------------------------------------------------
 
 
+class GitError(RuntimeError):
+    """git could not answer (not a work tree, timeout, missing command)."""
+
+
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True,
-                          timeout=120).stdout
+    """Run git and fail closed: an empty stdout from a failed git must never
+    be read as 'nothing tracked'."""
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, text=True,
+                              timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"git {' '.join(args)}: {exc}") from exc
+    if done.returncode != 0:
+        why = (done.stderr or "").strip().splitlines()
+        raise GitError(f"git {' '.join(args)} failed"
+                       + (f": {why[-1]}" if why else ""))
+    return done.stdout
 
 
 def tracked_files() -> list[str]:
@@ -333,12 +385,28 @@ def staged_files() -> list[str]:
     return [p for p in out.splitlines() if p]
 
 
-def staged_blob(relpath: str) -> str:
-    return _git("show", f":{relpath}")
+def staged_blob(relpath: str) -> bytes:
+    """The staged content as raw bytes: a binary (PNG, PDF, gzip) must not
+    crash the pre-commit hook with a UnicodeDecodeError."""
+    try:
+        done = subprocess.run(["git", "show", f":{relpath}"], capture_output=True,
+                              timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"git show :{relpath}: {exc}") from exc
+    if done.returncode != 0:
+        # Fail closed like _git: empty bytes from a failed show would scan clean.
+        why = (done.stderr or b"").decode(errors="replace").strip().splitlines()
+        raise GitError(f"git show :{relpath} failed" + (f": {why[-1]}" if why else ""))
+    return done.stdout
+
+
+def _has_binary_suffix(relpath: str) -> bool:
+    return relpath.rsplit(".", 1)[-1].lower() in {
+        s.lstrip(".") for s in BINARY_SUFFIXES}
 
 
 def _readable_text(relpath: str) -> str:
-    if relpath.rsplit(".", 1)[-1].lower() in {s.lstrip(".") for s in BINARY_SUFFIXES}:
+    if _has_binary_suffix(relpath):
         return ""
     try:
         return Path(relpath).read_text(encoding="utf-8", errors="ignore")
@@ -362,17 +430,22 @@ def findings_for(relpath: str, text: str) -> list[tuple[int, str, str]]:
 def run_tree(root: Path) -> list[str]:
     violations: list[str] = []
     old_cwd = Path.cwd()
+    # Resolve BEFORE the chdir: a relative root would otherwise re-resolve
+    # against the changed cwd and the walk would visit nothing (vacuous
+    # "clean" for a tree that holds findings).
+    root = root.resolve()
     os.chdir(root)
     try:
         for path in sorted(root.rglob("*")):
             if not path.is_file() or ".git" in path.parts:
                 continue
             rel = path.relative_to(root).as_posix()
-            if rel.rsplit(".", 1)[-1].lower() in {s.lstrip(".") for s in BINARY_SUFFIXES}:
+            if _has_binary_suffix(rel):
+                findings = check_path(rel)
                 try:
-                    findings = scan_binary(rel, path.read_bytes())
+                    findings.extend(scan_binary(rel, path.read_bytes()))
                 except OSError:
-                    findings = []
+                    pass
             else:
                 findings = findings_for(rel, _readable_text(rel))
             violations.extend(_fmt(rel, findings))
@@ -391,14 +464,14 @@ def run_all() -> list[str]:
     for rel in tracked_files():
         if rel in SELF_EXEMPT:
             continue
-        suffix = rel.rsplit(".", 1)[-1].lower()
-        if suffix in {s.lstrip(".") for s in BINARY_SUFFIXES}:
+        findings = check_path(rel)
+        if _has_binary_suffix(rel):
             try:
-                findings = scan_binary(rel, Path(rel).read_bytes())
+                findings.extend(scan_binary(rel, Path(rel).read_bytes()))
             except OSError:
-                findings = []
+                pass
         else:
-            findings = findings_for(rel, _readable_text(rel))
+            findings.extend(scan_text(rel, _readable_text(rel)))
         violations.extend(_fmt(rel, findings))
     return violations
 
@@ -410,7 +483,10 @@ def run_staged() -> list[str]:
             continue
         blob = staged_blob(rel)
         findings = check_path(rel)
-        findings.extend(scan_text(rel, blob))
+        if _has_binary_suffix(rel):
+            findings.extend(scan_binary(rel, blob))
+        else:
+            findings.extend(scan_text(rel, blob.decode("utf-8", errors="replace")))
         violations.extend(_fmt(rel, findings))
     return violations
 
@@ -422,12 +498,19 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--tree", type=Path, metavar="DIR",
                     help="scan a directory tree without git (tests, audits)")
     args = ap.parse_args(argv)
-    if args.tree:
-        violations = run_tree(args.tree)
-    elif args.staged:
-        violations = run_staged()
-    else:
-        violations = run_all()
+    try:
+        if args.tree:
+            violations = run_tree(args.tree)
+        elif args.staged:
+            violations = run_staged()
+        else:
+            violations = run_all()
+    except GitError as exc:
+        print(f"🚫 SECRET GUARD: cannot scan ({exc}).")
+        print("   Not inside a git work tree — run `git ls-files` there, or")
+        print("   scan a directory without git: python scripts/secret_guard.py"
+              " --tree DIR")
+        return 2
     if violations:
         print("🚫 SECRET GUARD: possible secret(s) — BLOCKED")
         for v in violations:

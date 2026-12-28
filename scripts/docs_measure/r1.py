@@ -29,17 +29,34 @@ def runtime() -> tuple[str, str]:
 
 
 def xyz_formula(path: Path) -> dict[str, int]:
-    """Element counts of an XYZ file (with or without its two header lines)."""
-    counts: dict[str, int] = {}
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        parts = line.split()
-        if len(parts) >= 4 and re.fullmatch(r"[A-Z][a-z]?", parts[0]):
-            try:
-                [float(x) for x in parts[1:4]]
-            except ValueError:
-                continue
-            counts[parts[0]] = counts.get(parts[0], 0) + 1
-    return counts
+    """Element counts shared by every frame of an XYZ file.
+
+    Frames are read by the framework's one XYZ frame parser
+    (:func:`delfin.common.weddell_judge.xyz_frames`): a text starting with
+    an atom count is read block by block, a text of bare atom rows is one
+    frame. A trajectory of the same molecule therefore keeps that
+    molecule's formula instead of summing to k times it, and a final frame
+    cut off by a killed job is not counted. Returns {} when the frames
+    hold different molecules or the file has no atoms: such a file has no
+    single formula.
+    """
+    # Deferred like every other delfin import in scripts/docs_measure
+    # (keys.py, llm.py): a measurement script must keep working in a
+    # subprocess whose tree has no delfin package -- the keys verb builds
+    # one and runs the CLI there.
+    from delfin.common.weddell_judge import xyz_frames
+    frames = xyz_frames(path.read_text(encoding="utf-8", errors="replace"))
+    if not frames:
+        return {}
+
+    def counts(rows: list[str]) -> dict[str, int]:
+        symbols = [row.split()[0] for row in rows]
+        return {s: symbols.count(s) for s in sorted(set(symbols))}
+
+    first = counts(frames[0][1])
+    if any(counts(rows) != first for _, rows in frames[1:]):
+        return {}
+    return first
 
 
 def parse_formula(formula: str) -> dict[str, int]:

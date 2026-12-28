@@ -55,6 +55,8 @@ only — ``--seed S`` twice gives the same bytes.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from .molecule import mol_from_smiles
 from .types import Candidate
 
@@ -76,21 +78,68 @@ BINNED_REJECTION_CLASSES = ("describable_unselected", "duplicate")
 #: REFUSE an unknown axis instead of binning every molecule as
 #: undescribable and reporting an empty map as a measured result.
 SUPPORTED_AXES = ("heavy_atoms", "mol_wt", "logp", "tpsa",
-                  "molar_refractivity", "num_rings", "frac_csp3")
+                  "molar_refractivity", "num_rings", "frac_csp3",
+                  "conjugated_span", "backbone_twist")
+
+#: The axes that read the conjugated core rather than the whole molecule
+#: (:mod:``delfin.chemdarwin.descriptors``). They are the two a chromophore
+#: campaign maps on, and they are NOT cheap in the way the RDKit ones are:
+#: measured on this host, ``conjugated_span`` is under 10 ms, while
+#: ``backbone_twist`` embeds 64 conformers and minimises them, which took
+#: 1.4 s on 4-dimethylamino-4'-nitrostilbene and 1.7 s on its dicyanovinyl
+#: analogue -- the same order as the beta measurement the run is spending
+#: its budget on. A run asks for a candidate's coordinates up to three
+#: times (placement, a sibling, a duplicate), so the value is cached below;
+#: the descriptors are deterministic, which is what makes that safe.
+SHAPE_AXES = ("conjugated_span", "backbone_twist")
+
+#: How many (smiles, axis) pairs the shape cache keeps.
+SHAPE_CACHE_SIZE = 4096
+
+
+@lru_cache(maxsize=SHAPE_CACHE_SIZE)
+def _shape_axis(smiles: str, axis: str) -> "float | None":
+    """One shape axis for *smiles*, or ``None`` with the descriptor's reason
+    discarded -- the caller counts it as undescribable either way.
+
+    Cached because the two descriptors are a definition, not a measurement
+    of the host: the same SMILES and the same embedding seed give the same
+    number to the last digit (descriptors.py states and tests this), so a
+    repeat inside one process cannot differ from the first call.
+    """
+    from .descriptors import backbone_twist, conjugated_span
+
+    if axis == "conjugated_span":
+        result = conjugated_span(smiles)
+    elif axis == "backbone_twist":
+        result = backbone_twist(smiles)
+    else:  # pragma: no cover - guarded by SHAPE_AXES at both call sites
+        raise KeyError(axis)
+    return None if result.value is None else float(result.value)
 
 
 def descriptor_axes(smiles: str, axes: tuple[str, ...]) -> tuple[float, ...]:
-    """The archive's binning coordinates for *smiles*, RDKit descriptors only.
+    """The archive's binning coordinates for *smiles*, from RDKit and shape.
 
-    These are the *behavioural descriptors* the map is gridded on — cheap
-    structural numbers, deliberately not the fitness: knowing a niche from
-    a heavy-atom count must not cost an oracle call, which is why the
-    archive's axes come from RDKit while the score comes from the run's
-    oracle. Returns ``None``-free floats or ``None`` when *smiles* cannot
-    be parsed or an axis is unknown (the caller records the reason).
+    These are the *behavioural descriptors* the map is gridded on, and they
+    are deliberately not the fitness: knowing a niche from a heavy-atom
+    count must not cost an oracle call, which is why the archive's axes come
+    from the structure while the score comes from the run's oracle. Returns
+    ``None``-free floats, or ``None`` when *smiles* cannot be parsed, an axis
+    is unknown, or a shape axis refuses the molecule (the caller records the
+    reason).
 
     Supported axes: ``heavy_atoms``, ``mol_wt``, ``logp``, ``tpsa``,
-    ``molar_refractivity``, ``num_rings``, ``frac_csp3``.
+    ``molar_refractivity``, ``num_rings``, ``frac_csp3`` -- RDKit
+    descriptors, microseconds each -- and ``conjugated_span`` and
+    ``backbone_twist``, which read the conjugated core itself
+    (:mod:``delfin.chemdarwin.descriptors``). The span is as cheap as the
+    rest; the twist embeds and minimises 64 conformers and cost 1.4-1.7 s
+    per chromophore when measured, so a map gridded on it pays for its
+    axes. That is the trade it exists for: a mass x logP grid moves a
+    push-pull chromophore when an alkyl chain grows, which changes nothing
+    about the chromophore, and barely moves it when the bridge changes,
+    which changes everything.
     """
     from rdkit.Chem import Crippen, Descriptors, rdMolDescriptors
 
@@ -108,10 +157,23 @@ def descriptor_axes(smiles: str, axes: tuple[str, ...]) -> tuple[float, ...]:
     mol = mol_from_smiles(smiles)
     if mol is None:
         return None
-    try:
-        return tuple(float(getters[name](mol)) for name in axes)
-    except KeyError:
-        return None
+    values: list[float] = []
+    for name in axes:
+        if name in SHAPE_AXES:
+            # A shape axis reads the conjugated core and can refuse: a
+            # molecule with no donor-acceptor backbone has no span and no
+            # twist, and the run counts that as undescribable rather than
+            # inventing a zero that would bin it with the coplanar ones.
+            shaped = _shape_axis(smiles, name)
+            if shaped is None:
+                return None
+            values.append(shaped)
+            continue
+        getter = getters.get(name)
+        if getter is None:
+            return None
+        values.append(float(getter(mol)))
+    return tuple(values)
 
 
 class NicheMap:
@@ -182,14 +244,22 @@ class NicheMap:
     #: does not prescribe bin widths for arbitrary descriptors — a grid that
     #: coarse or fine is THIS package's choice, stated so.
     _WIDTHS = {"heavy_atoms": 1.0, "mol_wt": 24.0, "logp": 1.0, "tpsa": 20.0,
-               "molar_refractivity": 4.0, "num_rings": 1.0, "frac_csp3": 0.25}
+               "molar_refractivity": 4.0, "num_rings": 1.0, "frac_csp3": 0.25,
+               # One pi atom, and 5 degrees. The twist's width is chosen
+               # above its own reproducibility: measured across four
+               # embedding seeds, the worst seed-to-seed spread at 64
+               # conformers is 2.8 degrees (descriptors.py), so a finer bin
+               # would put neighbouring cells inside the noise of the
+               # number that fills them.
+               "conjugated_span": 1.0, "backbone_twist": 5.0}
 
     #: Descriptors whose value is an integer by construction. "Near the
     #: edge" is not a question for them: at a width of one unit every
     #: value sits exactly on a boundary, so the flag was true for every
     #: heavy-atom count a run ever produced and false only for the one
     #: fractional value a test passed it.
-    _INTEGER_AXES = frozenset({"heavy_atoms", "num_rings"})
+    _INTEGER_AXES = frozenset({"heavy_atoms", "num_rings",
+                               "conjugated_span"})
 
     #: Descriptors that take negative values. Their grid is centred on
     #: zero instead of starting there; with an origin at zero every
