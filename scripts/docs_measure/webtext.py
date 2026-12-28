@@ -146,7 +146,11 @@ def first_load(root: Path, page: str = "index.html") -> dict:
     loads = re.findall(r"""<(?:script|img|source|video|audio|iframe)\b[^>]*\bsrc=["']([^"']+)["']""", text)
     loads += re.findall(r"""<link\b[^>]*\bhref=["']([^"']+)["']""", text)
     external = sorted({u for u in loads if u.startswith(("http://", "https://", "//"))})
-    local = sorted({u.split("#", 1)[0].split("?", 1)[0] for u in loads} - set(external))
+    # An asset is one count: a CDN URL with a cache-busting ?query is
+    # external, and stripping the query would otherwise leave it in `local`
+    # too (subtracting the unstripped `external` can never remove it).
+    local = sorted({u.split("#", 1)[0].split("?", 1)[0]
+                    for u in loads if not u.startswith(("http://", "https://", "//"))})
     size = len(text.encode("utf-8")) + sum(
         (web / u).stat().st_size for u in local if (web / u).is_file())
     return {"bytes": size, "local_files": len(local) + 1, "external_loads": len(external),
