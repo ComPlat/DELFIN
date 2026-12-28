@@ -222,6 +222,43 @@ def test_j6_metal_complex_with_large_counter_ion(monkeypatch):
 # ---------------------------------------------------------------------------
 # mutants — killed by the tests above (mutation proof)
 # ---------------------------------------------------------------------------
+def test_j2_intact_single_component_is_never_split(monkeypatch):
+    """M3 killer: the base rule `elif n_large >= 2` — a mutant that lowers it
+    to `>= 1` would call a two-component frame with only ONE large component
+    fragmented (e.g. biphenyl plus a water molecule — the biphenyl counts as
+    large, the water does not).  Both switch positions: no organic_split."""
+    pytest.importorskip("rdkit")
+    biphenyl = Chem.AddHs(Chem.MolFromSmiles(BIPHENYL))
+    assert AllChem.EmbedMolecule(biphenyl, randomSeed=7) == 0
+    AllChem.MMFFOptimizeMolecule(biphenyl, maxIters=2000)
+    water = Chem.AddHs(Chem.MolFromSmiles("O"))
+    assert AllChem.EmbedMolecule(water, randomSeed=7) == 0
+    syms, P = [], []
+    x_cursor = None
+    for m in (biphenyl, water):
+        fsyms = [a.GetSymbol() for a in m.GetAtoms()]
+        fP = np.array(m.GetConformer().GetPositions(), float)
+        if x_cursor is not None:
+            fP = fP.copy()
+            fP[:, 0] += x_cursor + 6.0 - fP[:, 0].min()
+        x_cursor = fP[:, 0].max()
+        syms.extend(fsyms)
+        P.append(fP)
+    P = np.vstack(P)
+    keep = [i for i, s in enumerate(syms) if s != "H"]
+    syms_h, P_h = [syms[i] for i in keep], P[keep]
+    atoms = [(s, float(p[0]), float(p[1]), float(p[2]))
+             for s, p in zip(syms_h, P_h)]
+    for env in ({"WEDDELL2_ORGANIC_SALT": "0"},
+                {"WEDDELL2_ORGANIC_SALT": "1"}):
+        monkeypatch.setenv("WEDDELL2_ORGANIC_SALT", env["WEDDELL2_ORGANIC_SALT"])
+        r = G.analyze_frame(atoms)
+        assert r["n_heavy_fragments_raw"] == 2
+        assert organic_split_reasons(r) == [], r
+        assert not r["fragmented"]
+    monkeypatch.delenv("WEDDELL2_ORGANIC_SALT", raising=False)
+
+
 def test_mutant_killers():
     """Mutation proof: each mutant of the changed lines is killed by an assert
     above.  Recorded here as explicit checks the suite runs."""
@@ -233,6 +270,11 @@ def test_mutant_killers():
     # mutant 3: `organic_salt_on()` replaced with `True`
     #   -> switch-off reads would change: killed by test_j5 and test_j1's
     #      second half.
+    # mutant 4 (M3): the base rule `elif n_large >= 2` replaced with `>= 1`
+    #   -> a ONE-component intact molecule (n_large == 1) would be called
+    #      fragmented.  Killed by test_j2_intact_single_component: an intact
+    #      biphenyl frame (one component) must produce NO organic_split
+    #      reason with the switch off AND on.
     assert callable(G.organic_salt_on)
     assert callable(G.smiles_large_fragment_count)
     # the counter is size-band exact (>= 6 heavy atoms, same band as the frame)
