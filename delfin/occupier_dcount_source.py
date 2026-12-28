@@ -102,17 +102,92 @@ def parent_smiles(config: Dict[str, Any], root: Optional[Path] = None) -> Tuple[
 
 
 def _parent_mol(smiles: str):
+    """(mol, sanitised) of the parent SMILES; a mol read only unsanitised is not trusted for the cut."""
     from rdkit import Chem, RDLogger
     RDLogger.DisableLog("rdApp.*")
     mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
-        mol = Chem.MolFromSmiles(smiles, sanitize=False)
-        if mol is not None:
-            try:
-                Chem.SanitizeMol(mol, Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES)
-            except Exception:  # noqa: BLE001 - the cut works on the graph as written
-                pass
-    return mol
+    if mol is not None:
+        return mol, True
+    mol = Chem.MolFromSmiles(smiles, sanitize=False)
+    if mol is not None:
+        try:
+            Chem.SanitizeMol(mol, Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES)
+        except Exception:  # noqa: BLE001 - kept for the metal count only
+            pass
+    return mol, False
+
+
+# Every metal of the periodic table (alkali, alkaline earth, d and f block, and
+# the p-block metals Al, Ga, In, Sn, Tl, Pb, Bi, Po); the metalloids are left
+# out.  A second metal of any kind makes the complex multinuclear for the d
+# count: an f-block or main-group partner is no spectator to the spin states.
+_METAL_Z = frozenset({3, 4, 11, 12, 13} | set(range(19, 32)) | set(range(37, 51))
+                     | set(range(55, 85)) | set(range(87, 119)))
+
+
+def _is_metal(symbol: str) -> bool:
+    from rdkit import Chem
+    try:
+        return Chem.GetPeriodicTable().GetAtomicNumber(str(symbol)) in _METAL_Z
+    except Exception:  # noqa: BLE001 - not an element symbol
+        return False
+
+
+def _metal_census(symbols: List[str]) -> Tuple[List[str], List[str]]:
+    """(d-block metals, other metals) among the element symbols."""
+    from delfin.manta._oxidation_state import _OX_GROUP
+    d_metals = [s for s in symbols if s in _OX_GROUP]
+    others = [s for s in symbols if s not in _OX_GROUP and _is_metal(s)]
+    return d_metals, others
+
+
+# Donor atoms with a neutral (L-type) form: written with implicit hydrogens on
+# a plain bond to the metal (N[Cr], O[Fe], P(C)(C)(C)[Ni]) the SMILES reads as
+# the anion (amide, hydroxide, P-H phosphide), which is rarely what was meant.
+_L_CAPABLE_DONORS = frozenset({"N", "P", "As", "O", "S", "Se"})
+
+
+def _donor_reading_problem(mol, metal_idx: int, smiles: str = "") -> str:
+    """Why the bond cut cannot be trusted for this SMILES, or "".
+
+    Two writings the cut misreads by two electrons without noticing: an
+    aromatic donor on a plain bond (pyridine, bpy, phen written lower-case,
+    read as an amide; Mn(II)(phen)Cl2 would come out Mn(IV)), and a
+    heteroatom donor whose implicit hydrogens turn a neutral ligand into an
+    anion (Cr(III)Cl3(NH3)3 written N[Cr] would come out Cr(VI)).  The
+    charge-separated ([n+], [NH3+]) and dative (->) writings are read right.
+    """
+    from rdkit import Chem
+    metal = mol.GetAtomWithIdx(int(metal_idx))
+    # aromatic as WRITTEN: sanitising can re-perceive a lower-case donor ring
+    # as non-aromatic and still leave the amide reading behind
+    written = Chem.MolFromSmiles(smiles, sanitize=False) if smiles else None
+    if written is not None and written.GetNumAtoms() != mol.GetNumAtoms():
+        written = None
+    for bond in metal.GetBonds():
+        donor = bond.GetOtherAtom(metal)
+        if bond.GetBondType() == Chem.BondType.DATIVE:
+            continue
+        # pyridine-type: a neutral ring N whose lone pair is not part of the
+        # ring (six-membered aromatic ring), or one written aromatic that the
+        # sanitised molecule no longer is.  A pyrrole-type N (porphyrin,
+        # pyrrolide, pyrazolate) stays aromatic with the metal bond and is
+        # read right as an anion.
+        written_aromatic = written is not None and written.GetAtomWithIdx(donor.GetIdx()).GetIsAromatic()
+        ring_info = mol.GetRingInfo()
+        in_six = any(len(r) == 6 and donor.GetIdx() in r and int(metal_idx) not in r
+                     and all(mol.GetAtomWithIdx(k).GetIsAromatic() for k in r) for r in ring_info.AtomRings())
+        aromatic = (written_aromatic and not donor.GetIsAromatic()) or (donor.GetIsAromatic() and in_six)
+        if aromatic and donor.GetFormalCharge() == 0 and donor.GetSymbol() in _L_CAPABLE_DONORS:
+            return (f"an aromatic donor ({donor.GetSymbol().lower()}) is bound to the metal by a plain bond, "
+                    "which reads as an anion; write it charge-separated ([n+]) or dative (->), or set "
+                    f"{OXIDATION_STATE_KEY}")
+        if (donor.GetSymbol() in _L_CAPABLE_DONORS and donor.GetFormalCharge() == 0
+                and donor.GetNumImplicitHs() > 0):
+            return (f"a {donor.GetSymbol()} donor with implicit hydrogens is bound to the metal by a plain bond, "
+                    "which reads as an anion (amide, hydroxide, phosphide); write it charge-separated "
+                    f"([NH3+]) or dative (->), or set {OXIDATION_STATE_KEY}")
+    return ""
 
 
 _XYZ_ATOM = re.compile(r"^\s*([A-Z][a-z]?)\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
@@ -159,14 +234,16 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
         if stated is None:
             return _no("no_smiles", "no SMILES (CONTROL SMILES= or a SMILES in the input file) and no "
                                     f"{OXIDATION_STATE_KEY}; the d count is not read from coordinates")
-        metals = [e for e in (xyz_elements or []) if e in _OX_GROUP]
+        metals, other_metals = _metal_census(list(xyz_elements or []))
         if not xyz_elements:
             return _no("no_structure", "no SMILES and no start geometry to take the metal from")
         if not metals:
             return _no("no_d_metal", "no d-block metal in the start geometry")
-        if len(metals) > 1:
-            return _no("multinuclear", f"{len(metals)} d-block metals in the start geometry: multinuclear "
-                                       "complexes keep the fixed sequence", metal=metals[0], n_metals=len(metals))
+        if len(metals) + len(other_metals) > 1:
+            return _no("multinuclear", f"{len(metals) + len(other_metals)} metals in the start geometry "
+                                       f"({', '.join(metals + other_metals)}): multinuclear or f-block "
+                                       "complexes keep the fixed sequence", metal=metals[0],
+                       n_metals=len(metals) + len(other_metals))
         metal = metals[0]
         d = _OX_GROUP[metal] - stated
         if not 0 <= d <= 10:
@@ -174,18 +251,20 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
         return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": stated, "d": d,
                 "source": f"{OXIDATION_STATE_KEY} (metal from the start geometry)"}
     try:
-        mol = _parent_mol(smiles)
+        mol, sanitised = _parent_mol(smiles)
     except Exception:  # noqa: BLE001
-        mol = None
+        mol, sanitised = None, False
     if mol is None:
         return _no("smiles_unreadable", "the SMILES could not be read")
     metals_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() in _OX_GROUP]
+    _d, other_metals = _metal_census([a.GetSymbol() for a in mol.GetAtoms()])
     if not metals_idx:
         return _no("no_d_metal", "no d-block metal in the SMILES")
     metal = mol.GetAtomWithIdx(metals_idx[0]).GetSymbol()
-    if len(metals_idx) > 1:
-        return _no("multinuclear", f"{len(metals_idx)} d-block metals: multinuclear complexes keep the "
-                                   "fixed sequence", metal=metal, n_metals=len(metals_idx))
+    if len(metals_idx) + len(other_metals) > 1:
+        names = [mol.GetAtomWithIdx(i).GetSymbol() for i in metals_idx] + other_metals
+        return _no("multinuclear", f"{len(names)} metals ({', '.join(names)}): multinuclear or f-block "
+                                   "complexes keep the fixed sequence", metal=metal, n_metals=len(names))
     group = _OX_GROUP[metal]
     if stated is not None:
         d = group - stated
@@ -193,6 +272,12 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
             return _no("override_invalid", f"{metal}({_ROMAN[stated]}) gives d{d}", metal=metal, n_metals=1)
         return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": stated, "d": d,
                 "source": OXIDATION_STATE_KEY}
+    if not sanitised:
+        return _no("smiles_unsanitisable", "RDKit could not sanitise the SMILES, so its bond cut is not "
+                                             f"trusted; set {OXIDATION_STATE_KEY}", metal=metal, n_metals=1)
+    problem = _donor_reading_problem(mol, metals_idx[0], smiles)
+    if problem:
+        return _no("donor_unreadable", problem, metal=metal, n_metals=1)
     try:
         cut = _ox_cut_full(mol, metals_idx[0])
     except Exception:  # noqa: BLE001
@@ -265,8 +350,11 @@ def record_parent(config: Dict[str, Any], root: Path) -> Optional[Dict[str, Any]
             pass
     config[_CONFIG_KEY] = record
     if record.get("status") == "ok":
-        logger.info("OCCUPIER sequence source dcount: parent %s(%s) d%s (%s)", record["metal"],
-                    _ROMAN[record["os"]], record["d"], record["source"])
+        stated = str(record.get("source", "")).startswith(OXIDATION_STATE_KEY)
+        logger.log(logging.INFO if stated else logging.WARNING,
+                   "OCCUPIER_candidates=dcount: the metal is %s(%s) d%s, %s the %s%s", record["metal"],
+                   _ROMAN[record["os"]], record["d"], "as stated in" if stated else "read from",
+                   record["source"], "" if stated else f"; if that is wrong, set {OXIDATION_STATE_KEY}")
     else:
         logger.warning("OCCUPIER sequence source dcount: fixed sequence for every stage: %s", record.get("reason"))
     return record
@@ -382,8 +470,10 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
                                ligand_radical_pairs=True)
     if result.sequence is None:
         return None, result.reason
+    read = "" if str(info.get("source", "")).startswith(OXIDATION_STATE_KEY) else \
+        f" (read, not stated: set {OXIDATION_STATE_KEY} if it is wrong)"
     note = (f"d count: parent {info['metal']}({_ROMAN[int(info['os'])]}) d{info['d']} from the "
-            f"{info['source']}; charge {int(delta):+d}; {len(result.sequence)} candidates, metal- "
+            f"{info['source']}{read}; charge {int(delta):+d}; {len(result.sequence)} candidates, metal- "
             f"and ligand-centred")
     return result.sequence, note
 

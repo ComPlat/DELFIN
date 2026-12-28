@@ -318,3 +318,58 @@ def test_a_broken_fixed_resolution_is_not_swallowed_when_no_d_count_list_stands_
         seqs.resolve_sequences_for_delta({"OCCUPIER_candidates": "dcount"}, 1, "even")
     config = {"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": FE3}
     assert is_dcount_sequence(seqs.resolve_sequences_for_delta(config, 1, "even")["even_seq"])
+
+
+# ------------------------------------- SMILES the bond cut would misread (Fable review F2/F3)
+
+@pytest.mark.parametrize("smiles", [
+    "N[Cr](N)(N)(Cl)(Cl)Cl",                         # NH3 with implicit H: reads as amide, Cr(VI)
+    "O[Fe](O)(Cl)(Cl)Cl",                            # water with implicit H: reads as hydroxide
+    "CP(C)(C)[Ni](Cl)(Cl)P(C)(C)C",                  # phosphane on a plain bond: reads as P-H phosphide
+    "Cl[Fe](Cl)(n1ccccc1)n1ccccc1",                  # pyridine, lower-case, plain bond
+    "Cl[Mn]2(Cl)n1cccc3ccc4cccn2c4c13",              # phen, lower-case, plain bonds
+])
+def test_a_donor_the_cut_would_misread_falls_back(smiles):
+    info = parent_from_smiles(smiles, 0)
+    assert info["status"] in {"donor_unreadable", "smiles_unsanitisable", "smiles_unreadable"}, info
+    assert info.get("reason")
+
+
+@pytest.mark.parametrize("smiles, metal, os_, d", [
+    ("[NH3+][Cr-3]([NH3+])([NH3+])(Cl)(Cl)Cl", "Cr", 3, 3),   # charge-separated
+    ("N->[Cr](<-N)(<-N)(Cl)(Cl)Cl", "Cr", 3, 3),              # dative
+    ("Cl[Fe-2](Cl)([n+]1ccccc1)[n+]1ccccc1", "Fe", 2, 6),     # pyridine charge-separated
+])
+def test_the_charge_separated_and_dative_writings_are_read_right(smiles, metal, os_, d):
+    info = parent_from_smiles(smiles, 0)
+    assert (info["status"], info["metal"], info["os"], info["d"]) == ("ok", metal, os_, d), info
+
+
+def test_a_stated_oxidation_state_rescues_a_misread_smiles():
+    info = parent_from_smiles("N[Cr](N)(N)(Cl)(Cl)Cl", 0, "+3")
+    assert (info["status"], info["d"]) == ("ok", 3)
+
+
+@pytest.mark.parametrize("smiles", ["Cl[Cu]Cl.Cl[Gd](Cl)Cl", "Cl[Fe](Cl)(Cl)Cl.[Na+]", "Cl[Co](Cl)[Sn](Cl)(Cl)Cl"])
+def test_a_second_metal_of_any_kind_falls_back(smiles):
+    info = parent_from_smiles(smiles, 0)
+    assert info["status"] == "multinuclear" and "f-block" in info["reason"], info
+
+
+def test_a_second_metal_in_the_start_geometry_falls_back():
+    info = parent_from_smiles("", 0, "+3", xyz_elements=["Fe", "Cl", "Gd", "Cl"])
+    assert info["status"] == "multinuclear"
+
+
+def test_occupier_txt_says_the_oxidation_state_was_read_and_how_to_correct_it():
+    config = {"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": FE3}
+    seq, note = dcount_resolution(config, 1, "even")
+    assert "Fe(III) d5" in note and "set metal_oxidation_state if it is wrong" in note
+    stated = dict(FE3, source="metal_oxidation_state")
+    _seq, note2 = dcount_resolution({"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": stated}, 1, "even")
+    assert "if it is wrong" not in note2
+
+
+def test_an_aryl_carbon_on_a_plain_bond_is_still_read():
+    info = parent_from_smiles("Cl[Ni]c1ccccc1", 0)
+    assert (info["status"], info["metal"], info["os"]) == ("ok", "Ni", 2), info
