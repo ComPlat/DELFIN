@@ -15,8 +15,8 @@ SMILES the metal is taken from the start geometry's element list.  The result
 is recorded in the run folder (``.delfin_occ_dcount_parent.json``) together
 with what it was read from (SMILES, charge, stated oxidation state) and the
 folder it belongs to: a stage uses it only in that run and only while its
-CONTROL still says the same, and a record that cannot be written means the
-fixed sequence, never an older record.
+CONTROL still says the same; a caller whose record cannot be written keeps
+the fixed sequence (and never removes a record another stage wrote).
 
 Every way this can fail ends in today's fixed sequence with the reason in the
 log and in OCCUPIER.txt: no SMILES, several metals, a bond cut that cannot
@@ -38,6 +38,8 @@ import logging
 import os
 import re
 import shutil
+import threading
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -230,8 +232,8 @@ def record_parent(config: Dict[str, Any], root: Path) -> Optional[Dict[str, Any]
     The record holds what it was read from -- the SMILES, the CONTROL charge,
     the stated oxidation state -- and the run folder it belongs to; a stage
     uses it only while its own CONTROL says the same (:func:`load_parent`).
-    When it cannot be written, every stage keeps the fixed sequence with that
-    reason, never an older record.
+    When it cannot be written, this caller keeps the fixed sequence with that
+    reason; a record another writer put there is left alone.
     """
     if not dcount_mode(config):
         return None
@@ -247,15 +249,18 @@ def record_parent(config: Dict[str, Any], root: Path) -> Optional[Dict[str, Any]
     record = {**info, "record_version": 1, "root": str(root.resolve()), "smiles": smiles,
               "smiles_source": where, "charge": charge, "override": override}
     target = root / RECORD_NAME
+    # A name of its own per writer (stages set up in parallel record at once);
+    # on failure only this caller keeps the fixed sequence -- the record
+    # another writer put there is never removed.
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
     try:
-        tmp = target.with_name(target.name + ".tmp")
         tmp.write_text(json.dumps(record, sort_keys=True, indent=1) + "\n", encoding="utf-8")
         os.replace(tmp, target)
     except OSError as exc:
         record = {**record, "status": "record_failed",
                   "reason": f"the parent record could not be written in the run folder ({exc})"}
         try:
-            target.unlink()
+            tmp.unlink()
         except OSError:
             pass
     config[_CONFIG_KEY] = record
@@ -441,21 +446,41 @@ def _input_as_compared(inp: Path) -> Optional[List[str]]:
 def keep_output_aside(inp_path: Path, out_path: Path) -> Optional[Path]:
     """Make the output path safe for ORCA's "w" before a d-count configuration runs again.
 
-    A name that shares its inode with another file (a hard link) is removed
-    first -- the other name keeps the data, and ORCA truncating the shared
-    inode would destroy it.  A finished output is then moved aside
-    (``<out>.before-rerun``); an unfinished one is left for ORCA to replace.
+    An output whose file has more than one name (a hard link -- to another
+    candidate's output, or from a backup made with cp -al / rsync
+    --link-dest) is renamed to a reserved ``<out>.before-rerun[-n]`` first:
+    the file and every other name keep their data, and ORCA truncating a
+    shared inode cannot reach them.  Otherwise a finished output is moved
+    aside the same way; an unfinished one is left for ORCA to replace.
     """
-    from delfin.cli_recalc import _keep_output_before_rerun
+    from delfin.cli_recalc import _keep_output_before_rerun, _reserve_kept_path
     out_path = Path(out_path)
     try:
-        if out_path.is_file() and out_path.stat().st_nlink > 1:
-            out_path.unlink()
-            logger.info("[%s] %s shared its file with another name; unlinked before the rerun",
-                        out_path.parent.name, out_path.name)
-            return None
+        shared = out_path.is_file() and out_path.stat().st_nlink > 1
     except OSError:
-        pass
+        shared = False
+    if shared:
+        kept = _reserve_kept_path(out_path)
+        if kept is not None:
+            try:
+                os.replace(out_path, kept)
+                logger.info("[%s] %s shares its file with another name; kept as %s before the rerun",
+                            out_path.parent.name, out_path.name, kept.name)
+                return kept
+            except OSError:
+                try:
+                    kept.unlink()
+                except OSError:
+                    pass
+        # no free name: give the path a file of its own, so ORCA's "w" cannot
+        # truncate the shared one
+        tmp = out_path.with_name(f"{out_path.name}.{uuid.uuid4().hex}.unshare")
+        try:
+            shutil.copy2(out_path, tmp)
+            os.replace(tmp, out_path)
+        except OSError:
+            logger.warning("[%s] %s shares its file with another name and could not be separated",
+                           out_path.parent.name, out_path.name)
     return _keep_output_before_rerun(Path(inp_path), out_path, None)
 
 

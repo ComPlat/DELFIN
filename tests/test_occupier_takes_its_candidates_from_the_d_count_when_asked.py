@@ -226,7 +226,7 @@ def test_a_record_copied_from_another_run_is_not_used(tmp_path, monkeypatch):
     assert load_parent(config, 0)[0] is None or load_parent(config, 0)[0]["root"] == str(root.resolve())
 
 
-def test_a_record_that_cannot_be_written_means_the_fixed_list(tmp_path, monkeypatch):
+def test_a_record_that_cannot_be_written_means_the_fixed_list_for_this_caller(tmp_path, monkeypatch):
     root = tmp_path / "run"
     root.mkdir()
     (root / RECORD_NAME).write_text(json.dumps({"status": "ok", "d": 5, "metal": "Fe", "os": 3,
@@ -240,11 +240,13 @@ def test_a_record_that_cannot_be_written_means_the_fixed_list(tmp_path, monkeypa
             raise OSError("read-only file system")
         return real_replace(src, dst)
 
+    before = (root / RECORD_NAME).read_text()
     monkeypatch.setattr("delfin.occupier_dcount_source.os.replace", refuse)
     config = {"OCCUPIER_candidates": "dcount", "SMILES": "Cl[Fe](Cl)Cl", "charge": 0}
     record = record_parent(config, root)
     assert record["status"] == "record_failed"
-    assert not (root / RECORD_NAME).exists(), "no stale record is left for the stages"
+    assert (root / RECORD_NAME).read_text() == before, "a record another stage wrote is never removed"
+    assert not list(root.glob("*.tmp")), "no temporary file is left"
     seq, why = dcount_resolution(config, 0, "odd")
     assert seq is None and "could not be written" in why
 

@@ -513,6 +513,29 @@ def _strip_infos_and_esd_sections(text: str) -> str:
 
     return text
 
+def _control_text_runs_auto(text: str) -> bool:
+    """Whether a CONTROL text runs the auto workflow (its sequence blocks are generated, not the user's).
+
+    With OCCUPIER_candidates set, resolve_occupier_candidates decides (auto and
+    dcount generate, manually keeps the user's blocks) -- the same answer every
+    other reader gets.  Without it the historical text check stands unchanged
+    (a literal OCCUPIER_method=auto line), so older CONTROL files strip exactly
+    what they always did.
+    """
+    legacy = "OCCUPIER_method=auto" in text
+    if "OCCUPIER_candidates" not in text:
+        return legacy
+    try:
+        from .config import parse_control_text
+        parsed = parse_control_text(text)
+    except Exception:  # noqa: BLE001 - unreadable text: the historical answer
+        return legacy
+    value = str(parsed.get("OCCUPIER_candidates") or "").strip()
+    if not value or (value.startswith("[") and value.endswith("]")):
+        return legacy
+    from delfin.common.control_validator import resolve_occupier_candidates
+    return resolve_occupier_candidates(parsed) != "manually"
+
 
 def remove_existing_sequence_blocks(
     control_path: Path,
@@ -545,7 +568,7 @@ def remove_existing_sequence_blocks(
 
     if preserve_auto_sequences:
         return original
-    is_auto = "OCCUPIER_method=auto" in original
+    is_auto = _control_text_runs_auto(original)
 
     if force:
         # For copied CONTROL files

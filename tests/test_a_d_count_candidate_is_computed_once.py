@@ -284,15 +284,20 @@ def test_an_adopted_calculation_is_a_copy_and_a_rerun_leaves_the_original_alone(
         assert (stage / name).read_bytes() == data, f"{name} of the fixed list was changed"
 
 
-def test_a_shared_output_name_is_unlinked_before_a_rerun(tmp_path):
+def test_a_shared_output_name_is_kept_aside_before_a_rerun(tmp_path):
     from delfin.occupier_dcount_source import keep_output_aside
 
+    # a hard link from another candidate, or from a backup (cp -al, rsync --link-dest)
     (tmp_path / "output7.out").write_text("finished\n")
     os.link(tmp_path / "output7.out", tmp_path / "output105.out")
     (tmp_path / "input105.inp").write_text("! x\n")
-    keep_output_aside(tmp_path / "input105.inp", tmp_path / "output105.out")
+    kept = keep_output_aside(tmp_path / "input105.inp", tmp_path / "output105.out")
+    assert kept == tmp_path / "output105.out.before-rerun" and kept.read_text() == "finished\n"
     assert not (tmp_path / "output105.out").exists()
+    with open(tmp_path / "output105.out", "w") as fh:  # what ORCA does next
+        fh.write("rerun\n")
     assert (tmp_path / "output7.out").read_text() == "finished\n"
+    assert kept.read_text() == "finished\n"
 
 
 # ------------------------------- the winner of a d-count stage reaches the next stage

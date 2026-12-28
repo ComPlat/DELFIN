@@ -3978,10 +3978,24 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     # older one decides, as before, and OCCUPIER_candidates mirrors it; with
     # it, OCCUPIER_method follows (dcount builds on the auto workflow), so
     # every reader of OCCUPIER_method sees the same choice.
+    # The derived key is an alias fill: the template defaults merged in by
+    # read_control_file / OCCUPIER_parser must not put "auto" back over it.
     candidates = resolve_occupier_candidates(config)
-    validated["OCCUPIER_candidates"] = candidates
-    if str(config.get("OCCUPIER_candidates", "") or "").strip():
-        validated["OCCUPIER_method"] = "manually" if candidates == "manually" else "auto"
+    derived: dict[str, Any] = {}
+    if not _unset_control_value(config.get("OCCUPIER_candidates")):
+        validated["OCCUPIER_candidates"] = candidates
+        method = "manually" if candidates == "manually" else "auto"
+        validated["OCCUPIER_method"] = method
+        if _unset_control_value(config.get("OCCUPIER_method")) and method != "auto":
+            derived["OCCUPIER_method"] = method
+    else:
+        validated["OCCUPIER_candidates"] = candidates
+        if candidates != "auto":
+            derived["OCCUPIER_candidates"] = candidates
+    if derived:
+        fills = dict(validated.get("_alias_fills") or {})
+        fills.update(derived)
+        validated["_alias_fills"] = fills
 
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)
