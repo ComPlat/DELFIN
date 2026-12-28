@@ -37,6 +37,21 @@ SEEDS = ["CCO", "c1ccccc1", "CC(=O)O", "CCCO"]
 OPERATOR_NAMES = sorted(OPERATORS)
 ORACLE_NAMES = sorted(ORACLES)
 
+#: The parent sets a conformance row applies, by arity. It must be at
+#: least as long as the widest arity the registry holds AND chemically
+#: able to fire: handing every operator the same TWO parents left the
+#: arity-3 morphing row permanently in its "needs 3 parents" refusal, and
+#: (CCO, benzene) never fires the biaryl coupling either -- the row then
+#: iterated over zero candidates, a parametrized case that proves nothing
+#: (cd-ruleset item 5). CCO carries the alcohol site; benzene the coupling
+#: site; the benzene-benzene pair is what makes biphenyl.
+PARENTS_BY_ARITY = {
+    1: [Candidate("CCO", ("seed",))],
+    2: [Candidate("c1ccccc1", ("seed",)), Candidate("c1ccccc1", ("seed",))],
+    3: [Candidate("CCO", ("seed",)), Candidate("c1ccccc1", ("seed",)),
+        Candidate("CCC", ("seed",))],
+}
+
 
 def test_control_cli_parser_builds_and_helps():
     """Does not import delfin/chemdarwin: passes on base and branch alike."""
@@ -54,13 +69,50 @@ def test_control_cli_parser_builds_and_helps():
 @pytest.mark.parametrize("name", OPERATOR_NAMES)
 def test_operator_offspring_are_valid(name):
     op = get_operator(name)
-    outcome = op.apply([Candidate("CCO", ("seed",)),
-                        Candidate("c1ccccc1", ("seed",))],
-                       _make_rng(name))
+    # Parents by arity: every row must reach the operator's product path.
+    # Two parents for all made the arity-3 row a permanent refusal whose
+    # candidate loop never ran (cd-ruleset item 5).
+    parents = PARENTS_BY_ARITY.get(op.arity, PARENTS_BY_ARITY[3])
+    outcome = op.apply(parents, _make_rng(name))
     for candidate in outcome.candidates:
         assert candidate.smiles, f"{name} returned an empty SMILES"
-        assert candidate.smiles not in {"CCO", "c1ccccc1"}, (
+        parent_set = {p.smiles for p in parents[:op.arity]}
+        assert candidate.smiles not in parent_set, (
             f"{name} returned a parent unchanged as an offspring")
+    # The row must be able to fail: an operator that answers neither a
+    # candidate nor a reason is the silent failure the base contract
+    # refuses ("say why when nothing survives").
+    assert outcome.candidates or outcome.reason, (
+        f"{name} proposed nothing and said nothing: the row cannot show "
+        f"anything about an operator that answers nothing")
+    if name in {"mutation:oh_to_nh2", "crossover:biaryl",
+                "morphing:ruleset"}:
+        # The shipped three have offspring on THIS pool (CCO carries the
+        # alcohol site, benzene the coupling site, and the morphing engine
+        # consumes the third parent): their rows exercise the loop, not the
+        # refusal branch.
+        assert outcome.candidates, (
+            f"{name} produced nothing on the shipped pool, so this row "
+            f"proves nothing: {outcome.reason}")
+    if getattr(op, "smarts", ""):
+        # A shipped single-reaction operator's reaction IS the line in the
+        # one-source file (package item 2). RED ON BASE for that reason:
+        # morphing_default.txt does not exist there, so the loader raises.
+        from delfin.chemdarwin.rules import load_rule_file, shipped_rules_dir
+        lines = [r.smarts for r in load_rule_file(
+            shipped_rules_dir() / "morphing_default.txt")]
+        assert op.smarts in lines, (
+            f"{name}'s reaction is not a line of the shipped rule-set "
+            f"file: the two sources drifted")
+    if name == "morphing:ruleset":
+        # RED ON BASE for the reason it names: there the engine carries a
+        # module constant and no rule_set name -- the vacuous row this
+        # package fixes (item 5) is exactly the row that reaches the
+        # engine, so the row now also pins WHAT the engine drives: a named
+        # rule set the loader reads.
+        assert getattr(op, "rule_set", None) == "morphing_default", (
+            "the arity-3 row must prove the engine drives a NAMED rule "
+            "set, not a module constant")
 
 
 @pytest.mark.parametrize("name", ORACLE_NAMES)

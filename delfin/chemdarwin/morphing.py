@@ -29,7 +29,12 @@ Guarantees, and why each one is there:
   happily; they are not things a synthesist could order), or a product
   that grew far past the seed (one runaway rule otherwise fills the
   budget with oligomers). All three baselines are read from the seed, so
-  the guard scales with the system instead of hard-coding a size.
+  the guard scales with the system instead of hard-coding a size. Which
+  count reads which baseline, exactly: fragments, radicals and the
+  heavy-atom growth cap are ALWAYS seed-relative; the forbidden and
+  protected pattern filters compare against the molecule the rule was
+  applied to (the seed in round one, a product later) unless the caller
+  pins them to the seed with ``filters_from_seed=True``.
 * **Counting before the next round.** A filtered product is rejected
   before it can enter ``next_round``, so one bad product cannot seed a
   whole bad branch of the iteration tree.
@@ -148,12 +153,19 @@ def _count_aromatic_rings(mol) -> int:
 
 def check_forbidden_patterns(seed_mol, product_mol, forbidden_smarts_list,
                              debug=False, _compiled=None):
-    """Whether a product stayed within the seed's forbidden-pattern counts.
+    """Whether a product stayed within the reference's forbidden-pattern counts.
 
     "Forbidden" means *growth*: a product carrying more matches than its
-    seed crossed a line the chemist drew. Counting relative to the seed
-    (instead of matching absolutely) lets the seed itself contain the
-    pattern.
+    reference crossed a line the chemist drew. Which molecule is the
+    reference is the caller's decision, and the two are NOT the same by
+    default: the three validity guards (fragments, radicals, growth) always
+    measure against the SEED, while this filter and
+    :func:`check_protected_patterns` compare against the molecule the rule
+    was applied to -- the seed in the first round, a product in later
+    rounds -- unless the caller passes ``filters_from_seed=True`` to
+    :func:`apply_rules`, which pins the reference to the seed across
+    rounds. Counting relative to the reference (instead of matching
+    absolutely) lets it contain the pattern itself.
     """
     if not forbidden_smarts_list and not _compiled:
         return True
@@ -177,8 +189,11 @@ def check_protected_patterns(seed_mol, product_mol, protected_smarts_list,
     """Whether a product kept every protected substructure it started with.
 
     The mirror of the forbidden check: a protected pattern may not be
-    *lost* (matches may not drop below the seed's), so a rule that also
-    chews through a group the chemist is keeping is filtered out.
+    *lost* (matches may not drop below the reference's), so a rule that also
+    chews through a group the chemist is keeping is filtered out. The
+    reference is the molecule the rule was applied to unless the caller
+    pinned it to the seed with ``filters_from_seed=True`` — see
+    :func:`check_forbidden_patterns` for which guard reads which baseline.
     """
     if not protected_smarts_list and not _compiled:
         return True

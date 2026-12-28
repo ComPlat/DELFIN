@@ -467,24 +467,130 @@ def _pubchem_lookup(route: str, value: str) -> dict:
     return dict(rec)
 
 
+#: Every character a SMILES written for PubChem is made of: a bracket atom,
+#: a ring closure, the organic-subset element symbols and the bond/branch or
+#: stereo marks.  A tokenizer over this alphabet is the fallback when no
+#: SMILES parser is installed (the agent can be installed without chemistry).
+_SMILES_TOKEN_RE = re.compile(
+    r"\[[^\[\]]*\]"            # bracket atom: element, charge, isotope, class
+    r"|%\d\d"                  # two-digit ring closure
+    r"|\d"                     # ring closure
+    r"|Br|Cl"                  # the two-letter organic subset
+    r"|[BCNOPSFIbcnops]"       # one-letter organic subset (lower = aromatic)
+    r"|[=#$:.()\-@/\\~*]")     # bond, branch, stereo, dummy atom
+#: SMILES syntax marks a chemical name does not carry (the old character
+#: class): kept only for a string the parser read and refused -- an open ring
+#: is still SMILES syntax, never a name.
+_SMILES_MARK_RE = re.compile(r"[=\[\]()#/\\@]")
+_AROMATIC = frozenset("bcnops")
+
+
+def _smiles_tokens(text: str) -> Optional[list]:
+    """The SMILES tokens covering *text* exactly, or None."""
+    tokens, pos = [], 0
+    for m in _SMILES_TOKEN_RE.finditer(text):
+        if m.start() != pos:
+            return None
+        tokens.append(m.group(0))
+        pos = m.end()
+    if not tokens or pos != len(text):
+        return None
+    return tokens
+
+
+def _smiles_grammar(text: str) -> bool:
+    """Whether *text* has SMILES grammar (no parser needed).
+
+    Only reached when RDKit is not installed and *text* carries no SMILES
+    syntax mark: a text with ``(``, ``)``, ``=`` or another mark already
+    took the broken-SMILES branch of :func:`_is_smiles_identifier` (or
+    failed it and then failed to tokenize).  So the tokens here are atoms
+    and ring labels only: they must cover the whole string, ring labels
+    must pair, there must be an atom, and an aromatic letter needs a ring
+    (an unringed ``o`` is a name's letter, not a molecule's: ``Co``,
+    ``In``, ``Sn`` are element names).
+    """
+    tokens = _smiles_tokens(text)
+    if tokens is None:
+        return False
+    open_rings, rings, atoms, aromatic = set(), 0, 0, False
+    for tok in tokens:
+        if tok.isdigit() or tok.startswith("%"):
+            rings += 1
+            if tok in open_rings:
+                open_rings.discard(tok)
+            else:
+                open_rings.add(tok)
+        elif tok in _AROMATIC:
+            aromatic = True
+            atoms += 1
+        elif tok.startswith("[") or tok.isalpha():
+            atoms += 1
+    if open_rings or not atoms:
+        return False
+    return not aromatic or rings > 0
+
+
+def _is_smiles_identifier(text: str) -> bool:
+    """Whether *text* is a SMILES identifier -- grammar, not punctuation.
+
+    RDKit is the parser DELFIN already decides molecules with
+    (``search_sources._parses_as_molecule``, reused here).  A string RDKit
+    reads is a SMILES.  A string RDKit read and refused keeps the smiles
+    route only when it carries SMILES syntax marks and tokenizes as SMILES
+    (an open ring is a broken SMILES, not a compound name); a name never
+    tokenizes.  Without RDKit installed the token grammar decides.
+    """
+    if not text or any(ch.isspace() for ch in text):
+        return False                    # no SMILES carries whitespace
+    from .search_sources import _parses_as_molecule
+    if _parses_as_molecule(text):
+        return True
+    if _SMILES_MARK_RE.search(text) and _smiles_tokens(text):
+        # A parser read it and refused: an open ring is broken SMILES
+        # syntax, not a compound name.  Identical with or without RDKit.
+        return True
+    try:
+        import rdkit  # noqa: F401  -- a parser installed at all?
+    except ImportError:
+        return _smiles_grammar(text)
+    return False
+
+
 def lookup_compound(value: str) -> dict:
     """Look a compound up in PubChem by name, SMILES or InChIKey.
 
     The three identifier kinds are separate PUG-REST routes
     (``/compound/name``, ``/compound/smiles``, ``/compound/inchikey``);
-    the route is chosen from the identifier's shape, and a SMILES is
-    percent-quoted, never sent raw.
+    the route is chosen from the identifier's grammar (a SMILES is parsed,
+    never guessed from punctuation), and a SMILES is percent-quoted, never
+    sent raw. A SMILES made only of upper-case element letters (``CO``,
+    ``NBS``) is tried as a name first and as a SMILES when no name matches.
     """
     text = str(value or "").strip()
     if not text:
         return {"status": "invalid_input", "error": "empty identifier"}
     if _INCHIKEY_RE.match(text):
         return _pubchem_lookup("inchikey", text)
-    # A SMILES carries bond/stereo/ring marks a bare name never has:
-    # slashes, brackets, parentheses, ring closures, chirality.
-    if re.search(r"[=\[\]()#/\\@]", text):
+    if _is_smiles_identifier(text):
+        if _reads_as_a_name_too(text):
+            # "CO", "NO", "NBS", "BOP": valid SMILES letters, but also a
+            # formula or an abbreviation. The name route answers for what
+            # a chemist means (carbon monoxide, not methanol); a string
+            # PubChem knows by no name (CCO, CCN) falls back to SMILES.
+            got = _pubchem_lookup("name", text)
+            if got.get("status") != "not_found":
+                return got
         return _pubchem_lookup("smiles", text)
     return _pubchem_lookup("name", text)
+
+
+def _reads_as_a_name_too(text: str) -> bool:
+    """A SMILES with no syntax mark, no ring label and no aromatic atom --
+    only upper-case element letters -- is also a formula or abbreviation."""
+    return (not _SMILES_MARK_RE.search(text)
+            and not any(ch.isdigit() or ch == "%" for ch in text)
+            and not any(ch in _AROMATIC for ch in text))
 
 
 # --- OpenAlex: scholarly search ------------------------------------------------
