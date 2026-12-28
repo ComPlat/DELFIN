@@ -103,33 +103,13 @@ def process_tree_cpu_seconds(pid, proc_root="/proc"):
     one poll interval low, and the limit then fires at most that much early.
     The crystal key child compares each reading with its fixed start, so a
     dip there only delays.
+
+    The reading itself is the scheduler's
+    (:func:`delfin.workflows.scheduling.pool_metrics.tree_cpu_seconds`, the same
+    walk); this name stays for the judge and the crystal key child.
     """
-    tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
-    total, seen, todo = 0, set(), [int(pid)]
-    while todo:
-        p = todo.pop()
-        if p in seen:
-            continue
-        seen.add(p)
-        try:
-            with open(f"{proc_root}/{p}/stat", encoding="ascii", errors="replace") as fh:
-                fields = fh.read().rsplit(")", 1)[1].split()
-            total += int(fields[11]) + int(fields[12]) + int(fields[13]) + int(fields[14])
-        except (OSError, IndexError, ValueError):
-            if p == int(pid):
-                return None
-            continue
-        try:
-            tasks = os.listdir(f"{proc_root}/{p}/task")
-        except OSError:
-            tasks = []
-        for tid in tasks:
-            try:
-                with open(f"{proc_root}/{p}/task/{tid}/children", encoding="ascii") as fh:
-                    todo.extend(int(x) for x in fh.read().split())
-            except (OSError, ValueError):
-                continue
-    return total / float(tick)
+    from delfin.workflows.scheduling.pool_metrics import tree_cpu_seconds
+    return tree_cpu_seconds(int(pid), proc_root=proc_root)
 
 
 def hapto_retry_wanted(error, hapto_approx, environ=None) -> bool:
