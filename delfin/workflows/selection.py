@@ -316,8 +316,62 @@ def load_crystal_table() -> Tuple[Optional[CrystalTable], str]:
 JudgeFn = Callable[[List["Candidate"], str], None]
 
 
+def deadline_cut_line(cut: Mapping[str, Any]) -> str:
+    """The one log line for a stage a time limit cut short, and what it reached.
+
+    It names the limit that actually stopped the work: a Molassembler shape's
+    time share, molSimplify's wall budget, else the stage's own limit."""
+    tool, stage, limit = cut.get("tool"), cut.get("stage"), cut.get("deadline_s")
+    if cut.get("share_deadline_s") is not None:
+        where = (f"{tool} ({stage}) stopped at its time share of up to "
+                 f"{cut['share_deadline_s']} s per shape combination ({limit} s build limit)")
+    elif cut.get("wall_budget_s") is not None:
+        where = (f"{tool} ({stage}) stopped at its wall budget of "
+                 f"{cut['wall_budget_s']} s ({limit} s build limit)")
+    elif stage == "judge" and cut.get("clock"):
+        # The judge's idle limit names its clock: CPU time (a child that only
+        # waits never reaches it), or the wall clock where /proc is missing;
+        # every frame it stopped had one more try with retry_deadline_s.
+        clock = "CPU-time" if cut["clock"] == "cpu_time" else "wall-clock"
+        where = (f"{tool} ({stage}) stopped at its {limit} s {clock} limit per frame, "
+                 f"{cut.get('retry_deadline_s')} s on the one retry")
+        if cut.get("frames_stopped_by_wall_backstop"):
+            where += (f" ({cut['frames_stopped_by_wall_backstop']} frame(s) by the "
+                      f"{cut.get('wall_backstop_s')} s wall-clock backstop: no CPU used, "
+                      "blocked or deadlocked)")
+    else:
+        where = f"{tool} ({stage}) stopped at its {limit} s limit"
+    if cut.get("unit") == "isomers":
+        reached = (f"{cut.get('isomers_embedded_in_cut_shapes')} of "
+                   f"{cut.get('isomers_enumerated_in_cut_shapes')} isomers embedded in the "
+                   f"{cut.get('shape_combinations_cut')} of "
+                   f"{cut.get('shape_combinations_total')} shape combinations it cut")
+        if cut.get("shape_combinations_without_result"):
+            reached += (f" ({cut['shape_combinations_without_result']} of them stopped "
+                        "before any result, their isomers not counted)")
+    elif cut.get("unit") == "conformers":
+        reached = (f"{cut.get('conformers_optimised')} of "
+                   f"{cut.get('conformers_requested')} conformers optimised "
+                   f"({cut.get('conformers_embedded')} embedded)")
+    elif cut.get("unit") == "geometries":
+        reached = (f"{cut.get('geometries_built')} of {cut.get('geometries_total')} "
+                   f"geometries built ({cut.get('geometries_not_started')} not started, "
+                   f"{cut.get('geometries_stopped')} stopped)")
+    elif stage == "judge":
+        reached = (f"{cut.get('frames_judged')} of {cut.get('frames_total')} frames judged; "
+                   "a frame not judged is never dropped by the hard gate but ranks after "
+                   "every judged frame")
+    else:
+        reached = "how many frames it would have built is not known"
+    frames = cut.get("frames_returned")
+    return (f"DEADLINE CUT: {where}: {reached}"
+            + (f"; {frames} frame(s) returned" if frames is not None else "")
+            + ". The result is incomplete: an uncut run may pick another frame.")
+
+
 def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: str,
-                     workers: int = 4) -> List[str]:
+                     workers: int = 4,
+                     deadline_cuts: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     """Fill ``candidate.judge`` with WEDDELL's full reading of every frame; the notes.
 
     ``n_hard``, ``gate_score``, ``realism_score``, ``n_findings`` and the types
@@ -332,7 +386,8 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
     found by that label, so a frame the xyz reader drops (malformed
     coordinates) is that candidate's error and never shifts the others. The
     wrapper's notes (how many frames were not judged, and why) come back for
-    the selection report.
+    the selection report. Frames its time limit left unjudged are a deadline
+    cut: one WARNING, and an entry appended to *deadline_cuts* when given.
     """
     from delfin.common.weddell_judge import judge_xyz
 
@@ -347,6 +402,12 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
     by_label = {str(f.get("label")): f for f in record.get("frames") or []}
     notes = [f"WEDDELL judge: {n}" for n in record.get("notes") or []
              if not str(n).startswith("no SMILES given")]
+    cut = record.get("deadline_cut")
+    if cut:
+        entry = {"stage": "judge", "tool": "weddell", **cut}
+        logger.warning("WEDDELL selection: %s", deadline_cut_line(entry))
+        if deadline_cuts is not None:
+            deadline_cuts.append(entry)
     unread = 0
     for label, cand in zip(labels, candidates):
         reading = by_label.get(label)
@@ -402,7 +463,8 @@ def codlik_scored(candidates: List[Candidate]) -> bool:
 def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable],
                     pattern: Optional[str], codlik: bool = True,
                     energy: Any = None) -> List[Candidate]:
-    """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): no hard
+    """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): every
+    judged frame before every frame the judge gave no reading for, then no hard
     finding first, then the crystal frequency of the frame's arrangement under
     *pattern* (R2, when a table is given), then clean before not judged, then
     the tool preference (MANTA2 first among equals), then the tool's own
@@ -415,10 +477,22 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
     so it is the order of the configuration the judge ran with.  ``codlik=False``
     gives the order without the likelihood (the floor of :func:`codlik_floor`).
 
+    A frame without a reading is unchecked: it is kept (the hard gate never
+    drops it), but it never goes before a frame WEDDELL has read -- otherwise
+    which frame wins would follow which frames a time limit happened to cut
+    (user decision, 26.12.).  :func:`hard_gate` keeps that true after the
+    gate: it drops a judged hard frame only while a judged clean frame stays
+    ahead of every unjudged one, and when no judged frame is free of hard
+    findings it drops none, so a judged frame still comes first and wins.
+    Among themselves the frames without a
+    reading keep the order above.  When every frame was judged, the order is
+    the one of :func:`order_key`, unchanged.
+
     *energy* (a :class:`delfin.workflows.selection_energy.EnergyRequest`,
     SELECTION_ENERGY) puts the first K clean frames of that order in energy
     order, the order above breaking ties; the unjudged and hard frames go
-    behind every clean one.  ``None`` or method none: the order above."""
+    behind every clean one (in the order above, so a judged hard frame still
+    goes before every unjudged one).  ``None`` or method none: the order above."""
     ordered = _weddell_order(candidates, table=table, pattern=pattern, codlik=codlik)
     if energy is None or not energy.on:
         return ordered
@@ -454,12 +528,14 @@ def _weddell_order(candidates: List[Candidate], *, table: Optional[CrystalTable]
             key = key[:3] + (score,) + key[3:]
         keys[cand.index] = key
         cand.crystal_frequency = float(-keys[cand.index][1])
-    return sorted(candidates, key=lambda c: keys[c.index])
+    return sorted(candidates, key=lambda c: (0 if c.has_reading else 1, keys[c.index]))
 
 
 def hard_gate(ordered: List[Candidate], keep_hard: bool
               ) -> Tuple[List[Candidate], List[Dict[str, Any]], str]:
-    """Drop frames with a hard WEDDELL finding -- never all of them.
+    """Drop frames with a hard WEDDELL finding -- never all of them, and never
+    all the judged ones while unjudged frames remain (those would then win
+    unchecked: the gate keeps every frame instead, judged ones first).
 
     Returns ``(kept, drops, note)``; every dropped frame is in *drops* with the
     hard finding types that dropped it.
@@ -470,6 +546,16 @@ def hard_gate(ordered: List[Candidate], keep_hard: bool
     if not clean:
         return list(ordered), [], ("every frame has a hard finding: the gate keeps "
                                    "them all rather than drop the whole ensemble")
+    if len(clean) < len(ordered) and not any(c.has_reading for c in clean):
+        # Every frame WEDDELL read has a hard finding; the rest were not
+        # judged.  Dropping the hard ones would let an unchecked frame win over
+        # every frame WEDDELL read (user decision 26.12.: an unjudged frame is
+        # kept but never beats a checked one).  So the gate keeps them all, as
+        # when every frame is hard, in the ranked order: judged hard frames,
+        # then the frames without a reading.
+        return list(ordered), [], ("every judged frame has a hard finding and the rest "
+                                   "were not judged: the gate keeps them all, the judged "
+                                   "frames first, rather than let an unchecked frame win")
     drops = [{"index": c.index, "tool": c.tool, "label": c.label,
               "reason": "hard WEDDELL finding",
               "hard_types": c.judge.get("hard_types", [])}
@@ -621,17 +707,27 @@ def _energy_request(settings: SelectionSettings, smiles: str, candidates: List[C
 def run_selection(candidates: List[Candidate], *, smiles: str, settings: SelectionSettings,
                   workdir: Path, versions: Optional[Mapping[str, Any]] = None,
                   weddell_config: str = "default", judge: Optional[JudgeFn] = None,
-                  notes: Sequence[str] = (), energy_context: Any = None) -> SelectionResult:
+                  notes: Sequence[str] = (),
+                  deadline_cuts: Optional[List[Dict[str, Any]]] = None,
+                  energy_context: Any = None) -> SelectionResult:
     """Judge, rank, gate and scope *candidates*; write SELECT/selection_report.json.
+
+    *deadline_cuts*: the stages a time limit already cut short (the builds);
+    a judge the time limit stopped on some frames is appended to it, and the
+    report carries ``deadline_truncated`` and the cuts only when there is one.
 
     *energy_context* (:class:`delfin.workflows.selection_energy.EnergyContext`)
     is the charge and the multiplicities the funnel ranks the frames at; it
-    is read only under SELECTION_ENERGY."""
+    is read only under SELECTION_ENERGY.
+    """
     workdir.mkdir(parents=True, exist_ok=True)
     report_notes = list(notes)
+    if deadline_cuts is None:
+        deadline_cuts = []
     if judge is None:
         report_notes.extend(judge_candidates(candidates, smiles, config_name=weddell_config,
-                                             workers=settings.judge_workers))
+                                             workers=settings.judge_workers,
+                                             deadline_cuts=deadline_cuts))
     else:
         judge(candidates, smiles)
     identity, identity_name = isomer_identity()
@@ -727,6 +823,10 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
         ],
         "selected": [c.index for c in selected],
     }
+    if deadline_cuts:
+        # Only a run a time limit cut carries these keys.
+        report["deadline_truncated"] = True
+        report["deadline_cuts"] = [dict(c) for c in deadline_cuts]
     if energy is not None:
         report["selection_energy"] = energy.record
     report_path = workdir / "selection_report.json"
