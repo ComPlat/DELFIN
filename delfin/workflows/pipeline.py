@@ -647,6 +647,44 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _classic_dft_multiplicity(ctx: PipelineContext) -> int:
+    """The multiplicity of classic's DFT states at the CONTROL's charge.
+
+    User decision 28.12.2026: classic computes every DFT state (initial, ox,
+    red) in the lowest spin its electron parity allows, M=1 for an even and
+    M=2 for an odd count, as its ox/red jobs always did. A start spin the
+    CONTROL sets (multiplicity_global_opt) acts only on the geometry before
+    DFT (structure build, xTB pre-optimisation, GOAT, CREST, solvator);
+    ctx.multiplicity keeps it for those. Without a start spin this is
+    ctx.multiplicity as before (the parity guess of the run start). High
+    spin: method=OCCUPIER or manually.
+    """
+    raw = ctx.config.get('multiplicity_global_opt')
+    try:
+        start = int(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        start = None
+    if start is None or start <= 0:
+        return ctx.multiplicity
+    try:
+        neutral = int(ctx.total_electrons_txt)
+        charge = int(ctx.charge)
+    except (AttributeError, TypeError, ValueError):
+        return ctx.multiplicity
+    if neutral <= 0:
+        return ctx.multiplicity
+    electrons = neutral - charge
+    parity = 1 if electrons % 2 == 0 else 2
+    if start != parity:
+        logger.warning(
+            "[classic] classic computes its DFT states with M=%d (the lowest spin of %d "
+            "electrons); the start spin multiplicity_global_opt=%d was used for the "
+            "pre-optimisation only (structure build, xTB, GOAT, CREST, solvator). For "
+            "another spin state use method=OCCUPIER or method=manually.",
+            parity, electrons, start)
+    return parity
+
+
 def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
     config = ctx.config
     multiplicity = ctx.multiplicity
@@ -681,7 +719,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
             config,
         )
 
-    ground_multiplicity = multiplicity
+    ground_multiplicity = _classic_dft_multiplicity(ctx)
     classic_kwargs = {
         'total_electrons_txt': ctx.total_electrons_txt,
         'xyz_file': ctx.file_bundle.xyz_initial,

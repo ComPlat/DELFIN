@@ -213,8 +213,9 @@ def test_a_recalc_keeps_the_value_an_old_manual_folder_ran_with(tmp_path, monkey
     """A recalc re-reads a folder that ran before the rule: a warning, not a stop,
     and the job keeps the starting multiplicity cli.py filled in then. The
     parity still holds: ox1 (15 electrons) cannot run as the filled singlet."""
-    monkeypatch.setenv("DELFIN_RECALC", "1")
-    assert _manual_validation_errors(oxidation_steps="1", multiplicity_0=1) == []
+    from delfin.common.spin_parity import mark_this_run_a_recalc
+
+    mark_this_run_a_recalc(True)  # what cli.main records for delfin --recalc
     keys = ["multiplicity_ox1", "multiplicity_ox2"]
     jobs = _manual_jobs(tmp_path, monkeypatch, multiplicity_ox1=1, multiplicity_ox2=1,
                         multiplicity_red1=2, _multiplicity_derived_keys=keys)
@@ -224,6 +225,138 @@ def test_a_recalc_keeps_the_value_an_old_manual_folder_ran_with(tmp_path, monkey
                             _reference(tmp_path, "ox_step_2.inp", 2, 1))
     with pytest.raises(RuntimeError, match="multiplicity_ox1=1 is impossible"):
         jobs["manual_ox1"].work(CORES)
+
+
+# --- every recalc path warns the same way ---------------------------------------
+#
+# An old manually folder: ox1 and ox2 switched on, ox2 empty (main filled it
+# with the starting singlet, which fits ox2's 14 electrons, and it ran).
+
+_OLD_MANUAL_KEYS = "method=manually\noxidation_steps=1,2\nmultiplicity_0=1\nmultiplicity_ox1=2\n"
+_EMPTY_OX2 = "multiplicity_ox2 is empty, but method=manually"
+
+
+def _old_manual_folder(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "CONTROL.txt").write_text(_CONTROL + _OLD_MANUAL_KEYS, encoding="utf-8")
+    (root / "input.txt").write_text(FORMALDEHYDE, encoding="utf-8")
+    return root
+
+
+def test_a_recalc_run_reads_an_empty_manual_slot_as_a_warning(tmp_path, caplog):
+    """The run (read_control_file): refused in a fresh run, a warning in a
+    run cli.main marked a recalc, and the same text on every path."""
+    from delfin.common.spin_parity import mark_this_run_a_recalc
+    from delfin.config import read_control_file
+
+    control = _old_manual_folder(tmp_path) / "CONTROL.txt"
+    with pytest.raises(ValueError, match=_EMPTY_OX2):
+        read_control_file(str(control))
+    mark_this_run_a_recalc(True)
+    with caplog.at_level("WARNING"):
+        read_control_file(str(control))
+    assert [r for r in caplog.records if _EMPTY_OX2 in r.getMessage()
+            and "warning only in a recalc" in r.getMessage()], caplog.text
+
+
+def _recalc_cli_main(run: Path, monkeypatch, *flags: str):
+    """(exit code, [True] if the structure build was reached) of cli.main on ``run``."""
+    import os
+
+    import delfin.cli as cli_mod
+
+    before = {k: v for k, v in os.environ.items() if k.startswith("DELFIN_")}
+    monkeypatch.setenv("DELFIN_GLOBAL_LOG", str(run / "delfin_run.log"))
+    built = []
+
+    class _Built(Exception):
+        pass
+
+    def _build(*_a, **_k):
+        built.append(True)
+        raise _Built
+
+    monkeypatch.setattr(cli_mod, "_normalize_input_file", _build)
+    try:
+        rc = cli_mod.main([str(run), "--control", str(run / "CONTROL.txt"), *flags])
+    except _Built:
+        rc = None
+    finally:
+        for key in [k for k in os.environ if k.startswith("DELFIN_") and k not in before]:
+            os.environ.pop(key, None)
+        for key, value in before.items():
+            os.environ[key] = value
+    return rc, built
+
+
+def test_delfin_recalc_reaches_the_build_of_an_old_manual_folder(tmp_path, monkeypatch):
+    """cli.main records the recalc before it reads the CONTROL: delfin --recalc
+    goes on to the structure, a fresh delfin stops on the empty slot."""
+    run = _old_manual_folder(tmp_path / "run")
+    rc, built = _recalc_cli_main(run, monkeypatch)
+    assert built == [] and rc not in (0, None), rc
+    rc, built = _recalc_cli_main(run, monkeypatch, "--recalc")
+    assert built == [True], rc
+
+
+def test_the_environment_alone_makes_no_recalc(tmp_path, monkeypatch):
+    """DELFIN_RECALC=1 left in a process (a dashboard, an agent) does not
+    make its CONTROL checks lenient: only an explicit recalc does."""
+    from delfin.config import read_control_file, validate_control_text
+
+    monkeypatch.setenv("DELFIN_RECALC", "1")
+    control = _old_manual_folder(tmp_path) / "CONTROL.txt"
+    with pytest.raises(ValueError, match=_EMPTY_OX2):
+        read_control_file(str(control))
+    text = control.read_text(encoding="utf-8")
+    assert [e for e in validate_control_text(text) if _EMPTY_OX2 in e]
+    assert not [e for e in validate_control_text(text, recalc=True) if _EMPTY_OX2 in e]
+
+
+def test_the_recalc_tab_submits_an_old_manual_folder_with_a_warning(tmp_path, capsys):
+    """The dashboard's Recalc tab validates with recalc=True, shows the
+    warning, and submits; the Submit check (no recalc) still refuses."""
+    from types import SimpleNamespace
+
+    from delfin.config import get_multiplicity_hints
+    from delfin.dashboard import tab_recalc
+
+    calc = tmp_path / "calc"
+    folder = _old_manual_folder(calc / "old_manual")
+    backend = mock.Mock()
+    backend.submit_delfin.return_value = SimpleNamespace(returncode=0, stdout="Submitted 7",
+                                                         stderr="")
+    tab, refs = tab_recalc.create_tab(SimpleNamespace(calc_dir=calc, backend=backend,
+                                                      js_output=mock.MagicMock()))
+    refs["refresh_recalc_folders"]()
+    dropdown = tab.children[2].children[0]
+    control_widget = tab.children[5]
+    button = tab.children[7]
+    dropdown.value = "old_manual"
+    control_widget.value = (folder / "CONTROL.txt").read_text(encoding="utf-8")
+    button.click()
+    out = capsys.readouterr().out
+    assert backend.submit_delfin.called, out
+    assert "validation failed" not in out and _EMPTY_OX2 in out, out
+    assert [h for h in get_multiplicity_hints(control_widget.value, recalc=True)
+            if _EMPTY_OX2 in h]
+    assert not [h for h in get_multiplicity_hints(control_widget.value) if _EMPTY_OX2 in h]
+
+
+def test_the_agent_admits_delfin_recalc_on_an_old_manual_folder(tmp_path):
+    """The agent's verdict on a delfin command in the folder: delfin --recalc
+    is admitted (the folder ran), plain delfin is refused as at Submit."""
+    from delfin.agent import calc_policy
+
+    folder = _old_manual_folder(tmp_path / "old_manual")
+    _cores, _mc, problem = calc_policy.check_delfin_folder(folder)
+    assert _EMPTY_OX2 in problem, problem
+    assert calc_policy.check_delfin_folder(folder, recalc=True)[2] == ""
+    run = calc_policy._parse_run("delfin --recalc")
+    assert run is not None and calc_policy._check_local(
+        run, folder, "workstation", None)[1] == ""
+    plain = calc_policy._parse_run("delfin")
+    assert _EMPTY_OX2 in calc_policy._check_local(plain, folder, "workstation", None)[1]
 
 
 # --- what ran before is written byte for byte as before -------------------------

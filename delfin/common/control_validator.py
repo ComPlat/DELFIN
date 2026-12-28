@@ -4,11 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import difflib
 import math
-import os
 import functools
 import logging
 import re
-from typing import Any, Callable, Iterable, Mapping, MutableMapping
+from typing import Any, Callable, Iterable, Mapping, MutableMapping, Optional
 
 from delfin.common.control_advisory_keys import ADVISORY_KEYS as _ADVISORY_KEYS
 from delfin.common.tddft_settings import (
@@ -2760,7 +2759,8 @@ _REDOX_MULTIPLICITY_HELP = (
     "OCCUPIER.txt of the state is missing; IMAG reads BrokenSym_* with any method.) "
     "Needed only for method=manually, where you set it yourself: an empty slot of a "
     "switched-on step is refused (the message suggests the parent's neighbours "
-    "M-1 / M+1), never filled. A set value that does not fit the "
+    "M-1 / M+1), never filled; a recalc of a folder that already ran only warns. "
+    "A set value that does not fit the "
     "electron count of this charge is refused with the allowed neighbours M-1 / M+1 "
     "when the run uses it (method=manually with this step switched on), otherwise "
     "it is a warning; DELFIN never changes it. Counted on a SMILES that names a metal "
@@ -2776,7 +2776,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("charge", _as_charge, required=True,
              help="System charge, required: an integer like -2, 0, or +3. In OCCUPIER workflows it is the redox state the walk starts from."),
     FieldSpec("multiplicity_global_opt", _as_int, allow_none=True,
-             help="Override the multiplicity used for the pre-optimisation / global-optimisation stage; every method starts from it (the structure build from a SMILES, the starting state of classic). A set value must fit the electron count at charge (odd multiplicity for an even count): otherwise validation refuses it with the allowed neighbours M-1 / M+1 and never changes it."),
+             help="Override the multiplicity used for the pre-optimisation / global-optimisation stage; every method starts its geometry from it (the structure build from a SMILES, xTB pre-optimisation, GOAT, CREST, solvator). method=classic computes its DFT states with the lowest parity spin (1 or 2) whatever is set here, and says so; for another spin state use OCCUPIER or manually. A set value must fit the electron count at charge (odd multiplicity for an even count): otherwise validation refuses it with the allowed neighbours M-1 / M+1 and never changes it."),
     FieldSpec("PAL", _as_pal, default=6,
              help="Total CPU cores for ORCA across the whole run. One pool hands them out: a job that can use more gets more when nothing else is waiting. pal_jobs caps how many jobs run at once."),
     FieldSpec("maxcore", _as_optional_positive_int, default=4500,
@@ -3060,7 +3060,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
              help="How OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures)."),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the state at charge (the CONTROL's own charge). Empty lets the starting multiplicity stand (multiplicity_global_opt, else the parity of the electron count). With method=OCCUPIER the initial OCCUPIER run picks multiplicity and broken symmetry of this state itself from its sequence and reads multiplicity_0 only for the reorganisation-energy single point (as a fallback when OCCUPIER has no result) or when OCCUPIER.txt is missing; method=classic starts from multiplicity_global_opt or the parity default and reads it only for the ESD S0 IP/EA job. With any method, the structure build from a SMILES reads it when multiplicity_global_opt is empty (the constructor funnel does; QUICK, NORMAL and legacy MANTA do not, but the check treats every SMILES build alike on purpose: it does not follow the converter routing, and a value of the wrong parity is wrong for the state whoever reads it). With co2_coordination=on and a method other than OCCUPIER the CO2 module always reads the key of co2_species_delta. A set value must fit the electron count (odd multiplicity for an even count): otherwise validation names the allowed neighbours M-1 / M+1 and never changes the value. The ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
+             help="MANUALLY mode: multiplicity of the state at charge (the CONTROL's own charge). Empty lets the starting multiplicity stand (multiplicity_global_opt, else the parity of the electron count). With method=OCCUPIER the initial OCCUPIER run picks multiplicity and broken symmetry of this state itself from its sequence and reads multiplicity_0 only for the reorganisation-energy single point (as a fallback when OCCUPIER has no result) or when OCCUPIER.txt is missing; method=classic computes its DFT states with the lowest parity spin (1 or 2) and reads it only for the ESD S0 IP/EA job. With any method, the structure build from a SMILES reads it when multiplicity_global_opt is empty (the constructor funnel does; QUICK, NORMAL and legacy MANTA do not, but the check treats every SMILES build alike on purpose: it does not follow the converter routing, and a value of the wrong parity is wrong for the state whoever reads it). With co2_coordination=on and a method other than OCCUPIER the CO2 module always reads the key of co2_species_delta. A set value must fit the electron count (odd multiplicity for an even count): otherwise validation names the allowed neighbours M-1 / M+1 and never changes the value. The ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),
     FieldSpec("BrokenSym_0", _as_str, default="",
              help="MANUALLY mode: broken-symmetry orbital pairing for the neutral state, e.g. 1,1 means occupy alpha orbital 1 and beta orbital 1 in exchange. Empty = plain multiplicity calculation without BS.",
@@ -3679,8 +3679,15 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
 _LOGGED_NOTES: set[str] = set()
 
 
-def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
-    """Validate and coerce CONTROL configuration values."""
+def validate_control_config(config: MutableMapping[str, Any], *,
+                            recalc: Optional[bool] = None) -> dict[str, Any]:
+    """Validate and coerce CONTROL configuration values.
+
+    ``recalc``: the CONTROL is read for a recalc of a folder that already
+    ran (the dashboard's Recalc tab, the agent's verdict on delfin --recalc).
+    None means the run's own mode (spin_parity.this_run_is_a_recalc, which
+    cli.py sets), so read_control_file in a recalc run needs no argument.
+    """
     if "sc_smiles_converter" in config and "thdy_smiles_converter" not in config:
         config["thdy_smiles_converter"] = config["sc_smiles_converter"]
     if "sc_preopt" in config and "thdy_preopt" not in config:
@@ -3852,14 +3859,17 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     # method=manually: every switched-on redox step needs the multiplicity
     # the person chose (user decision 28.12.); an empty slot is refused here,
     # at Submit and at the run start (read_control_file), never filled.
-    # A recalc (cli.py sets DELFIN_RECALC=1 before it reads the CONTROL)
-    # re-reads a folder that already ran, possibly before this rule: there
-    # it is a warning, and the manual job keeps the value it ran with.
+    # A recalc re-reads a folder that already ran, possibly before this
+    # rule: there it is a warning on every recalc path (``recalc``: the
+    # Recalc tab, the agent's verdict on delfin --recalc; None: the run's
+    # own mode, which cli.py records), and the manual job keeps the value
+    # it ran with.
+    from delfin.common.spin_parity import recalc_empty_slot_notes, this_run_is_a_recalc
 
     empty_slots = manual_empty_slot_errors(validated)
-    if empty_slots and os.environ.get("DELFIN_RECALC") == "1":
-        for note in empty_slots:
-            note = note + " (warning only in a recalc: the folder already ran with it)"
+    in_recalc = this_run_is_a_recalc() if recalc is None else bool(recalc)
+    if empty_slots and in_recalc:
+        for note in recalc_empty_slot_notes(validated):
             if note not in _LOGGED_NOTES:
                 _LOGGED_NOTES.add(note)
                 logger.warning("CONTROL validation: %s", note)

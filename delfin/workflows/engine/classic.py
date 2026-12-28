@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import re
 import time
 import statistics
@@ -2807,13 +2806,14 @@ def _manual_redox_multiplicity(config: Dict[str, Any], mult_key: str, charge: in
     cli.py only warned. Nothing is ever changed.
     """
     from delfin.common.spin_parity import (EXACT_COUNT_SOURCES, manual_empty_slot_errors,
+                                           this_run_is_a_recalc,
                                            multiplicity_fits_electrons,
                                            multiplicity_parity_error)
 
     derived_keys = set(config.get(DERIVED_MULTIPLICITY_KEYS) or ())
     raw = config.get(mult_key)
     value = None if raw is None or str(raw).strip() == "" else _parse_int(raw, fallback=None)
-    recalc = os.environ.get("DELFIN_RECALC") == "1"
+    recalc = this_run_is_a_recalc()
     if recalc and value is not None and mult_key in derived_keys:
         # A recalc re-reads a folder that ran before the rule; it keeps the
         # value cli.py filled in then (the validator warned), so the jobs

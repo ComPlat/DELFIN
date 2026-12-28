@@ -181,23 +181,18 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         neutral_electrons, reason = _neutral_electrons(smiles)
         if reason:
             adapter_notes.append(f"spin-parity rule not evaluated: {reason}")
-        # The rules of the CONTROL's own parity check (delfin.common.spin_parity):
+        # The rule of the CONTROL's own parity check (delfin.common.spin_parity):
         # a SMILES that names a metal gives RDKit's hydrogens, which the built
-        # structure can lack, and a multiplicity_0 the run does not read stops
-        # nothing (the run builds from this SMILES, so the build reads it when
-        # multiplicity_global_opt is empty); the run start judges both on the
-        # built structure.
-        from delfin.common.spin_parity import (redox_keys_the_run_reads,
-                                               smiles_count_is_exact)
+        # structure can lack; the run start judges it on the built structure.
+        # multiplicity_0 is judged whether or not the run reads it (the
+        # gate's own rule; the CONTROL check only warns for an unread key).
+        from delfin.common.spin_parity import smiles_count_is_exact
         if neutral_electrons is not None and not smiles_count_is_exact(smiles):
             neutral_electrons = None
             adapter_notes.append(
                 "spin-parity rule not evaluated: the SMILES names a metal, so RDKit's "
                 "hydrogens can differ from the built structure (the CONTROL check warns, "
                 "the run start counts the built structure)")
-        elif (neutral_electrons is not None
-              and "multiplicity_0" not in redox_keys_the_run_reads(cfg, converts_smiles=True)):
-            neutral_electrons = None
     else:
         neutral_electrons = None
         if smiles:

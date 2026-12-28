@@ -472,7 +472,41 @@ def test_a_stale_start_txt_is_not_counted_before_the_build(tmp_path, monkeypatch
     assert built == [True], rc
 
 
-def _parity_cli_run(run: Path, monkeypatch):
+def _recalc_parity_folder(tmp_path: Path, converter: str) -> Path:
+    """A folder that ran ethanol (start.txt, initial.out), now edited to the
+    radical [CH2]CO (25 electrons) with multiplicity_0=2."""
+    run = _parity_cli_folder(tmp_path, "[CH2]CO", multiplicity_0=2)
+    control = run / "CONTROL.txt"
+    control.write_text(control.read_text(encoding="utf-8").replace(
+        "smiles_converter=QUICK", f"smiles_converter={converter}"), encoding="utf-8")
+    (run / "start.txt").write_text(ETHANOL_COORDS_PARITY + "\n", encoding="utf-8")
+    (run / "initial.out").write_text("ORCA TERMINATED NORMALLY\n", encoding="utf-8")
+    return run
+
+
+def test_a_recalc_that_builds_again_counts_the_new_smiles(tmp_path, monkeypatch):
+    """CCO edited to [CH2]CO: the recalc builds the structure again
+    (pipeline._structure_kept_by_recalc keeps nothing for QUICK), so the
+    pre-build check counts the new SMILES (25, a doublet fits), not the old
+    ethanol start.txt (26)."""
+    rc, built = _parity_cli_run(_recalc_parity_folder(tmp_path, "QUICK"), monkeypatch,
+                                "--recalc")
+    assert built == [True], rc
+
+
+def test_a_recalc_that_keeps_the_structure_counts_start_txt(tmp_path, monkeypatch):
+    """Where the recalc keeps start.txt (MANTA built it for this very SMILES,
+    guppy_input.txt), the run goes on from start.txt, so that is counted:
+    the kept 26-electron structure cannot be a doublet."""
+    run = _recalc_parity_folder(tmp_path, "MANTA")
+    (run / "guppy_input.txt").write_text("[CH2]CO\n", encoding="utf-8")
+    rc, built = _parity_cli_run(run, monkeypatch, "--recalc")
+    assert rc == 1 and built == [], rc
+    log = (run / "delfin_run.log").read_text(encoding="utf-8", errors="replace")
+    assert "multiplicity_0=2 is impossible" in log and "26 electrons" in log, log[-2000:]
+
+
+def _parity_cli_run(run: Path, monkeypatch, *flags: str):
     """(exit code, [True] if the build was reached) of cli.main on ``run``."""
     import os
 
@@ -492,7 +526,7 @@ def _parity_cli_run(run: Path, monkeypatch):
 
     monkeypatch.setattr(cli_mod, "_normalize_input_file", _build)
     try:
-        rc = cli_mod.main([str(run), "--control", str(run / "CONTROL.txt")])
+        rc = cli_mod.main([str(run), "--control", str(run / "CONTROL.txt"), *flags])
     except _Built:
         rc = None
     finally:
@@ -604,14 +638,14 @@ def _science_parity(errors):
 
 
 def test_the_science_gate_follows_the_same_rule():
-    """Water as a doublet: refused where the run reads multiplicity_0 -- the
-    SMILES build reads it for every method while multiplicity_global_opt is
-    empty --, not for OCCUPIER with a set start; the Au phosphine: never
-    refused on RDKit's count."""
+    """Water as a doublet: refused by the gate whether or not the run reads
+    multiplicity_0 (main's rule, also with a set multiplicity_global_opt);
+    the Au phosphine: never refused on RDKit's count."""
     assert _science_parity(validate_control_text(_science_control("O", "manually", 2)))
     assert _science_parity(validate_control_text(_science_control("O", "OCCUPIER", 2)))
-    with_start = _science_control("O", "OCCUPIER", 2) + "multiplicity_global_opt=1\n"
-    assert _science_parity(validate_control_text(with_start)) == []
+    for method in ("OCCUPIER", "classic"):
+        with_start = _science_control("O", method, 2) + "multiplicity_global_opt=1\n"
+        assert _science_parity(validate_control_text(with_start)), method
     assert _science_parity(validate_control_text(
         _science_control(AU_PHOSPHINE_SMILES, "manually", 1))) == []
 
@@ -696,3 +730,90 @@ def test_a_multiplicity_of_neither_spelling_says_so():
          "multiplicity_ox1": 7, "BrokenSym_ox1": "3,1"})
     assert [w for w in warnings if "7 is neither spelling of BrokenSym 3,1" in w
             and "Both spellings run the same" in w], warnings
+
+
+# --- re-review 4 ----------------------------------------------------------------
+
+def test_a_multiplicity_below_one_is_refused_on_any_count():
+    """2S+1 is at least 1 whatever the electrons: an error also where the count
+    is not exact (a SMILES with a metal); a parity misfit there only warns."""
+    from delfin.common.spin_parity import redox_parity_findings
+
+    config = {"charge": 0, "method": "manually", "multiplicity_0": 0}
+    errors, warnings = redox_parity_findings(config, 139, count_is_exact=False)
+    assert [e for e in errors if e.startswith("multiplicity_0=0 is not a multiplicity")], errors
+    assert warnings == [], warnings
+    errors, warnings = redox_parity_findings({**config, "multiplicity_0": 1}, 139,
+                                             count_is_exact=False)
+    assert errors == [] and len(warnings) == 1, (errors, warnings)
+
+
+@pytest.mark.parametrize("co2_mult,refused", [(1, True), (2, False)])
+def test_co2_multiplicity_must_fit_the_co2_state(co2_mult, refused):
+    """classic, CO2 at delta -1 on water: red1 has 11 electrons, the CO2
+    adduct 33, so co2_multiplicity must be even, whatever multiplicity_red1 says."""
+    text = (_parity_ethanol_control("classic", reduction_steps=1, co2_coordination="on",
+                                    co2_species_delta=-1, multiplicity_red1=2,
+                                    co2_multiplicity=co2_mult))
+    errors = validate_control_text(text, converts_smiles=False,
+                                   geometry_text="O 0.0 0.0 0.0\nH 0.0 0.76 0.59\nH 0.0 -0.76 0.59")
+    found = [e for e in _parity_errors_named(errors, "co2_multiplicity")
+             if "charge -1 leaves 11 electrons" in e]
+    assert bool(found) == refused, errors
+
+
+@pytest.mark.parametrize("method", ["classic", "manually", "OCCUPIER"])
+def test_the_co2_override_is_read_with_every_method(method):
+    """co2/chain_setup.py: a set co2_multiplicity wins over the spin found
+    (state JSON, OCCUPIER.txt or the CONTROL); one below 1 is ignored there."""
+    from delfin.common.spin_parity import redox_keys_the_run_reads
+
+    config = {"charge": 0, "method": method, "co2_coordination": "on",
+              "co2_species_delta": -1, "co2_multiplicity": 2}
+    assert "co2_multiplicity" in redox_keys_the_run_reads(config)
+    assert "co2_multiplicity" not in redox_keys_the_run_reads({**config, "co2_multiplicity": 0})
+    assert "co2_multiplicity" not in redox_keys_the_run_reads(
+        {**config, "co2_coordination": "off"})
+
+
+def test_the_submit_hints_carry_the_broken_symmetry_notes():
+    """The BrokenSym warnings (high-spin spelling, site order, a clash in a key
+    the run does not read) are shown among the Submit hints; none blocks."""
+    from delfin.config import get_multiplicity_hints
+
+    manual = _parity_ethanol_control("manually", oxidation_steps=1, multiplicity_ox1=4,
+                                     BrokenSym_ox1="1,2")
+    hints = get_multiplicity_hints(manual, ETHANOL_COORDS_PARITY)
+    assert [h for h in hints if h.startswith("BrokenSym_ox1=1,2 with multiplicity_ox1=4")], hints
+    assert [h for h in hints if "site A to carry the larger number" in h], hints
+    classic = _parity_ethanol_control("classic", oxidation_steps=1, multiplicity_ox1=2,
+                                      BrokenSym_ox1="1,1")
+    assert [h for h in get_multiplicity_hints(classic, ETHANOL_COORDS_PARITY)
+            if h.startswith("BrokenSym_ox1=1,1 and multiplicity_ox1=2 cannot both hold")
+            and "warning only" in h]
+    assert not [e for e in validate_control_text(classic, converts_smiles=False,
+                                                 geometry_text=ETHANOL_COORDS_PARITY)
+                if e.startswith("BrokenSym_ox1")]
+
+
+def test_the_folder_route_asks_no_smiles_converter_for_an_input_smiles(tmp_path):
+    """Main's rule on the agent's folder route: only the CONTROL's own SMILES
+    key makes smiles_converter required; input.txt is read for the parity."""
+    from delfin.agent.calc_policy import check_delfin_folder
+
+    (tmp_path / "CONTROL.txt").write_text(_parity_ethanol_control("classic"), encoding="utf-8")
+    (tmp_path / "input.txt").write_text("CCO\n", encoding="utf-8")
+    assert check_delfin_folder(tmp_path)[2] == ""
+    (tmp_path / "CONTROL.txt").write_text(_parity_ethanol_control(
+        "manually", multiplicity_0=2), encoding="utf-8")
+    assert "multiplicity_0=2 is impossible" in check_delfin_folder(tmp_path)[2]
+
+
+def test_the_submit_route_keeps_mains_smiles_converter_rule(tmp_path):
+    """With a Submit geometry, smiles_converter is required for a one-line,
+    one-token SMILES (main's rule), not for "CCO ethanol"."""
+    from delfin.agent.calc_policy import check_delfin_control
+
+    text = _parity_ethanol_control("classic")
+    assert "smiles_converter" in check_delfin_control(text, tmp_path, "CCO")[2]
+    assert "smiles_converter" not in check_delfin_control(text, tmp_path, "CCO ethanol")[2]

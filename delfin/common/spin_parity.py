@@ -144,8 +144,10 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
     A misfit is an error only when the count is exact (``count_is_exact``,
     see smiles_count_is_exact) and the run reads the key (``keys_read``,
     default redox_keys_the_run_reads of the config). An inexact count turns
-    every misfit into a warning ending in ``inexact_note`` (default
-    SMILES_COUNT_NOTE). ``converts_smiles``: the run builds its structure
+    every parity misfit into a warning ending in ``inexact_note`` (default
+    SMILES_COUNT_NOTE); a multiplicity below 1 needs no count and stays an
+    error. co2_multiplicity (co2_coordination=on) is checked against the
+    state of co2_species_delta. ``converts_smiles``: the run builds its structure
     from a SMILES, whose build reads multiplicity_0 when
     multiplicity_global_opt is empty (redox_keys_the_run_reads).
     """
@@ -173,9 +175,24 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
                 f"{bs_key}={na},{nb} is impossible: BrokenSym {na},{nb} has {na + nb} "
                 f"unpaired electrons and charge {state_charge:+d} leaves {electrons} "
                 f"electrons ({_parity_word(electrons)}), ORCA stops such a run")
+    co2_mult = _co2_multiplicity_override(config)
+    if co2_mult is not None and co2_mult >= 1:
+        # The CO2 module runs co2_species_delta's state with CO2 added at
+        # charge + co2_species_delta (co2/chain_setup.py); CO2 brings 22
+        # electrons, so the adduct has the parity of that state.
+        co2_charge = charge + (_whole_number(config.get("co2_species_delta")) or 0)
+        electrons = int(neutral_electrons) - co2_charge
+        if not multiplicity_fits_electrons(co2_mult, electrons):
+            found.append(multiplicity_parity_error("co2_multiplicity", co2_mult,
+                                                   co2_charge, electrons))
     if not count_is_exact:
+        # A multiplicity below 1 is no spin state at any electron count: it
+        # stays an error; only a parity misfit rests on the count.
+        below_one = [text for text in found if " is not a multiplicity " in text]
         note = SMILES_COUNT_NOTE if inexact_note is None else inexact_note
-        return [], [text + note for text in found]
+        return _split_by_keys_read(config, below_one,
+                                   [text + note for text in found if text not in below_one],
+                                   keys_read, converts_smiles)
     return _split_by_keys_read(config, found, [], keys_read, converts_smiles)
 
 
@@ -296,6 +313,23 @@ def _parent_multiplicity_of(config: Mapping[str, Any], delta: int) -> Tuple[str,
     return "multiplicity_global_opt", _whole_number(config.get("multiplicity_global_opt"))
 
 
+#: Whether this process runs a recalc: set by the run itself
+#: (cli._enter_recalc_mode, and reset by cli.main for a fresh run), never
+#: read from the environment, so a dashboard or agent process is no recalc
+#: unless its caller says so (validate_control_text(recalc=True)).
+_RUN_IS_A_RECALC = [False]
+
+
+def mark_this_run_a_recalc(recalc: bool) -> None:
+    """Record whether this process runs a recalc (cli.py, at the start of the run)."""
+    _RUN_IS_A_RECALC[0] = bool(recalc)
+
+
+def this_run_is_a_recalc() -> bool:
+    """Whether this process runs a recalc (mark_this_run_a_recalc)."""
+    return _RUN_IS_A_RECALC[0]
+
+
 def manual_empty_slot_errors(config: Mapping[str, Any]) -> List[str]:
     """Errors for every switched-on redox step of method=manually whose multiplicity is empty.
 
@@ -328,6 +362,19 @@ def manual_empty_slot_errors(config: Mapping[str, Any]) -> List[str]:
             f"{suggestion}. With method=manually you set M and BrokenSym yourself, "
             f"DELFIN never fills them (method=classic does)")
     return errors
+
+
+def recalc_empty_slot_notes(config: Mapping[str, Any]) -> List[str]:
+    """manual_empty_slot_errors as the warnings of a recalc.
+
+    A recalc re-reads a folder that already ran, possibly before the rule:
+    the empty slot then ran with the starting multiplicity DELFIN filled in,
+    and the recalc keeps it. Every recalc path (the run, the Recalc tab, the
+    agent's verdict on delfin --recalc) says the same.
+    """
+    return [error + " (warning only in a recalc: the folder already ran with the starting "
+            "multiplicity DELFIN filled in then, and the recalc keeps it)"
+            for error in manual_empty_slot_errors(config)]
 
 
 def redox_parity_errors(config: Mapping[str, Any],
@@ -456,12 +503,14 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
     * co2_coordination=on with a method other than OCCUPIER: the CO2 module
       reads multiplicity and BrokenSym of co2_species_delta for certain (no
       state JSON and no OCCUPIER.txt without the OCCUPIER phase,
-      co2/chain_setup.py).
+      co2/chain_setup.py); a set co2_multiplicity (1 or more) replaces that
+      multiplicity, so it is read instead, with every method.
     * method=manually: multiplicity_0 (its initial job runs without
       BrokenSym_0) and the keys of every
       oxidation or reduction step that is switched on.
-    * method=classic: its states start from multiplicity_global_opt or the
-      parity default; multiplicity_0 only for the ESD S0 IP/EA job
+    * method=classic: its DFT states run at the lowest parity spin (1 or 2;
+      multiplicity_global_opt shapes only the geometry before DFT);
+      multiplicity_0 only for the ESD S0 IP/EA job
       (ESD_modul, calc_prop_of_interest and properties_of_interest set).
     * method=OCCUPIER: the sequence picks multiplicity and broken symmetry
       of every charge; multiplicity_0 is read for the reorganisation-energy
@@ -502,12 +551,16 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
         # A set co2_multiplicity overrides the multiplicity it found there
         # (the key must still be set, or the setup aborts); BrokenSym stays.
         co2_delta = _whole_number(config.get("co2_species_delta")) or 0
-        overridden = _whole_number(config.get("co2_multiplicity")) is not None
+        overridden = _co2_multiplicity_override(config) is not None
         for mult_key, bs_key, delta in REDOX_STATE_KEYS:
             if delta == co2_delta:
                 keys.add(bs_key)
                 if not overridden:
                     keys.add(mult_key)
+    if _co2_multiplicity_override(config) is not None:
+        # The override wins over the spin the CO2 module found, with every
+        # method (OCCUPIER's state JSON included).
+        keys.add("co2_multiplicity")
     if _parity_flag_on(config.get("IMAG")):
         scope = str(config.get("IMAG_scope") or "all").strip().lower()
         calc_initial = str(config.get("calc_initial") or "yes").strip().lower() == "yes"
@@ -518,6 +571,18 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
             elif scope == "all" and _parity_steps_on_for(config, delta):
                 keys.add(bs_key)
     return frozenset(keys)
+
+
+def _co2_multiplicity_override(config: Mapping[str, Any]) -> Optional[int]:
+    """co2_multiplicity as the CO2 module takes it (co2/chain_setup.py), or None.
+
+    Only with co2_coordination=on. A value below 1 the module ignores (it
+    keeps the spin it found and warns), so it is None here too.
+    """
+    if not _parity_flag_on(config.get("co2_coordination")):
+        return None
+    value = _whole_number(config.get("co2_multiplicity"))
+    return value if value is not None and value >= 1 else None
 
 
 def _delta_of_key(key: str) -> Optional[int]:
@@ -541,7 +606,11 @@ def _not_read_note(config: Mapping[str, Any], key: str, converts_smiles: bool = 
                    "of this state is missing")
     if _parity_flag_on(config.get("co2_coordination")) and delta is not None:
         co2_delta = _whole_number(config.get("co2_species_delta"))
-        if delta == (co2_delta or 0) and method == "occupier":
+        overridden = (key.startswith("multiplicity_")
+                      and _co2_multiplicity_override(config) is not None)
+        if delta == (co2_delta or 0) and overridden:
+            may.append("the CO2 module needs it set and runs co2_multiplicity in its place")
+        elif delta == (co2_delta or 0) and method == "occupier":
             may.append("the CO2 module reads it when it finds no OCCUPIER.txt")
         elif delta == (co2_delta or 0):
             may.append(f"the CO2 module always reads it with method={method}, which writes "
@@ -553,8 +622,8 @@ def _not_read_note(config: Mapping[str, Any], key: str, converts_smiles: bool = 
     elif method == "manually":
         why = "its step is not switched on"
     elif method == "classic":
-        why = ("method=classic starts its states from multiplicity_global_opt or the "
-               "parity default and reads multiplicity_0 only for the ESD S0 IP/EA job")
+        why = ("method=classic computes its DFT states with the lowest parity spin (1 or 2) "
+               "and reads multiplicity_0 only for the ESD S0 IP/EA job")
     elif method == "occupier":
         why = ("OCCUPIER takes multiplicity and broken symmetry from its sequence "
                "(multiplicity_0 only for the reorganisation-energy single point, as a "
@@ -586,6 +655,9 @@ __all__ = [
     "REDOX_STATE_KEYS",
     "broken_symmetry_misfits",
     "manual_empty_slot_errors",
+    "mark_this_run_a_recalc",
+    "recalc_empty_slot_notes",
+    "this_run_is_a_recalc",
     "multiplicity_fits_electrons",
     "multiplicity_neighbours",
     "multiplicity_parity_error",

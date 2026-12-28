@@ -1630,6 +1630,8 @@ def _enter_recalc_mode(force_outputs: Optional[set[Path]] = None) -> None:
     _load_full_cli_dependencies()
 
     os.environ["DELFIN_RECALC"] = "1"
+    from delfin.common.spin_parity import mark_this_run_a_recalc
+    mark_this_run_a_recalc(True)
 
     wrappers, _reals = setup_recalc_mode(force_outputs=force_outputs)
 
@@ -1836,6 +1838,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     os.environ["DELFIN_RECALC"] = "1" if RECALC_MODE else "0"
+    # The CONTROL check's own record of the mode (an empty manual slot of a
+    # folder that already ran is a warning in a recalc), set before the
+    # CONTROL is read; never read back from the environment.
+    from delfin.common.spin_parity import mark_this_run_a_recalc
+    mark_this_run_a_recalc(RECALC_MODE)
 
     if RECALC_MODE:
         _enter_recalc_mode(force_rerun_outputs)
@@ -2137,17 +2144,25 @@ def main(argv: list[str] | None = None) -> int:
         parity_notes_logged = set()
         try:
             from delfin.utils import _parse_control_for_input_file, _smiles_the_build_reads
-            from delfin.workflows import gpu_stage as _gpu_stage
-            input_text = _parse_control_for_input_file(str(control_file_path)).read_text(
-                encoding="utf-8", errors="ignore")
+            from delfin.workflows.pipeline import _structure_kept_by_recalc
+            input_path = _parse_control_for_input_file(str(control_file_path))
+            input_text = input_path.read_text(encoding="utf-8", errors="ignore")
             # The build's own detector (pipeline.normalize_input_file).
             smiles_converts = _smiles_the_build_reads(input_text) is not None
             if smiles_converts:
-                # The SMILES itself: a start.txt here may be a stale one. Only
-                # where the structure is kept (a recalc, the CPU job after a
-                # GPU job's GOAT) is start.txt what the run goes on from.
-                kept = (os.environ.get("DELFIN_RECALC") == "1"
-                        or _gpu_stage.current_stage() == _gpu_stage.AFTER_GLOBAL_OPT)
+                # The SMILES itself: a start.txt here may be a stale one.
+                # start.txt is what the run goes on from only where
+                # normalize_input_file keeps it, by its own rule
+                # (pipeline._structure_kept_by_recalc: a recalc whose edit
+                # does not reach the structure, the CPU job after a GPU job's
+                # GOAT); a recalc that builds again (the SMILES changed)
+                # counts the new SMILES. Asked on a copy of the config, as
+                # normalize_input_file asks it again on the run's own.
+                smiles_line = next((line.strip() for line in input_text.split("\n")
+                                    if line.strip() and not line.strip().startswith(("#", "*"))),
+                                   None)
+                kept = bool(_structure_kept_by_recalc(dict(config), input_path.parent,
+                                                      smiles_line))
                 pre_build = calculate_total_electrons_txt(
                     str(control_file_path), with_source=True, before_build=not kept)
         except Exception:  # noqa: BLE001 - the run-start check below reports an unreadable input

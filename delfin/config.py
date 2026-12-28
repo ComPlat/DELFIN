@@ -701,7 +701,8 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
 
 
 def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] = None,
-                          geometry_text: Optional[str] = None) -> List[str]:
+                          geometry_text: Optional[str] = None,
+                          recalc: bool = False) -> List[str]:
     """Validate CONTROL.txt content and return a list of errors (empty if valid).
 
     Collects ALL validation errors instead of stopping at the first one.
@@ -717,6 +718,10 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
     a SMILES), when the caller has it: with it, or with the CONTROL's SMILES,
     a set multiplicity_0/oxN/redN that does not fit its state's electron
     count is an error naming the allowed neighbours.
+
+    `recalc` (the dashboard's Recalc tab, the agent's verdict on delfin
+    --recalc): the folder already ran, so an empty manual slot is a warning
+    there, as in the recalc run itself (spin_parity.recalc_empty_slot_notes).
     """
     all_errors: List[str] = []
 
@@ -769,7 +774,7 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
 
     # Run full field validation to catch other errors (invalid functionals, solvents, etc.)
     try:
-        validate_control_config(config_for_validation)
+        validate_control_config(config_for_validation, recalc=recalc)
     except ValueError as exc:
         # Split by semicolon and add each error
         for err in str(exc).split(";"):
@@ -809,19 +814,29 @@ def _redox_parity_findings_of_text(config: Dict[str, Any],
     return redox_parity_findings(config, neutral, count_is_exact=exact, converts_smiles=converts)
 
 
-def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = None) -> List[str]:
+def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = None, *,
+                           recalc: bool = False) -> List[str]:
     """The non-blocking multiplicity notes on a CONTROL and its structure.
 
     A set multiplicity that misfits an electron count taken from a SMILES
-    with a metal, or misfits for a key the run does not read: the run is not
-    refused for it, but the person sees it before SUBMIT.
+    with a metal, or misfits for a key the run does not read; the BrokenSym_*
+    notes (a clash in a key the run does not read, the high-spin spelling,
+    site order); with ``recalc``, an empty manual slot of a folder that
+    already ran. The run is not refused for any of them, but the person
+    sees them before SUBMIT.
     """
     try:
+        from delfin.common.spin_parity import recalc_empty_slot_notes, redox_broken_sym_findings
+
         _load_template_defaults()
         config = _parse_control_file("<in-memory>", keep_steps_literal=True, content=control_text)
-        if _is_placeholder_value(config.get("charge")):
-            return []
-        return _redox_parity_findings_of_text(config, geometry_text)[1]
+        hints: List[str] = []
+        if not _is_placeholder_value(config.get("charge")):
+            hints.extend(_redox_parity_findings_of_text(config, geometry_text)[1])
+        hints.extend(redox_broken_sym_findings(config)[1])
+        if recalc:
+            hints.extend(recalc_empty_slot_notes(config))
+        return list(dict.fromkeys(hints))
     except Exception:  # noqa: BLE001 - a hint never breaks validation
         return []
 

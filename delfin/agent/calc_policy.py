@@ -822,7 +822,7 @@ def _check_local(run: _Run, cwd: Path, kind: str, tool_wall_s: float,
         cores, maxcore, problem = check_orca_input(inp)
         name = inp.name
     elif run.program == "delfin":
-        cores, maxcore, problem = check_delfin_folder(cwd)
+        cores, maxcore, problem = check_delfin_folder(cwd, recalc="--recalc" in run.argv)
         name = "(CONTROL.txt)"
     else:
         cores, problem = _check_xtb_like(run, cwd, kind)
@@ -1080,7 +1080,7 @@ def check_sbatch(run: _Run, cwd: Path,
                 problem = (f"orca {inp.name} asks for {cores} cores and the "
                            f"job requests {job_cores}")
         elif crun.program == "delfin":
-            cores, _mc, problem = check_delfin_folder(here)
+            cores, _mc, problem = check_delfin_folder(here, recalc="--recalc" in crun.argv)
             if not problem and cores > job_cores:
                 problem = (f"CONTROL.txt asks for {cores} cores and the job "
                            f"requests {job_cores} (PAL in CONTROL.txt)")
@@ -1322,7 +1322,8 @@ def _smiles_of_geometry_text(text: str) -> Optional[str]:
 
 
 def check_delfin_control(text: str, base_dir: Path,
-                         geometry_text: Optional[str] = None) -> tuple:
+                         geometry_text: Optional[str] = None, *,
+                         recalc: bool = False) -> tuple:
     """(cores, maxcore, problem) for a DELFIN job given by its CONTROL text.
 
     Read with DELFIN's own functions, as the pipeline reads it:
@@ -1351,13 +1352,22 @@ def check_delfin_control(text: str, base_dir: Path,
     except Exception as exc:
         cfg, read_problem = None, f"CONTROL.txt cannot be read: {exc}"
     geometry_problem = ""
+    # Whether smiles_converter must be chosen: main's rule, unchanged. With
+    # a geometry from the caller (Submit) it is a one-line, one-token text;
+    # on the folder route only the CONTROL's own SMILES key answers
+    # (converts_smiles None), the folder's input.txt is read for the
+    # multiplicities alone.
+    converts = None
+    if geometry_text is not None:
+        converts = len([l for l in geometry_text.splitlines()
+                        if l.strip()]) == 1 and len(geometry_text.split()) == 1
     if geometry_text is None and cfg is not None:
         geometry_text, geometry_problem = _delfin_job_geometry(cfg, base_dir)
     if geometry_text is not None:
-        errors = validate_control_text(text, converts_smiles=geometry_text_is_smiles(geometry_text),
-                                       geometry_text=geometry_text)
+        errors = validate_control_text(text, converts_smiles=converts,
+                                       geometry_text=geometry_text, recalc=recalc)
     else:
-        errors = validate_control_text(text)
+        errors = validate_control_text(text, recalc=recalc)
     if errors:
         return 0, None, "CONTROL.txt: " + "; ".join(errors[:3])
     if cfg is None:
@@ -1428,14 +1438,18 @@ def delfin_parity_notes(text: str, base_dir: Path,
         return []
 
 
-def check_delfin_folder(folder: Path) -> tuple:
-    """(cores, maxcore, problem) for the CONTROL.txt in ``folder``."""
+def check_delfin_folder(folder: Path, *, recalc: bool = False) -> tuple:
+    """(cores, maxcore, problem) for the CONTROL.txt in ``folder``.
+
+    ``recalc``: the folder is run with delfin --recalc; it already ran, so
+    an empty manual slot is a warning, as in the recalc run itself.
+    """
     control = Path(folder) / "CONTROL.txt"
     try:
         text = control.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return 0, None, f"no CONTROL.txt in {Path(folder).name or folder}"
-    return check_delfin_control(text, Path(folder))
+    return check_delfin_control(text, Path(folder), recalc=recalc)
 
 
 def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
