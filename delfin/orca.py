@@ -46,18 +46,28 @@ _CONTROL_FILE_LOCATION_CACHE: Dict[str, Optional[Path]] = {}
 _CPHF_PATTERN = re.compile(r'ITERATION\s+(\d+):.*?\(\s*[\d.]+\s+sec\s+(\d+)/(\d+)\s+done\)')
 _FREQ_PATTERN = re.compile(r'(\d+)\s+\(of\s+(\d+)\)')
 
-# ORCA asks for NMR shieldings in one of three ways (ORCA 6.1 manual, nmr.txt
-# 5.21.1 and the %eprnmr keyword list 5.21.11): the simple keyword "! NMR",
-# "NMRShielding 1|2" in %eprnmr, or the "shift" flag on a "Nuclei = ... { }"
-# line.  An %eprnmr block on its own may hold only EPR requests (gtensor,
-# aiso/adip, DTensor), which give no shieldings to report.
+# ORCA asks for NMR shieldings in one of four ways (ORCA 7.0 manual, 5.22.1,
+# 5.22.11 and the %eprnmr keyword list 5.22.12; 6.1: 5.21.1, 5.21.10,
+# 5.21.11): the simple keyword "! NMR", "NMRShielding 1|2" in %eprnmr, the
+# "shift" flag on a "Nuclei = ... { }" line, or the "srot" flag there (spin-
+# rotation constants make ORCA compute the GIAO shieldings as well).  An
+# %eprnmr block on its own may hold only EPR requests (gtensor, aiso/adip,
+# DTensor), which give no shieldings to report.
 _NMR_SHIELDING_KEYWORD_RE = re.compile(r"\bnmrshielding\b\s*=?\s*([^\s#]*)", re.IGNORECASE)
-_NUCLEI_FLAGS_RE = re.compile(r"\bnuclei\b[^{}\n]*\{([^}]*)\}", re.IGNORECASE)
+_NUCLEI_FLAGS_RE = re.compile(r"\bnuclei\b[^{}]*\{([^}]*)\}", re.IGNORECASE)
+_NMR_SHIELDING_NUCLEI_FLAGS = frozenset({"shift", "srot"})
+# An ORCA comment runs from "#" to the end of the line, or to a second "#"
+# (manual 7.0, 2.1.1).
+_CLOSED_COMMENT_RE = re.compile(r"#[^#\n]*#")
+
+
+def _strip_orca_comments(line: str) -> str:
+    return _CLOSED_COMMENT_RE.sub(" ", line).split("#", 1)[0]
 
 
 def _nmr_shielding_requested(text: str) -> bool:
     """True when an ORCA input asks for NMR shieldings (see the patterns above)."""
-    lines = [line.split("#", 1)[0] for line in text.splitlines()]
+    lines = [_strip_orca_comments(line) for line in text.splitlines()]
     for line in lines:
         if line.lstrip().startswith("!"):
             if "NMR" in line.replace("!", " ").upper().split():
@@ -68,7 +78,7 @@ def _nmr_shielding_requested(text: str) -> bool:
             return True
     for match in _NUCLEI_FLAGS_RE.finditer(body):
         flags = re.split(r"[\s,]+", match.group(1).strip().lower())
-        if "shift" in flags:
+        if _NMR_SHIELDING_NUCLEI_FLAGS.intersection(flags):
             return True
     return False
 

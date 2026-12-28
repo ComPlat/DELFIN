@@ -5,13 +5,14 @@ that report fails when the output holds no H shieldings.  It used to count
 every input containing ``EPRNMR`` as an NMR job, so a g-tensor or hyperfine
 run that terminated normally came back as failed (and ``run_eprnmr`` with
 it).  The report now starts only when NMR shieldings are requested, in the
-three ways ORCA 6.1 offers (manual, nmr.txt 5.21.1 and the %eprnmr keyword
-list 5.21.11): the simple keyword ``! NMR``, ``NMRShielding 1|2`` in the
-block, or the ``shift`` flag on a ``Nuclei`` line.  NMR jobs behave as
-before.
+four ways the ORCA manual gives (7.0: 5.22.1, 5.22.11 and the %eprnmr
+keyword list 5.22.12): the simple keyword ``! NMR``, ``NMRShielding 1|2`` in
+the block, or the ``shift`` or ``srot`` flag on a ``Nuclei`` line (spin-
+rotation constants make ORCA compute the shieldings as well).  NMR jobs
+behave as before.
 
 The ORCA output snippets below are hand-written in the format ORCA prints
-(epr.txt 5.22.1.2 / 5.22.2.2); the numbers are made up, nothing comes from
+(ORCA 7.0 manual 5.23.1.2 / 5.23.2.3); the numbers are made up, nothing comes from
 an archive run or a crystal structure.
 """
 
@@ -91,6 +92,16 @@ g(tot)      2.0020000    2.0060000    2.0090000 iso=  2.0056667
                      True, id="nmrshielding_1_with_shift"),
         pytest.param("%eprnmr\n  Nuclei = all C { shift }\n  Nuclei = all H { shift }\nend\n",
                      True, id="manual_shift_example"),
+        pytest.param("%eprnmr\n  Nuclei = all H { ssall }\nend\n", False,
+                     id="j_coupling_only"),
+        pytest.param("%eprnmr\n  Nuclei = all O {srot, ist=17}\nend\n", True,
+                     id="spin_rotation_computes_shieldings"),
+        pytest.param("! PBE0 #hybrid# NMR\n%eprnmr\nend\n", True,
+                     id="closed_comment_on_simple_line"),
+        pytest.param("%eprnmr\n  Nuclei = all H #protons# { shift }\nend\n",
+                     True, id="closed_comment_before_flags"),
+        pytest.param("%eprnmr\n  Nuclei = all H\n    { shift }\nend\n", True,
+                     id="flags_brace_on_next_line"),
         pytest.param(_MIXED_INPUT, True, id="mixed_epr_and_shift"),
         pytest.param("! RHF SVP Bohrs NMR\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n",
                      False, id="no_eprnmr_block_unchanged"),
