@@ -14,7 +14,11 @@ from ..utils import (
     get_git_commit_info,
 )
 from ..esd_results import ESDSummary, ISCResult, isc_total_note, observed_isc_rate, sublevel_rates
+from ..common.logging import get_logger
 from ..imag import imaginary_mode_mark
+from .occupier_reports import output_spin_coupled_note
+
+logger = get_logger(__name__)
 
 
 #: The outputs whose Gibbs free energies the redox potentials are computed
@@ -228,6 +232,16 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
             imag_marks.append(f"G({state_out[:-4]}){mark}")
     if imag_marks and calculated_block:
         calculated_block += "\n" + "\n".join(imag_marks)
+    # A state computed as a pure spin state whose excess <S^2> looks like one
+    # antiparallel coupled pair (T16) is named, with the excess (a mark, no change).
+    coupled_marks = []
+    for state_out in _REDOX_STATE_OUTPUTS:
+        note = output_spin_coupled_note(output_dir / state_out)
+        if note:
+            coupled_marks.append(f"{state_out[:-4]}: {note}")
+            logger.warning("DELFIN.txt: %s %s", state_out[:-4], note)
+    if coupled_marks:
+        calculated_block = "\n".join(([calculated_block] if calculated_block else []) + coupled_marks)
 
     exp_pairs = [
         ("E_00", str(config.get("E_00_exp", "")).strip()),

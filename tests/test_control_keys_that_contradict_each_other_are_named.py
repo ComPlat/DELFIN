@@ -1,6 +1,6 @@
 """CONTROL keys that contradict each other are named; the run is not changed.
 
-Four contradictions a CONTROL file could carry without a word:
+Contradictions a CONTROL file or a run could carry without a word:
 
 * a multiplicity next to a BrokenSym pair it does not match (DELFIN's ladder
   writes m = NA-NB+1 next to BrokenSym NA,NB; ORCA 7.0 manual 5.28 wants
@@ -9,9 +9,12 @@ Four contradictions a CONTROL file could carry without a word:
   naming a state that ``states`` does not compute;
 * a number in E_ref together with potential_reference: the number wins;
 * a Gibbs free energy from a structure with an imaginary mode that
-  allow_imaginary_freq accepted, reported like any other.
+  allow_imaginary_freq accepted, reported like any other;
+* a state computed as a pure spin state whose excess <S^2> (0.8-1.2) looks
+  like one antiparallel coupled pair (archive class T16), reported unmarked.
 
-Each is a warning (validate, Submit, run start) or a mark in DELFIN.txt.
+Each is a warning (validate, Submit, run start) or a mark in DELFIN.txt
+or OCCUPIER.txt.
 """
 from __future__ import annotations
 
@@ -181,3 +184,81 @@ def test_the_mark_is_empty_for_a_missing_file(tmp_path):
     from delfin.imag import imaginary_mode_mark
 
     assert imaginary_mode_mark(Path(tmp_path) / "nothing.out", {}) == ""
+
+
+# --- T16: a pure spin state that looks spin-coupled ----------------------------
+
+_UHF_BLOCK = """\
+|  3> * xyz 0 {m}
+----------------------
+UHF SPIN CONTAMINATION
+----------------------
+
+Expectation value of <S**2>                  :       {s2:.6f}
+Ideal value S*(S+1) for S={s:.1f}                :       {ideal:.6f}
+Deviation                                    :       {dev:.6f}
+"""
+
+
+def _uhf(m: int, dev: float, bs: bool = False) -> str:
+    s = (m - 1) / 2
+    head = "|  2>   BrokenSym 1,1\n" if bs else ""
+    return head + _UHF_BLOCK.format(m=m, s=s, ideal=s * (s + 1), s2=s * (s + 1) + dev, dev=dev)
+
+
+@pytest.mark.parametrize("excess, marked", [(0.79, False), (0.80, True), (0.97, True),
+                                            (1.20, True), (1.21, False), (0.05, False)])
+def test_the_spin_coupled_band_is_0_8_to_1_2(excess, marked):
+    from delfin.reporting.occupier_reports import spin_coupled_note
+
+    assert bool(spin_coupled_note(excess, 2, False)) is marked
+
+
+def test_a_bs_state_or_a_closed_shell_is_never_marked():
+    from delfin.reporting.occupier_reports import spin_coupled_note
+
+    assert spin_coupled_note(1.0, 3, True) == ""
+    assert spin_coupled_note(1.0, 1, False) == ""
+    assert spin_coupled_note(None, 3, False) == ""
+
+
+def test_the_output_reader_takes_the_first_job_and_skips_bs(tmp_path):
+    from delfin.reporting.occupier_reports import output_spin_coupled_note
+
+    out = tmp_path / "initial.out"
+    out.write_text(_uhf(4, 0.97), encoding="utf-8")
+    assert output_spin_coupled_note(out) == \
+        "appears spin-coupled (excess <S^2> = 0.97); energy with caution"
+    # An appended job ($new_job) does not speak for the state.
+    out.write_text(_uhf(4, 0.02) + "\n$$$$$$$$$$$$$$$$  JOB NUMBER  2 $$$$$$$$$$$$$$\n"
+                   + _uhf(3, 0.97), encoding="utf-8")
+    assert output_spin_coupled_note(out) == ""
+    out.write_text(_uhf(4, 0.97, bs=True), encoding="utf-8")
+    assert output_spin_coupled_note(out) == ""
+    assert output_spin_coupled_note(tmp_path / "missing.out") == ""
+
+
+def test_delfin_txt_marks_a_spin_coupled_reported_state(tmp_path):
+    (tmp_path / "initial.out").write_text(_uhf(2, 0.97), encoding="utf-8")
+    (tmp_path / "ox_step_1.out").write_text(_uhf(3, 0.01), encoding="utf-8")
+    text = _delfin_txt(tmp_path)
+    assert "initial: appears spin-coupled (excess <S^2> = 0.97); energy with caution" in text
+    assert "ox_step_1:" not in text
+    assert re.search(r"^E_ox\s+= -0.500$", text, re.MULTILINE)
+
+
+def test_occupier_txt_marks_a_spin_coupled_candidate_and_keeps_the_winner(tmp_path, monkeypatch):
+    from delfin.reporting import occupier_reports
+
+    monkeypatch.chdir(tmp_path)
+    devs = {1: 0.97, 2: 0.01}
+    monkeypatch.setattr(occupier_reports, "_orca_s2_deviation",
+                        lambda out: devs[1 if Path(out).name == "output.out" else 2])
+    seq = [{"index": 1, "m": 2}, {"index": 2, "m": 4}]
+    occupier_reports.generate_summary_report_OCCUPIER(
+        1.0, [-100.0, -99.99], False, 0, "", {"OCCUPIER_method": "manually"}, "def2-SVP", seq)
+    text = (tmp_path / "OCCUPIER.txt").read_text(encoding="utf-8")
+    block1 = text[text.index("(1)"):text.index("(2)")]
+    assert "appears spin-coupled (excess <S^2> = 0.97); energy with caution" in block1
+    assert text.count("appears spin-coupled") == 1
+    assert "(Preferred Index: 1)" in text

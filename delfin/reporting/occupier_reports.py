@@ -45,6 +45,50 @@ _DEFAULT_CONFIG = DelfinConfig()
 # This file will contain the OCCUPIER report generation functions
 # Functions will be moved here from report.py
 
+#: Excess <S^2> (<S^2> - S(S+1), ORCA's "Deviation") at which a state that was
+#: computed and reported as a pure spin state looks like one antiparallel
+#: spin-coupled pair, i.e. a BS(n,1)-like solution (archive census
+#: SILENT_ERRORS_2912, class T16: 77 of 612 reported steps, 12.6 %).
+SPIN_COUPLED_EXCESS = (0.8, 1.2)
+
+_RE_JOB2 = re.compile(r"\$+\s+JOB\s+NUMBER\s+2\s+\$+", re.IGNORECASE)
+_RE_BS_ECHO = re.compile(r"^\|\s*\d+>.*\bBrokenSym\b", re.MULTILINE | re.IGNORECASE)
+_RE_S2_IDEAL = re.compile(r"^Ideal value S\*\(S\+1\) for S=\s*(\d+(?:\.\d+)?)", re.MULTILINE)
+_RE_S2_DEVIATION = re.compile(r"^Deviation\s*:\s*(-?\d+\.\d+)", re.MULTILINE)
+
+
+def spin_coupled_note(excess, multiplicity, is_bs) -> str:
+    """The T16 mark of a non-BS open-shell state, or "".
+
+    ``excess`` = <S^2> - S(S+1). A broken-symmetry state is coupled by
+    design and a closed shell has no excess, so both stay unmarked. A mark
+    only: the energy is reported and compared unchanged.
+    """
+    if is_bs or excess is None or multiplicity is None or int(multiplicity) < 2:
+        return ""
+    low, high = SPIN_COUPLED_EXCESS
+    if low <= float(excess) <= high:
+        return f"appears spin-coupled (excess <S^2> = {float(excess):.2f}); energy with caution"
+    return ""
+
+
+def output_spin_coupled_note(out_file) -> str:
+    """:func:`spin_coupled_note` for the first job of an ORCA output, or ""."""
+    try:
+        text = Path(out_file).read_text(errors="replace")
+    except OSError:
+        return ""
+    job2 = _RE_JOB2.search(text)
+    if job2:
+        text = text[:job2.start()]
+    ideal = _RE_S2_IDEAL.findall(text)
+    deviation = _RE_S2_DEVIATION.findall(text)
+    if not ideal or not deviation:
+        return ""
+    multiplicity = int(round(2 * float(ideal[-1]) + 1))
+    return spin_coupled_note(float(deviation[-1]), multiplicity, bool(_RE_BS_ECHO.search(text)))
+
+
 def _fob_output_name(index) -> str:
     """FoB 1 writes output.out, the rest output<index>.out."""
     return "output.out" if str(index) == "1" else f"output{index}.out"
@@ -836,6 +880,11 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
         fspe_lines += _kv(f"{energy_label} ({idx})", f"{fspe_value}{mark}", delim="=") + "\n"
         fspe_lines += f"multiplicity {multiplicity}{bs_line}\n"
         fspe_lines += _kv("Spin Contamination (⟨S²⟩ - S(S+1))", dev_txt) + "\n"
+        coupled = spin_coupled_note(get_dev(idx), entry_mult(idx), is_bs_flag)
+        if coupled:
+            fspe_lines += f"  {coupled}\n"
+            if idx == min_fspe_index:
+                logger.warning("OCCUPIER: the preferred state (%s) %s", idx, coupled)
         alpha_cnt, beta_cnt, src_tag = _unpaired_counts(entry)
         if is_bs_flag:
             j3_val = get_j3(idx, True)
