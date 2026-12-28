@@ -68,6 +68,8 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Iterator
 
+from . import state_file as _state_file
+
 _DIR = Path.home() / ".delfin" / "user_schedules"
 
 #: The shortest interval: every run is an agent turn.
@@ -505,12 +507,45 @@ def _locked() -> Iterator[None]:
 
 
 def _read() -> dict:
-    try:
-        data = json.loads(_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"next_id": 1, "entries": {}}
+    """Every schedule, leniently -- for LISTING and the service's tick.
+
+    A damaged store answers "no schedules", which is a listing's safe
+    answer and must not stop the service. A writer must call
+    ``_read_for_write``: measured 2026-12-24 (op13-8), a schedules.json
+    truncated the way a kill mid-write truncates it read empty here, and
+    the next locked ``add`` wrote a fresh store -- every other schedule
+    gone with no copy.
+    """
+    data = _state_file.read_json(_file(), default=None)
     if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
         return {"next_id": 1, "entries": {}}
+    data.setdefault("next_id", 1)
+    return data
+
+
+def _read_for_write() -> dict:
+    """The store to modify, refusing a damaged one untouched.
+
+    Raises :class:`ScheduleError` when the file exists but cannot be read
+    or parsed (or parses to the wrong shape), BEFORE writing anything:
+    no quarantine either, so there is always a file a person can repair.
+    A schedule is added by a person (``/schedule add``), who can act on
+    the refusal; the service's own writes take the same refusal because
+    ``schedule_runner`` catches Exception around every call into this
+    module -- a tick that cannot read the store must not rewrite it.
+    """
+    try:
+        data = _state_file.read_json(_file(), default=None, strict=True)
+    except _state_file.StateFileUnreadable as exc:
+        raise ScheduleError(
+            f"the schedules file is unreadable ({exc}); nothing was "
+            "changed, the file is kept as it is", "store") from None
+    if data is None:
+        return {"next_id": 1, "entries": {}}       # absent: nothing to lose
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
+        raise ScheduleError(
+            "the schedules file holds no schedule store; nothing was "
+            "changed, the file is kept as it is", "store")
     data.setdefault("next_id", 1)
     return data
 
@@ -558,9 +593,46 @@ def confirmed(entry: dict) -> bool:
 
 
 def _spec(entry: dict) -> dict:
-    spec = parse_when(entry["when"])
+    """The parsed time of a stored entry, or ``ScheduleError``.
+
+    ``when`` is read with ``.get()``: a stored entry that lost the key (a
+    hand-edited file, a build that wrote something else) used to raise
+    ``KeyError`` out of ``take_due``'s per-entry loop, which only catches
+    ``ScheduleError`` -- one such entry stopped every other due schedule on
+    the host from firing (the runner caught the exception and took
+    ``due = []`` on every poll). A missing, empty or non-text ``when`` is a
+    ``ScheduleError`` like any other unreadable time, so that loop pauses
+    that entry and records the reason.
+    """
+    when = entry.get("when")
+    if not isinstance(when, str) or not when.strip():
+        raise ScheduleError("the schedule has no time (its 'when' is "
+                            "missing or empty)", "when")
+    spec = parse_when(when)
     spec["tz"] = entry.get("tz") or spec.get("tz")
     return spec
+
+
+def _zone_of(entry: dict, spec: dict | None = None) -> str:
+    """The zone a stored entry is scheduled in, or ``ScheduleError``.
+
+    ``tz`` is read with ``.get()``: an entry whose ``tz`` is missing used
+    to raise ``KeyError`` out of ``take_due``'s per-entry loop, which only
+    catches ``ScheduleError``, stopping every other due schedule on the
+    host. A missing zone is therefore a ``ScheduleError`` -- unless the
+    entry's ``when`` names one itself (``daily 7:30 tz=Europe/Berlin``).
+    A zone name that names no real zone is the same: ``spent_today``
+    resolves it later in the loop, outside the ``try``, so validating it
+    here keeps a bad name inside the handler that pauses that one entry.
+    ``spec`` is the already-parsed ``_spec(entry)`` when the caller has it.
+    """
+    tz_name = entry.get("tz") or (spec if spec is not None
+                                  else _spec(entry)).get("tz")
+    if not tz_name:
+        raise ScheduleError("the schedule has no time zone recorded "
+                            "(its 'tz' is missing)", "zone")
+    zone(tz_name)                       # unknown name -> ScheduleError
+    return tz_name
 
 
 def _hostname() -> str:
@@ -642,7 +714,7 @@ def add(text: str, *, workspace: str, created_by: str, confirm: bool,
     if confirm:
         entry["confirmed_sha"] = _seal(entry)
     with _locked():
-        data = _read()
+        data = _read_for_write()
         new_id = int(data.get("next_id") or 1)
         while str(new_id) in data["entries"]:
             new_id += 1
@@ -654,7 +726,7 @@ def add(text: str, *, workspace: str, created_by: str, confirm: bool,
 
 def _change(entry_id: int | str, fn) -> dict:
     with _locked():
-        data = _read()
+        data = _read_for_write()
         key = str(_id(entry_id))
         entry = data["entries"].get(key)
         if not isinstance(entry, dict):
@@ -677,7 +749,8 @@ def confirm(entry_id: int | str, *, expect: str = "",
         entry["confirmed_sha"] = _seal(entry)
         moment = time.time() if now is None else now
         if float(entry.get("next_fire_at") or 0) < moment:
-            entry["next_fire_at"] = next_fire(_spec(entry), moment, entry["tz"])
+            entry["next_fire_at"] = next_fire(_spec(entry), moment,
+                                              _zone_of(entry))
     return _change(entry_id, apply)
 
 
@@ -690,7 +763,8 @@ def resume(entry_id: int | str, *, now: float | None = None) -> dict:
         entry["paused"] = False
         moment = time.time() if now is None else now
         if float(entry.get("next_fire_at") or 0) < moment:
-            entry["next_fire_at"] = next_fire(_spec(entry), moment, entry["tz"])
+            entry["next_fire_at"] = next_fire(_spec(entry), moment,
+                                              _zone_of(entry))
     return _change(entry_id, apply)
 
 
@@ -700,7 +774,7 @@ def request_run(entry_id: int | str) -> dict:
 
 def delete(entry_id: int | str) -> dict:
     with _locked():
-        data = _read()
+        data = _read_for_write()
         key = str(_id(entry_id))
         entry = data["entries"].pop(key, None)
         if not isinstance(entry, dict):
@@ -724,7 +798,7 @@ def watches_to_check(host: str, now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
     out: list[dict] = []
     with _locked():
-        data = _read()
+        data = _read_for_write()
         for key, e in data["entries"].items():
             if (not isinstance(e, dict) or e.get("kind") != "watch" or e.get("host") != host
                     or e.get("paused") or e.get("running") or e.get("watch_done")
@@ -785,8 +859,16 @@ def _day_key(ts: float, tz_name: str) -> str:
 
 
 def spent_today(entry: dict, now: float | None = None) -> float:
+    """What the schedule spent today, by its own zone.
+
+    Read with ``.get()``: an entry that lost its ``tz`` is serviced (and
+    paused with the reason) by ``take_due`` rather than raising ``KeyError``
+    out of the whole scan. A missing zone falls back to this host's, which
+    is what ``add`` recorded for an entry that named none.
+    """
     now = time.time() if now is None else now
-    return float((entry.get("spent") or {}).get(_day_key(now, entry["tz"]), 0.0))
+    tz_name = entry.get("tz") or local_zone()
+    return float((entry.get("spent") or {}).get(_day_key(now, tz_name), 0.0))
 
 
 def take_due(host: str, now: float | None = None) -> list[dict]:
@@ -801,7 +883,7 @@ def take_due(host: str, now: float | None = None) -> list[dict]:
     due: list[dict] = []
     skipped: list[tuple[dict, str, str]] = []
     with _locked():
-        data = _read()
+        data = _read_for_write()
         changed = False
         for key, entry in data["entries"].items():
             if not isinstance(entry, dict) or entry.get("host") != host:
@@ -823,8 +905,9 @@ def take_due(host: str, now: float | None = None) -> list[dict]:
                 continue
             try:
                 spec = _spec(entry)
+                zone_name = _zone_of(entry, spec)
                 if not watcher:
-                    entry["next_fire_at"] = next_fire(spec, now, entry["tz"]) \
+                    entry["next_fire_at"] = next_fire(spec, now, zone_name) \
                         if spec["kind"] != "every" else now + spec["every"]
             except ScheduleError as exc:
                 entry["paused"] = True
@@ -890,7 +973,7 @@ def finished(entry: dict, *, status: str, text: str = "", cost: float = 0.0,
 def release_all(host: str) -> None:
     """At the service's start: a run the previous service held is over."""
     with _locked():
-        data = _read()
+        data = _read_for_write()
         stale = [e for e in data["entries"].values()
                  if isinstance(e, dict) and e.get("host") == host and e.get("running")]
         for e in stale:
@@ -953,7 +1036,11 @@ def describe_next(entry: dict, now: float | None = None) -> str:
     ts = float(entry.get("next_fire_at") or 0)
     if not ts:
         return "-"
-    return datetime.fromtimestamp(ts, zone(entry["tz"])).strftime("%a %d.%m. %H:%M")
+    try:
+        tz_info = zone(entry.get("tz") or local_zone())
+    except ScheduleError:
+        tz_info = zone("UTC")
+    return datetime.fromtimestamp(ts, tz_info).strftime("%a %d.%m. %H:%M")
 
 
 __all__ = [
