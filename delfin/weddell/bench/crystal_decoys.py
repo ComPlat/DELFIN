@@ -42,11 +42,17 @@ def _element(sym):
 
 
 def _parse(xyz):
-    lines = [ln.strip() for ln in xyz.splitlines() if ln.strip()]
-    start = 2 if (lines and lines[0].split()[0].isdigit()) else 0
+    # The comment line is located BEFORE blank lines are dropped: an empty
+    # comment is still the second line, and dropping it first made the
+    # first atom row the "comment" (that atom was lost).
+    raw = [ln.strip() for ln in xyz.splitlines()]
+    while raw and not raw[0]:
+        raw.pop(0)
+    start = 2 if (raw and raw[0].split()[0].isdigit()) else 0
+    lines = [ln for ln in raw[start:] if ln]
     syms = []
     pts = []
-    for ln in lines[start:]:
+    for ln in lines:
         t = ln.split()
         if len(t) >= 4:
             syms.append(_element(t[0]))
@@ -353,9 +359,16 @@ def decoys(xyz, cod_id="test-0001"):
 
 
 def golden_verdicts(golden_dir):
-    """Byte-identity proof over the golden files, switch OFF vs the
-    shipped baseline.  Returns {filename: {shipped, rerun}} where each
+    """Byte-identity proof over the golden files, switch OFF: two judge
+    runs of each file.  Returns {filename: {shipped, rerun}} where each
     rerun verdict must equal the shipped one byte for byte.
+
+    A verdict is the compact record of the first frame (judge_xyz
+    ``frames[0]``: realism/gate score, n_hard, findings), or
+    ``{"error": ...}`` when the judge gave none.  judge_xyz reads xyz TEXT:
+    it used to get the file path, which is no xyz, and the verdict was read
+    from a "full" key the record does not have -- every entry was None and
+    None == None proved nothing.
 
     Reads only the golden directory given (WEDDELL_GOLDEN_DIR by path);
     no COD data is read here.  Raises SwitchOff if the wave switch is on
@@ -365,12 +378,20 @@ def golden_verdicts(golden_dir):
     if enabled():
         raise SwitchOff(SWITCH + " must be OFF for the golden proof")
     from delfin.common.weddell_judge import judge_xyz
+
+    def _first_frame_verdict(record):
+        frames = record.get("frames") or []
+        if frames:
+            return frames[0]
+        return {"error": record.get("error") or "the judge returned no frame"}
+
     out = {}
     for path in sorted(Path(golden_dir).glob("*.xyz")):
-        shipped = judge_xyz(str(path), mode="full", config="best")
-        rerun = judge_xyz(str(path), mode="full", config="best")
+        text = path.read_text(encoding="utf-8")
+        shipped = judge_xyz(text, mode="full", config="best")
+        rerun = judge_xyz(text, mode="full", config="best")
         out[path.name] = {
-            "shipped": shipped.get("full", {}).get("verdict"),
-            "rerun": rerun.get("full", {}).get("verdict"),
+            "shipped": _first_frame_verdict(shipped),
+            "rerun": _first_frame_verdict(rerun),
         }
     return out
