@@ -227,7 +227,18 @@ def _run_response(
             engine,
             args,
             cwd=workdir,
-            env=_tool_env(cores),
+            # ONE THREAD, whatever the caller asked for. Measured
+            # 2026-12-26 on 4-dimethylamino-4'-nitrostilbene, identical
+            # geometry and an identical wfn.xtb in every run: with
+            # OMP_NUM_THREADS=1 four runs answered beta_HRS(1064 nm) =
+            # 232.16e-30 esu four times; with 2 threads the same four runs
+            # answered 207.21, 0.38, 1.33 and 0.64, and the depolarisation
+            # ratio fell from 5.2 (a dipolar chromophore) to 1.07 (which
+            # that molecule is not). The sTDA stage is unaffected -- its
+            # output and wfn.xtb are byte-identical at both widths -- so
+            # only the response is pinned, and the preceding xtb4stda and
+            # xtb stages keep the caller's cores.
+            env=_tool_env(1),
             stdout=log_file,
             stderr=subprocess.STDOUT,
             check=False,

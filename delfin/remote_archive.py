@@ -21,6 +21,35 @@ from delfin.user_settings import normalize_ssh_transfer_settings
 
 REMOTE_CACHE_DIR_NAME = ".delfin_remote_archive_cache"
 TEXT_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+_REMOTE_ROOT_GUARD_MARKER = "__DELFIN_REMOTE_ROOT_GUARD__"
+
+
+def _remote_python_command(script, *args):
+    """Build a remote ``python3 -c`` command line with every argument quoted."""
+    return "python3 -c " + shlex.quote(script) + " " + " ".join(shlex.quote(str(v)) for v in args)
+
+
+def _remote_script(template, subject=None, message="Path escapes root."):
+    """Dedent a remote script, expanding its shared root-containment guard."""
+    if subject is not None:
+        for line in template.splitlines():
+            if _REMOTE_ROOT_GUARD_MARKER in line:
+                prefix = line[: len(line) - len(line.lstrip())]
+                template = template.replace(
+                    prefix + _REMOTE_ROOT_GUARD_MARKER,
+                    f"{prefix}if os.path.commonpath([{subject}, root]) != root:\n"
+                    f'{prefix}    raise SystemExit("{message}")',
+                )
+                break
+    return textwrap.dedent(template).strip()
+
+
+def _validate_remote_entry_name(name, message):
+    """Return a stripped remote entry name, or raise ValueError(message)."""
+    safe_name = str(name or "").strip()
+    if not safe_name or "/" in safe_name or "\x00" in safe_name:
+        raise ValueError(message)
+    return safe_name
 
 
 def normalize_remote_relative_path(relative_path):
@@ -88,7 +117,7 @@ def build_remote_list_command(root_path, relative_path="", sort_mode="name"):
     if sort_key not in {"name", "date_desc", "date_asc"}:
         raise ValueError("Unsupported remote sort mode.")
 
-    script = textwrap.dedent(
+    script = _remote_script(
         """
         import json, os, pathlib, stat, sys
 
@@ -96,8 +125,7 @@ def build_remote_list_command(root_path, relative_path="", sort_mode="name"):
         relative = sys.argv[2]
         sort_mode = sys.argv[3]
         target = root if not relative else os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([target, root]) != root:
-            raise SystemExit("Remote path escapes configured root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.isdir(target):
             raise SystemExit("Remote folder not found.")
 
@@ -141,11 +169,8 @@ def build_remote_list_command(root_path, relative_path="", sort_mode="name"):
                 }
             )
         )
-        """
-    ).strip()
-    return "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(value) for value in (root, rel, sort_key)
-    )
+        """, "target", "Remote path escapes configured root.")
+    return _remote_python_command(script, root, rel, sort_key)
 
 
 def build_remote_text_preview_command(root_path, relative_path="", max_bytes=TEXT_PREVIEW_MAX_BYTES):
@@ -153,7 +178,7 @@ def build_remote_text_preview_command(root_path, relative_path="", max_bytes=TEX
     root = build_remote_absolute_path(root_path, "")
     rel = normalize_remote_relative_path(relative_path)
     max_preview_bytes = int(max(1, max_bytes))
-    script = textwrap.dedent(
+    script = _remote_script(
         """
         import json, os, sys
 
@@ -161,8 +186,7 @@ def build_remote_text_preview_command(root_path, relative_path="", max_bytes=TEX
         relative = sys.argv[2]
         max_bytes = int(sys.argv[3])
         target = root if not relative else os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([target, root]) != root:
-            raise SystemExit("Remote path escapes configured root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.isfile(target):
             raise SystemExit("Remote file not found.")
 
@@ -180,11 +204,8 @@ def build_remote_text_preview_command(root_path, relative_path="", max_bytes=TEX
                 }
             )
         )
-        """
-    ).strip()
-    return "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(value)) for value in (root, rel, max_preview_bytes)
-    )
+        """, "target", "Remote path escapes configured root.")
+    return _remote_python_command(script, root, rel, max_preview_bytes)
 
 
 def build_remote_fetch_command(host, user, remote_path, port, relative_path, local_path):
@@ -281,14 +302,13 @@ def write_remote_text_file(host, user, remote_path, port, relative_path, text_co
     if not rel:
         raise ValueError("Remote file path is empty.")
     payload_b64 = base64.b64encode(str(text_content or "").encode("utf-8")).decode("ascii")
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import base64, os, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
         payload_b64 = sys.argv[3]
         target = os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([target, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         parent = os.path.dirname(target)
         if not os.path.isdir(parent):
             raise SystemExit("Parent directory not found.")
@@ -296,11 +316,9 @@ def write_remote_text_file(host, user, remote_path, port, relative_path, text_co
         with open(target, "wb") as handle:
             handle.write(data)
         print(target)
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(value)) for value in (root, rel, payload_b64)
-    )
-    return _run_ssh_command(host, user, port, command).strip()
+    """, "target", "Path escapes root.")
+    output = _run_ssh_command(host, user, port, _remote_python_command(script, root, rel, payload_b64))
+    return output.strip()
 
 
 REMOTE_TEXT_CHUNK_BYTES = 128_000
@@ -312,15 +330,14 @@ def read_remote_text_chunk(host, user, remote_path, port, relative_path,
     host, user, remote_path, port = normalize_ssh_transfer_settings(host, user, remote_path, port)
     root = build_remote_absolute_path(remote_path, "")
     rel = normalize_remote_relative_path(relative_path)
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import base64, json, os, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
         start = int(sys.argv[3])
         length = int(sys.argv[4])
         target = root if not relative else os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([target, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.isfile(target):
             raise SystemExit("File not found.")
         size = os.path.getsize(target)
@@ -335,11 +352,8 @@ def read_remote_text_chunk(host, user, remote_path, port, relative_path,
             "chunk_start": safe_start,
             "chunk_end": safe_start + len(data),
         }))
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, rel, int(start_byte), int(chunk_bytes))
-    )
-    output = _run_ssh_command(host, user, port, command)
+    """, "target", "Path escapes root.")
+    output = _run_ssh_command(host, user, port, _remote_python_command(script, root, rel, int(start_byte), int(chunk_bytes)))
     return json.loads(output)
 
 
@@ -352,15 +366,14 @@ def search_remote_file(host, user, remote_path, port, relative_path,
     q_bytes = query.encode("utf-8", errors="ignore")
     if not q_bytes:
         return []
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import json, os, re, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
         query = sys.argv[3]
         max_m = int(sys.argv[4])
         target = root if not relative else os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([target, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.isfile(target):
             raise SystemExit("File not found.")
         q_lower = query.lower().encode("utf-8", errors="ignore")
@@ -394,11 +407,8 @@ def search_remote_file(host, user, remote_path, port, relative_path,
                     carry = data
                 file_offset += len(block)
         print(json.dumps(spans))
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, rel, query, int(max_matches))
-    )
-    output = _run_ssh_command(host, user, port, command)
+    """, "target", "Path escapes root.")
+    output = _run_ssh_command(host, user, port, _remote_python_command(script, root, rel, query, int(max_matches)))
     return [tuple(pair) for pair in json.loads(output)]
 
 
@@ -410,15 +420,14 @@ def line_col_from_remote_file_offset(host, user, remote_path, port, relative_pat
     rel = normalize_remote_relative_path(relative_path)
     target_pos = max(0, int(byte_pos))
     read_bytes = max(1, int(chunk_bytes))
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import json, os, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
         target = max(0, int(sys.argv[3]))
         block_size = max(1, int(sys.argv[4]))
         path = root if not relative else os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([path, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.isfile(path):
             raise SystemExit("File not found.")
         line = 1
@@ -443,11 +452,8 @@ def line_col_from_remote_file_offset(host, user, remote_path, port, relative_pat
                 seen += len(chunk)
         col = target + 1 if last_nl < 0 else target - last_nl
         print(json.dumps({"line": line, "col": col}))
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, rel, target_pos, read_bytes)
-    )
-    output = _run_ssh_command(host, user, port, command)
+    """, "path", "Path escapes root.")
+    output = _run_ssh_command(host, user, port, _remote_python_command(script, root, rel, target_pos, read_bytes))
     payload = json.loads(output)
     return int(payload.get("line", 0) or 0), int(payload.get("col", 0) or 0)
 
@@ -478,7 +484,7 @@ def list_remote_folder_files(host, user, remote_path, port, relative_path,
         if normalized:
             folder_paths.append(normalized)
     folders_json = json.dumps(folder_paths)
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import fnmatch, json, os, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
@@ -488,8 +494,7 @@ def list_remote_folder_files(host, user, remote_path, port, relative_path,
         selected_folders = json.loads(sys.argv[6])
         include_current = sys.argv[7] == "1"
         base = root if not relative else os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([base, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.isdir(base):
             raise SystemExit("Directory not found.")
         results = []
@@ -566,17 +571,17 @@ def list_remote_folder_files(host, user, remote_path, port, relative_path,
                     "truncated": truncated,
                 })
         print(json.dumps(results))
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (
-            root, rel, filename_pattern,
+    """, "base", "Path escapes root.")
+    output = _run_ssh_command(
+        host, user, port,
+        _remote_python_command(
+            script, root, rel, filename_pattern,
             "1" if recursive else "0",
             int(max_content_bytes),
             folders_json,
             "1" if include_current else "0",
-        )
+        ),
     )
-    output = _run_ssh_command(host, user, port, command)
     return json.loads(output)
 
 
@@ -585,27 +590,21 @@ def remote_mkdir(host, user, remote_path, port, relative_path, folder_name):
     host, user, remote_path, port = normalize_ssh_transfer_settings(host, user, remote_path, port)
     root = build_remote_absolute_path(remote_path, "")
     rel = normalize_remote_relative_path(relative_path)
-    safe_name = str(folder_name or "").strip()
-    if not safe_name or "/" in safe_name or "\x00" in safe_name:
-        raise ValueError("Invalid folder name.")
-    script = textwrap.dedent("""
+    safe_name = _validate_remote_entry_name(folder_name, "Invalid folder name.")
+    script = _remote_script("""
         import os, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
         name = sys.argv[3]
         base = root if not relative else os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([base, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         target = os.path.join(base, name)
         if os.path.exists(target):
             raise SystemExit("Already exists.")
         os.makedirs(target, exist_ok=False)
         print("OK")
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, rel, safe_name)
-    )
-    _run_ssh_command(host, user, port, command)
+    """, "base", "Path escapes root.")
+    _run_ssh_command(host, user, port, _remote_python_command(script, root, rel, safe_name))
 
 
 def remote_rename(host, user, remote_path, port, relative_path, new_name):
@@ -615,17 +614,14 @@ def remote_rename(host, user, remote_path, port, relative_path, new_name):
     rel = normalize_remote_relative_path(relative_path)
     if not rel:
         raise ValueError("Cannot rename the root directory.")
-    safe_name = str(new_name or "").strip()
-    if not safe_name or "/" in safe_name or "\x00" in safe_name:
-        raise ValueError("Invalid name.")
-    script = textwrap.dedent("""
+    safe_name = _validate_remote_entry_name(new_name, "Invalid name.")
+    script = _remote_script("""
         import os, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
         new_name = sys.argv[3]
         target = os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([target, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.exists(target):
             raise SystemExit("Source not found.")
         parent = os.path.dirname(target)
@@ -634,11 +630,8 @@ def remote_rename(host, user, remote_path, port, relative_path, new_name):
             raise SystemExit("Destination already exists.")
         os.rename(target, dest)
         print("OK")
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, rel, safe_name)
-    )
-    _run_ssh_command(host, user, port, command)
+    """, "target", "Path escapes root.")
+    _run_ssh_command(host, user, port, _remote_python_command(script, root, rel, safe_name))
 
 
 def remote_duplicate(host, user, remote_path, port, relative_path):
@@ -648,13 +641,12 @@ def remote_duplicate(host, user, remote_path, port, relative_path):
     rel = normalize_remote_relative_path(relative_path)
     if not rel:
         raise ValueError("Cannot duplicate the root directory.")
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import os, shutil, sys
         root = os.path.realpath(sys.argv[1])
         relative = sys.argv[2]
         target = os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([target, root]) != root:
-            raise SystemExit("Path escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.exists(target):
             raise SystemExit("Source not found.")
         parent = os.path.dirname(target)
@@ -670,11 +662,8 @@ def remote_duplicate(host, user, remote_path, port, relative_path):
         else:
             shutil.copy2(target, dest)
         print(os.path.basename(dest))
-    """).strip()
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, rel)
-    )
-    output = _run_ssh_command(host, user, port, command)
+    """, "target", "Path escapes root.")
+    output = _run_ssh_command(host, user, port, _remote_python_command(script, root, rel))
     return output.strip()
 
 
@@ -694,7 +683,7 @@ def _remote_copy_or_move(host, user, remote_path, port, relative_paths, target_r
             raise ValueError("Cannot operate on the root directory.")
         validated.append(rel)
     target_rel = normalize_remote_relative_path(target_relative_path)
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import json, os, shutil, sys
 
         root = os.path.realpath(sys.argv[1])
@@ -702,8 +691,7 @@ def _remote_copy_or_move(host, user, remote_path, port, relative_paths, target_r
         target_rel = sys.argv[3]
         mode = sys.argv[4]
         target_dir = root if not target_rel else os.path.realpath(os.path.join(root, target_rel))
-        if os.path.commonpath([target_dir, root]) != root:
-            raise SystemExit("Target escapes root.")
+        __DELFIN_REMOTE_ROOT_GUARD__
         if not os.path.isdir(target_dir):
             raise SystemExit("Target folder not found.")
 
@@ -744,12 +732,9 @@ def _remote_copy_or_move(host, user, remote_path, port, relative_paths, target_r
             except Exception as exc:
                 errors.append(rel + ": " + str(exc))
         print(json.dumps({"done": done, "errors": errors}))
-    """).strip()
+    """, "target_dir", "Target escapes root.")
     items_json = json.dumps(validated)
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, items_json, target_rel, normalized_mode)
-    )
-    output = _run_ssh_command(host, user, port, command)
+    output = _run_ssh_command(host, user, port, _remote_python_command(script, root, items_json, target_rel, normalized_mode))
     return json.loads(output)
 
 
@@ -779,7 +764,7 @@ def remote_delete(host, user, remote_path, port, relative_paths):
         if not rel:
             raise ValueError("Cannot delete the root directory.")
         validated.append(rel)
-    script = textwrap.dedent("""
+    script = _remote_script("""
         import json, os, shutil, sys
         root = os.path.realpath(sys.argv[1])
         items = json.loads(sys.argv[2])
@@ -801,10 +786,7 @@ def remote_delete(host, user, remote_path, port, relative_paths):
             except Exception as e:
                 errors.append(rel + ": " + str(e))
         print(json.dumps({"deleted": deleted, "errors": errors}))
-    """).strip()
+    """)
     items_json = json.dumps(validated)
-    command = "python3 -c " + shlex.quote(script) + " " + " ".join(
-        shlex.quote(str(v)) for v in (root, items_json)
-    )
-    output = _run_ssh_command(host, user, port, command)
+    output = _run_ssh_command(host, user, port, _remote_python_command(script, root, items_json))
     return json.loads(output)
