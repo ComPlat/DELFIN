@@ -118,7 +118,8 @@ def test_every_shipped_specialist_tool_is_on_the_baseline_deny_list():
     shipped = {(d.get("name") or d.get("function", {}).get("name") or "")
                for d in _DOC_TOOLS_OPENAI}
     specialists = {n for n in shipped
-                   if n.startswith("subagent") or n in ("skill", "orchestrate")}
+                   if n.startswith(("subagent", "skill"))
+                   or n == "orchestrate"}
     assert {"subagent", "skill", "orchestrate"} <= specialists
     assert specialists <= set(ba.BASELINE_DENIED_TOOLS), (
         sorted(specialists - set(ba.BASELINE_DENIED_TOOLS)))

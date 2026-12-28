@@ -84,7 +84,7 @@ def test_xtb_stays_none_because_its_output_does_not_say():
             "         program call               : xtb\n"
             "xtb version 6.6.1\n"
             "TOTAL FREE ENERGY     -12.34567890 Eh\n"
-            "normal end of the xtb program\n")
+            "normal termination of xtb\n")
     import tempfile
     with tempfile.TemporaryDirectory() as tmpdir:
         target = Path(tmpdir) / "run" / "run.out"

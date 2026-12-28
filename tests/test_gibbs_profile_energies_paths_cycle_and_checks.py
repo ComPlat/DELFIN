@@ -5,8 +5,8 @@ Four behaviours, each one a silent wrong answer if it regresses:
 * a composite energy resolves its output path against the route's root, not
   the directory the process was started in (the same route priced
   differently from a shell and from the dashboard);
-* ``close_cycle`` really appends the closing state, so ``analysis`` can
-  measure the cycle it claims to draw;
+* ``close_cycle`` draws one turnover, ending on catalyst + product: a
+  reference repeated at the end would be drawn at 0 instead of at dG_r;
 * a cation balanced against a neutral is an error, not a zero;
 * records at another temperature, and records at another level of theory,
   are refused and warned about rather than averaged away.
@@ -78,34 +78,48 @@ def test_a_missing_file_is_empty_text_and_not_an_oserror(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# B: close_cycle appends the closing state, end to end
+# B: close_cycle draws one turnover, ending on catalyst + product
 # --------------------------------------------------------------------------
 
-def test_close_cycle_appends_the_reference_to_every_open_pathway():
-    """The promise ``close_cycle`` makes, kept where the route is built.
+def test_close_cycle_leaves_a_pathway_ending_on_its_product_as_written():
+    """A closed cycle ends on catalyst + product, at dG_r (decided 27.12.2026).
 
-    ``analysis`` measures dG from the first state to the last on the
-    pathway. With ``close_cycle`` set and no closing state, that is the last
-    product, not the starting material -- the cycle's own dG is then wrong
-    and the figure still says "cycle".
+    The reference appended at the end could only be drawn at its own 0 --
+    one name is one point -- which is a step uphill by ``|dG_r|`` that no
+    reaction makes. ``analysis`` closes the cycle through ``dG_r`` itself.
     """
     records = [_record("A", g=-100.0), _record("B", g=-99.5)]
     states = [State("A", ("A",), Kind.MINIMUM),
               State("B", ("B",), Kind.MINIMUM)]
     route = _route(states, [Pathway("p", ("A", "B"))], close_cycle=True)
     profile = gp_energies.build_profile(route, records)
-    assert profile.route.pathways[0].states == ("A", "B", "A"), (
-        "close_cycle did not append the reference; the pathway is still open")
+    assert profile.route.pathways[0].states == ("A", "B"), (
+        "close_cycle appended the reference again; it would be drawn at 0")
 
 
-def test_close_cycle_does_not_append_the_reference_twice():
-    """A pathway that already ends on the reference is left alone."""
+def test_close_cycle_drops_a_reference_written_again_at_the_end():
+    """A closing reference typed into the route is the same point at 0."""
     records = [_record("A", g=-100.0), _record("B", g=-99.5)]
     states = [State("A", ("A",), Kind.MINIMUM),
               State("B", ("B",), Kind.MINIMUM)]
     route = _route(states, [Pathway("p", ("A", "B", "A"))], close_cycle=True)
     profile = gp_energies.build_profile(route, records)
-    assert profile.route.pathways[0].states == ("A", "B", "A")
+    assert profile.route.pathways[0].states == ("A", "B")
+
+
+def test_close_cycle_keeps_a_pathway_that_only_ends_on_the_reference():
+    """A line that reaches the reference without starting there keeps it:
+    only a pathway that starts on the reference repeats it."""
+    records = [_record("A", g=-100.0), _record("B", g=-99.5),
+               _record("C", g=-99.8)]
+    states = [State("A", ("A",), Kind.MINIMUM),
+              State("B", ("B",), Kind.MINIMUM),
+              State("C", ("C",), Kind.MINIMUM)]
+    route = _route(states, [Pathway("p", ("B", "A")),
+                            Pathway("q", ("B", "C", "A"))], close_cycle=True)
+    profile = gp_energies.build_profile(route, records)
+    assert profile.route.pathways[0].states == ("B", "A")
+    assert profile.route.pathways[1].states == ("B", "C", "A")
 
 
 def test_close_cycle_off_leaves_the_pathway_exactly_as_written():
