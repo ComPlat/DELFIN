@@ -98,6 +98,7 @@ pip install -e .
 
 ```bash
 pip install -e ".[agent,docs,dev]"      # the agent, the MCP servers, the test tools
+pip install -e ".[office]"              # formula results, .ods/.odt reading (formulas: EUPL-1.1+, odfpy: GPL in part; not in [agent])
 pip install -e ".[analysis,mlp]"        # analysis wrappers and ML potentials
 pip install -e ".[pymol]"               # PyMOL: ESP, dipole and orbital pictures in the reports
 ```
@@ -704,11 +705,11 @@ you want and the report gains an "Experimental properties" section.
 | `maxcore` | `4500` | Memory per core (MB) |
 | `parallel_workflows` | `yes` | Run ox/red workflows in parallel (auto-splits PAL) |
 | `pal_jobs` | `4` | Number of parallel job slots |
-| `enable_job_timeouts` | `no` | Enable job timeouts |
-| `job_timeout_hours` | `36` | Default job timeout |
-| `opt_timeout_hours` | `14` | Geometry optimisation timeout |
-| `frequency_timeout_hours` | `36` | Frequency calculation timeout |
-| `sp_timeout_hours` | `3` | Single-point timeout |
+| `enable_job_timeouts` | `no` | Stop jobs that pass their limit. Not set means off. The limit counts computing time (CPU time per allocated core), not wall-clock time, so a job that uses fewer CPUs than its cores reaches it later. Any job, also one waiting without CPU, is stopped after ten times its limit in wall-clock time; that backstop is the only limit for a job whose processes DELFIN does not see (started from a helper thread or a workflow's local pool, or not through DELFIN's process registry). No job declares its kind yet, so every job gets the largest of the four limits: with yes and the defaults a single point may run 36 h (it was cut at 3 h before). The four limits are hours above zero (fractions allowed); any other value is ignored with a warning and its default is used. The defaults apply on every path, also to configs built without the keys |
+| `job_timeout_hours` | `36` | Limit of a job that declares no kind (all jobs at present); such a job gets the largest of this and the three limits below |
+| `opt_timeout_hours` | `14` | Limit of a job declared a geometry optimisation; at present only raises the limit of undeclared jobs |
+| `frequency_timeout_hours` | `36` | Limit of a job declared a frequency calculation; at present only raises the limit of undeclared jobs |
+| `sp_timeout_hours` | `3` | Limit of a job declared a single point; at present only raises the limit of undeclared jobs |
 
 ### MANTA Settings
 

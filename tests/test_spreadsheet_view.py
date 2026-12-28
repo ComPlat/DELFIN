@@ -635,6 +635,8 @@ def test_no_engine_says_so_rather_than_showing_nothing(tmp_path, monkeypatch):
     results = sv.evaluate_workbook(path)
     assert not results
     assert 'formulas' in results.note
+    # formulas is not part of [agent]: the note names the extra that has it.
+    assert 'pip install "delfin-complat[office]"' in results.note
 
 
 def test_a_workbook_too_large_to_evaluate_says_so(tmp_path, monkeypatch):

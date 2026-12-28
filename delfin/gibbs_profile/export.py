@@ -360,7 +360,7 @@ def _tex_cell(value: Any) -> str:
 def _write_bytes(path: Path, payload: bytes) -> Path:
     """The one write path for the text formats: whole file or none.
 
-    ``write_bytes_atomic`` is the tree's one temp-file-then-rename; a crash
+    ``write_bytes_atomic`` is the keeper of the temp-file-then-rename; a crash
     between truncation and the last byte would otherwise leave a table that
     opens and is missing its last states.
     """
