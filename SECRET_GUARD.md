@@ -4,7 +4,7 @@ Single source of truth for the forbidden patterns:
 `scripts/secret_guard.py`. Enforced by two layers (defense in depth):
 `tests/test_no_secrets_are_committed.py` (CI, whole tree) and the
 pre-commit-friendly CLI audit (`python scripts/secret_guard.py
-[--staged|PATH...]`).
+[--staged|--tree DIR]`).
 
 ## Principle
 
@@ -17,7 +17,7 @@ data; this one covers the keys themselves.
 
 - private keys: PEM blocks (`-----BEGIN ... PRIVATE KEY-----`),
   OpenSSH private-key blocks, PuTTY `.ppk` headers, and the file names
-  `.env`, `id_rsa`, `id_ed25519`, `*.pem`, `*.p12`, `credentials*.json`.
+  `.env`, `id_rsa`, `id_ed25519`, `*.pem`, `*.p12`, `*.pfx`, `credentials*.json`.
 - API-key shapes: `sk-`, `sk-proj-`, `sk-ant-`, `xox[bpars]-`, `AKIA…`,
   `ghp_/gho_/ghs_/github_pat_`, `hf_`, `glpat-`, Bearer tokens with a
   long base64 tail, JWTs (`eyJ… . eyJ…`).
@@ -25,13 +25,21 @@ data; this one covers the keys themselves.
   string with no fixed prefix (sent as a Bearer header to an
   OpenAI-compatible endpoint). It is therefore covered structurally by
   the Bearer rule and by credential assignments, not by a prefix rule.
-- credential assignments: `password|secret|token|api_key|apikey|key =`
-  a non-placeholder literal in config-like files
-  (`.env .ini .cfg .toml .yaml .yml .json .sh`, and `configs/`).
-- high-entropy tokens: Shannon entropy ≥ 4.6 over ≥ 30 chars with mixed
+- credential assignments: a name containing
+  `password|passwd|pwd|secret|token|api_key|apikey|auth|access_key|private_key`
+  (any identifier before the keyword, so `KIT_TOOLBOX_API_KEY` matches)
+  assigned a non-placeholder literal with `=` (or `:` for a whole-segment
+  key in JSON/YAML) in config-like files (`.env`, `.env.*`, `.ini`,
+  `.cfg`, `.toml`, `.yaml`, `.yml`, `.json`, `.sh`, `.bash`, and any file
+  under a `configs/` directory). A quoted key is read too (`"api_key":`).
+  A shell default expansion (`${VAR:-default}`) and the colon form of a
+  24-character lowercase hex reviewer mark (`secrets.token_hex(12)` in
+  `ratings/`) are not literals; the `=` form still reports the mark, and
+  a longer hex value under a colon key is reported.
+- high-entropy tokens: Shannon entropy ≥ 3.8 over ≥ 20 chars with mixed
   case AND ≥ 15 % digits (machine-generated credentials are
   near-random over base62; this excludes all-lowercase hex digests and
-  camelCase identifiers), and more than 2 sequential character pairs
+  camelCase identifiers), and at most 2 sequential character pairs
   (excludes alphabet/charset constants) — in non-test files only.
 - private-network addresses (10/8, 172.16/12, 192.168/16, 100.64/10) in
   `scripts/ docs/ tools/ README*`; RFC 5737 blocks (192.0.2.x,
