@@ -142,3 +142,34 @@ def test_a_cancel_request_is_written_as_an_event_by_the_shared_writer(
     events = [e.get("event") for e in seeded.get("race").events]
     assert "slurm_cancel_requested" in events, (
         f"cancel did not persist its event; events={events}")
+
+
+def test_a_busy_record_lock_leaves_a_read_unreconciled(tmp_path, monkeypatch):
+    """A plain read whose reconcile cannot take the record lock answers with
+    the record it has instead of raising out of list/get."""
+    from delfin.tools import _runtime as rt
+    store = rt.RunStore(tmp_path)
+    rec = rt.RunRecord(id="r1", kind="application", name="n",
+                       status=rt.RunStatus.RUNNING.value,
+                       metrics={"backend": "slurm", "slurm_job_id": "42"})
+    store.save(rec)
+
+    def busy(*a, **k):
+        raise TimeoutError("state lock busy")
+
+    monkeypatch.setattr(store, "update", busy)
+    monkeypatch.setattr(rt, "_slurm_query", lambda job_id: "COMPLETED")
+    got = rt._reconcile_slurm_record(store.get("r1"), store)
+    assert got.id == "r1" and got.status == rt.RunStatus.RUNNING.value
+
+
+def test_a_relative_geometry_path_travels_absolute(tmp_path, monkeypatch):
+    from pathlib import Path
+    from delfin.tools import _runtime as rt
+    (tmp_path / "start.xyz").write_text("1\n\nH 0 0 0\n")
+    monkeypatch.chdir(tmp_path)
+    assert rt._portable_geometry("start.xyz") == str(tmp_path.resolve() / "start.xyz")
+    assert rt._portable_geometry(Path("start.xyz")) == str(tmp_path.resolve() / "start.xyz")
+    inline = "1\n\nH 0 0 0\n"
+    assert rt._portable_geometry(inline) == inline
+    assert rt._portable_geometry("missing.xyz") == "missing.xyz"

@@ -155,6 +155,18 @@ def _default_slurm_query(job_id: str) -> Optional[str]:
 _slurm_query = _default_slurm_query
 
 
+def _portable_geometry(geometry: "str | Path") -> str:
+    """The geometry as the persisted record carries it to another process:
+    a path is made absolute (the compute node resolves a relative one
+    against its own working directory); inline coordinates pass as given."""
+    if isinstance(geometry, Path):
+        return str(geometry.expanduser().resolve())
+    text = str(geometry)
+    if "\n" not in text and Path(text).expanduser().is_file():
+        return str(Path(text).expanduser().resolve())
+    return text
+
+
 def _reconcile_slurm_record(rec: "RunRecord", store: "RunStore") -> "RunRecord":
     """Fold the scheduler's view of a slurm-backed run into its record.
 
@@ -237,7 +249,13 @@ def _reconcile_slurm_record(rec: "RunRecord", store: "RunStore") -> "RunRecord":
                                  "job_id": job_id, "state": note,
                                  "status": new_status})
         return fresh
-    updated = store.update(rec.id, _fold)
+    try:
+        updated = store.update(rec.id, _fold)
+    except TimeoutError:
+        # A writer holds the record (the compute node, a step event): a
+        # plain read answers with what it has, unreconciled, rather than
+        # failing; the next read reconciles.
+        return rec
     return updated if updated is not None else rec
 
 
@@ -494,7 +512,7 @@ class Runtime:
                      # The geometry travels in the persisted record: the
                      # slurm payload (execute_run) runs in another process
                      # and can only read what the submit wrote here.
-                     **({"geometry": str(geometry)} if geometry else {}),
+                     **({"geometry": _portable_geometry(geometry)} if geometry else {}),
                      **({"slurm_time": slurm_time} if backend == "slurm" else {})},
         )
         self.store.save(rec)
