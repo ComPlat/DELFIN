@@ -51,3 +51,63 @@ def test_relspin_declares_opi_as_a_python_requirement():
         f"requires_python={contract.requires_python!r} but the build paths "
         "import opi — probe() would report the tool ready without it"
     )
+
+
+def test_registry_contract_is_what_each_changed_adapter_module_declares():
+    """The registry must serve what the changed adapter modules declare.
+
+    Drives the three changed product modules directly (module import plus the
+    adapter class's own declaration), so the test reads the real component and
+    not a stand-in: a contract edited only in the registry — or in a copy of
+    the adapter — fails here.  Red on main for the relspin module: it declared
+    ``produces=("result.json",)`` and ``requires_python=()``, both outside the
+    vocabulary/requirement the registry must serve.  The two sibling adapters
+    are the control case: they already declared correctly on main, so their
+    assertions pass on both sides and measure no change.
+    """
+    import delfin.tools.adapters.orca_eprnmr_opi as eprnmr_mod
+    import delfin.tools.adapters.orca_relspin_opi as relspin_mod
+    import delfin.tools.adapters.orca_solv_free_opi as solv_free_mod
+
+    # The declaration the bundle changed — vocabulary tags + opi requirement,
+    # read off the adapter class in the changed module itself.
+    assert relspin_mod.OrcaRelSpinOpiAdapter.produces == (
+        "qc_output", "property_json",
+    ), (
+        "relspin module declares "
+        f"{relspin_mod.OrcaRelSpinOpiAdapter.produces!r}; 'result.json' is "
+        "outside the documented vocabulary and is never written"
+    )
+    assert relspin_mod.OrcaRelSpinOpiAdapter.requires_python == ("opi",), (
+        "relspin module declares requires_python="
+        f"{relspin_mod.OrcaRelSpinOpiAdapter.requires_python!r} but every "
+        "build path imports opi"
+    )
+
+    # No drift between what the module declares and what the registry serves.
+    served = get("orca_relspin_opi").contract()
+    assert served.produces == frozenset(
+        relspin_mod.OrcaRelSpinOpiAdapter.produces
+    ), (
+        f"registry serves {served.produces!r} but the module declares "
+        f"{relspin_mod.OrcaRelSpinOpiAdapter.produces!r}"
+    )
+    assert served.requires_python == frozenset(
+        relspin_mod.OrcaRelSpinOpiAdapter.requires_python
+    )
+
+    # Control (green on main and on the branch): the sibling adapters kept
+    # their declarations — these assert the fixed component, not a change.
+    assert eprnmr_mod.OrcaEprNmrOpiAdapter.produces == (
+        "qc_output", "property_json",
+    )
+    assert eprnmr_mod.OrcaEprNmrOpiAdapter.requires_python == ("opi",)
+    assert solv_free_mod.OrcaSolvFreeOpiAdapter.produces == ("qc_output",)
+    assert solv_free_mod.OrcaSolvFreeOpiAdapter.requires_python == ("opi",)
+    for name, cls in (
+        ("orca_eprnmr_opi", eprnmr_mod.OrcaEprNmrOpiAdapter),
+        ("orca_solv_free_opi", solv_free_mod.OrcaSolvFreeOpiAdapter),
+    ):
+        served = get(name).contract()
+        assert served.produces == frozenset(cls.produces), name
+        assert served.requires_python == frozenset(cls.requires_python), name
