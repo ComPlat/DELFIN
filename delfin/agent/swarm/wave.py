@@ -55,7 +55,7 @@ from typing import Any, Iterable
 
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs, landline   # host_room: lazy inside readers, it imports guard
+from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 
@@ -120,7 +120,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": LIVE_SLICE,
+    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice properties, headroom, temp
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
@@ -141,6 +141,7 @@ _DEFAULTS = {
     # provider serves a package is the operator's measured decision, and one
     # provider's daily quota is shared with people.
     "rework_roster": None,
+    "excluded_models": ["kit.*"],       # roster.excluded_model: never started unless removed
     "rework_repo": "",
     "seconds": 5400,
     "turns": 60,
@@ -1306,7 +1307,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
-    from . import member_files, member_spawn
+    from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():
@@ -1317,11 +1318,12 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",
-               DELFIN_AGENT_LABEL=f"{run}/{tid}",
+               DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
                DELFIN_CAGE_HIDE=os.pathsep.join(
                    list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
+    host_headroom.member_env(cfg, run, tid, env)      # TMPDIR, frozen-interval file
     for name in list(env):
         if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
@@ -1367,6 +1369,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         proc = member_spawn.spawn(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
                                   cwd=str(root()), env=env, stdout=fh, stderr=subprocess.STDOUT)
         _keep_child(proc)            # the fixtures' launch hook; the reaper drops it (ECHILD)
+    host_headroom.after_spawn(cfg, proc.pid)          # slice properties, once in the slice
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
@@ -1484,12 +1487,12 @@ def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
 
 
 def _sweep_real_runs() -> list:
-    """The real runs' leftover temporary trees removed
-    (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
-    on each tick (``guard``)."""
+    """The real runs' leftover trees and the members' ended or orphaned temp folders
+    removed (``realrun.sweep_stale_run_dirs``, ``member_tmp.sweep``); never raises.
+    Called at each wave start and on each tick (``guard``)."""
     try:
         from . import realrun
-        return realrun.sweep_stale_run_dirs()
+        return member_tmp.sweep_quietly(settings()) + realrun.sweep_stale_run_dirs()
     except Exception:
         return []
 
@@ -2168,7 +2171,7 @@ def status(run: str) -> dict:
                                   (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
                                   if p.strip()]
         rows.append(row)
-    from . import weakness  # lazy: weakness imports this module
+    from . import autoscale, weakness  # lazy: both import this module
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
             "roster_gaps": (st.get("roster_gap") or {}),
@@ -2177,7 +2180,7 @@ def status(run: str) -> dict:
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
-            "autoscale": _size_view()}
+            "autoscale": autoscale.view_safe(), "host_headroom": host_headroom.view_safe()}
 
 
 def _rework_close_rows() -> list[dict]:
@@ -2255,17 +2258,6 @@ def packages(run: str) -> list[dict]:
     return [out[pkg] for pkg in sorted(out)]
 
 
-def _size_view() -> dict:
-    """Why the swarm is the size it is: the last decision, and how many there
-    have been. ``{"enabled": False}`` while ``agent.swarm.autoscale`` is unset,
-    which is the shipped state and the only thing a person saw before this."""
-    try:
-        from . import autoscale
-        return autoscale.view()
-    except Exception as exc:      # a size view must never break status
-        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
-
 # -- events ------------------------------------------------------------------------
 
 def _events_path(run: str) -> Path:
@@ -2322,10 +2314,7 @@ def _observe(run: str, silent_min: float) -> list[dict]:
                                   realrun_asked=_member_file(wt, "scratch/realrun.json")))
                 seen[key] = time.time()
         else:
-            try:
-                idle = (time.time() - log.stat().st_mtime) / 60
-            except OSError:
-                idle = 0
+            idle = host_headroom.silent_min(a, log)   # frozen time is not silence
             key = f"silent:{tid}:{a['pid']}:{int(idle // silent_min)}"
             if idle >= silent_min and key not in seen:
                 new.append(record(run, "silent", tid, idle_min=round(idle)))

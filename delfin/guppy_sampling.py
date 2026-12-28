@@ -1722,6 +1722,8 @@ def _run_topk_refinement(
 
     if use_pool and pool is not None:
         estimated_runtime = float(max(300, int(os.environ.get("GUPPY_GOAT_EST_RUNTIME_S", "2400"))))
+        refine_job_ids: list[str] = []
+        refine_started: set = set()
         for rank, candidate in enumerate(candidates, start=1):
             run_idx = candidate[3]
             candidate_dir = workdir / label / f"candidate_{rank:02d}_run_{run_idx:02d}"
@@ -1732,6 +1734,7 @@ def _run_topk_refinement(
                 cur_candidate=candidate,
                 **kwargs,
             ) -> None:
+                refine_started.add(cur_rank)
                 allocated = kwargs.get("cores", per_job_pal)
                 try:
                     assigned = max(1, int(allocated))
@@ -1754,8 +1757,17 @@ def _run_topk_refinement(
             )
             pool_job.suppress_pool_logs = True
             pool.submit_job(pool_job)
+            refine_job_ids.append(pool_job.job_id)
 
-        pool.wait_for_completion()
+        # Wait for these refinement jobs, not for every job on the shared pool.
+        if not pool.wait_for_completion(job_ids=refine_job_ids):
+            # A job the pool cancelled (shutdown, interrupt) never ran and left
+            # no result: it is a failed run, so the ranking says it is partial.
+            for rank, candidate in enumerate(candidates, start=1):
+                if rank not in refine_started:
+                    goat_failed_runs.append(f"{candidate[3]:02d}")
+                    logger.error("MANTA %s refinement run %02d never ran (cancelled by the "
+                                 "pool); the ranking is PARTIAL", label, candidate[3])
     else:
         with ThreadPoolExecutor(max_workers=resolved_parallel_jobs) as executor:
             futures = [
@@ -2350,6 +2362,8 @@ def run_funnel(
 
         if use_pool and pool is not None:
             estimated_runtime = float(max(300, int(os.environ.get("GUPPY_EST_RUNTIME_S", "1800"))))
+            run_job_ids: list[str] = []
+            runs_started: set = set()
             for run_idx, start_coords, start_label, start_source in start_geometries:
                 run_dir = workdir / f"run_{run_idx:02d}"
 
@@ -2362,6 +2376,7 @@ def run_funnel(
                     cur_mult=job_multiplicity.get(run_idx),
                     **kwargs,
                 ) -> None:
+                    runs_started.add(cur_idx)
                     allocated = kwargs.get("cores", per_job_pal)
                     try:
                         assigned = max(1, int(allocated))
@@ -2385,8 +2400,17 @@ def run_funnel(
                 )
                 pool_job.suppress_pool_logs = True
                 pool.submit_job(pool_job)
+                run_job_ids.append(pool_job.job_id)
 
-            pool.wait_for_completion()
+            # Wait for these runs, not for every job on the shared pool.
+            if not pool.wait_for_completion(job_ids=run_job_ids):
+                # A run the pool cancelled never ran: a failed run (allow_partial
+                # decides what follows), never a silent gap in the ranking.
+                for run_idx, *_rest in start_geometries:
+                    if run_idx not in runs_started:
+                        failed_runs.append(f"{run_idx:02d}")
+                        logger.error("[run %02d] never ran (cancelled by the pool); the "
+                                     "ranking is PARTIAL", run_idx)
         else:
             with ThreadPoolExecutor(max_workers=resolved_parallel_jobs) as executor:
                 futures = [
