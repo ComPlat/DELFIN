@@ -240,6 +240,14 @@ def test_J8_json_is_valid_with_the_five_keys(tmp_path, capsys):
     assert doc["picked"] == [0, 1, 2, 3]
     assert doc["note"] is None
     assert len(doc["records"]) == 4
+    # and when nothing is picked the JSON still parses and exits 1 (the note is set)
+    rc = _cli_main(["weddell", "pick", str(path), "--where", "CN=9", "--no-judge",
+                    "--sort", "input", "--json"])
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    doc = json.loads(out)
+    assert set(doc) == {"picked", "records", "rejected", "conditions", "note"}
+    assert doc["picked"] == [] and doc["note"] is not None
 
 
 # ---------------------------------------------------------------- J9
