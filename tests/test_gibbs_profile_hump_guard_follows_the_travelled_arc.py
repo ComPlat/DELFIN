@@ -43,26 +43,25 @@ _HUMP_AT_END_LINE = ("A", "TS1", "B", "C", "TS3")
 
 
 def test_exergonic_cycle_in_build_profile_shape_skips_the_hump():
-    """A 0, TS1 20, B -15, TS2 hump, C -8, back to A.
+    """A 0, TS1 20, B -15, TS2 hump, C -8; dG_r = C - A = -8.
 
-    The line is closed the way build_profile closes it, by appending the
-    reference A. B -> TS1 round the cycle crosses TS2, so it is no span; the
-    old guard checked the direct arc B..TS1 (empty) and reported
-    20 - (-15) = 35 on the line as closed today.
+    The line is closed the way build_profile closes it: one turnover, ending
+    on catalyst + product C (decided 27.12.2026), with the cycle closed by
+    the span through dG_r. B -> TS1 round the cycle crosses TS2, so it is no
+    span; the old guard checked the direct arc B..TS1 (empty) and reported
+    20 - (-15) - 8 = 27 (35 while dG_r still read 0). C -> A -> TS1 misses
+    the hump: 20 - (-8) - 8 = 20, the same as A -> TS1 -- C is A of the next
+    turnover -- so the span is 20 with TS1 and A (Kozuch & Shaik).
     """
     profile = _profile({"A": 0.0, "TS1": 20.0, "B": -15.0, "TS2": None,
                         "C": -8.0},
                        ("A", "TS1", "B", "TS2", "C"), close_cycle=True,
                        closed_like_build_profile=True)
-    assert profile.route.pathways[0].states[-1] == "A"
+    assert profile.route.pathways[0].states == ("A", "TS1", "B", "TS2", "C")
     span = gp_analysis.energetic_span(profile, "L")
-    # Only the hump guard is pinned here: B -> TS1 round the cycle crosses
-    # TS2, so B is never the TDI and the old 35 never comes back. The span's
-    # value and dG_r depend on how a closed line reads dG_r over one
-    # turnover, which _close_cycles decides; that is pinned with its own fix.
-    assert span.tdts == "TS1"
-    assert span.tdi != "B"
-    assert span.delta_e < 35.0 - 0.01
+    assert span.dg_r == pytest.approx(-8.0, abs=1e-9)
+    assert span.delta_e == pytest.approx(20.0, abs=0.01)
+    assert (span.tdts, span.tdi) == ("TS1", "A")
 
 
 def test_closed_cycle_never_spans_round_the_cycle_through_a_hump():

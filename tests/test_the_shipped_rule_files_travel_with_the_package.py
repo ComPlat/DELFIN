@@ -1,4 +1,4 @@
-"""The curated rule files travel with the package, or the loader ships blind.
+"""The curated rule files and fragment libraries travel with the package.
 
 ``delfin/chemdarwin/rules/*.txt`` are DATA: the loader reads them by name
 (``rules.shipped_rules_dir()``), and the dashboard pre-fills its editor from
@@ -24,6 +24,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 RULES = REPO / "delfin" / "chemdarwin" / "rules"
+LIBRARIES = REPO / "delfin" / "chemdarwin" / "libraries"
 
 
 def _shipped_rule_files() -> list[Path]:
@@ -40,6 +41,23 @@ def _shipped_rule_files() -> list[Path]:
             f"for packaging to carry")
     found = sorted(p for p in RULES.iterdir() if p.is_file())
     assert found, f"{RULES} holds no rule files; this suite has nothing to check"
+    return found
+
+
+def _shipped_library_files() -> list[Path]:
+    """Every data file in the package's fragment-library directory.
+
+    The libraries are the same kind of thing as the rule sets -- .txt data a
+    loader reads by name (``fragments.load_fragment_file``) -- so they need
+    the same two declarations, and a missing directory is reported as the
+    reason rather than as an OSError.
+    """
+    if not LIBRARIES.is_dir():
+        raise AssertionError(
+            f"{LIBRARIES} does not exist -- the fragment libraries are not in "
+            f"this tree, so there is nothing for packaging to carry")
+    found = sorted(p for p in LIBRARIES.iterdir() if p.is_file())
+    assert found, f"{LIBRARIES} holds no libraries; this suite has nothing to check"
     return found
 
 
@@ -68,6 +86,38 @@ def test_every_shipped_rule_file_reaches_the_sdist():
         assert any(fnmatch(relative, pattern) for pattern in includes), (
             f"MANIFEST.in carries no include matching {relative}; the sdist "
             f"would hold the loader and not the rules")
+
+
+def test_every_shipped_library_is_declared_as_package_data():
+    """A library left out of package-data is absent from every install.
+
+    The fragment sources name a library by path, so an installed wheel that
+    carries ``fragments.py`` and no ``libraries/`` directory refuses every
+    shipped library on a path that exists in each checkout and in no install.
+    """
+    data = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = data["tool"]["setuptools"]["package-data"].get("delfin.chemdarwin")
+    assert patterns, (
+        "pyproject.toml declares no package-data for delfin.chemdarwin, so an "
+        "installed wheel carries the fragment loader without its libraries")
+    for path in _shipped_library_files():
+        relative = path.relative_to(LIBRARIES.parent).as_posix()
+        assert any(fnmatch(relative, pattern) for pattern in patterns), (
+            f"{relative} matches none of {patterns}, so the wheel leaves it out")
+
+
+def test_every_shipped_library_reaches_the_sdist():
+    """MANIFEST.in decides the sdist; the libraries need their own line."""
+    lines = [line.strip() for line
+             in (REPO / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.strip().startswith("#")]
+    includes = [line.split(None, 1)[1] for line in lines
+                if line.split(None, 1)[0] == "include" and len(line.split(None, 1)) > 1]
+    for path in _shipped_library_files():
+        relative = path.relative_to(REPO).as_posix()
+        assert any(fnmatch(relative, pattern) for pattern in includes), (
+            f"MANIFEST.in carries no include matching {relative}; the sdist "
+            f"would hold the loader and not the libraries")
 
 
 def test_control_the_matcher_rejects_a_declaration_that_misses_the_rules():
