@@ -496,3 +496,24 @@ def test_fukui_still_writes_its_job_and_starts_fresh(tab, capsys):
     assert _body((ctx.calc_dir / 'w' / 'input.txt').read_text()) == _body(_FRAMES[0][0])
     assert 'Submitted Fukui job w' in out
     assert refs['job_name_widget'].value == '' and refs['coords_widget'].value == ''
+
+
+def test_fukui_refuses_a_taken_job_folder_and_leaves_it_untouched(tab, capsys):
+    """Fukui returns before the single-job check for a taken folder, so it
+    checks itself: an earlier job's CONTROL, input and outputs stay."""
+    refs, ctx = tab
+    earlier = ctx.calc_dir / 'w'
+    earlier.mkdir()
+    (earlier / 'CONTROL.txt').write_text('EARLIER CONTROL\n')
+    (earlier / 'input.txt').write_text('CCO\n')
+    (earlier / 'job.out').write_text('EARLIER OUTPUT\n')
+    _built(refs)
+    refs['calculation_widget'].value = 'fukui'
+    refs['handle_submit'](object())
+    out = _out(refs, capsys)
+    assert ctx.backend.calls == [], out
+    assert 'already exists' in out
+    assert (earlier / 'CONTROL.txt').read_text() == 'EARLIER CONTROL\n'
+    assert (earlier / 'input.txt').read_text() == 'CCO\n'
+    assert not (earlier / 'fukui_settings.json').exists()
+    assert refs['job_name_widget'].value == 'w'         # the form is kept
