@@ -47,8 +47,13 @@ def test_iron_three_is_read_from_the_smiles():
     assert (info["status"], info["metal"], info["os"], info["d"]) == ("ok", "Fe", 3, 5)
 
 
-def test_the_control_charge_counts_not_the_smiles_charge():
-    assert parent_from_smiles("Cl[Fe](Cl)Cl", -1)["d"] == 6
+def test_the_control_charge_is_a_redox_step_of_the_smiles_species():
+    # user decision 29.12.2026: a CONTROL charge other than the SMILES charge is
+    # not put on the metal; the d count stays the SMILES reading (Fe(III) d5) and
+    # the difference is one more redox step, metal- and ligand-centred
+    info = parent_from_smiles("Cl[Fe](Cl)Cl", -1)
+    assert (info["d"], info["os"], info["charge_shift"]) == (5, 3, -1)
+    assert parent_from_smiles("Cl[Fe](Cl)Cl", 0)["charge_shift"] == 0
 
 
 def test_an_implausible_oxidation_state_falls_back_with_a_reason():
@@ -111,7 +116,8 @@ def test_the_dcount_mode_puts_the_d_count_list_under_the_stage_parity(delta, key
     bundle = resolve_sequences_for_delta(config, delta, "even" if key == "even_seq" else "odd")
     assert is_dcount_sequence(bundle[key])
     if delta == 0:
-        assert {(e["m"], e["BS"]) for e in bundle[key]} == {(2, ""), (4, ""), (6, "")}
+        # d5 ladder plus the parent ligand radical states (d6 or d4 with one ligand radical)
+        assert {(e["m"], e["BS"]) for e in bundle[key]} == {(2, ""), (4, ""), (6, ""), (2, "2,1"), (4, "4,1")}
 
 
 def test_a_parity_the_d_count_cannot_give_keeps_the_fixed_list():
@@ -350,7 +356,7 @@ def test_a_stated_oxidation_state_rescues_a_misread_smiles():
     assert (info["status"], info["d"]) == ("ok", 3)
 
 
-@pytest.mark.parametrize("smiles", ["Cl[Cu]Cl.Cl[Gd](Cl)Cl", "Cl[Fe](Cl)(Cl)Cl.[Na+]", "Cl[Co](Cl)[Sn](Cl)(Cl)Cl"])
+@pytest.mark.parametrize("smiles", ["Cl[Cu]Cl.Cl[Gd](Cl)Cl", "Cl[Fe](Cl)(Cl)(Cl)[Na]", "Cl[Co](Cl)[Sn](Cl)(Cl)Cl"])
 def test_a_second_metal_of_any_kind_falls_back(smiles):
     info = parent_from_smiles(smiles, 0)
     assert info["status"] == "multinuclear" and "f-block" in info["reason"], info

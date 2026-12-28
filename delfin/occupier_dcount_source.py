@@ -133,6 +133,20 @@ def _is_metal(symbol: str) -> bool:
         return False
 
 
+# Alkali and alkaline-earth metals (groups 1 and 2).
+_S_BLOCK_Z = frozenset({3, 11, 19, 37, 55, 87, 4, 12, 20, 38, 56, 88})
+
+
+def _is_counter_ion(atom) -> bool:
+    """A lone alkali / alkaline-earth atom with no bond (K+, Na+, Ca2+ as their own SMILES fragment).
+
+    Such a counter-ion is no second spin centre: it does not make the complex
+    multinuclear (user decision 29.12.2026).  An s-block metal bound to the
+    complex still counts as a metal.
+    """
+    return atom.GetAtomicNum() in _S_BLOCK_Z and atom.GetDegree() == 0
+
+
 def _metal_census(symbols: List[str]) -> Tuple[List[str], List[str]]:
     """(d-block metals, other metals) among the element symbols."""
     from delfin.manta._oxidation_state import _OX_GROUP
@@ -187,6 +201,16 @@ def _donor_reading_problem(mol, metal_idx: int, smiles: str = "") -> str:
             return (f"a {donor.GetSymbol()} donor with implicit hydrogens is bound to the metal by a plain bond, "
                     "which reads as an anion (amide, hydroxide, phosphide); write it charge-separated "
                     f"([NH3+]) or dative (->), or set {OXIDATION_STATE_KEY}")
+        # A carbon donor with implicit hydrogens on a plain bond: an NHC or
+        # another carbene drawn as an sp3 carbon reads as an alkyl anion and
+        # moves the oxidation state by one per such donor, unseen.  A real
+        # alkyl (CH3-) is read right, but the SMILES cannot tell the two apart,
+        # so the d count is not trusted (user decision 29.12.2026).
+        if (donor.GetSymbol() == "C" and donor.GetFormalCharge() == 0
+                and donor.GetNumImplicitHs() > 0):
+            return ("a C donor with implicit hydrogens is bound to the metal by a plain bond; a carbene (NHC) "
+                    "written that way reads as an alkyl anion, so the oxidation state is not trusted; write the "
+                    f"carbene dative (->) or charge-separated, or set {OXIDATION_STATE_KEY}")
     return ""
 
 
@@ -257,7 +281,7 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
     if mol is None:
         return _no("smiles_unreadable", "the SMILES could not be read")
     metals_idx = [a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() in _OX_GROUP]
-    _d, other_metals = _metal_census([a.GetSymbol() for a in mol.GetAtoms()])
+    _d, other_metals = _metal_census([a.GetSymbol() for a in mol.GetAtoms() if not _is_counter_ion(a)])
     if not metals_idx:
         return _no("no_d_metal", "no d-block metal in the SMILES")
     metal = mol.GetAtomWithIdx(metals_idx[0]).GetSymbol()
@@ -286,7 +310,12 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
         return _no("cut_none", f"the oxidation state of {metal} cannot be read from the SMILES "
                                "(hapto, nitrosyl or an unreadable valence)", metal=metal, n_metals=1)
     total = int(sum(a.GetFormalCharge() for a in mol.GetAtoms()))
-    os_ = int(cut[0]) + ((int(charge) - total) if charge is not None else 0)
+    # A CONTROL charge other than the SMILES charge is a redox step of the SMILES
+    # species whose locus is unknown: the d count stays the SMILES reading and the
+    # difference is added to every stage's delta, so metal- and ligand-centred
+    # candidates are both offered (user decision 29.12.2026), never all on the metal.
+    os_ = int(cut[0])
+    shift = (int(charge) - total) if charge is not None else 0
     d = group - os_
     if not 0 <= os_ <= 8 or not 0 <= d <= 10:
         return _no("os_out_of_range", f"{metal} at oxidation state {os_:+d} is impossible",
@@ -296,7 +325,7 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
                                   f"the plausible window; set {OXIDATION_STATE_KEY} if it is meant",
                    metal=metal, n_metals=1, os=os_, d=d)
     return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": os_, "d": d,
-            "source": smiles_source}
+            "source": smiles_source, "charge_shift": shift}
 
 
 def _control_charge(config: Dict[str, Any]) -> Optional[int]:
@@ -331,7 +360,7 @@ def record_parent(config: Dict[str, Any], root: Path) -> Optional[Dict[str, Any]
         info = parent_from_smiles(smiles, charge, override, where or "SMILES", elements)
     except Exception as exc:  # noqa: BLE001 - RDKit missing or broken: the fixed sequence
         info = {"status": "error", "reason": f"the d count could not be read ({exc})"}
-    record = {**info, "record_version": 1, "root": str(root.resolve()), "smiles": smiles,
+    record = {**info, "record_version": 2, "root": str(root.resolve()), "smiles": smiles,
               "smiles_source": where, "charge": charge, "override": override}
     target = root / RECORD_NAME
     # A name of its own per writer (stages set up in parallel record at once);
@@ -354,7 +383,10 @@ def record_parent(config: Dict[str, Any], root: Path) -> Optional[Dict[str, Any]
         logger.log(logging.INFO if stated else logging.WARNING,
                    "OCCUPIER_candidates=dcount: the metal is %s(%s) d%s, %s the %s%s", record["metal"],
                    _ROMAN[record["os"]], record["d"], "as stated in" if stated else "read from",
-                   record["source"], "" if stated else f"; if that is wrong, set {OXIDATION_STATE_KEY}")
+                   record["source"], ("" if stated else f"; if that is wrong, set {OXIDATION_STATE_KEY}")
+                   + (f"; the CONTROL charge differs from the SMILES charge by {charge_shift(record):+d}, "
+                      "taken as redox steps of the SMILES species (metal- and ligand-centred)"
+                      if charge_shift(record) else ""))
     else:
         logger.warning("OCCUPIER sequence source dcount: fixed sequence for every stage: %s", record.get("reason"))
     return record
@@ -465,17 +497,30 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
     electrons_even = None
     if parity_hint:
         electrons_even = str(parity_hint).lower().startswith("even")
-    result = dcount_candidates(d_parent=int(info["d"]), delta=int(delta), metal=str(info["metal"]),
+    shift = charge_shift(info)
+    result = dcount_candidates(d_parent=int(info["d"]), delta=int(delta) + shift, metal=str(info["metal"]),
                                n_metals=int(info.get("n_metals", 1)), electrons_even=electrons_even,
-                               ligand_radical_pairs=True)
+                               ligand_radical_pairs=True, ligand_radical_triples=True,
+                               parent_ligand_radical=True)
     if result.sequence is None:
         return None, result.reason
     read = "" if str(info.get("source", "")).startswith(OXIDATION_STATE_KEY) else \
         f" (read, not stated: set {OXIDATION_STATE_KEY} if it is wrong)"
-    note = (f"d count: parent {info['metal']}({_ROMAN[int(info['os'])]}) d{info['d']} from the "
-            f"{info['source']}{read}; charge {int(delta):+d}; {len(result.sequence)} candidates, metal- "
-            f"and ligand-centred")
+    shifted = "" if not shift else (
+        f"; the CONTROL charge differs from the SMILES charge by {shift:+d}, taken as {abs(shift)} more "
+        f"redox step(s) of the SMILES species")
+    note = (f"d count: {'SMILES species' if shift else 'parent'} {info['metal']}({_ROMAN[int(info['os'])]}) "
+            f"d{info['d']} from the {info['source']}{read}{shifted}; charge {int(delta):+d}; "
+            f"{len(result.sequence)} candidates, metal- and ligand-centred")
     return result.sequence, note
+
+
+def charge_shift(info: Dict[str, Any]) -> int:
+    """CONTROL charge minus the SMILES charge recorded for the parent (0 when stated or not recorded)."""
+    try:
+        return int(info.get("charge_shift") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def dcount_bundle(config: Dict[str, Any], delta: int, fixed_bundle: Dict[str, Any],
@@ -492,7 +537,7 @@ def dcount_bundle(config: Dict[str, Any], delta: int, fixed_bundle: Dict[str, An
         seq_key = "even_seq" if str(parity_hint).lower().startswith("even") else "odd_seq"
     else:
         info = load_parent(config, delta)[0] or {}
-        seq_key = "even_seq" if (int(info.get("d", 0)) + int(delta)) % 2 == 0 else "odd_seq"
+        seq_key = "even_seq" if (int(info.get("d", 0)) + int(delta) + charge_shift(info)) % 2 == 0 else "odd_seq"
     bundle = {k: v for k, v in (fixed_bundle or {}).items() if k != "initial_sequence"}
     bundle[seq_key] = sequence
     return bundle, note

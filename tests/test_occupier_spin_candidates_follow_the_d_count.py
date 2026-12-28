@@ -59,7 +59,7 @@ def test_every_derived_sequence_passes_the_orca_convention_check(metal, d, delta
         assert e["from"] == 0 or e["from"] in {x["index"] for x in seq[:seq.index(e)]}
         if e["BS"]:
             na, nb = (int(x) for x in e["BS"].split(","))
-            assert nb in (1, 2)
+            assert nb in (1, 2, 3)  # NB = number of ligand radicals (three since 29.12.2026)
             source = by_index[e["from"]]
             assert source["BS"] == "" and source["m"] == na + nb + 1
     assert seq[0]["from"] == 0
@@ -72,9 +72,13 @@ def test_a_wrong_parity_falls_back_with_a_reason():
     assert "parity" in result.reason
 
 
-def test_chromium_three_is_never_a_sextet():
-    seq = dcount_sequence(d_parent=3, delta=0, metal="Cr", electrons_even=False)
+def test_chromium_three_alone_is_never_a_sextet():
+    seq = dcount_sequence(d_parent=3, delta=0, metal="Cr", electrons_even=False, parent_ligand_radical=False)
     assert _pairs(seq) == {(2, ""), (4, "")}
+    # with the parent ligand radical (default) a sextet appears only as Cr(II) d4 + ligand radical
+    full = dcount_candidates(d_parent=3, delta=0, metal="Cr", electrons_even=False)
+    sextet = [o for e, o in zip(full.sequence, full.origins) if (e["m"], e["BS"]) == (6, "")]
+    assert sextet and all(x.startswith("parent-ligand-radical-ferro:d4") for x in sextet[0])
     # one electron away: Cr(II) d4 quintet or Cr(III) with a ligand radical, at most m=5
     for delta in (-1, 1):
         seq = dcount_sequence(d_parent=3, delta=delta, metal="Cr")
@@ -82,7 +86,7 @@ def test_chromium_three_is_never_a_sextet():
 
 
 def test_iron_three_high_spin_sextet_is_offered():
-    seq = dcount_sequence(d_parent=5, delta=0, metal="Fe", electrons_even=False)
+    seq = dcount_sequence(d_parent=5, delta=0, metal="Fe", electrons_even=False, parent_ligand_radical=False)
     assert (6, "") in _pairs(seq)
     assert not any(e["BS"] for e in seq)
 
@@ -125,10 +129,11 @@ def test_multinuclear_and_unknown_d_counts_fall_back():
 
 
 def test_heavy_metal_high_spin_is_labelled_and_dropped_only_on_request():
-    kept = dcount_candidates(d_parent=6, delta=0, metal="Ru", electrons_even=True)
+    kept = dcount_candidates(d_parent=6, delta=0, metal="Ru", electrons_even=True, parent_ligand_radical=False)
     assert (5, "") in _pairs(kept.sequence)
     assert any("optional-4d5d-high-spin" in x for x in kept.origins[-1])
-    pruned = dcount_candidates(d_parent=6, delta=0, metal="Ru", electrons_even=True, prune_heavy_high_spin=True)
+    pruned = dcount_candidates(d_parent=6, delta=0, metal="Ru", electrons_even=True, prune_heavy_high_spin=True,
+                                parent_ligand_radical=False)
     assert (5, "") not in _pairs(pruned.sequence)
     assert pruned.notes
 
