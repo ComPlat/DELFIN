@@ -11,11 +11,19 @@ from typing import Any, Dict, Optional
 
 
 def aggregate_runs(store=None) -> Dict[str, Any]:
-    """Aggregate all persisted runs into a metrics summary."""
-    from delfin.tools._runtime import RunStore
+    """Aggregate all persisted runs into a metrics summary.
+
+    Reads through the same reconciling reader as ``Runtime.list_runs``:
+    a slurm-backed record the scheduler has forgotten (or whose job ended
+    without a result) is FAILED by ``_reconcile_slurm_record``, and the
+    rollup must count the scheduler's verdict — not the stale non-terminal
+    status sitting in the JSON file, which the metrics would carry as
+    "running" for ever.
+    """
+    from delfin.tools._runtime import RunStore, _reconcile_slurm_record
 
     store = store or RunStore()
-    records = store.list()
+    records = [_reconcile_slurm_record(r, store) for r in store.list()]
 
     by_status: Dict[str, int] = {}
     by_application: Dict[str, Dict[str, Any]] = {}
