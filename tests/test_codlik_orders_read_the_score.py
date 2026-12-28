@@ -2,7 +2,7 @@
 
 SORT FRAMES (dashboard.weddell_check.order_by_realism): unreadable last, fewer hard findings first,
 then -- readings with cod_coord_score -- the lower score, then the WEDDELL score, then the build order.
-Funnel (workflows.selection.rank_candidates): hard last, crystal frequency, clean before not judged,
+Funnel (workflows.selection.rank_candidates): every judged frame before every frame not judged (PR 1584), hard last, crystal frequency, clean before not judged,
 then -- readings with cod_coord_score -- the lower score, then the tool preference and the emitted
 order.  The readings carry cod_coord_score only when the judge ran with WEDDELL2_COD_LIKELIHOOD=1
 (full_verdict), so the order follows the configuration the judge ran with, never the environment of
@@ -91,21 +91,21 @@ def _cl_rank(cands):
 @pytest.mark.parametrize("parent", [None, "1"])
 def test_funnel_without_the_field_is_todays_order(monkeypatch, parent):
     _cl_parent(monkeypatch, parent)
-    assert _cl_rank(_cl_cands(with_score=False)) == [0, 3, 1, 4, 2]
+    assert _cl_rank(_cl_cands(with_score=False)) == [0, 3, 1, 2, 4]
 
 
 @pytest.mark.parametrize("parent", [None, "0", "1"])
 def test_funnel_orders_by_the_score_after_clean_before_the_tool(monkeypatch, parent):
     """Mutant M1 (the score before clean) puts the frame not judged ahead of clean ones."""
     _cl_parent(monkeypatch, parent)
-    assert _cl_rank(_cl_cands()) == [1, 3, 0, 4, 2]
+    assert _cl_rank(_cl_cands()) == [1, 3, 0, 2, 4]
 
 
 def test_funnel_reads_a_nan_score_as_within_the_line():
     cands = _cl_cands()
     cands[1].judge["cod_coord_score"] = float("nan")    # the second tool: within the line, as 0
     cands[3].judge["cod_coord_score"] = 0.2
-    assert _cl_rank(cands) == [1, 3, 0, 4, 2]
+    assert _cl_rank(cands) == [1, 3, 0, 2, 4]
 
 
 @pytest.mark.parametrize("bad", [None, "x", float("nan"), float("inf")])

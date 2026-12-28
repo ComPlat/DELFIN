@@ -46,7 +46,7 @@ def _run(tmp_path, monkeypatch, calls, **energy):
 def test_the_likelihood_alone_moves_the_surprising_frame_back(tmp_path, monkeypatch):
     order, report = _run(tmp_path, monkeypatch, None)
     assert order.index(0) > order.index(1), "the likelihood orders frame 0 behind frame 1"
-    assert order[-1] == 3, "the hard frame stays last"
+    assert order[-2:] == [3, 4], "the judged hard frame, then the unjudged frame, stay last (PR 1584)"
     assert any(n.startswith("COD coordinate likelihood") for n in report["notes"])
     assert "selection_energy" not in report
 
@@ -69,4 +69,4 @@ def test_the_energy_head_takes_its_k_frames_from_the_likelihood_order(tmp_path, 
     assert len(moved) == 2 and moved <= {0, 1, 2, 5}
     assert 0 not in moved, "the likelihood put frame 0 behind two clean frames"
     assert order[:2] == sorted(moved, key=lambda i: case.ENERGY_M1[i])
-    assert order[-2:] == [4, 3]
+    assert order[-2:] == [3, 4]
