@@ -133,7 +133,8 @@ def multiplicity_parity_error(key: str, multiplicity: int, charge: int,
 def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional[int], *,
                           count_is_exact: bool = True,
                           inexact_note: Optional[str] = None,
-                          keys_read: Optional[frozenset] = None) -> Tuple[List[str], List[str]]:
+                          keys_read: Optional[frozenset] = None,
+                          converts_smiles: bool = False) -> Tuple[List[str], List[str]]:
     """(errors, warnings) for the set multiplicity_global_opt/0/oxN/redN (and BrokenSym_* without one) that misfit the electrons.
 
     ``neutral_electrons`` is the sum of the atomic numbers of the structure;
@@ -144,7 +145,9 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
     see smiles_count_is_exact) and the run reads the key (``keys_read``,
     default redox_keys_the_run_reads of the config). An inexact count turns
     every misfit into a warning ending in ``inexact_note`` (default
-    SMILES_COUNT_NOTE).
+    SMILES_COUNT_NOTE). ``converts_smiles``: the run builds its structure
+    from a SMILES, whose build reads multiplicity_0 when
+    multiplicity_global_opt is empty (redox_keys_the_run_reads).
     """
     charge = _whole_number(config.get("charge"))
     if charge is None or neutral_electrons is None or int(neutral_electrons) <= 0:
@@ -173,7 +176,7 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
     if not count_is_exact:
         note = SMILES_COUNT_NOTE if inexact_note is None else inexact_note
         return [], [text + note for text in found]
-    return _split_by_keys_read(config, found, [], keys_read)
+    return _split_by_keys_read(config, found, [], keys_read, converts_smiles)
 
 
 #: What a misfit counted on a SMILES with a metal adds to its warning at Submit.
@@ -193,6 +196,21 @@ RUN_START_SMILES_NOTE = (
 HEAVY_ATOM_COUNT_NOTE = (
     " (warning only: RDKit could not read the SMILES, so the electron count holds "
     "its heavy atoms only and no hydrogens)")
+
+#: The same where RDKit read the SMILES only unsanitised (e.g. a neutral
+#: four-valent N): its hydrogens then follow no checked valence.
+UNSANITISED_SMILES_NOTE = (
+    " (warning only: RDKit could read the SMILES only without sanitising it, so its "
+    "hydrogens follow no checked valence, and the run checks again on the built structure)")
+
+#: The same where the coordinate lines name symbols DELFIN cannot count (D, Xx).
+UNKNOWN_SYMBOL_COUNT_NOTE = (
+    " (warning only: the coordinates name element symbols DELFIN cannot count, so the "
+    "electron count leaves those atoms out)")
+
+#: The count sources of utils.calculate_total_electrons_txt(with_source=True)
+#: that give an exact electron count.
+EXACT_COUNT_SOURCES = ("coordinates", "smiles")
 
 #: Non-metals and metalloids. Every other element named in a SMILES is a metal here.
 _PARITY_NON_METALS = frozenset({
@@ -235,18 +253,31 @@ def smiles_count_is_exact(smiles: Any) -> bool:
 
 
 def run_start_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional[int],
-                              source: str) -> Tuple[List[str], List[str]]:
+                              source: str, *,
+                              converts_smiles: Optional[bool] = None) -> Tuple[List[str], List[str]]:
     """redox_parity_findings at the run start (cli.py) on DELFIN's own count.
 
     ``source`` is where utils.calculate_total_electrons_txt took the count
-    (with_source): "coordinates" and "smiles" (no metal) are exact,
-    "smiles_with_metal" and "smiles_heavy_atoms" are not.
+    (with_source): "coordinates" and "smiles" (no metal, sanitised by RDKit)
+    are exact; "smiles_with_metal", "smiles_unsanitised",
+    "smiles_heavy_atoms" and "coordinates_with_unknown_symbols" are not.
+    ``converts_smiles`` (default: the count is a SMILES count) says whether
+    the run builds its structure from a SMILES.
     """
+    if converts_smiles is None:
+        converts_smiles = str(source).startswith("smiles")
+    if source == "smiles_heavy_atoms":
+        note = HEAVY_ATOM_COUNT_NOTE
+    elif source == "coordinates_with_unknown_symbols":
+        note = UNKNOWN_SYMBOL_COUNT_NOTE
+    elif source == "smiles_unsanitised":
+        note = UNSANITISED_SMILES_NOTE
+    else:
+        note = RUN_START_SMILES_NOTE
     return redox_parity_findings(
         config, neutral_electrons,
-        count_is_exact=source in ("coordinates", "smiles"),
-        inexact_note=(HEAVY_ATOM_COUNT_NOTE if source == "smiles_heavy_atoms"
-                      else RUN_START_SMILES_NOTE))
+        count_is_exact=source in EXACT_COUNT_SOURCES,
+        inexact_note=note, converts_smiles=converts_smiles)
 
 
 def _parent_multiplicity_of(config: Mapping[str, Any], delta: int) -> Tuple[str, Optional[int]]:
@@ -365,7 +396,11 @@ def _broken_sym_spelling_note(bs_key: str, na: int, nb: int, mult_key: str,
 
 # --- which keys a run reads ---------------------------------------------------
 
-#: The method spellings pipeline.interpret_method_alias accepts.
+#: The method spellings pipeline.interpret_method_alias accepts. The CONTROL
+#: validator accepts only classic/manually/OCCUPIER/none today, so a
+#: validated config never carries an alias; kept so a caller that reads a
+#: CONTROL without validating it (the archive scripts, the science gate)
+#: names the same method the pipeline would run.
 _PARITY_METHOD_ALIASES = {"manual": "manually", "occ": "occupier", "occuper": "occupier"}
 
 
@@ -404,11 +439,15 @@ def _parity_steps_on_for(config: Mapping[str, Any], delta: int) -> bool:
     return _parity_step_on(steps, abs(delta))
 
 
-def redox_keys_the_run_reads(config: Mapping[str, Any]) -> frozenset:
+def redox_keys_the_run_reads(config: Mapping[str, Any], *,
+                             converts_smiles: bool = False) -> frozenset:
     """The multiplicity_* / BrokenSym_* keys the configured run reads for certain.
 
     * multiplicity_global_opt: every method starts from it when it is set
       (cli.py; the pre-optimisation, classic's states, the empty slots).
+    * ``converts_smiles`` (the run builds its structure from a SMILES, any
+      method): the structure build reads multiplicity_global_opt, else
+      multiplicity_0 (constructor_funnel._funnel_multiplicity_override).
     * method=manually: multiplicity_0 (its initial job runs without
       BrokenSym_0) and the keys of every
       oxidation or reduction step that is switched on.
@@ -417,8 +456,9 @@ def redox_keys_the_run_reads(config: Mapping[str, Any]) -> frozenset:
       (ESD_modul, calc_prop_of_interest and properties_of_interest set).
     * method=OCCUPIER: the sequence picks multiplicity and broken symmetry
       of every charge; multiplicity_0 is read for the reorganisation-energy
-      single point of the neutral state (calc_prop_of_interest on,
-      reorganisation_energy set, ox1 or red1 switched on).
+      single point of the neutral state (as a fallback when OCCUPIER has no
+      result for it; calc_prop_of_interest on, reorganisation_energy set,
+      ox1 or red1 switched on). Kept an error: the fallback reaches ORCA.
     * IMAG=yes (cli_imag, any method): the BrokenSym_* of every state it
       re-runs (initial with calc_initial, ox/red steps with IMAG_scope=all).
 
@@ -427,6 +467,8 @@ def redox_keys_the_run_reads(config: Mapping[str, Any]) -> frozenset:
     """
     method = _parity_method_of(config)
     keys = {"multiplicity_global_opt"}
+    if converts_smiles and _whole_number(config.get("multiplicity_global_opt")) is None:
+        keys.add("multiplicity_0")
     if method == "manually":
         for mult_key, bs_key, delta in REDOX_STATE_KEYS:
             if delta == 0:
@@ -462,11 +504,15 @@ def _delta_of_key(key: str) -> Optional[int]:
     return None
 
 
-def _not_read_note(config: Mapping[str, Any], key: str) -> str:
+def _not_read_note(config: Mapping[str, Any], key: str, converts_smiles: bool = False) -> str:
     """Why a misfit in ``key`` is only a warning: who does not read it, and who may."""
     method = _parity_method_of(config) or "not set"
     delta = _delta_of_key(key)
     may = []
+    if key == "multiplicity_0" and not converts_smiles and _whole_number(
+            config.get("multiplicity_global_opt")) is None:
+        may.append("the structure build reads it when the input is a SMILES and "
+                   "multiplicity_global_opt is empty")
     if method == "occupier" and delta is not None and _parity_steps_on_for(config, delta):
         may.append("OCCUPIER reads it in place of the sequence's winner when OCCUPIER.txt "
                    "of this state is missing")
@@ -485,7 +531,8 @@ def _not_read_note(config: Mapping[str, Any], key: str) -> str:
                "parity default and reads multiplicity_0 only for the ESD S0 IP/EA job")
     elif method == "occupier":
         why = ("OCCUPIER takes multiplicity and broken symmetry from its sequence "
-               "(multiplicity_0 only for the reorganisation-energy single point)")
+               "(multiplicity_0 only for the reorganisation-energy single point, as a "
+               "fallback when OCCUPIER has no result)")
     else:
         why = f"method={method} does not read it"
     if may:
@@ -494,17 +541,18 @@ def _not_read_note(config: Mapping[str, Any], key: str) -> str:
 
 
 def _split_by_keys_read(config: Mapping[str, Any], errors: List[str], warnings: List[str],
-                        keys_read: Optional[frozenset]) -> Tuple[List[str], List[str]]:
+                        keys_read: Optional[frozenset],
+                        converts_smiles: bool = False) -> Tuple[List[str], List[str]]:
     """Errors whose key the run does not read become warnings, saying why."""
     if keys_read is None:
-        keys_read = redox_keys_the_run_reads(config)
+        keys_read = redox_keys_the_run_reads(config, converts_smiles=converts_smiles)
     kept: List[str] = []
     for text in errors:
         key = text.split("=", 1)[0]
         if key in keys_read:
             kept.append(text)
         else:
-            warnings = warnings + [text + _not_read_note(config, key)]
+            warnings = warnings + [text + _not_read_note(config, key, converts_smiles)]
     return kept, warnings
 
 
@@ -517,7 +565,10 @@ __all__ = [
     "multiplicity_parity_error",
     "parity_default_multiplicity",
     "parse_broken_sym_pair",
+    "EXACT_COUNT_SOURCES",
     "HEAVY_ATOM_COUNT_NOTE",
+    "UNKNOWN_SYMBOL_COUNT_NOTE",
+    "UNSANITISED_SMILES_NOTE",
     "RUN_START_SMILES_NOTE",
     "SMILES_COUNT_NOTE",
     "redox_broken_sym_findings",

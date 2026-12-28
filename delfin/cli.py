@@ -2127,6 +2127,33 @@ def main(argv: list[str] | None = None) -> int:
         for key, value in default_config.items():
             config.setdefault(key, value)
     
+        # A SMILES input is built into start.txt next (pipeline.normalize_input_file),
+        # and the build reads multiplicity_global_opt, else multiplicity_0
+        # (constructor_funnel). So the parity is checked on the SMILES count
+        # before the build can use a multiplicity its electrons cannot have;
+        # the check after the build repeats it on the built structure.
+        smiles_converts = False
+        pre_build = None
+        try:
+            from delfin.utils import _parse_control_for_input_file, _smiles_of_a_named_line
+            input_lines = [line for line in _parse_control_for_input_file(str(control_file_path))
+                           .read_text(encoding="utf-8", errors="ignore").splitlines() if line.strip()]
+            smiles_converts = (len(input_lines) == 1
+                               and _smiles_of_a_named_line(input_lines[0]) is not None)
+            if smiles_converts:
+                # start.txt when an earlier build left one, else the SMILES itself.
+                pre_build = calculate_total_electrons_txt(str(control_file_path), with_source=True)
+        except Exception:  # noqa: BLE001 - the run-start check below reports an unreadable input
+            pre_build = None
+        if pre_build is not None and len(pre_build) > 2:
+            from delfin.common.spin_parity import run_start_parity_findings
+            pre_errors, _pre_warnings = run_start_parity_findings(
+                config, pre_build[0], pre_build[2], converts_smiles=True)
+            if pre_errors:
+                for problem in pre_errors:
+                    logger.error("CONTROL.txt: %s", problem)
+                return _finalize(1)
+
         # Validate required files
         normalized_input = _normalize_input_file(config, control_file_path)
         success, error_code, _ = validate_required_files(config, control_file_path)
@@ -2239,7 +2266,8 @@ def main(argv: list[str] | None = None) -> int:
         # metal, spin_parity.smiles_count_is_exact); otherwise a warning.
         from delfin.common.spin_parity import run_start_parity_findings
         parity_errors, parity_warnings = run_start_parity_findings(
-            config, total_electrons_txt, count_source)
+            config, total_electrons_txt, count_source,
+            converts_smiles=smiles_converts or str(count_source).startswith("smiles"))
         for note in parity_warnings:
             logger.warning("CONTROL.txt: %s", note)
         if parity_errors:

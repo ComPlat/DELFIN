@@ -381,6 +381,143 @@ def test_a_manual_control_with_an_unread_key_validates_on_coordinates():
     assert [h for h in hints if h.startswith("multiplicity_red3=1")], hints
 
 
+# --- the structure build from a SMILES reads multiplicity_0 ---------------------
+
+def test_the_funnel_takes_multiplicity_0_when_the_start_is_empty():
+    """The premise: the build's multiplicity is multiplicity_global_opt, else multiplicity_0."""
+    from delfin.workflows.constructor_funnel import _funnel_multiplicity_override as override
+
+    assert override({"multiplicity_0": 2}) == 2
+    assert override({"multiplicity_0": 2, "multiplicity_global_opt": 3}) == 3
+    assert override({}) is None
+
+
+@pytest.mark.parametrize("method", ["classic", "OCCUPIER", "manually", "none"])
+def test_the_build_from_a_smiles_reads_multiplicity_0_for_every_method(method):
+    from delfin.common.spin_parity import redox_keys_the_run_reads as read
+    from delfin.common.spin_parity import redox_parity_findings
+
+    config = {"charge": 0, "method": method, "multiplicity_0": 2}
+    assert "multiplicity_0" in read(config, converts_smiles=True)
+    with_start = read({**config, "multiplicity_global_opt": 1}, converts_smiles=True)
+    assert method == "manually" or "multiplicity_0" not in with_start  # manually reads it anyway
+    errors, _ = redox_parity_findings(config, 26, converts_smiles=True)
+    assert _parity_errors_named(errors, "multiplicity_0"), errors
+    if method in ("classic", "OCCUPIER", "none"):
+        _errors, warnings = redox_parity_findings(config, 26)
+        said = [w for w in warnings if w.startswith("multiplicity_0=2")]
+        assert said and "the structure build reads it when the input is a SMILES" in said[0]
+    errors = validate_control_text(_parity_ethanol_control(method, multiplicity_0=2),
+                                   converts_smiles=True, geometry_text="CCO")
+    assert _parity_errors_named(errors, "multiplicity_0"), errors
+
+
+def _parity_cli_folder(tmp_path: Path, geometry: str, **keys) -> Path:
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "CONTROL.txt").write_text(
+        "method=classic\ninput_file=input.txt\nNAME=water\ncharge=0\n"
+        "implicit_solvation_model=CPCM\nsolvent=water\nsmiles_converter=QUICK\n"
+        + "".join(f"{k}={v}\n" for k, v in keys.items()), encoding="utf-8")
+    (run / "input.txt").write_text(geometry + "\n", encoding="utf-8")
+    return run
+
+
+@pytest.mark.parametrize("mult,stops", [(2, True), (1, False)])
+def test_the_run_stops_before_the_build_on_a_misfit_multiplicity_0(tmp_path, monkeypatch,
+                                                                   mult, stops):
+    """cli.py checks the SMILES count before normalize_input_file builds start.txt."""
+    import os
+
+    import delfin.cli as cli_mod
+
+    run = _parity_cli_folder(tmp_path, "O", multiplicity_0=mult)
+    before = {k: v for k, v in os.environ.items() if k.startswith("DELFIN_")}
+    monkeypatch.setenv("DELFIN_GLOBAL_LOG", str(run / "delfin_run.log"))
+    monkeypatch.setenv("DELFIN_RECALC", "0")
+    built = []
+
+    class _Built(Exception):
+        pass
+
+    def _build(*_a, **_k):
+        built.append(True)
+        raise _Built
+
+    monkeypatch.setattr(cli_mod, "_normalize_input_file", _build)
+    try:
+        rc = cli_mod.main([str(run), "--control", str(run / "CONTROL.txt")])
+    except _Built:
+        rc = None
+    finally:
+        for key in [k for k in os.environ if k.startswith("DELFIN_") and k not in before]:
+            os.environ.pop(key, None)
+        for key, value in before.items():
+            os.environ[key] = value
+    if stops:
+        assert rc == 1 and built == [], rc
+    else:
+        assert built == [True], rc
+
+
+# --- the agent's folder route reads the folder's structure ----------------------
+
+@pytest.mark.parametrize("keys,key", [
+    ({"method": "manually", "oxidation_steps": "1", "multiplicity_ox1": 3}, "multiplicity_ox1"),
+    ({"method": "classic", "multiplicity_global_opt": 2}, "multiplicity_global_opt"),
+])
+def test_the_folder_route_judges_the_input_coordinates(tmp_path, keys, key):
+    """check_delfin_folder resolves input.txt before it validates, as Submit does."""
+    from delfin.agent.calc_policy import check_delfin_folder
+
+    method = keys.pop("method")
+    (tmp_path / "CONTROL.txt").write_text(_parity_ethanol_control(method, **keys),
+                                          encoding="utf-8")
+    (tmp_path / "input.txt").write_text(ETHANOL_COORDS_PARITY + "\n", encoding="utf-8")
+    _cores, _maxcore, problem = check_delfin_folder(tmp_path)
+    assert f"{key}=" in problem and "is impossible" in problem, problem
+
+
+# --- counts that are not exact only warn ---------------------------------------
+
+def test_a_one_line_smiles_with_a_name_counts_its_smiles(tmp_path):
+    """RDKit reads "CCO ethanol" as CCO named ethanol; the count was 0 before."""
+    from delfin.utils import calculate_total_electrons_txt
+
+    control = _run_folder(tmp_path, "CCO ethanol")
+    assert calculate_total_electrons_txt(str(control), with_source=True) == (26, 1, "smiles")
+
+
+@pytest.mark.parametrize("smiles", ["CN(C)(C)C", "c1cccc1"])
+def test_a_smiles_rdkit_only_reads_unsanitised_only_warns(tmp_path, smiles):
+    from delfin.common.spin_parity import UNSANITISED_SMILES_NOTE, run_start_parity_findings
+    from delfin.utils import calculate_total_electrons_txt
+
+    control = _run_folder(tmp_path, smiles)
+    neutral, _guess, source = calculate_total_electrons_txt(str(control), with_source=True)
+    assert source == "smiles_unsanitised"
+    for mult in (1, 2):
+        errors, warnings = run_start_parity_findings(
+            {"charge": 0, "method": "manually", "multiplicity_0": mult}, neutral, source)
+        assert errors == [], errors
+        if mult % 2 == neutral % 2:  # odd M needs an even count: a misfit
+            assert warnings and warnings[0].endswith(UNSANITISED_SMILES_NOTE), warnings
+
+
+@pytest.mark.parametrize("symbol", ["D", "Xx"])
+def test_an_unknown_symbol_makes_the_coordinate_count_inexact(tmp_path, symbol):
+    from delfin.common.spin_parity import UNKNOWN_SYMBOL_COUNT_NOTE, run_start_parity_findings
+    from delfin.utils import calculate_total_electrons_txt
+
+    control = _run_folder(tmp_path, "O 0.0 0.0 0.0\nH 0.0 0.76 0.59\n"
+                          f"{symbol} 0.0 -0.76 0.59")
+    neutral, _guess, source = calculate_total_electrons_txt(str(control), with_source=True)
+    assert (neutral, source) == (9, "coordinates_with_unknown_symbols")
+    errors, warnings = run_start_parity_findings(
+        {"charge": 0, "method": "manually", "multiplicity_0": 1}, neutral, source)
+    assert errors == [] and warnings[0].endswith(UNKNOWN_SYMBOL_COUNT_NOTE), warnings
+
+
 # --- the science gate follows the same rules ------------------------------------
 
 def _science_control(smiles: str, method: str, mult: int, charge: int = 0) -> str:
@@ -394,10 +531,14 @@ def _science_parity(errors):
 
 
 def test_the_science_gate_follows_the_same_rule():
-    """Water as a doublet: refused where the run reads multiplicity_0, not for OCCUPIER;
-    the Au phosphine: never refused on RDKit's count."""
+    """Water as a doublet: refused where the run reads multiplicity_0 -- the
+    SMILES build reads it for every method while multiplicity_global_opt is
+    empty --, not for OCCUPIER with a set start; the Au phosphine: never
+    refused on RDKit's count."""
     assert _science_parity(validate_control_text(_science_control("O", "manually", 2)))
-    assert _science_parity(validate_control_text(_science_control("O", "OCCUPIER", 2))) == []
+    assert _science_parity(validate_control_text(_science_control("O", "OCCUPIER", 2)))
+    with_start = _science_control("O", "OCCUPIER", 2) + "multiplicity_global_opt=1\n"
+    assert _science_parity(validate_control_text(with_start)) == []
     assert _science_parity(validate_control_text(
         _science_control(AU_PHOSPHINE_SMILES, "manually", 1))) == []
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import time
 import statistics
@@ -2802,16 +2803,24 @@ def _manual_redox_multiplicity(config: Dict[str, Any], mult_key: str, charge: in
     validator's message (spin_parity.manual_empty_slot_errors, which
     refuses it at validation already). A set value the electron count of
     ``charge`` cannot have stops it too (cli.py refuses it at the run start
-    already), unless that count came from a SMILES with a metal, where
+    already), unless that count is not exact (a SMILES with a metal, say), where
     cli.py only warned. Nothing is ever changed.
     """
-    from delfin.common.spin_parity import (manual_empty_slot_errors,
+    from delfin.common.spin_parity import (EXACT_COUNT_SOURCES, manual_empty_slot_errors,
                                            multiplicity_fits_electrons,
                                            multiplicity_parity_error)
 
     derived_keys = set(config.get(DERIVED_MULTIPLICITY_KEYS) or ())
     raw = config.get(mult_key)
     value = None if raw is None or str(raw).strip() == "" else _parse_int(raw, fallback=None)
+    recalc = os.environ.get("DELFIN_RECALC") == "1"
+    if recalc and value is not None and mult_key in derived_keys:
+        # A recalc re-reads a folder that ran before the rule; it keeps the
+        # value cli.py filled in then (the validator warned), so the jobs
+        # that ran are recognised as before. The parity check below still holds.
+        logger.warning("[manually] recalc: %s was empty and runs with the starting "
+                       "multiplicity %d as before; set it in CONTROL.txt", mult_key, value)
+        derived_keys.discard(mult_key)
     if value is None or mult_key in derived_keys:
         as_written = {key: (None if key in derived_keys else val) for key, val in config.items()}
         as_written[mult_key] = None
@@ -2824,7 +2833,7 @@ def _manual_redox_multiplicity(config: Dict[str, Any], mult_key: str, charge: in
     electrons = neutral - charge
     if multiplicity_fits_electrons(value, electrons):
         return value
-    if config.get(ELECTRON_COUNT_SOURCE_KEY, "coordinates") not in ("coordinates", "smiles"):
+    if config.get(ELECTRON_COUNT_SOURCE_KEY, "coordinates") not in EXACT_COUNT_SOURCES:
         # cli.py warned already: the count came from a SMILES with a metal
         # (or without hydrogens), so the value the CONTROL sets runs as set.
         return value

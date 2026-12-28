@@ -1321,40 +1321,45 @@ def check_delfin_control(text: str, base_dir: Path,
     Read with DELFIN's own functions, as the pipeline reads it:
     validate_control_text and, for OCCUPIER, occupier_sequence_problems.
     The geometry is ``geometry_text`` (the Submit tab's input), else the
-    CONTROL's SMILES, else its input_file under ``base_dir``. For classic
-    and manually, a multiplicity_0 that is set must fit the electrons at
-    `charge` (not on a SMILES that names a metal: delfin_parity_notes says
-    it then); OCCUPIER takes its multiplicities from the sequence of the
-    electron count's parity, which occupier_sequence_problems checks.
+    CONTROL's SMILES, else its input_file under ``base_dir`` (the folder
+    route, check_delfin_folder); it is resolved first and handed to
+    validate_control_text, so the folder route judges the multiplicities on
+    the same structure as Submit and the run start: an error for a key the
+    run reads (spin_parity.redox_keys_the_run_reads, multiplicity_0 also
+    when the run builds its structure from a SMILES), a note otherwise and
+    on a SMILES that names a metal (delfin_parity_notes). OCCUPIER takes its
+    multiplicities from the sequence of the electron count's parity, which
+    occupier_sequence_problems checks.
     """
     try:
         from delfin.config import (occupier_sequence_problems,
                                    parse_control_text, validate_control_text)
     except Exception:
         return 0, None, "CONTROL.txt: DELFIN's CONTROL reader is not available"
+    try:
+        cfg = parse_control_text(text)
+        read_problem = ""
+    except Exception as exc:
+        cfg, read_problem = None, f"CONTROL.txt cannot be read: {exc}"
+    geometry_problem = ""
+    if geometry_text is None and cfg is not None:
+        geometry_text, geometry_problem = _delfin_job_geometry(cfg, base_dir)
     if geometry_text is not None:
-        converts = len([l for l in geometry_text.splitlines()
-                        if l.strip()]) == 1 and len(
-                            geometry_text.split()) == 1
-        errors = validate_control_text(text, converts_smiles=converts,
+        errors = validate_control_text(text, converts_smiles=geometry_text_is_smiles(geometry_text),
                                        geometry_text=geometry_text)
     else:
         errors = validate_control_text(text)
     if errors:
         return 0, None, "CONTROL.txt: " + "; ".join(errors[:3])
-    try:
-        cfg = parse_control_text(text)
-    except Exception as exc:
-        return 0, None, f"CONTROL.txt cannot be read: {exc}"
+    if cfg is None:
+        return 0, None, read_problem
     method = str(cfg.get("method") or "").strip().lower()
     if method == "occupier":
         problems = occupier_sequence_problems(cfg)
         if problems:
             return 0, None, "OCCUPIER: " + "; ".join(problems[:2])
-    if geometry_text is None:
-        geometry_text, problem = _delfin_job_geometry(cfg, base_dir)
-        if problem:
-            return 0, None, problem
+    if geometry_problem:
+        return 0, None, geometry_problem
     symbols = geometry_text_symbols(geometry_text)
     if not symbols:
         return 0, None, ("the DELFIN job's geometry could not be read "
@@ -1365,19 +1370,9 @@ def check_delfin_control(text: str, base_dir: Path,
     charge = _int(cfg.get("charge"))
     if charge is None:
         return 0, None, "CONTROL.txt: charge is not a whole number"
-    n = electrons - charge
-    mult = _int(cfg.get("multiplicity_0"))
-    # A count on a SMILES that names a metal carries RDKit's hydrogens, which
-    # the built structure can lack (spin_parity.smiles_count_is_exact, the
-    # rule of Submit and the run start): a note then (delfin_parity_notes),
-    # and the run start checks on the built structure.
-    from delfin.common.spin_parity import smiles_count_is_exact
-    exact = not geometry_text_is_smiles(geometry_text) or smiles_count_is_exact(
-        geometry_text.strip())
-    if method in ("classic", "manually") and mult is not None and exact and (
-            mult < 1 or not spin_allowed(n, mult - 1)):
-        return 0, None, (f"CONTROL.txt: {n} electrons at charge {charge} "
-                         f"cannot have multiplicity {mult}")
+    # The multiplicities against these electrons were judged by
+    # validate_control_text above, on this geometry, by the rules of Submit
+    # and the run start (no second, stricter rule here).
     return (_int(cfg.get("PAL")) or 1), _int(cfg.get("maxcore")), ""
 
 

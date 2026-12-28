@@ -781,12 +781,36 @@ def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
     return _smiles_electrons_with_source(smiles)[0]
 
 
+def _smiles_of_a_named_line(line: str) -> Optional[str]:
+    """The SMILES of a one-line input, or None when the line is a coordinate line.
+
+    The SMILES is the first token; a name may follow it ("CCO ethanol"), as
+    RDKit reads it. When every token after the first is a number the line is
+    one atom's coordinates ("Cl 0.0 0.0 0.0"), not a SMILES.
+    """
+    tokens = str(line or "").split()
+    if not tokens:
+        return None
+    rest = tokens[1:]
+    if rest:
+        try:
+            for token in rest:
+                float(token)
+        except ValueError:
+            return tokens[0]
+        return None
+    return tokens[0]
+
+
 def _smiles_electrons_with_source(smiles: str) -> Tuple[Optional[int], str]:
     """(count, source) of _sum_atomic_numbers_from_smiles.
 
-    ``source`` is "smiles" when RDKit read the SMILES (its hydrogens are
-    counted) and "smiles_heavy_atoms" when only the character scan could,
-    which counts no implicit hydrogens.
+    ``source`` is "smiles" when RDKit read and sanitised the SMILES (its
+    hydrogens are counted by a checked valence model), "smiles_unsanitised"
+    when RDKit read it only unsanitised (CN(C)(C)C, c1cccc1: hydrogens from
+    an unchecked valence, so the count is not exact) and
+    "smiles_heavy_atoms" when only the character scan could, which counts
+    no implicit hydrogens.
     """
     text = str(smiles or "").strip()
     if not text:
@@ -796,7 +820,9 @@ def _smiles_electrons_with_source(smiles: str) -> Tuple[Optional[int], str]:
         from rdkit import Chem
 
         mol = Chem.MolFromSmiles(text)
+        source = "smiles"
         if mol is None:
+            source = "smiles_unsanitised"
             params = Chem.SmilesParserParams()
             params.sanitize = False
             params.removeHs = False
@@ -810,7 +836,7 @@ def _smiles_electrons_with_source(smiles: str) -> Tuple[Optional[int], str]:
         if mol is not None:
             total = sum(int(atom.GetAtomicNum()) + int(atom.GetTotalNumHs())
                         for atom in mol.GetAtoms())
-            return (total if total > 0 else None), "smiles"
+            return (total if total > 0 else None), source
     except Exception:
         pass
 
@@ -887,8 +913,11 @@ def calculate_total_electrons_txt(control_file_path: str, *,
         With ``with_source`` a third entry: "coordinates" (a geometry or
         start.txt), "smiles" (a SMILES without a metal, RDKit's hydrogens:
         exact by spin_parity.smiles_count_is_exact), "smiles_with_metal"
-        (RDKit's hydrogens next to a metal, not exact) or
-        "smiles_heavy_atoms" (RDKit could not read it, no hydrogens).
+        (RDKit's hydrogens next to a metal, not exact), "smiles_unsanitised"
+        (RDKit read it only unsanitised, not exact), "smiles_heavy_atoms"
+        (RDKit could not read it, no hydrogens) or
+        "coordinates_with_unknown_symbols" (a symbol DELFIN cannot count was
+        left out, not exact). spin_parity.EXACT_COUNT_SOURCES lists the exact ones.
     """
     result = _total_electrons_with_source(control_file_path)
     if result is None or with_source:
@@ -963,10 +992,12 @@ def _total_electrons_with_source(control_file_path: str) -> Optional[Tuple[int, 
                 logger.debug("Using existing start.txt for electron counting")
             except Exception as e:
                 logger.warning(f"Could not read start.txt for electron counting: {e}")
-        elif len(non_empty_lines[0].split()) == 1:
-            # A SMILES is one token; "Cl 0.0 0.0 0.0" is a one-atom geometry,
-            # which RDKit would read as HCl named "0.0 0.0 0.0".
-            smiles_text = file_content.strip()
+        elif _smiles_of_a_named_line(non_empty_lines[0]) is not None:
+            # A SMILES is the line's first token, a name may follow ("CCO
+            # ethanol", which RDKit and the converter read as CCO named
+            # ethanol). "Cl 0.0 0.0 0.0" is a one-atom geometry, which RDKit
+            # would read as HCl named "0.0 0.0 0.0".
+            smiles_text = _smiles_of_a_named_line(non_empty_lines[0])
             smiles_electrons, source = _smiles_electrons_with_source(smiles_text)
             if smiles_electrons is not None:
                 if source == "smiles":
@@ -1008,6 +1039,9 @@ def _total_electrons_with_source(control_file_path: str) -> Optional[Tuple[int, 
             total_electrons_txt += _ATOM_ELECTRONS[sym]
         else:
             logger.warning(f"Unknown element '{sym}' in line: {line.strip()}")
+            if source == "coordinates":
+                # The count leaves this atom out (D, Xx): not exact.
+                source = "coordinates_with_unknown_symbols"
 
     # Calculate actual electron count after charge correction
     total_electrons_actual = total_electrons_txt - charge

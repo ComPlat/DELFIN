@@ -805,8 +805,8 @@ def _redox_parity_findings_of_text(config: Dict[str, Any],
     """(errors, warnings) of spin_parity.redox_parity_findings for a parsed CONTROL and its structure."""
     from delfin.common.spin_parity import redox_parity_findings
 
-    neutral, exact = _neutral_electrons_of_structure(config, geometry_text)
-    return redox_parity_findings(config, neutral, count_is_exact=exact)
+    neutral, exact, converts = _neutral_electrons_of_structure(config, geometry_text)
+    return redox_parity_findings(config, neutral, count_is_exact=exact, converts_smiles=converts)
 
 
 def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = None) -> List[str]:
@@ -827,8 +827,9 @@ def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = Non
 
 
 def _neutral_electrons_of_structure(config: Dict[str, Any],
-                                    geometry_text: Optional[str]) -> Tuple[Optional[int], bool]:
-    """(sum of the atomic numbers, hydrogens included, of the run's structure; whether it is exact).
+                                    geometry_text: Optional[str]) -> Tuple[Optional[int], bool, bool]:
+    """(sum of the atomic numbers, hydrogens included, of the run's structure; whether it is exact;
+    whether the run builds that structure from a SMILES).
 
     ``geometry_text`` (coordinate lines, or a SMILES on its own) wins over the
     CONTROL's SMILES key; read with the agent's CONTROL policy readers
@@ -841,7 +842,7 @@ def _neutral_electrons_of_structure(config: Dict[str, Any],
     if text is None:
         smiles = str(config.get("SMILES") or "").strip()
         if not smiles or _is_placeholder_value(smiles):
-            return None, False
+            return None, False, False
         text = smiles
     try:
         from delfin.common.spin_parity import smiles_count_is_exact
@@ -850,12 +851,12 @@ def _neutral_electrons_of_structure(config: Dict[str, Any],
 
         symbols = geometry_text_symbols(str(text))
         if not symbols:
-            return None, False
+            return None, False, False
         exact = (not geometry_text_is_smiles(str(text))
                  or smiles_count_is_exact(str(text).strip()))
-        return electrons_of(symbols), exact
+        return electrons_of(symbols), exact, geometry_text_is_smiles(str(text))
     except Exception:  # noqa: BLE001 - an unread structure is an unchecked parity, not an error
-        return None, False
+        return None, False, False
 
 
 def _esd_parse_transitions(val: Any) -> List[str]:

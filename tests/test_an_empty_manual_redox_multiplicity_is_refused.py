@@ -209,6 +209,23 @@ def test_a_set_multiplicity_that_misfits_stops_before_any_input(tmp_path, monkey
     assert not (tmp_path / "ox_step_1.inp").exists()
 
 
+def test_a_recalc_keeps_the_value_an_old_manual_folder_ran_with(tmp_path, monkeypatch):
+    """A recalc re-reads a folder that ran before the rule: a warning, not a stop,
+    and the job keeps the starting multiplicity cli.py filled in then. The
+    parity still holds: ox1 (15 electrons) cannot run as the filled singlet."""
+    monkeypatch.setenv("DELFIN_RECALC", "1")
+    assert _manual_validation_errors(oxidation_steps="1", multiplicity_0=1) == []
+    keys = ["multiplicity_ox1", "multiplicity_ox2"]
+    jobs = _manual_jobs(tmp_path, monkeypatch, multiplicity_ox1=1, multiplicity_ox2=1,
+                        multiplicity_red1=2, _multiplicity_derived_keys=keys)
+    with pytest.raises(_Stop):
+        jobs["manual_ox2"].work(CORES)
+    _assert_input_as_before((tmp_path / "ox_step_2.inp").read_bytes(), tmp_path,
+                            _reference(tmp_path, "ox_step_2.inp", 2, 1))
+    with pytest.raises(RuntimeError, match="multiplicity_ox1=1 is impossible"):
+        jobs["manual_ox1"].work(CORES)
+
+
 # --- what ran before is written byte for byte as before -------------------------
 
 def test_set_values_are_written_byte_for_byte_as_before(tmp_path, monkeypatch):
