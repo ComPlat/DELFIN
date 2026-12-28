@@ -59,8 +59,50 @@ BASELINE_DENIED_TOOLS: tuple[str, ...] = (
     "subagent_result",
     "subagent_message",
     "skill",
+    "skill_propose_patch",
+    "skill_share",
     "orchestrate",
 )
+
+#: The shipped name families the baseline arm refuses: the specialists and
+#: the procedures (every skill tool and its siblings). A tool in the shipped
+#: catalogue whose name matches one of these is DENIED by
+#: :func:`baseline_denied_tools` without a list edit here, so a fourth skill
+#: tool lands denied instead of silently reachable.
+_DENIED_TOOL_FAMILIES: tuple[str, ...] = ("subagent", "skill")
+_DENIED_TOOL_NAMES: tuple[str, ...] = ("orchestrate",)
+
+
+def baseline_denied_tools() -> tuple[str, ...]:
+    """Every tool name the baseline arm refuses — the floor plus the catalogue.
+
+    The shipped catalogue (``tool_catalog._DOC_TOOLS_OPENAI``) is the
+    registry of tool names; deriving the family from it means a new
+    ``skill_*`` / ``subagent_*`` tool is denied when it ships rather than
+    when somebody remembers to add it here (``skill_propose_patch`` and
+    ``skill_share`` stayed reachable because the constant named ``skill``
+    alone).
+
+    A catalogue that cannot be imported raises :class:`ArmRefused`: an arm
+    whose deny list could not be verified against the shipped tools is not
+    that arm (fail closed, not a shorter list).
+    """
+    try:
+        from .tool_catalog import _DOC_TOOLS_OPENAI
+    except Exception as exc:
+        raise ArmRefused(
+            "baseline arm refused: the shipped tool catalogue could not be "
+            f"read to derive the deny list ({exc})") from exc
+    names = set(BASELINE_DENIED_TOOLS)
+    for tool in _DOC_TOOLS_OPENAI:
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function") or {}
+        n = str(tool.get("name") or fn.get("name") or "")
+        if n and (n.startswith(_DENIED_TOOL_FAMILIES)
+                  or n in _DENIED_TOOL_NAMES):
+            names.add(n)
+    return tuple(sorted(names))
 
 
 class ArmRefused(RuntimeError):
@@ -132,20 +174,25 @@ def engine_factory_for(
                 "baseline arm refused: this client cannot enforce the "
                 "session tool lists, so the arm would not differ from "
                 "the full agent and the pair would measure nothing")
+        denied_tools = baseline_denied_tools()
         try:
-            narrow(allowed=(), denied=BASELINE_DENIED_TOOLS)
+            narrow(allowed=(), denied=denied_tools)
         except Exception as exc:
             raise ArmRefused(
                 f"baseline arm refused: the client would not take the "
                 f"session deny list ({exc})") from exc
         enforced = getattr(client, "enforced_tool_surface", None)
-        if callable(enforced):
-            _, denied = enforced()
-            missing = [t for t in BASELINE_DENIED_TOOLS if t not in denied]
-            if missing:
-                raise ArmRefused(
-                    "baseline arm refused: the client did not keep every "
-                    "denied tool: " + ", ".join(missing))
+        if not callable(enforced):
+            raise ArmRefused(
+                "baseline arm refused: this client cannot read back the "
+                "session tool lists it was given, so the deny list is not "
+                "verified and the pair would measure an unenforced arm")
+        _, denied = enforced()
+        missing = [t for t in denied_tools if t not in denied]
+        if missing:
+            raise ArmRefused(
+                "baseline arm refused: the client did not keep every "
+                "denied tool: " + ", ".join(missing))
         try:
             engine.bench_arm = a
         except Exception as _exc:
