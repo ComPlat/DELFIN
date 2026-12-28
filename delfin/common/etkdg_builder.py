@@ -41,7 +41,22 @@ from __future__ import annotations
 import time
 
 __all__ = ["ETKDG_DEFAULTS", "ETKDG_CONFORMERS_MAX", "etkdg_conformer_count",
-           "etkdg_rotatable_bonds", "run_etkdg", "NotExpressible", "BuildStopped"]
+           "etkdg_rotatable_bonds", "run_etkdg", "NotExpressible", "BuildStopped",
+           "can_run"]
+
+
+def can_run() -> bool:
+    """Whether this interpreter can build an ETKDG ensemble: RDKit importable.
+
+    The build runs in this process and nowhere else, so this is the whole of
+    what decides whether an ETKDG button can do anything.  Looked up, not
+    imported: RDKit costs seconds of a dashboard's start.
+    """
+    import importlib.util
+    try:
+        return importlib.util.find_spec("rdkit") is not None
+    except (ImportError, ValueError):
+        return False
 
 #: The largest ensemble ETKDG_CONFORMERS may ask for: the validator refuses
 #: more, and a larger value in the environment is capped at it.

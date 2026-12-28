@@ -1,18 +1,81 @@
-"""Download XYZ: the structure shown now, saved by the browser as a file.
+"""Copy and Download XYZ: the structure shown now, to the clipboard or a file.
 
 Kept out of :mod:`structure_editor` (which is at its size ceiling): the
-button and the script it runs need nothing of the editor but the text Copy
-would hand on and the status line both buttons share.
+buttons and the scripts they run need nothing of the editor but the text
+to hand on and the status line both buttons share.
+
+The text is a structure, and its comment line is free text from wherever the
+structure came from. It enters each script through
+:func:`~delfin.dashboard.helpers.js_string_literal`, never ``json.dumps``
+alone: the script is rendered inside a ``<script>`` element, and a
+``</script>`` in the comment line would close it early.
 """
 
 from __future__ import annotations
 
-import json
-
 import ipywidgets as widgets
+
+from .helpers import js_string_literal
 
 _SAVED = '<span style="color:#388e3c;">Saved to downloads</span>'
 _NOTHING = '<span style="color:#d32f2f;">No XYZ to download</span>'
+_COPIED = '<span style="color:#388e3c;">Copied to clipboard</span>'
+_NOTHING_TO_COPY = '<span style="color:#d32f2f;">No XYZ to copy</span>'
+
+
+def copy_script(text: str) -> str:
+    """The JavaScript that puts *text* on the clipboard.
+
+    The asynchronous clipboard first; where a page may not use it, a hidden
+    text area and ``execCommand('copy')``; where that fails as well, a
+    prompt holding the text for the user to copy by hand.
+    """
+    return (
+        "(function(){"
+        f"const text={js_string_literal(text)};"
+        "function _manualPrompt(){"
+        "try{window.prompt('Copy to clipboard (Cmd+C/Ctrl+C, Enter):', text);}catch(_e){}"
+        "}"
+        "function _legacyCopy(){"
+        "try{"
+        "const ta=document.createElement('textarea');"
+        "ta.value=text;"
+        "ta.setAttribute('readonly','readonly');"
+        "ta.style.position='fixed';"
+        "ta.style.top='-1000px';"
+        "ta.style.left='-1000px';"
+        "ta.style.opacity='0';"
+        "document.body.appendChild(ta);"
+        "ta.focus();"
+        "ta.select();"
+        "ta.setSelectionRange(0, ta.value.length);"
+        "const ok=document.execCommand('copy');"
+        "document.body.removeChild(ta);"
+        "return !!ok;"
+        "}catch(_e){return false;}"
+        "}"
+        "if(navigator.clipboard && navigator.clipboard.writeText){"
+        "navigator.clipboard.writeText(text).catch(function(){"
+        "if(!_legacyCopy()) _manualPrompt();"
+        "});"
+        "}else{"
+        "if(!_legacyCopy()) _manualPrompt();"
+        "}"
+        "})();"
+    )
+
+
+def copy_handler(read_content, run_js, status):
+    """The Copy button's click handler: what *read_content* returns, copied,
+    and said so in *status*."""
+    def _copy(_button=None):
+        content = read_content()
+        if not content:
+            status.value = _NOTHING_TO_COPY
+            return
+        run_js(copy_script(str(content)))
+        status.value = _COPIED
+    return _copy
 
 
 def download_script(text: str) -> str:
@@ -25,7 +88,7 @@ def download_script(text: str) -> str:
         text += '\n'
     return (
         "(function(){"
-        f"const text={json.dumps(text)};"
+        f"const text={js_string_literal(text)};"
         "const d=new Date();"
         "const p=function(n){return String(n).padStart(2,'0');};"
         "const name='delfin_structure_'+d.getFullYear()+p(d.getMonth()+1)"
