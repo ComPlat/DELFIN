@@ -44,6 +44,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from . import state_file as _state_file
+
 PROFILES = ("default", "free")
 
 _DIR = Path.home() / ".delfin" / "user_schedules"
@@ -101,12 +103,45 @@ def _locked() -> Iterator[None]:
 
 
 def _read() -> dict:
-    try:
-        data = json.loads(_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"profiles": {}}
+    """The freedom profiles, leniently -- for the gate's READS only.
+
+    A damaged store answers "nothing set free", which is the safe answer
+    when a command asks whether its workspace runs ``free``: the gate
+    stays closed, the turn continues. A WRITER must call
+    ``_read_for_write``: measured 2026-12-24 (op13-8), one trailing comma
+    read as empty here, and the next ``set_profile`` wrote a store
+    holding only the one workspace -- every other confirmed profile gone
+    with no copy.
+    """
+    data = _state_file.read_json(_file(), default=None)
     if not isinstance(data, dict) or not isinstance(data.get("profiles"), dict):
         return {"profiles": {}}
+    return data
+
+
+def _read_for_write() -> dict:
+    """The store to modify, refusing a damaged one untouched.
+
+    Raises :class:`state_file.StateFileUnreadable` when the file exists
+    but cannot be read or parsed (or parses to the wrong shape), BEFORE
+    writing anything -- no quarantine either, so there is always a file
+    a person can repair. A profile is set by the user (``/profile`` or
+    the phone's ``frei``), who can act on the refusal; silently rebuilding
+    the store from nothing would withdraw every OTHER workspace's grant
+    and every other grant's confirmation, unasked and unrecoverable.
+    """
+    try:
+        data = _state_file.read_json(_file(), default=None, strict=True)
+    except _state_file.StateFileUnreadable as exc:
+        raise _state_file.StateFileUnreadable(
+            f"the workspace-profile store is unreadable ({exc}); nothing "
+            "was set, the file is kept as it is") from None
+    if data is None:
+        return {"profiles": {}}              # absent: nothing to lose
+    if not isinstance(data, dict) or not isinstance(data.get("profiles"), dict):
+        raise _state_file.StateFileUnreadable(
+            "the workspace-profile store holds no profile object; nothing "
+            "was set, the file is kept as it is")
     return data
 
 
@@ -200,7 +235,7 @@ def set_profile(workspace: str, profile: str) -> dict:
             f"is refused here")
     sha = _seal(ws, profile)
     with _locked():
-        data = _read()
+        data = _read_for_write()
         data["profiles"][ws] = _record(ws, profile, sha)
         _write(data)
     return {"workspace": ws, "profile": profile, "confirmed": True}

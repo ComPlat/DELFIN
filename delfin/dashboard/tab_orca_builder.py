@@ -1837,7 +1837,7 @@ def create_tab(ctx):
                 clear_output(wait=True)
                 print('No coordinates available to copy.')
             return
-        text_payload = json.dumps(str(xyz_text))
+        text_payload = js_string_literal(xyz_text)
         ctx.run_js(
             "(function(){"
             f"const text={text_payload};"

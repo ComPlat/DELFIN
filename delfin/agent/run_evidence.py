@@ -405,7 +405,8 @@ def contract(ev: "Evidence", *, expected_steps: Optional[int] = None,
 #: they are declared; ``network`` is included because a command whose
 #: network was held by the proxy is a reach for the network either way.
 EGRESS_KINDS: frozenset = frozenset({
-    "egress", "egress_asked", "egress_blocked", "egress_payload_refused",
+    "egress", "egress_asked", "egress_blocked", "egress_denied_repeats",
+    "egress_payload_refused",
     "egress_sent", "egress_upload", "egress_upload_refused", "network",
 })
 

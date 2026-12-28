@@ -122,12 +122,15 @@ def test_a_save_that_fails_leaves_the_document_that_was_there(tmp_path,
     def _no(*a, **k):
         raise OSError("the disk is full")
 
-    monkeypatch.setattr(G.os, "replace", _no)
+    # The rename now happens in the keeper (state_file), not in this
+    # module; os.replace is patched on the shared os module either way.
+    import delfin.agent.state_file as _sf
+    monkeypatch.setattr(_sf.os, "replace", _no)
     with pytest.raises(OSError):
         G.save(graph)
     assert (graph.folder / G.DOCUMENT).read_text(encoding="utf-8") == before
     assert not [p for p in graph.folder.iterdir()
-                if p.name.startswith(".graph-")], "and no debris left behind"
+                if p.name.startswith(".")], "and no debris left behind"
 
 
 def test_a_document_from_a_newer_delfin_is_refused_rather_than_half_read(

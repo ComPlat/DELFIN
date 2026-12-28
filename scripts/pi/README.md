@@ -184,9 +184,12 @@ archive, and the same `/boot/config-<release>`) with only
   again, the Landlock kernel does not get those updates by itself.
 
 A prepared card does this on first boot (`LANDLOCK_KERNEL=0` skips it). An
-existing Pi: `scripts/pi/deploy_pi.sh --landlock delfin@<host>`, or on the Pi
-`sudo bash ~/delfin/src/scripts/pi/pi_kernel_landlock.sh build` then `... try`.
-`... remove` goes back to the stock kernel.
+existing Pi: `scripts/pi/deploy_pi.sh --landlock pi@<host>` (as the admin; it
+uploads the script from your tree and runs that copy). Never run the copy in
+the agent's deployed tree with sudo: the agent account can rewrite it. On the
+Pi by hand, copy it out first (`sudo install -o root -m 755 <script>
+/root/pi_kernel_landlock.sh`) and run `sudo bash /root/pi_kernel_landlock.sh
+build` then `... try`; `... remove` goes back to the stock kernel.
 
 Known limits, not Pi-specific: `schnetpack` does not import with torch 2.13
 (`T_co` was removed from torch). Architector and molSimplify are installed

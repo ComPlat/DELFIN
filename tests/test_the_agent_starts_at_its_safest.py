@@ -32,6 +32,7 @@ import pytest
 
 from delfin.agent import api_client as A
 from delfin.agent import shell_sandbox
+from conftest import the_filesystem_is_walled
 
 
 @pytest.fixture()
@@ -65,7 +66,7 @@ def _argv(perms, tmp_path, monkeypatch, *, bwrap=False, landlock=False,
 def test_an_attended_session_is_isolated_where_bwrap_works(
         perms, tmp_path, monkeypatch):
     argv = _argv(perms, tmp_path, monkeypatch, bwrap=True)
-    assert any("bwrap" in str(part) for part in argv), argv
+    assert the_filesystem_is_walled(argv), argv
 
 
 def test_landlock_is_taken_when_there_is_no_bwrap(
@@ -103,7 +104,7 @@ def test_it_can_be_disarmed(perms, tmp_path, monkeypatch):
     # works (the SLURM suite: 10 of 10 runs red) and passed inside the
     # gate, whose own cage makes the cage probe fail. What "off" must
     # actually let go of is the read-only filesystem wrap, not the cage.
-    assert "--ro-bind" not in argv, (
+    assert not the_filesystem_is_walled(argv), (
         "'off' is the escape hatch for a setup that needs unrestricted "
         "writes, and it has to actually let go")
     assert argv[-3:] == ["/bin/bash", "-c", "echo hi"], argv
