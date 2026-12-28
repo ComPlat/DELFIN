@@ -159,8 +159,10 @@ def alarm(*_):
     raise TimeoutError()
 signal.signal(signal.SIGALRM, alarm)
 out = {}
+failed = {}
 for prog, target, argv in progs:
     mod, func = target.split(":")
+    key = prog + (" " + argv[0] if argv and argv[0] != "--help" else "")
     try:
         signal.alarm(20)
         fn = getattr(importlib.import_module(mod), func)
@@ -169,14 +171,17 @@ for prog, target, argv in progs:
             fn(argv)
         except TypeError:
             fn()
-        out.setdefault(prog + (" " + argv[0] if argv and argv[0] != "--help" else ""), [])
+        out.setdefault(key, [])
     except Got as g:
-        walk(g.args[0], prog + (" " + argv[0] if argv and argv[0] != "--help" else ""), out)
+        walk(g.args[0], key, out)
     except BaseException as exc:
-        out.setdefault(prog + (" " + argv[0] if argv and argv[0] != "--help" else ""), [])
+        # Never a silent []: M1 would shrink its own denominator.
+        failed[key] = type(exc).__name__ + ": " + str(exc)[:200]
+        out.setdefault(key, [])
     finally:
         signal.alarm(0)
 print("@@CLI@@" + json.dumps(out))
+print("@@FAIL@@" + json.dumps(failed))
 '''
 
 
@@ -208,6 +213,16 @@ def cli_names(root: Path) -> dict[str, list[str]]:
     line = next((ln for ln in res.stdout.splitlines() if ln.startswith("@@CLI@@")), None)
     if line is None:
         raise RuntimeError("argparse walk printed no result: " + res.stderr[-2000:])
+    fline = next((ln for ln in res.stdout.splitlines() if ln.startswith("@@FAIL@@")), None)
+    if fline is None:
+        raise RuntimeError("argparse walk printed no failure report: "
+                           + res.stderr[-2000:])
+    failed = json.loads(fline[len("@@FAIL@@"):])
+    if failed:
+        # A program whose parser could not be walked contributes no flags; that
+        # is an error, never a zero, or M1 shrinks its own denominator.
+        raise RuntimeError("argparse walk failed for " + ", ".join(
+            f"{k!r} ({v})" for k, v in sorted(failed.items())))
     return json.loads(line[len("@@CLI@@"):])
 
 

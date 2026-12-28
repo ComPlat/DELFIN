@@ -64,7 +64,8 @@ PROJECT = "delfin-complat"
 _PERMISSIVE = re.compile(
     r"\b(MIT|BSD|Apache|ISC|PSF|Python Software Foundation|MPL[- ]?2\.0|"
     r"Mozilla Public License 2\.0|Zlib|Unlicense|CC0|0BSD|HPND|BlueOak|"
-    r"Historical Permission Notice|LGPL|Lesser General Public License)",
+    r"Historical Permission Notice|LGPL|Lesser General Public License|"
+    r"Library General Public License)",
     re.IGNORECASE,
 )
 
@@ -73,7 +74,7 @@ _PERMISSIVE = re.compile(
 _NEEDS_REVIEW = re.compile(
     r"(AGPL|Affero|SSPL|Server Side Public|Commons Clause|BUSL|Business Source|"
     r"Elastic License|Proprietary|Commercial|Non[- ]?Commercial|\bNC\b|"
-    r"(?<!Lesser )General Public License|(?<![AL])GPL|UNKNOWN)",
+    r"(?<!Lesser )(?<!Library )General Public License|(?<![AL])GPL|UNKNOWN)",
     re.IGNORECASE,
 )
 
