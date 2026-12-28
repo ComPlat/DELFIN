@@ -41,7 +41,8 @@ from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 from .types import (
     HARTREE_TO_KCAL, KCAL_TO_KJ, SMALL_IMAG_CM, STANDARD_STATES,
     GibbsProfileError, Kind, Pathway, Profile, ProfilePoint, Route,
-    SpeciesRecord, concentration_shift_kcal, standard_state_shift_kcal,
+    SpeciesRecord, concentration_shift_kcal, ends_on_a_closing_repeat,
+    standard_state_shift_kcal,
 )
 
 #: The route's ``energy`` values and what each one reads a fragment's G from.
@@ -490,22 +491,34 @@ def _unit_scale(route: Route) -> float:
 
 
 def _close_cycles(route: Route) -> Route:
-    """*route* with the reference appended to every pathway that lacks it.
+    """*route* with every pathway cut to one turnover of the cycle.
 
-    ``close_cycle`` is a promise the drawing makes: the last product of a
-    pathway is the starting material again, so the cycle's own dG is the sum
-    of its steps and equals zero. That only holds if the closing state is
-    really on the pathway -- otherwise ``analysis`` measures dG from the
-    first state to the last one listed, which is not the reaction it claims
-    to report. The reference is appended once, only where it is absent, and
-    only as a minimum: a cycle that closes on a saddle is not closed.
+    ``close_cycle`` says the catalyst comes back. The *catalyst* is
+    regenerated, the reaction is not undone: the state that closes the cycle
+    is the start of the next turnover, at ``G(reference) + dg_r`` with
+    ``dg_r`` the free energy of the catalysed reaction (catalyst + product
+    minus catalyst + substrate), not at the reference's own 0. One name is
+    one point, so a repeated reference can only be drawn and read at 0 -- a
+    step uphill by ``|dg_r|`` that no reaction makes. The line therefore ends
+    on the catalyst + product state, which already sits at ``dg_r``, and a
+    reference written again at the end of a pathway after that minimum is
+    dropped here (decided 27.12.2026). A reference right after a saddle is
+    kept: it is the catalyst + product state itself, at ``dg_r = 0``. The
+    rule is :func:`~.types.ends_on_a_closing_repeat`, shared with
+    ``analysis``. ``analysis`` closes the cycle itself: the wrap-around term
+    of the span carries ``dg_r``.
     """
     reference = route.reference
+    kinds = {state.name: state.kind for state in route.states}
+
+    def kind_of(name: str) -> Kind:
+        return kinds.get(name, Kind.MINIMUM)
+
     closed: list[Pathway] = []
     for pathway in route.pathways:
-        states = pathway.states
-        if not states or states[-1] != reference:
-            states = tuple(states) + (reference,)
+        states = tuple(pathway.states)
+        if ends_on_a_closing_repeat(states, kind_of, reference):
+            states = states[:-1]
         closed.append(Pathway(label=pathway.label, states=states))
     return replace(route, pathways=tuple(closed))
 

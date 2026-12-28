@@ -510,12 +510,27 @@ class OrcaSpOpiAdapter(StepAdapter):
         }
         if attempt_log:
             data["_self_heal"] = attempt_log
+        # What contract().produces declares is what a converged run hands on:
+        # the .gbw the pipeline's gbw -> moread rule injects into the next
+        # ORCA step (it fires on artifacts['gbw'], delfin/tools/_wiring.py),
+        # the structured .property.json when ORCA wrote one, and the log.
+        # A run whose SCF did not converge hands no orbitals on.
+        artifacts: dict[str, Path] = {}
+        if res.ok:
+            from delfin.tools.opi_chain import collect_artifacts
+
+            base_name = kwargs.get("base_name", "calc")
+            artifacts = dict(collect_artifacts(Path(work_dir), base_name))
+            prop = Path(work_dir) / f"{base_name}.property.json"
+            if prop.is_file():
+                artifacts["property_json"] = prop
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if res.ok else StepStatus.FAILED,
             work_dir,
             start,
             output_file=res.output_file,
+            artifacts=artifacts,
             data=data,
             error=res.error,
             # No kind on success; an unconverged SCF is a convergence failure,
