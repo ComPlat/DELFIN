@@ -2,7 +2,8 @@
 
 SORT FRAMES (dashboard.weddell_check.order_by_realism): unreadable last, fewer hard findings first,
 then -- readings with cod_coord_score -- the lower score, then the WEDDELL score, then the build order.
-Funnel (workflows.selection.rank_candidates): every judged frame before every frame not judged (PR 1584), hard last, crystal frequency, clean before not judged,
+Funnel (workflows.selection.rank_candidates): every judged frame before every frame not judged (PR 1584),
+then hard last among the judged frames, crystal frequency, clean before not judged,
 then -- readings with cod_coord_score -- the lower score, then the tool preference and the emitted
 order.  The readings carry cod_coord_score only when the judge ran with WEDDELL2_COD_LIKELIHOOD=1
 (full_verdict), so the order follows the configuration the judge ran with, never the environment of
@@ -96,7 +97,9 @@ def test_funnel_without_the_field_is_todays_order(monkeypatch, parent):
 
 @pytest.mark.parametrize("parent", [None, "0", "1"])
 def test_funnel_orders_by_the_score_after_clean_before_the_tool(monkeypatch, parent):
-    """Mutant M1 (the score before clean) puts the frame not judged ahead of clean ones."""
+    """The score sorts after the hard key and before the tool preference.  (Since PR 1584 every judged
+    frame goes first, so a score placed before "clean" is an equivalent mutation: among judged frames
+    "not clean" is "hard", which key 0 already orders.)"""
     _cl_parent(monkeypatch, parent)
     assert _cl_rank(_cl_cands()) == [1, 3, 0, 2, 4]
 
