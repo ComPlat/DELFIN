@@ -644,11 +644,14 @@ def build_occupier_jobs(
         return _control_multiplicity(step_type, step), _control_broken_sym(step_type, step), None
 
     def read_occ(folder: str, step_type: str, step: Optional[int],
-                 *, copy_files: bool = True) -> tuple[int, str, Optional[int]]:
+                 *, copy_files: bool = True,
+                 root: Optional[Path] = None) -> tuple[int, str, Optional[int]]:
         # copy_files=False only looks the winner up: no geometry/GBW hand-over
         # into the parent folder and no cache entry (a cached entry would make
-        # a later reader skip that hand-over).
-        folder_path = Path(folder)
+        # a later reader skip that hand-over).  root anchors the folder to an
+        # absolute run directory instead of the process CWD; the cache key
+        # stays the folder name.
+        folder_path = Path(root) / folder if root is not None else Path(folder)
         report_path = folder_path / "OCCUPIER.txt"
         cached = occ_results.get(folder)
         if cached:
@@ -674,7 +677,7 @@ def build_occupier_jobs(
                 )
 
         result = read_occupier_file(
-            folder,
+            folder if root is None else str(folder_path),
             "OCCUPIER.txt",
             None,
             None,
@@ -713,6 +716,10 @@ def build_occupier_jobs(
     main_basis = context.main_basisset
     base_charge = context.charge
     functional = config.get('functional', 'ORCA')
+    esd_enabled = str(config.get('ESD_modul', 'no')).strip().lower() == 'yes'
+
+    # Cache OCCUPIER outcomes (multiplicity/broken_sym/index) for reuse by post-jobs
+    occ_results: Dict[str, Dict[str, Any]] = config.setdefault('_occ_results_runtime', {})
 
     def _neutral_spin_state() -> tuple[int, str]:
         """Multiplicity and broken symmetry of the neutral species.
@@ -721,17 +728,29 @@ def build_occupier_jobs(
         lambda_m) belong to the state initial_OCCUPIER selected; CONTROL
         (multiplicity_0 / BrokenSym_0, else the parity default) is used only
         when there is no initial_OCCUPIER result.  Read when the input is
-        written, so the selection is finished by then.
+        written, so the selection is finished by then, and against
+        workspace_root, because other jobs change the process CWD.
+
+        Only RuntimeError -- read_occ's "no result / unreadable result" --
+        falls back to CONTROL, on purpose: the neighbouring readers catch
+        Exception because they only refresh a value they already hold, but
+        here any other failure would silently put the single point into a
+        state nobody chose, so it fails the job instead.
         """
+        folder = "initial_OCCUPIER"
         try:
-            mult, adds, _ = read_occ("initial_OCCUPIER", "initial", None, copy_files=False)
-        except RuntimeError:
+            mult, adds, _ = read_occ(folder, "initial", None, copy_files=False,
+                                     root=workspace_root)
+        except RuntimeError as exc:
+            if (Path(workspace_root) / folder).is_dir():
+                logger.warning(
+                    "[occupier] %s exists but gave no usable result (%s); the neutral "
+                    "reorganisation single point falls back to CONTROL multiplicity_0/BrokenSym_0",
+                    folder,
+                    exc,
+                )
             mult, adds, _ = read_occ_from_control("initial", None)
         return mult, adds
-    esd_enabled = str(config.get('ESD_modul', 'no')).strip().lower() == 'yes'
-
-    # Cache OCCUPIER outcomes (multiplicity/broken_sym/index) for reuse by post-jobs
-    occ_results: Dict[str, Dict[str, Any]] = config.setdefault('_occ_results_runtime', {})
 
     def _filtered_neutral_properties() -> str:
         calc_prop = str(config.get('calc_prop_of_interest', 'no')).strip().lower()

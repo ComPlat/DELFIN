@@ -15,6 +15,8 @@ initial_OCCUPIER result only.
 """
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -36,7 +38,8 @@ def _config(**extra):
     return config
 
 
-def _write_stage_input(tmp_path: Path, monkeypatch, config, stage: str) -> list[str]:
+def _write_stage_input(tmp_path: Path, monkeypatch, config, stage: str,
+                       foreign_cwd: Path | None = None) -> list[str]:
     """Run the OCCUPIER post-job for ox/red step 1; return its input's job blocks."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / f"input_{stage}_step_1_OCCUPIER.xyz").write_text(XYZ)
@@ -46,6 +49,15 @@ def _write_stage_input(tmp_path: Path, monkeypatch, config, stage: str) -> list[
         return True
 
     monkeypatch.setattr(engine, "run_orca_with_intelligent_recovery", orca)
+    if foreign_cwd is not None:
+        # Another job's chdir lands between this job's own chdir and its input write.
+        real_regen = engine._should_regenerate_inp
+
+        def regen_from_elsewhere(*args, **kwargs):
+            os.chdir(foreign_cwd)
+            return real_regen(*args, **kwargs)
+
+        monkeypatch.setattr(engine, "_should_regenerate_inp", regen_from_elsewhere)
     context = engine.OccupierExecutionContext(
         charge=0, solvent="", metals=[], main_basisset="def2-SVP",
         metal_basisset="def2-TZVP", config=config)
@@ -86,27 +98,66 @@ def test_a_broken_symmetry_winner_is_the_lambda_m_single_point(tmp_path, monkeyp
     assert bs in neutral, "the neutral SP keeps the broken-symmetry solution the neutral was selected in"
 
 
-def test_an_uncached_winner_is_read_without_handing_files_over(tmp_path, monkeypatch):
-    """A resumed run reads initial_OCCUPIER/OCCUPIER.txt; the lookup copies nothing."""
-    folder = tmp_path / "initial_OCCUPIER"
+def _real_initial_occupier(root: Path, preferred: int) -> Path:
+    """initial_OCCUPIER as a finished stage leaves it: CONTROL, OCCUPIER.txt, FoB files.
+
+    The CONTROL is the shipped template run as OCCUPIER/manually, so the
+    sequence is the template's even_seq: index 2 = M1 BrokenSym 1,1, index 7 = M5.
+    """
+    from delfin.config import set_control_value
+    from delfin.define import TEMPLATE
+
+    folder = root / "initial_OCCUPIER"
     folder.mkdir()
-    (folder / "OCCUPIER.txt").write_text("summary\n")
-    calls = []
-    real = engine.read_occupier_file
+    text = TEMPLATE
+    for key, value in (("method", "OCCUPIER"), ("charge", "0"), ("solvent", "water"),
+                       ("OCCUPIER_method", "manually")):
+        text = set_control_value(text, key, value)
+    (folder / "CONTROL.txt").write_text(text, encoding="utf-8")
+    energies = "".join(
+        f"FINAL SINGLE POINT ENERGY ({i}) = {-100.0 - i / 100:.2f} (H)"
+        f"{' <-- PREFERRED VALUE' if i == preferred else ''}\n" for i in range(1, 8))
+    (folder / "OCCUPIER.txt").write_text(
+        "OCCUPIER\n" + energies + f"(Preferred Index: {preferred})\n(Electron number: is_even)\n",
+        encoding="utf-8")
+    for idx in range(1, 8):
+        stem = "input" if idx == 1 else f"input{idx}"
+        (folder / f"{stem}.xyz").write_text(XYZ)
+        (folder / f"{stem}.gbw").write_bytes(b"gbw")
+    return folder
 
-    def reader(folder_name, *args, **kwargs):
-        if Path(folder_name).name == "initial_OCCUPIER":
-            calls.append(kwargs)
-            return 5, "", 3, None
-        return real(folder_name, *args, **kwargs)
 
-    monkeypatch.setattr(engine, "read_occupier_file", reader)
+@pytest.mark.parametrize("preferred, state", [(7, "* xyzfile 0 5 ox_step_1.xyz"),
+                                              (2, "* xyzfile 0 1 ox_step_1.xyz")])
+def test_an_uncached_winner_is_read_without_handing_files_over(tmp_path, monkeypatch, preferred, state):
+    """A resumed run reads initial_OCCUPIER/OCCUPIER.txt itself; the lookup copies nothing.
+
+    Another job changes the process CWD while this input is written (simulated
+    right before the write); the winner is read against the run folder anyway.
+    """
+    _real_initial_occupier(tmp_path, preferred)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
     config = _config(oxidation_steps="1")
     config["_occ_results_runtime"] = _cache(ox=(6, ""))
-    _cation, neutral = _write_stage_input(tmp_path, monkeypatch, config, "ox")
-    assert "* xyzfile 0 5 ox_step_1.xyz" in neutral
-    assert calls and all(call.get("skip_file_copy") is True for call in calls)
+    _cation, neutral = _write_stage_input(tmp_path, monkeypatch, config, "ox", foreign_cwd=elsewhere)
+    assert state in neutral
+    assert ("%scf BrokenSym 1,1 end" in neutral) is (preferred == 2)
     assert "initial_OCCUPIER" not in config["_occ_results_runtime"]
+    for leaked in ("input_initial_OCCUPIER.xyz", "input_initial_OCCUPIER.gbw"):
+        assert not (tmp_path / leaked).exists(), f"the lookup handed {leaked} over"
+        assert not (elsewhere / leaked).exists()
+
+
+def test_an_unusable_initial_occupier_falls_back_loudly(tmp_path, monkeypatch, caplog):
+    (tmp_path / "initial_OCCUPIER").mkdir()  # the stage ran, but left no OCCUPIER.txt
+    config = _config(oxidation_steps="1", multiplicity_0="3")
+    config["_occ_results_runtime"] = _cache(ox=(2, ""))
+    with caplog.at_level(logging.WARNING):
+        _cation, neutral = _write_stage_input(tmp_path, monkeypatch, config, "ox")
+    assert "* xyzfile 0 3 ox_step_1.xyz" in neutral
+    assert any("falls back to CONTROL" in r.getMessage() and r.levelno == logging.WARNING
+               for r in caplog.records)
 
 
 @pytest.mark.parametrize("stage, steps", [("ox", "oxidation_steps"), ("red", "reduction_steps")])
