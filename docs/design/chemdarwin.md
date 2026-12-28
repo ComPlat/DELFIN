@@ -162,6 +162,35 @@ fragment database, model weights) is refused BY NAME before any work: a
 source that silently produces nothing is indistinguishable from a space with
 nothing in it.
 
+CReM is the second KIND of source: `crem:mutate`, `crem:grow` and `crem:link`
+(DrrDom/crem, BSD-3-Clause, reviewed in
+`docs/design/chemdarwin-licence-audit.md`) replace a fragment by fragments
+occurring in the same chemical context in a reference database, where a
+reaction rule answers from a chemist's curated transformations. The record's
+"found by no other source" number only means something across kinds, which is
+why a context model sits beside the rules rather than behind a second rule.
+DELFIN neither ships nor installs the `crem` package and never downloads the
+database: the caller passes the fragment database they own as
+`--source-data crem:mutate=PATH`, its sha256 is written into the record's
+`definition.source_data` (a path says where the database lived, the digest
+says which database it was), and every refusal — no data, a path that is not
+a file, the package absent — names the source and what it still needs. The
+upstream terms are recorded in `scripts/dependency_licences.toml` as a
+reviewed entry for the operator who installs it; the entry is not an install.
+
+How the package is called, because a guessed contract is not a seam: the
+three operations live in `crem.crem` and each takes an RDKit molecule plus
+`db_name` — the PATH of the SQLite fragment database — and returns a
+generator of SMILES (crem.readthedocs.io, "Mutate, grow and link", read
+2026-12-25). `mutate_mol` is handed an `AddHs` molecule so it may replace a
+hydrogen, `grow_mol` must not be (it adds them itself), and `link_mols`
+joins two molecules, which is why `crem:link` asks for two parents. DELFIN
+reads the database's 16-byte SQLite header — a wrong file is refused by name
+before a gigabyte-scale digest — and hashes its bytes for the record;
+nothing in a file the caller supplies is ever deserialised, because
+unpickling a data file is arbitrary code execution.
+Suite: `tests/test_the_crem_source_mutates_from_a_database_the_caller_supplies.py`.
+
 What the record answers that one method cannot: per source, how many
 molecules it proposed, how many were new, and how many **no other source**
 found. That last number is the reason to carry several methods at all, and it
@@ -177,6 +206,223 @@ ancestry and leaves the molecule unreproducible (measured: a one-reactant
 mutation of `CCO` recorded as `morphing:ruleset` with benzene as a parent). A space is bounded by `--max-molecules`, and reaching
 the cap is recorded as the reason, so a truncated space is never read as a
 finished one.
+
+## Fragment libraries — building from pieces, not from decoration
+
+A reaction rule changes atoms where a pattern matches, which is how a
+substituent gets added. What a search for better MATERIAL properties needs
+more often is the exchange of a whole functional building block: this donor
+for that donor, this bridge for that bridge. That is the fragment level, and
+it is the level published matched-pair work operates on (Dalke, Hert,
+Kramer, *J. Chem. Inf. Model.* 58, 902 (2018); Polishchuk,
+*J. Cheminform.* 12, 28 (2020)).
+
+`delfin/chemdarwin/fragments.py` carries the two operations, both of them
+RDKit's own: `cuts_of` cuts a parent at one or two of its acyclic single
+bonds with `rdMMPA.FragmentMol` and reports each cut as "what stays" and
+"what came out"; `graft` puts a library piece where the cut piece was with
+`Chem.molzip`, which joins two molecules on matching `[*:n]` attachment
+labels. The space source is `fragment:<path>`.
+
+**Why the space stays worth measuring.** The same machinery that replaces an
+acceptor can also keep the new acceptor and throw the parent away. Matched-pair
+analysis's own constraint stops that: the replaced piece is smaller than the
+piece that stays. Measured on 4-dimethylamino-4'-nitrostilbene (2026-12-25):
+15 cuts without the constraint, 8 with it, and the seven it drops are the ones
+that remove more of the parent than they keep. The constraint, the minimum
+kept size and the cut count go into the record beside the library's digest,
+so a space built with a different filter is identifiable as a different space.
+
+**The libraries are data, and the machinery knows no property.** Five ship
+under `delfin/chemdarwin/libraries/`, two domains among them:
+`nlo_acceptors.txt` (23), `nlo_donors.txt` (18), `nlo_bridges.txt` (20),
+`tadf_donors.txt` (14) and `tadf_acceptors.txt` (16). A bridge carries two
+attachment points, an end group one, and the loader refuses an entry with
+none — with its file and 1-based line number, the same discipline the rule
+files have. Nothing in `fragments.py` or in `FragmentSource` names a
+property: a space of chromophores and a space of emitters differ in the file
+the caller names.
+
+**Where a piece may go is part of the library.** A cut is offered wherever
+the parent has an acyclic single bond that passes the size constraint, and
+that includes the bond from a dialkylamino donor's nitrogen to one of its
+methyls. Grafting a conjugated end group there gives an N-cyanamide or an
+N-nitramine: a molecule RDKit accepts and nobody would synthesise.
+Published fragment replacement decides this from the chemical context the
+fragment was observed in (Polishchuk 2020); a curated library has no
+observations, so it DECLARES its context in a header line —
+`# attach: [c,$([CX3]=[CX3])]`, an aromatic or a vinylic carbon — and
+`FragmentSource` offers it only the cuts whose exposed atoms match, both of
+them for a two-point cut. Measured on the stilbene seed (2026-12-26): the
+three NLO libraries reach 211 molecules with every cut offered and 99 with
+the declared context, and what goes is the grafts onto the donor nitrogen
+and onto sp3 carbon. A library that declares nothing is offered every cut,
+which is what a library of whole scaffolds wants.
+
+Measured end to end (2026-12-26) at depth 1: the three NLO libraries on that
+seed give 99 molecules and 98 distinct transformations, each recorded as what
+came out and what went in. The step from the seed to the published FTC-type
+chromophore is
+
+```text
+O=[N+]([O-])[*:1] >> [*:1]C1=C(C#N)C(C)(C)OC1=C(C#N)C#N  # TCF
+```
+
+and grafting the (E)-vinylene bridge back into the cut that removed it
+returns the seed unchanged, stereochemistry included, on every call: RDKit
+2026.03 derives the configuration of a grafted double bond from the bond
+directions only sometimes (58 of 200 identical calls), so `graft` reads it
+back itself. The two
+TADF libraries on DMAC-TRZ give 60 molecules and 59 transformations with the
+same code and no setting that names a property.
+
+**Where the classes come from.** The libraries are curated from the
+published design literature, and each file names its sources in its header
+so a reader can check the class rather than trust the file:
+
+* second-order chromophores — Wu, Li, Luo, Jen, *J. Mater. Chem. C* **8**,
+  15009 (2020) (review; TCF and CF3-Ph-TCF as the most effective
+  acceptors); Dalton et al., *Science* **288**, 119 (2000) (shape-controlled
+  CLD chromophores in sub-1-volt modulators); Zhang, Ren, Dalton, Jen et
+  al., *Chem. Mater.* **13**, 3043 (2001) (the FTC/CLD series); US
+  6,348,992 and US 6,361,717 (sterically stabilised polyene bridges: 55,
+  85 and 110 pm/V for FTC, CLD and GLD); Shu et al., *Chem. Mater.* **15**,
+  4214 (2003) (configuration-locked polyene); Melikian et al.,
+  *Chem. Mater.* **7**, 1319 (1995) (tricyanofuran);
+* donors — Liu, Gao, Bo et al., *Phys. Chem. Chem. Phys.* **16**, 20697
+  (2014) (julolidine donor, r33 72 pm/V at 1310 nm, about twice the FTC
+  reference); Davies, Dalton, Jen et al., *J. Am. Chem. Soc.* **130**,
+  10565 (2008) (julolidinyl versus dialkylaminophenyl donors);
+* emitters — Uoyama, Goushi, Shizu, Nomura, Adachi, *Nature* **492**, 234
+  (2012) (carbazolyl donors on a dicyanobenzene acceptor); Sun, Zhang,
+  Zysman-Colman et al., *Adv. Photonics Res.* **3**, 2100213 (2022)
+  (triazine emitters by donor identity, number and position); Wong,
+  Zysman-Colman, *Adv. Mater.* **29**, 1605444 (2017) (the acceptor
+  motifs).
+
+A library is a text file, so a user who disagrees with a class writes their
+own file and names it; nothing in the package privileges the five that ship.
+
+## The string level — wide, and only usable with the constraints
+
+`delfin/chemdarwin/strings.py` is the third level of edit the package
+offers, beside the reaction level (rule files) and the fragment level
+(libraries). A SELFIES string decodes to a valid molecule for **every**
+token sequence (Krenn, Häse, Nigam, Friederich, Aspuru-Guzik, *Mach.
+Learn.: Sci. Technol.* **1**, 045024 (2020)), so replacing, inserting or
+deleting one token gives a random molecule rather than a parse error. That
+edit set is the one STONED published (Nigam, Pollice, Krenn, dos Passos
+Gomes, Aspuru-Guzik, *Chem. Sci.* **12**, 7079 (2021)) and it is
+implemented from the paper: the authors' repository carries no licence
+file, so no line of it is used (see
+`docs/design/chemdarwin-licence-audit.md`). The source is
+`selfies:mutate`; the `selfies` package (Apache-2.0) is neither shipped
+nor installed, the import is guarded, and an absent package is refused by
+name.
+
+**What it reaches, and what it costs.** This is the level that leaves the
+neighbourhood the rules and the libraries can describe: a different ring
+size, a different skeleton, an element no rule introduces. Measured on
+4-dimethylamino-4'-nitrostilbene (2026-12-26), 200 draws give 113 distinct
+molecules — and most of them are valid molecules that are no longer
+chromophores: dearomatised rings, phosphines, carbenium ions. Restricting
+the alphabet to the parent's own tokens does not fix it. The level is
+therefore WIDE, not SAFE.
+
+**With the constraints it becomes a measurement.** Under a chromophore
+constraint set — the two aryl rings and the two end groups protected,
+exotic elements and cumulenes forbidden — the same 200 draws leave **7
+molecules and 172 refusals**, and those 7 are variants a chemist
+recognises (a hydroxy on the donor ring, an aminomethyl spacer, an ether
+or amine in place of the vinylene). Offering a method and bounding a
+method are two different decisions, and the space keeps them apart: the
+source stays as wide as the published method, the gate carries the
+caller's chemistry, and the record carries both.
+
+## The model level — the caller's program, under a contract
+
+Scaffold decoration (LibINVENT), linker design (Link-INVENT), flow networks
+and sequence models all answer the question a rule answers — given a
+molecule, propose related ones — and all of them carry weights, priors and
+reference data whose licence is decided per file, not per package. DELFIN
+therefore **embeds none of them**. `delfin/chemdarwin/models.py` defines a
+contract and the `model:command` source runs the caller's own program:
+
+```
+<command> --smiles <SMILES> --count <N> --seed <INT> [--weights <PATH>]
+```
+
+one SMILES per line on standard output, exit 0. A program that ignores the
+flags and prints molecules still works. Nothing is downloaded, no model
+file is read here: the weights path is the caller's
+(`--source-data model:weights=<path>`), it is handed to the program, and
+its sha256 goes into the record beside the command's — so a space says
+**which** model produced it.
+
+**Why a program and not an import.** A wrapper around a published package
+is a guess at that package's API until it is run against it; a contract on
+standard output is checkable here, and the caller's wrapper is where their
+environment (GPU, conda, licence server) already is. The seam is
+deliberately dumb for the same reason a fragment library is a text file:
+the part that varies belongs to the user. An in-process adapter against a
+package whose API has been verified can sit beside it later as a second
+`MODEL_KINDS` entry, without renaming this one.
+
+**What is guarded, because the program is code DELFIN did not write:** it
+must be an existing executable file (refused at selection time, with the
+path); it is run with argv and never through a shell; the environment is
+scrubbed of every variable whose name looks like a credential (measured by
+a test that sets one and reads the child's environment); the call is
+bounded in time and in output; and every line it prints goes through the
+same canonicaliser and the same gate as a rule's product — a model that
+proposes a molecule the caller forbade is refused like anything else
+(measured: `blocked: 1` on a two-line program under a forbidden `[#6]-[F]`).
+
+**One line of that contract was learnt the hard way** (measured
+2026-12-26): a program that printed `I could not sample anything` put
+**iodine** into the space, because SMILES allows a title after the molecule
+and RDKit read the first token as the molecule and the rest as its name. A
+line that is not one token does not answer the contract and is dropped, and
+the same reading is now refused for a seed: `build_space` rejects a seed
+carrying whitespace instead of building a space around its first token.
+
+## The constraints — what the space may hold
+
+A source decides what it CAN make; the constraints decide what the space is
+allowed to hold. `Gate` in `space.py` carries the caller's two pattern
+lists and `build_space(..., gate=...)` applies them to **every** source's
+products: a fragment graft, a CReM mutation, a rule-set reaction and a
+random string edit can each take the donor off a chromophore, and only the
+caller knows the donor must stay.
+
+Both checks are the morphing engine's own
+(`check_forbidden_patterns`, `check_protected_patterns`) and keep their
+reference semantics: the comparison is against the PARENT the product came
+from, **counted**, not merely present. A forbidden pattern the parent
+already carries is therefore not a reason to refuse the child (measured
+2026-12-26: a CF3-stilbene seed under `[#6]-[F]` keeps all three of its
+children), and a protected pattern the parent does not carry cannot be lost.
+The patterns come from the rule file's own loader
+(`rules.load_pattern_file`), so a SMARTS RDKit cannot read is refused with
+its 1-based line number before the build starts.
+
+**What this replaced.** `--forbidden-file` and `--protected-file` used to
+reach the `ruleset:<path>` source alone, and the command line refused them
+beside any other source — a constraint the build never sees is worse than no
+constraint. The refusal is gone because the protection moved to the better
+place; the rule-set source keeps its own copy as well, and the two do not
+double-count, because what its engine stopped never reaches the gate.
+
+**The record says how much the constraints removed.** A blocked candidate
+used to be invisible: it appeared as a product that was never proposed.
+Each source row now carries `blocked` and names the pattern that refused
+(measured 2026-12-26 on 4-dimethylamino-4'-nitrostilbene: the one-entry TCF
+library under a protected `N(C)C` keeps the acceptor exchange and blocks
+the donor exchange, `blocked: 1`; a trifluoromethyl library under a
+forbidden `[#6]-[F]` leaves the seed alone, `blocked: 2`). The definition
+carries the files and the patterns themselves, so a space built with a
+protected chromophore is identifiable as a different space from one built
+without.
 
 ## The evidence record — what it may claim
 
@@ -265,6 +511,168 @@ contributed oracle deciding otherwise is that oracle's decision.
 The xTB launch behind `delfin-agent chemdarwin oracle` goes through
 `calc_policy.judge_command` first, like any other calculation the agent
 starts. A verdict that does not admit it refuses before xTB runs.
+
+## The hyperpolarisability oracle — the one the space was built for
+
+`BetaHrsOracle` (`delfin/chemdarwin/oracles.py`, registered as `beta_hrs`) is
+the second rung and the same three steps, over
+`run_single_hyperpol_workflow` (`delfin/hyperpol.py`) instead of a single
+point: xtb geometry, xtb4stda wavefunction, std2 sTDA response. It answers
+beta_HRS in 1e-30 esu at 1064 nm by default — the average, the unit and the
+wavelength the HRS literature reports, so a number from here can be held
+against a measured one without a conversion in between. `wavelength_nm=None`
+asks for the static limit instead; `property_name` selects
+`beta_hrs_esu_30`, `beta_hrs_au` or `beta_zzz_aligned_esu_30`.
+
+**The anchors.** Measured 2026-12-26 with the oracle's own defaults:
+
+| molecule | beta_HRS, 1e-30 esu | the check |
+| --- | --- | --- |
+| benzene | 0.00 | centrosymmetric: zero by symmetry |
+| p-nitroaniline | 16.48 | EFISH in dioxane ~16.9 |
+| 4-dimethylamino-4'-nitrostilbene | 232.20 | EFISH beta_vec ~450-500 |
+
+Benzene must answer zero and does. p-Nitroaniline lands on the measured
+value. For the stilbene what is checked is the **order**, not the number:
+beta_HRS is a different average of the same tensor than the EFISH beta_vec,
+and the factor of 14 between the two chromophores is the published ordering.
+Each measurement took 0.3-1.3 s on one core, which is what makes this usable
+as a search oracle at all.
+
+**And the seed's own mutants**, from this package's fragment libraries — the
+measurement that says the space is worth searching:
+
+| candidate | beta_HRS, 1e-30 esu | vs the seed |
+| --- | --- | --- |
+| DANS, acceptor → dicyanovinyl | 358.78 | +55% |
+| DANS, acceptor → TCF | 252.37 | +9% |
+| DANS, donor → julolidine | 251.10 | +8% |
+| DANS (seed) | 232.16 | — |
+
+All three above the seed, and each a change a synthetic chemist would
+recognise. That is what "survival of the highest beta" needs if the survivor
+is to be a molecule anyone would make.
+
+**The response runs single-threaded, and must.** Measured on the stilbene
+with an identical geometry and a byte-identical `wfn.xtb`: at one thread,
+four runs answered 232.16 four times; at two threads the same four runs
+answered 207.21, 0.38, 1.33 and 0.64, and the depolarisation ratio fell from
+5.2 (a dipolar chromophore, which it is) to 1.07 (which it is not). The sTDA
+stage is unaffected — identical output at both widths — so only the response
+is pinned (`delfin/hyperpol.py`), and the geometry and sTDA stages keep the
+caller's cores. `delfin hyperpol_xtb` defaults to `--pal 4`, so before the
+pin the product's default run returned a hyperpolarisability that changed
+from call to call, and nothing said so. A beta that cannot be reproduced
+cannot be an oracle, which is how this was found.
+
+**Not built here:** a conformer search, a solvent model, vibrational
+contributions, and a wall-clock bound — the workflow takes no timeout
+argument, so the command line's wall limit is passed only to an oracle whose
+signature declares it (`_accepts_keyword` in `delfin/chemdarwin/run.py`).
+All four move a measured beta, and a foundation that claimed them without
+running them would claim more than it measures.
+
+## The map's axes — the chromophore ones too
+
+`--mode archive` grids the map on `--archive-axis` names, and the names are
+`SUPPORTED_AXES` in `delfin/chemdarwin/archive.py`. Seven of them are RDKit
+numbers (`heavy_atoms`, `mol_wt`, `logp`, `tpsa`, `molar_refractivity`,
+`num_rings`, `frac_csp3`); two read the conjugated core itself:
+
+| axis | what it is | bin width | cost |
+| --- | --- | --- | --- |
+| `conjugated_span` | pi atoms on the donor→acceptor path | 1 atom | under 10 ms |
+| `backbone_twist` | largest departure from coplanarity at the junctions, degrees | 5° | 1.4-1.7 s |
+
+Why they are there: a mass × logP grid moves a push-pull chromophore when an
+alkyl chain grows — which changes nothing about the chromophore — and barely
+moves it when the bridge connectivity changes, which changes everything. The
+two shape axes grid the thing the beta oracle is measuring.
+
+The twist's width is chosen above its own reproducibility: across four
+embedding seeds the worst seed-to-seed spread at 64 conformers is 2.8°
+(`delfin/chemdarwin/descriptors.py`), so a finer bin would put neighbouring
+cells inside the noise of the number that fills them. The span is an integer
+axis, like `heavy_atoms` and `num_rings` — at width 1 every value sits on a
+boundary, so "near the edge" is not a question for it.
+
+A candidate with no donor–acceptor backbone has no span and no twist: the
+axis REFUSES it (`descriptor_axes` returns `None`) and the run counts it as
+`undescribable` rather than inventing a zero that would bin it with the
+coplanar chromophores. One refusing axis refuses the whole coordinate, since
+a tuple short of one axis would be binned against the wrong grid.
+
+Because the twist costs what a beta measurement costs, and a run asks for a
+candidate's coordinates up to three times (placement, a sibling, a
+duplicate), the shape values are cached per `(smiles, axis)`. That is safe
+because the two descriptors are a definition and not a measurement of the
+host: same SMILES, same embedding seed, same number to the last digit.
+
+## One loop, every method — a space source as a GA operator
+
+The `space` verb grows a neighbourhood with every method the caller names
+and scores nothing. The `run` verb breeds and scores. Until the adapter in
+`space.py` (`SourceOperator`, the mirror of `OperatorSource`) the two met
+nowhere: a run drew from the three registered reaction operators, so a GA
+started on a chromophore could not use the fragment libraries, the string
+edits, the context model or a program of the caller's own — the methods
+that make the realistic changes. Naming a source as an operator is now the
+whole of it:
+
+```
+delfin chemdarwin run --oracle beta_hrs --budget 6 --seed 1 --out beta/ \
+  --operators fragment:delfin/chemdarwin/libraries/nlo_acceptors.txt \
+  --mode archive --archive-axis conjugated_span --archive-axis backbone_twist
+```
+
+The run's budget meter, its one RNG, its candidate cache, its niche map and
+its evidence record are unchanged — the source inherits them. The operator
+list is what a caller changes from one loop to the next, so a campaign can
+graft fragments in one round and edit strings in the next without a second
+engine.
+
+What the adapter owes the operator contract, because a source does not
+promise it: canonical products, no product equal to a parent, no duplicate
+inside one proposal, a reason whenever nothing survives, and the caller's
+constraints (`--forbidden-file`, `--protected-file`) applied to every
+product before it can cost an oracle call. A source whose data was not
+supplied is refused BY NAME at construction (`the space source 'fragment'
+needs ...; supply it with --source-data fragment=<path>`) rather than
+breeding nothing and letting the run report "no valid offspring" — a
+verdict about the chemistry for what was a missing argument.
+
+### Measured: DANS, the acceptor library, beta as the objective
+
+Budget 6 on one core, seed 1, preopt xtb, std2, 1064 nm, archive mode on
+the two chromophore axes. The seed is
+4-dimethylamino-4'-nitrostilbene (DANS); every child is the seed with one
+peripheral graft from `libraries/nlo_acceptors.txt`.
+
+| Candidate | beta_HRS / 10`-30 esu | against the seed |
+|---|---|---|
+| DANS (seed) | 232.20 | — |
+| TCF acceptor, CF3 | **537.38** | +131 % |
+| TCF acceptor, 4-CF3-phenyl | 362.88 | +56 % |
+| TCF acceptor, dimethyl | 264.21 | +14 % |
+| amino-TCF (ring O to N-CH3) | 166.26 | -28 % |
+| benzothiazole grafted over the DONOR | 79.76 | -66 % |
+
+Six measurements, six molecules a synthetic chemist recognises, and the
+ordering is the chemistry: strengthening the acceptor raises beta, swapping
+the ring oxygen for an amine weakens it, and grafting onto the donor side
+removes the push-pull and costs two thirds of the response. "Survival of
+the highest beta" picks the first row.
+
+The same run with `--oracle qed` (budget 10) spent all ten calls, bred a
+second-generation child (two grafts in one lineage) and filled 2 of 1024
+cells on the span/twist grid — the archive and the sources work together
+without either knowing about the other.
+
+A library that cannot reach a seed says so per draw instead of running
+empty: with the four default aliphatic seeds the acceptor library answers
+`none of the 2 cut(s) of CCCO exposes an atom this library attaches to
+([c,$([CX3]=[CX3])])`, and the run stops as `no_valid_offspring` with that
+reason in the record.
 
 ## Extension points
 

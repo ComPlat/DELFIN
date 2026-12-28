@@ -83,25 +83,44 @@ def _build_oracle(config: "RunConfig"):
     whether a destination exists.
     """
     cls = ORACLES.get(config.oracle)
-    if isinstance(cls, type) and _accepts_work_root(cls):
-        return cls(work_root=config.work_root, **config.oracle_options)
+    if isinstance(cls, type) and _accepts_keyword(cls, "work_root"):
+        options = {name: value
+                   for name, value in config.oracle_options.items()
+                   if _accepts_keyword(cls, name)}
+        return cls(work_root=config.work_root, **options)
     return get_oracle(config.oracle)
 
 
-def _accepts_work_root(cls: type) -> bool:
-    """Whether ``cls`` can be constructed with ``work_root=``.
+def _accepts_keyword(cls: type, name: str) -> bool:
+    """Whether ``cls`` can be constructed with ``name=``.
 
     MRO-wide: a subclass that declares ``**kwargs`` and forwards them needs
     the argument as much as its parent does.
+
+    Asked of every option the command line offers, not of ``work_root``
+    alone. The options are not all meaningful for every oracle that writes
+    files: the wall limit is honoured by an oracle whose measurement takes a
+    timeout, and the hyperpolarisability chain
+    (:func:``delfin.hyperpol.run_single_hyperpol_workflow``) takes none, so
+    it does not declare the argument. Measured before this: ``delfin
+    chemdarwin run --oracle beta_hrs`` died with ``TypeError:
+    BetaHrsOracle.__init__() got an unexpected keyword argument
+    'timeout_s'`` -- a registered oracle the product offered by name and
+    could not construct, the same defect this helper was written for.
     """
     for klass in getattr(cls, "__mro__", (cls,)):
         try:
             params = inspect.signature(klass.__init__).parameters
         except (TypeError, ValueError):
             continue
-        if "work_root" in params:
+        if name in params:
             return True
     return False
+
+
+def _accepts_work_root(cls: type) -> bool:
+    """Whether ``cls`` can be constructed with ``work_root=``."""
+    return _accepts_keyword(cls, "work_root")
 
 # Every registering module above has now been imported, so this is the first
 # point where the check sees the finished stores. A guard that nothing runs is
@@ -115,13 +134,52 @@ check_registrations()
 #: person reading --help got a grid they did not ask for.
 ARCHIVE_BINS_DEFAULT = 32
 
+def _resolve_operator(name: str, config: "RunConfig"):
+    """A registered operator by name, or a space source wrapped as one.
+
+    The registry is asked first, so every existing operator name keeps its
+    exact meaning. A name the registry does not hold is offered to
+    :func:`delfin.chemdarwin.space.get_source` -- that is what makes
+    `--operators fragment:libraries/nlo_acceptors.txt`,
+    `--operators selfies:mutate`, `--operators crem:grow` and
+    `--operators model:command` breed inside the scoring loop, with the
+    run's budget, cache, niche map and evidence record unchanged.
+
+    A source that needs data it was not given is refused HERE, by name,
+    before the run is constructed: a fragment library whose path is
+    missing used to be a source that proposed nothing, and a GA whose only
+    operator proposes nothing spends its seeds and stops with "no valid
+    offspring" -- a verdict about the chemistry for what was a missing
+    argument.
+    """
+    from .registry import OPERATORS
+    if name in OPERATORS:
+        return get_operator(name)
+    from .space import Gate, SourceOperator, get_source, source_names
+    try:
+        source = get_source(name, dict(config.source_data))
+    except KeyError as exc:
+        raise KeyError(
+            f"no ChemDarwin operator or space source {name!r}; registered "
+            f"operators: {sorted(OPERATORS)}; space sources: "
+            f"{source_names()}") from exc
+    needs = getattr(source, "needs_data", None)
+    if needs:
+        raise ValueError(
+            f"the space source {name!r} needs {needs}; supply it with "
+            f"--source-data {name}=<path>")
+    gate = Gate(forbidden=config.forbidden, protected=config.protected)
+    return SourceOperator(source, None if gate.empty else gate)
+
+
 class RunConfig:
     """What one run is asked to do. Plain data, no behaviour."""
 
     __slots__ = ("seed", "budget", "oracle", "selectors_population",
                  "parents_per_generation", "breed_retries", "seeds",
                  "work_root", "oracle_options", "mode", "archive_axes",
-                 "archive_bins", "operators")
+                 "archive_bins", "operators", "source_data",
+                 "forbidden", "protected")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
@@ -132,7 +190,10 @@ class RunConfig:
                  mode: str = "ga",
                  archive_axes: list[str] | None = None,
                  archive_bins: int | list[int] | None = None,
-                 operators: list[str] | None = None) -> None:
+                 operators: list[str] | None = None,
+                 source_data: dict[str, str] | None = None,
+                 forbidden: list[str] | None = None,
+                 protected: list[str] | None = None) -> None:
         self.seed = int(seed)
         if self.seed < 0:
             # RDKit reads a negative embedding seed as "use randomness",
@@ -190,6 +251,18 @@ class RunConfig:
         # every run: ``delfin chemdarwin run --operators morphing:ruleset``.
         # An unknown name fails at once, in ``Run.__init__``.
         self.operators = list(operators) if operators is not None else None
+        # What a NAMED SPACE SOURCE needs before it can breed: the path to
+        # a fragment library, a CReM database, a model program. Keyed by
+        # the source name exactly as the space verb keys it, so one
+        # definition serves both verbs. Empty for a run that draws only
+        # from registered operators, which is every existing caller.
+        self.source_data = dict(source_data or {})
+        # The caller's constraints, applied to every product of every
+        # source-backed operator (see delfin/chemdarwin/space.py, Gate).
+        # They are patterns, not files, because the run record must be
+        # able to name what refused a molecule.
+        self.forbidden = tuple(forbidden or ())
+        self.protected = tuple(protected or ())
         # Where an oracle that runs a binary writes its geometry and output.
         # The registry constructs a class with no arguments, so a registered
         # oracle that REQUIRES a destination cannot be built that way; the run
@@ -262,8 +335,6 @@ class Run:
         # it is reached. Without a list: every registered operator that
         # fits the parent budget, unchanged for every existing caller.
         if config.operators is not None:
-            for name in config.operators:
-                get_operator(name)          # unknown name raises here
             self.operator_names = sorted(set(config.operators))
         else:
             self.operator_names = sorted(
@@ -280,10 +351,23 @@ class Run:
                 + ("the operator list is empty"
                    if config.operators is not None else
                    "no registered operator fits this run's parent budget"))
+        # Built ONCE per name, here, and not per draw: an unknown name, a
+        # space source whose data was not supplied and a library file that
+        # cannot be read all refuse BEFORE the first oracle call is paid
+        # for, and a source that reads a library off disk reads it once for
+        # the whole run instead of once per proposal.
+        self.operators = {name: _resolve_operator(name, config)
+                          for name in self.operator_names}
         self.population: list[Scored] = []
         self.generations: list[dict] = []
         self.failures: list[dict] = []
         self.rejected_children = 0
+        #: What a source said about EACH child it bred: the SMARTS line
+        #: that fired, the fragment that was grafted, the model's own
+        #: label. The child's provenance names the operator; this names the
+        #: transformation inside it, which is what makes a scored molecule
+        #: reproducible from the record. Per run, never module-wide.
+        self._bred_by: dict[str, str] = {}
         # The niche map, archive mode only: None in "ga" mode keeps every
         # existing code path (and every existing record byte) untouched.
         # One map, built once; the run's single RNG, single BudgetedOracle
@@ -464,7 +548,12 @@ class Run:
                 self._draw_count += 1
             name = self.operator_names[self.rng.randrange(
                 len(self.operator_names))]
-            operator = get_operator(name)
+            # The resolved instance when this run built one (the normal
+            # path, one construction per name); otherwise the registry, by
+            # name, at the draw -- which is the seam a caller who sets
+            # operator_names by hand after construction relies on, and the
+            # one the archive-evidence tests drive.
+            operator = self.operators.get(name) or get_operator(name)
             choice = [parents[self.rng.randrange(len(parents))]
                       for _ in range(getattr(operator, "arity", 1))]
             outcome = operator.apply(choice, self.rng)
@@ -507,6 +596,15 @@ class Run:
                 self._note_unselected(outcome.candidates, pick)
             bred_from.setdefault(pick.smiles,
                                  [parent.smiles for parent in choice])
+            # What this operator says it did to make this child. A source
+            # returns the rule, the graft or the model label per product;
+            # the operator name is already in the provenance, so only a
+            # text that says more than the name is kept.
+            for smiles, text, _took_part in (
+                    getattr(outcome, "origins", None) or ()):
+                if smiles == pick.smiles and text and text != name:
+                    self._bred_by.setdefault(pick.smiles, text)
+                    break
             children.append(pick)
         return (children, proposed, [p.smiles for p in parents], bred_from)
 
@@ -555,6 +653,12 @@ class Run:
                     # The molecules this child was bred from, by identity.
                     # provenance names the RULES; a lineage needs both.
                     "parents": list(bred_from.get(child.smiles) or []),
+                    # The transformation inside the operator, when the
+                    # source named one (see Run._bred_by). Absent where the
+                    # operator name is the whole story, so the records of
+                    # the shipped operators are unchanged.
+                    **({"rule": self._bred_by[child.smiles]}
+                       if child.smiles in self._bred_by else {}),
                     "score": self._score_of(child.smiles),
                 })
         self.population.sort(key=lambda pair: (-pair[1], pair[0].smiles))
@@ -643,6 +747,11 @@ class Run:
         # read as admission.
         decisions = dict(getattr(self.oracle.oracle, "policy_decisions", {})
                          or {})
+        source_provenance = {
+            name: dict(provenance)
+            for name, operator in self.operators.items()
+            if (provenance := getattr(operator, "record_provenance", None))
+        }
         out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,
@@ -659,6 +768,19 @@ class Run:
                                     None),
             "selector": self.selector.name,
             "operators": self.operator_names,
+            # WHICH data each source-backed operator drew from: the path,
+            # the sha256 of the bytes it read at construction, and its own
+            # filter settings. A record that names only "fragment:<path>"
+            # cannot say which library a measured child came from once the
+            # file has moved on. Absent for a run that drew only from
+            # registered operators, so every existing record is unchanged.
+            **({"sources": source_provenance} if source_provenance else {}),
+            # The constraints every source-backed product passed. They are
+            # patterns, not a file name, because the record must be able to
+            # say what refused a molecule.
+            **({"constraints": {"forbidden": list(self.config.forbidden),
+                                "protected": list(self.config.protected)}}
+               if (self.config.forbidden or self.config.protected) else {}),
             # What the calculation policy answered per molecule, when a
             # policy was given at all. Absent means nobody was asked, which
             # the evidence record must not read as admission.

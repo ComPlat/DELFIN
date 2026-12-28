@@ -48,7 +48,8 @@ from .types import BudgetExhausted, Candidate, OracleFailure, OracleUnavailable
 
 from delfin.tools._types import StepStatus
 
-__all__ = ["BudgetedOracle", "OracleCall", "PenalisedLogP", "QEDOracle",
+__all__ = ["BetaHrsOracle", "BudgetedOracle", "OracleCall", "PenalisedLogP",
+           "QEDOracle",
            "XtbGapOracle"]
 
 
@@ -123,6 +124,59 @@ class PenalisedLogP:
         if mol is None:
             raise OracleFailure(f"{candidate.smiles!r} is not a molecule")
         return -abs(float(Crippen.MolLogP(mol)) - self.target)
+
+
+def _measured_on_a_geometry(candidate: Candidate, *, seam, geometry_of, gate,
+                            decisions: dict, launch: str,
+                            nothing: str) -> float:
+    """The number *seam* measures on *candidate*'s embedded geometry.
+
+    The one path both geometry-based oracles take, named once instead of
+    twice: canonicalise, ask the seam whether it can measure here at all,
+    embed, let the calculation policy judge the launch (its answer kept in
+    *decisions*, keyed by the canonical SMILES), then measure.
+
+    Args:
+        seam: the adapter in :mod:`delfin.agent.chemdarwin.oracle` that runs
+            the programs; it offers ``unavailable()`` and ``measure()``.
+        geometry_of: the oracle's own embedder, which keeps its cache.
+        gate: the calculation policy, or ``None`` for no policy.
+        decisions: where the policy's answer per structure is recorded.
+        launch: what a refusal calls this run ("xTB run").
+        nothing: the message for a seam that measured nothing.
+
+    SKIPPED and FAILED are both "no number" to a search loop, and they are
+    still told apart: SKIPPED means the measurement could not happen
+    (``OracleUnavailable``), FAILED that it happened and gave nothing
+    (``OracleFailure``). The seam's own reason is kept either way, so the
+    run's failures list says which of the two it was.
+    """
+    key = canonical(candidate.smiles)
+    if key is None:
+        raise OracleFailure(
+            f"{candidate.smiles!r} is not a molecule, so there is nothing "
+            f"to measure")
+    why = seam.unavailable()
+    if why:
+        # Nothing is written for a measurement that cannot happen here.
+        raise OracleUnavailable(why)
+    geometry = geometry_of(key)
+    if gate is not None:
+        refused = gate(geometry, geometry.parent)
+        decisions[key] = {
+            "admitted": not refused,
+            "reason": (str(refused) if refused
+                       else "admitted by the calculation policy"),
+        }
+        if refused:
+            raise OracleUnavailable(
+                f"the calculation policy refused the {launch}: {refused}")
+    result = seam.measure(geometry.parent, geometry=geometry)
+    if result.status is StepStatus.SKIPPED:
+        raise OracleUnavailable(result.error or nothing)
+    if result.status is not StepStatus.SUCCESS or result.value is None:
+        raise OracleFailure(result.error or nothing)
+    return float(result.value)
 
 
 @register_oracle
@@ -206,58 +260,49 @@ class XtbGapOracle:
 
     def score(self, candidate: Candidate) -> float:
         """The declared property for *candidate*, or ``OracleFailure``."""
-        key = canonical(candidate.smiles)
-        if key is None:
-            raise OracleFailure(
-                f"{candidate.smiles!r} is not a molecule, so there is nothing "
-                f"to measure")
-        why = self._xtb.unavailable()
-        if why:
-            # Nothing is written for a measurement that cannot happen here.
-            raise OracleUnavailable(why)
-        geometry = self._geometry(key)
-        if self._gate is not None:
-            refused = self._gate(geometry, geometry.parent)
-            self.policy_decisions[key] = {
-                "admitted": not refused,
-                "reason": (str(refused) if refused
-                           else "admitted by the calculation policy"),
-            }
-            if refused:
-                raise OracleUnavailable(
-                    f"the calculation policy refused the xTB run: {refused}")
-        result = self._xtb.measure(geometry.parent, geometry=geometry)
-        if result.status is StepStatus.SKIPPED:
-            raise OracleUnavailable(result.error or "no xTB measurement")
-        if result.status is not StepStatus.SUCCESS or result.value is None:
-            # SKIPPED and FAILED are the same thing to a search loop: no
-            # number. The seam's reason is kept so the run's failures list
-            # says which of the two it was.
-            raise OracleFailure(result.error or "no xTB measurement")
-        return float(result.value)
+        return _measured_on_a_geometry(
+            candidate, seam=self._xtb, geometry_of=self._geometry,
+            gate=self._gate, decisions=self.policy_decisions,
+            launch="xTB run", nothing="no xTB measurement")
+
 
     def _geometry(self, key: str) -> Path:
         """The xyz for canonical *key*, embedded once and reused."""
         known = self._geometries.get(key)
         if known is not None:
             return known
-        mol = mol_from_smiles(key)
-        if mol is None:
-            raise OracleFailure(f"{key!r} is not a molecule")
-        mol = Chem.AddHs(mol)
-        if AllChem.EmbedMolecule(mol, randomSeed=0xF00D) != 0:
-            raise OracleFailure(f"{key!r} could not be embedded in 3D")
-        # One directory per structure: xTB writes its restart and output files
-        # into the directory it runs in, and in a shared one each candidate
-        # started from the previous molecule's restart (measured: CC(C)O after
-        # CCCO 12.432272 eV, fresh 12.432251 eV) and overwrote its output.
-        stem = _safe_name(key)
-        root = self.work_root / stem
-        root.mkdir(parents=True, exist_ok=True)
-        path = root / f"{stem}.xyz"
-        path.write_text(_xyz_block(mol), encoding="utf-8")
+        path = _embed_geometry(key, self.work_root)
         self._geometries[key] = path
         return path
+
+
+def _embed_geometry(key: str, work_root: Path) -> Path:
+    """Embed canonical *key* to an xyz under *work_root*, once.
+
+    Shared by every oracle that measures with a binary: both of them hand an
+    xyz file to the seam in :mod:`delfin.agent.chemdarwin.oracle`, and the
+    SMILES -> geometry step is the same step for both. The per-oracle part is
+    only the cache, which each keeps so a repeat costs no second embedding.
+
+    One directory per structure, because the programs write their restart and
+    output files into the directory they run in.
+    """
+    mol = mol_from_smiles(key)
+    if mol is None:
+        raise OracleFailure(f"{key!r} is not a molecule")
+    mol = Chem.AddHs(mol)
+    if AllChem.EmbedMolecule(mol, randomSeed=0xF00D) != 0:
+        raise OracleFailure(f"{key!r} could not be embedded in 3D")
+    # One directory per structure: xTB writes its restart and output files
+    # into the directory it runs in, and in a shared one each candidate
+    # started from the previous molecule's restart (measured: CC(C)O after
+    # CCCO 12.432272 eV, fresh 12.432251 eV) and overwrote its output.
+    stem = _safe_name(key)
+    root = work_root / stem
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{stem}.xyz"
+    path.write_text(_xyz_block(mol), encoding="utf-8")
+    return path
 
 
 def _safe_name(key: str) -> str:
@@ -399,3 +444,114 @@ class BudgetedOracle:
         self.calls.append(OracleCall(key, self.name, cached=False,
                                      reason=reason))
         raise OracleFailure(reason)
+
+@register_oracle
+class BetaHrsOracle:
+    """The first hyperpolarisability behind the same seam as the gap.
+
+    This is the oracle the whole mutation space was built for: the pipeline
+    enumerates realistic changes to a chromophore, this measures what they
+    did to beta, and the selector keeps the highest. It is the same three
+    steps as :class:`XtbGapOracle` -- canonicalise, embed once, hand the xyz
+    to the seam in :mod:`delfin.agent.chemdarwin.oracle` -- over the
+    xtb -> xtb4stda -> std2 chain instead of a single point.
+
+    MEASURED 2026-12-26 on this chain (preopt xtb, std2, 1064 nm, beta_HRS
+    in 1e-30 esu), as the anchor that says the number means something:
+
+        benzene                                     0.00
+        p-nitroaniline                             16.50
+        4-dimethylamino-4'-nitrostilbene (DANS)   232.16
+
+    Benzene is centrosymmetric and must answer zero, and it does. For
+    p-nitroaniline the EFISH value in dioxane is about 16.9e-30 esu. For DANS
+    the reported EFISH beta_vec is 450-500e-30 esu: beta_HRS is a different
+    average of the same tensor, so what is checked there is the ORDER, and
+    DANS over p-nitroaniline by a factor of 14 is the published ordering.
+
+    And the same seed's own mutants, from the fragment library in this
+    package (the measurement that says the space is worth searching):
+
+        DANS, acceptor -> dicyanovinyl           358.78   (+55%)
+        DANS, acceptor -> TCF                    252.37   (+9%)
+        DANS, donor -> julolidine                251.10   (+8%)
+
+    all three above the seed, and each a change a synthetic chemist would
+    recognise -- which is what "survival of the highest beta" needs if the
+    survivor is to be a molecule anyone would make.
+
+    Args:
+        runner: forwarded to :class:`HyperpolOracle`; tests pass a fake.
+        work_root: where the embedded geometry and the three programs' files
+            are written. Required for the same reason as on the gap oracle:
+            with a current-directory default, the conformance suite's "every
+            registered oracle scores CCO" case scattered a real run into the
+            checkout.
+        wavelength_nm: the laser wavelength, or `None` for the static limit.
+        gate: `gate(geometry, work_dir) -> str`; "" admits the measurement,
+            anything else is the refusal the run records. The CLI passes the
+            calculation policy here, so a response is judged like any other
+            launch.
+        charge, mult, engine, preopt, energy_window_ev, cores,
+        property_name: forwarded unchanged.
+
+    NOT built here: a conformer search, a solvent model, and vibrational
+    contributions. All three move a measured beta, and a foundation that
+    claimed them without running them would be claiming more than it
+    measures.
+    """
+
+    name = "beta_hrs"
+    #: beta is the quantity; the chain that measures it belongs in
+    #: measurement.method_version (xtb4stda + std2, sTDA response).
+    quantity_words = ("beta", "hyperpolarisability", "hyperpolarizability")
+    method_words = ("std2", "stda", "xtb")
+
+    def __init__(self, *, runner=None, work_root, charge: int = 0,
+                 mult: int = 1, engine: str = "std2", preopt: str = "xtb",
+                 wavelength_nm: float | None = 1064.0,
+                 energy_window_ev: float = 10.0, cores: int = 1,
+                 property_name: str = "beta_hrs_esu_30",
+                 gate=None) -> None:
+        # Imported here, not at module scope: the agent package is heavier
+        # than this one and a run of the RDKit oracles must not pay for it.
+        from delfin.agent.chemdarwin.oracle import HyperpolOracle
+
+        if work_root is None:
+            raise ValueError(
+                "work_root is required: the embedded geometry and the "
+                "xtb/xtb4stda/std2 run go there, and defaulting to the "
+                "current directory scattered them into the caller's checkout")
+        self.work_root = Path(work_root)
+        self.property_name = property_name
+        self.wavelength_nm = wavelength_nm
+        self._hyperpol = HyperpolOracle(
+            runner=runner, charge=charge, mult=mult, engine=engine,
+            preopt=preopt, wavelength_nm=wavelength_nm,
+            energy_window_ev=energy_window_ev, cores=cores,
+            property_name=property_name)
+        self._gate = gate
+        self._geometries: dict[str, Path] = {}
+        #: Per canonical SMILES, what the calculation policy answered about
+        #: that launch: {"admitted": bool, "reason": str}. Empty while no
+        #: policy was given, so a reader can tell "admitted" from "never
+        #: asked".
+        self.policy_decisions: dict[str, dict] = {}
+
+    def score(self, candidate: Candidate) -> float:
+        """beta for *candidate*, or `OracleFailure` / `OracleUnavailable`."""
+        return _measured_on_a_geometry(
+            candidate, seam=self._hyperpol, geometry_of=self._geometry,
+            gate=self._gate, decisions=self.policy_decisions,
+            launch="response run",
+            nothing="no hyperpolarisability measurement")
+
+
+    def _geometry(self, key: str) -> Path:
+        """The xyz for canonical *key*, embedded once and reused."""
+        known = self._geometries.get(key)
+        if known is not None:
+            return known
+        path = _embed_geometry(key, self.work_root)
+        self._geometries[key] = path
+        return path
