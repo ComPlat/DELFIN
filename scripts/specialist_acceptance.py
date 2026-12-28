@@ -103,6 +103,8 @@ MCP tool or a routing row is added; those are printed by `--measure`.
 | `department` | which department the preset belongs to | the shipped file's frontmatter |
 | `prompt role` | can the prompt loader compose this role? | `PromptLoader.role_exists` — the entrance `delfin-agent prompt-size --role` uses |
 | `load` | does its shipped file record a load problem | `subagents.validate_preset` over that file |
+| `stations` | which shipped station files name this preset | `stations.spec.load_station_file` over `delfin/agent/pack/stations/*.yaml`, `-` when none |
+| `station load` | does every such station file load cleanly | the errors `load_station_file` returns over those files, `ok` or `-` |
 
 A row with `prompt role = no` is a specialist the product offers for delegation and
 cannot compose a prompt for: the delegate path would run it while every
@@ -246,6 +248,62 @@ def _pack_agents_dir() -> pathlib.Path:
     return pathlib.Path(SA.__file__).resolve().parent / "pack" / "agents"
 
 
+def _pack_stations_dir() -> "pathlib.Path | None":
+    """The shipped station files, located from the measured TREE.
+
+    Mirrors :func:`_pack_agents_dir`: ``ROOT/delfin/agent/pack/stations``
+    when the tree has it, else the imported package's directory. None when
+    neither exists -- the report must say so (`-`) rather than claim there
+    is nothing to load.
+    """
+    from delfin.agent import stations as _stations
+    in_tree = ROOT / "delfin" / "agent" / "pack" / "stations"
+    if in_tree.is_dir():
+        return in_tree
+    from_pkg = (pathlib.Path(_stations.__file__).resolve().parent.parent
+                / "pack" / "stations")
+    return from_pkg if from_pkg.is_dir() else None
+
+
+def _station_cells() -> "tuple[dict[str, tuple[str, str]], str]":
+    """``{preset id: (stations cell, station load cell)}`` and a problem.
+
+    The station files are read by the PRODUCT's own parser
+    (``stations.spec.load_station_file``), exactly as the ``load`` column
+    reads a preset through ``validate_preset``. A file that fails to load
+    contributes NOTHING to the ``stations`` cell (a broken file's claims
+    are not evidence) and its errors are returned as the second element,
+    which :func:`render` prints under the table. A broken file names no
+    preset, so it must not overwrite the cell of a preset that is fine.
+
+    The second element is an empty string on success, or the error text
+    (also when the files could not be read at all).
+    """
+    stations_dir = _pack_stations_dir()
+    if stations_dir is None:
+        return {}, ""
+    try:
+        from delfin.agent.stations.spec import load_station_file
+    except Exception as exc:                            # noqa: BLE001
+        return {}, f"stations.spec is not importable ({type(exc).__name__})"
+    per_preset: dict[str, list[str]] = {}
+    errors: list[str] = []
+    files = sorted(list(stations_dir.glob("*.yaml"))
+                   + list(stations_dir.glob("*.yml")))
+    for path in files:
+        result = load_station_file(path, stations_dir)
+        if isinstance(result, list):
+            errors.extend(result)
+            continue
+        for preset_id in result.presets():
+            per_preset.setdefault(preset_id, []).append(path.name)
+    out: dict[str, tuple[str, str]] = {}
+    for preset_id, names in per_preset.items():
+        cell = ", ".join(sorted(names))
+        out[preset_id] = (cell, "ok")
+    return out, ("; ".join(errors) if errors else "")
+
+
 def _shipped_presets() -> "dict[str, dict]":
     """The presets the PRODUCT ships, and their shipped fields.
 
@@ -356,15 +414,20 @@ def build_rows() -> "list[dict]":
     and starts being noise. They are printed by :func:`render_measure`.
     """
     shipped = _shipped_presets()
+    station_cells, station_problem = _station_cells()
     rows = []
     for name, fields in sorted(shipped.items()):
         problems: "list[str] | None" = None
         if fields.get("filename"):
             problems = _shipped_load_problems(fields["filename"])
+        station_cell, station_load = station_cells.get(name, ("-", "-"))
         rows.append({
             "name": name,
             "department": fields["department"],
             "role": _role_ok(name),
+            "stations": station_cell,
+            "station_load": station_load,
+            "station_problems": station_problem,
             "load": _load_cell(problems),
         })
     return rows
@@ -385,12 +448,14 @@ def render() -> str:
     rows = build_rows()
 
     lines = [_HEADER.format(n=len(rows))]
-    lines.append("| specialist | department | prompt role | load |")
-    lines.append("|---|---|---|---|")
+    lines.append("| specialist | department | prompt role | stations | "
+                 "station load | load |")
+    lines.append("|---|---|---|---|---|---|")
     for r in rows:
         lines.append(
             f"| `{r['name']}` | {r['department']} | "
-            f"{'yes' if r['role'] else '**no**'} | {r['load']} |")
+            f"{'yes' if r['role'] else '**no**'} | {r['stations']} | "
+            f"{r['station_load']} | {r['load']} |")
     unreachable = [r["name"] for r in rows if not r["role"]]
     loaded_bad = [r["name"] for r in rows if r["load"] != "ok"]
     lines.append("")
@@ -406,6 +471,11 @@ def render() -> str:
     lines.append(f"- `{len(loaded_bad)}` preset(s) whose own shipped file "
                  "records a load problem"
                  + (f": {', '.join(loaded_bad)}." if loaded_bad else "."))
+    station_problem = (rows[0].get("station_problems") if rows else "") or ""
+    if station_problem:
+        lines.append(f"- A shipped station file does not load: "
+                     f"{station_problem[:400]}. Its claims are not counted "
+                     "in the `stations` column.")
     lines.append("- A department switch that is off removes its presets from "
                  "the registry entirely, so they are absent from this table "
                  "rather than shown as unreachable.")
