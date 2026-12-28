@@ -782,7 +782,11 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
         from delfin.workflows.selection_energy import reorder_by_energy
         kept = reorder_by_energy(kept, energy)
         in_kept = {c.index for c in kept}
-        ordered = kept + [c for c in ordered if c.index not in in_kept]
+        # Every judged frame stays before every frame without a reading, as in
+        # rank_candidates: a judged frame the hard gate dropped is listed before an
+        # unjudged frame it kept (stable sort, the energy order of the kept frames stays).
+        ordered = sorted(kept + [c for c in ordered if c.index not in in_kept],
+                         key=lambda c: 0 if c.has_reading else 1)
     selected = apply_scope(kept, settings)
     if not selected and ordered:
         selected = ordered[:1]
