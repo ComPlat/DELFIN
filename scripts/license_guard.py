@@ -403,8 +403,27 @@ def check_calibration_table(relpath: str, text: str) -> str | None:
 # Git helpers
 # ---------------------------------------------------------------------------
 
+class GitUnavailable(RuntimeError):
+    """git could not answer: the guard refuses instead of reading an empty tree.
+
+    ``subprocess.run(...).stdout`` ignored ``git``'s exit status, so a tree
+    without a ``.git`` (a deployed tarball, ``git archive``) or a machine
+    without ``git`` produced an empty file list that read as "clean".
+    """
+
+
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True).stdout
+    try:
+        proc = subprocess.run(["git", *args], capture_output=True, text=True,
+                              errors="replace")
+    except OSError as exc:
+        raise GitUnavailable(f"git could not be run: {exc}") from exc
+    if proc.returncode != 0:
+        said = " ".join((proc.stderr or "").split())[:200]
+        raise GitUnavailable(
+            f"git {' '.join(args)} exited {proc.returncode}"
+            + (f": {said}" if said else ""))
+    return proc.stdout
 
 
 def tracked_py_files() -> list[str]:
@@ -424,8 +443,13 @@ def tracked_text_files() -> list[str]:
 
 
 def staged_files() -> list[str]:
-    out = _git("diff", "--cached", "--name-only", "--diff-filter=ACM")
-    return [p for p in out.splitlines() if p]
+    # R and C are destinations too: a `git mv note.txt data.gbw` is recorded
+    # as R100 and was left out of --diff-filter=ACM, so neither its path nor
+    # its content was scanned. -C detects copies as C (the destination is the
+    # one name --name-only prints for both R and C).
+    out = _git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRC",
+               "-C")
+    return [p for p in out.split("\0") if p]
 
 
 def staged_blob(relpath: str) -> str:
@@ -507,9 +531,17 @@ def run_package() -> int:
     for rel in tracked_text_files():
         if rel in SELF_EXEMPT:
             continue
+        path_msg = check_path(rel)
+        if path_msg:
+            violations.append(path_msg)
+            continue  # don't also content-scan a file that's already path-forbidden
         try:
             text = Path(rel).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as exc:
+            # A tracked file the audit cannot read is not a clean file: it was
+            # never scanned. Refuse and say which file and why (fail closed).
+            violations.append(f"{rel}: cannot be read, so it was not "
+                              f"scanned ({type(exc).__name__}: {exc})")
             continue
         findings = _scan_one(rel, text, advisory_hits)
         for lineno, msg in findings:
@@ -534,8 +566,13 @@ def run_staged() -> int:
         if rel not in SELF_EXEMPT:
             try:
                 text = staged_blob(rel)
-            except Exception:
-                text = ""
+            except Exception as exc:
+                # A staged entry whose content git cannot show (a gitlink, a
+                # failed blob read) was not scanned: refuse rather than scan
+                # an empty string for it.
+                violations.append(f"{rel}: staged content cannot be read, so "
+                                  f"it was not scanned ({type(exc).__name__}: {exc})")
+                continue
             for lineno, msg in _scan_one(rel, text, advisory_hits):
                 violations.append(f"{rel}:{lineno}: {msg}")
             for lineno, msg in advisory_hits[len(advisories):]:
@@ -579,11 +616,20 @@ def main(argv: list[str]) -> int:
     ap.add_argument("paths", nargs="*", help="explicit files to scan")
     ns = ap.parse_args(argv)
 
-    if ns.staged:
-        return run_staged()
-    if ns.package or not ns.paths:
-        return run_package()
-    return run_paths(ns.paths)
+    try:
+        if ns.staged:
+            return run_staged()
+        if ns.package or not ns.paths:
+            return run_package()
+        return run_paths(ns.paths)
+    except GitUnavailable as exc:
+        # Fail closed: a guard that cannot list the files has not checked them.
+        print("🚫 LICENSE GUARD: git could not be read, so nothing was checked "
+              "— BLOCKED")
+        print(f"   {exc}")
+        print("Run the guard inside a git checkout (or pass explicit paths); "
+              "an empty listing is not clean.")
+        return 1
 
 
 if __name__ == "__main__":
