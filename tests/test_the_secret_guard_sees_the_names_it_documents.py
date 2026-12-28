@@ -346,3 +346,90 @@ def test_a_shell_default_expansion_value_stays_silent_control(tmp_path):
            'export DELFIN_RUN_TOKEN="slurm_${SLURM_JOB_ID:-0}"\n')
     rc, out = _cli(["--tree", str(tmp_path)])
     assert rc == 0, out
+
+
+# --- Mutation kills: each test fails when the named line flips (land gate) ---
+
+def test_a_placeholder_value_stays_silent_kills_113(tmp_path):
+    """Kills mutant at secret_guard.py:113 (flip_return in _not_a_literal,
+    the _PLACEHOLDER branch). Flipping 'return True' to 'return False'
+    reports placeholder-shaped values; this test asserts the placeholder
+    stays silent, so the mutant's report breaks the rc == 0 assertion."""
+    _plant(tmp_path, "config.yaml",
+           'password = "${PLACEHOLDER}"\n')
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 0, out
+    assert "credential_assignment" not in out, out
+
+
+def test_a_dotenv_file_is_config_like_kills_233_234(tmp_path):
+    """Kills mutants at secret_guard.py:233 (negate_condition) and 234
+    (flip_return) in _is_config: 'base == \".env\" or
+    base.startswith(\".env.\") -> return True'. Negating the condition or
+    flipping the return makes a .env file NOT config-like, so the
+    credential_assignment rule never fires on it; the rc and rule-name
+    assertions fail under either mutant."""
+    _plant(tmp_path, ".env", f"password={_PLAIN}\n")
+    rc, out = _cli(["--tree", str(tmp_path)])
+    assert rc == 1, out
+    assert ".env" in out
+    assert "credential_assignment" in out
+
+
+def test_git_failure_raises_GitError_kills_371(tmp_path, monkeypatch):
+    """Kills mutant at secret_guard.py:371 (drop_raise in _git's
+    OSError/SubprocessError handler). Dropping the raise lets a failed git
+    subprocess fall through; this test asserts the GitError propagates as
+    rc 2 with the fail-closed message, so the mutant's path breaks the
+    assertions."""
+    _plant(tmp_path, "app.yaml", f'password = "{_PLAIN}"\n')
+    monkeypatch.chdir(tmp_path)
+    import unittest.mock
+    with unittest.mock.patch("subprocess.run",
+                             side_effect=OSError("git not found")):
+        rc, out = _cli([])
+    assert rc == 2, out
+    assert "cannot scan" in out, out
+    assert "clean" not in out.lower(), out
+
+
+def test_run_all_binary_branch_scans_binary_content_kills_460(tmp_path,
+                                                              monkeypatch):
+    """Kills mutant at secret_guard.py:460 (negate_condition on
+    _has_binary_suffix in run_all). Negating it sends binary-suffix tracked
+    files to scan_text -- whose _readable_text returns '' for binary
+    suffixes -- instead of scan_binary, so a key header inside a tracked
+    binary is never found. Asserting the private_key finding fails under
+    the mutant."""
+    _git_repo(tmp_path)
+    pem = ("-----BEGIN " + "RSA PRIVATE" + " KEY-----\nX\n").encode()
+    _plant(tmp_path, "keys/leak.png", "")
+    (tmp_path / "keys" / "leak.png").write_bytes(b"\x00\x01" + pem)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "keys/leak.png"],
+                   check=True)
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli([])
+    assert rc == 1, out
+    assert "keys/leak.png" in out
+    assert "private_key" in out
+
+
+def test_staged_flag_routes_to_run_staged_kills_496(tmp_path, monkeypatch):
+    """Kills mutant at secret_guard.py:496 (negate_condition on
+    'elif args.staged:' in main). Negating it routes --staged to run_all()
+    instead of run_staged(); only run_staged reads the staged blob from the
+    index, so this test makes the worktree copy clean while the staged blob
+    carries the key header -- run_all finds nothing, and the assertions on
+    the staged blob's own finding fail under the mutant."""
+    _git_repo(tmp_path)
+    pem = ("-----BEGIN " + "RSA PRIVATE" + " KEY-----\nX\n").encode()
+    _plant(tmp_path, "staged.png", "")
+    (tmp_path / "staged.png").write_bytes(b"\x00\x01" + pem)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "staged.png"],
+                   check=True)
+    (tmp_path / "staged.png").write_bytes(b"\x00\x01\x02\x03")
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--staged"])
+    assert rc == 1, out
+    assert "staged.png" in out
+    assert "private_key" in out
