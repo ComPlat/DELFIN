@@ -10,6 +10,10 @@ switches it off.  So DELFIN writes, into a job it appends:
 * ``BrokenSym 0,0`` when an earlier job of the file is broken symmetry;
 * nothing otherwise -- every input without broken symmetry stays byte-identical.
 
+After a broken-symmetry job the appended job also names its own start guess
+(CONTROL ``initial_guess``, PModel when unset), so it does not start from the
+broken-symmetry orbitals ORCA would otherwise hand over (manual 2.1.5).
+
 The manually route hands CONTROL ``BrokenSym_0`` to the initial job, and the
 collector warns about a job whose output shows the broken-symmetry banner
 although its input asked for none.
@@ -93,7 +97,38 @@ def test_without_broken_symmetry_the_appended_jobs_stay_as_they_were(tmp_path):
     plain_jobs = split_jobs(plain.read_text(encoding="utf-8"))
     bs_jobs = split_jobs(bs.read_text(encoding="utf-8"))
     assert "BrokenSym" not in "".join(plain_jobs[1:])
-    assert [job.replace("%scf BrokenSym 0,0 end\n", "") for job in bs_jobs[1:]] == plain_jobs[1:]
+    assert [job.replace("%scf BrokenSym 0,0 end\n", "").replace(" PModel\n", "\n")
+            for job in bs_jobs[1:]] == plain_jobs[1:]
+
+
+def _bang(job: str) -> list:
+    return next(line for line in job.splitlines() if line.startswith("!")).split()
+
+
+def test_after_a_broken_symmetry_job_the_appended_jobs_name_their_own_guess(tmp_path):
+    inp = _main_job(tmp_path / "default" / "initial.inp", "%scf BrokenSym 1,1 end")
+    _append_ip_ea(inp)
+    _append_reorganisation(inp)
+    for job in split_jobs(inp.read_text(encoding="utf-8"))[1:]:
+        assert _bang(job)[-1] == "PModel", job              # CONTROL initial_guess unset
+
+    from delfin.esd_input_generator import append_properties_of_interest_jobs
+    inp2 = _main_job(tmp_path / "hcore" / "initial.inp", "%scf BrokenSym 1,1 end")
+    append_properties_of_interest_jobs(inp_file=str(inp2), xyz_file="initial.xyz", base_charge=0,
+                                       base_multiplicity=1, properties="IP",
+                                       **{**_COMMON, "config": {**_CONFIG, "initial_guess": "HCore"}})
+    assert _bang(split_jobs(inp2.read_text(encoding="utf-8"))[1])[-1] == "HCore"
+
+
+def test_an_own_broken_symmetry_without_one_earlier_keeps_orcas_orbital_hand_over(tmp_path):
+    # only a broken-symmetry job earlier in the file changes the guess
+    inp = _main_job(tmp_path / "ox_step_1.inp", "")
+    _append_reorganisation(inp, own="%scf BrokenSym 1,1 end")
+    job = split_jobs(inp.read_text(encoding="utf-8"))[1]
+    assert "PModel" not in _bang(job)
+    inp2 = _main_job(tmp_path / "red_step_1.inp", "%scf BrokenSym 2,1 end")
+    _append_reorganisation(inp2, own="%scf BrokenSym 1,1 end")
+    assert _bang(split_jobs(inp2.read_text(encoding="utf-8"))[1])[-1] == "PModel"
 
 
 def test_the_reorganisation_job_writes_its_own_broken_symmetry(tmp_path):

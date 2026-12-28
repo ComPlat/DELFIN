@@ -2499,29 +2499,38 @@ def create_phosp_input(
 BROKEN_SYM_OFF_LINE = "%scf BrokenSym 0,0 end"
 
 
-def appended_job_broken_sym_line(inp_file: str, own_broken_sym: str = "") -> str:
-    """The ``%scf BrokenSym`` line a job appended to *inp_file* needs.
+def appended_job_broken_sym_and_guess(inp_file: str, config: Dict[str, Any],
+                                      own_broken_sym: str = "") -> tuple[str, str]:
+    """The ``%scf BrokenSym`` line and the guess keyword a job appended to *inp_file* needs.
 
     ORCA (6.1.1 and 7.0.0, measured) keeps ``%scf BrokenSym NA,NB`` for every
-    later ``$new_job`` job of the same file.  A job without its own line
-    after a broken-symmetry job runs broken symmetry too.  So:
+    later ``$new_job`` job of the same file, and a later job starts from the
+    previous job's orbitals (manual 2.1.5).  After a broken-symmetry job
+    those are broken-symmetry orbitals.  So the broken-symmetry line is:
 
-    * the appended job's own state is broken symmetry -> its own line;
-    * an earlier job of the file is broken symmetry -> ``BrokenSym 0,0``;
-    * otherwise nothing, and the file stays byte-identical to before.
+    * the appended job's own line when its own state is broken symmetry;
+    * else ``BrokenSym 0,0`` when an earlier job of the file is broken symmetry;
+    * else nothing.
+
+    And when an earlier job is broken symmetry, the job starts from its own
+    guess: the CONTROL ``initial_guess`` keyword the main jobs use (PModel
+    when unset).  Then the job equals the same job run alone (measured on
+    both versions).  Without broken symmetry earlier in the file both are
+    empty, and the file stays byte-identical to before.
 
     Read *inp_file* before the new job is appended.
     """
-    own = str(own_broken_sym or "").strip()
-    if own:
-        return own
     try:
         text = Path(inp_file).read_text(encoding="utf-8", errors="ignore")
     except FileNotFoundError:
-        return ""
-    if any(job_requests_broken_symmetry(job) for job in split_jobs(text)):
-        return BROKEN_SYM_OFF_LINE
-    return ""
+        text = ""
+    earlier = any(job_requests_broken_symmetry(job) for job in split_jobs(text))
+    own = str(own_broken_sym or "").strip()
+    line = own or (BROKEN_SYM_OFF_LINE if earlier else "")
+    guess = ""
+    if earlier:
+        guess = (str(config.get("initial_guess", "")).split() or [""])[0] or "PModel"
+    return line, guess
 
 
 def append_properties_of_interest_jobs(
@@ -2608,8 +2617,9 @@ def append_properties_of_interest_jobs(
     output_blocks = collect_output_blocks(config)
 
     # The vertical ions are plain doublets: no broken symmetry of their own,
-    # but switched off when the job before them was broken symmetry.
-    broken_sym_line = appended_job_broken_sym_line(inp_file)
+    # but switched off, with their own guess, when the job before them was
+    # broken symmetry.
+    broken_sym_line, guess = appended_job_broken_sym_and_guess(inp_file, config)
 
     # Append to input file
     with open(inp_file, 'a') as f:
@@ -2622,6 +2632,8 @@ def append_properties_of_interest_jobs(
             # Add solvation keyword only if model is set
             if solvation_kw:
                 keywords.append(solvation_kw)
+            if guess:
+                keywords.append(guess)
 
             f.write("! " + " ".join(k for k in keywords if str(k).strip()) + "\n")
 
@@ -2676,7 +2688,8 @@ def append_reorganisation_energy_jobs(
     ``neutral_broken_sym`` is the neutral's own ``%scf BrokenSym a,b end``
     line when the neutral is a broken-symmetry state.  Without one, the job
     switches broken symmetry off if the charged job before it was broken
-    symmetry (:func:`appended_job_broken_sym_line`).
+    symmetry, and then starts from its own guess
+    (:func:`appended_job_broken_sym_and_guess`).
     """
     if not reorganisation_energy:
         return
@@ -2719,7 +2732,7 @@ def append_reorganisation_energy_jobs(
     xyz_filename = f"{Path(inp_file).stem}.xyz"
 
     logger.info("Adding reorganisation_energy job %s to %s", job_base, inp_file)
-    broken_sym_line = appended_job_broken_sym_line(inp_file, neutral_broken_sym)
+    broken_sym_line, guess = appended_job_broken_sym_and_guess(inp_file, config, neutral_broken_sym)
 
     with open(inp_file, 'a', encoding='utf-8') as handle:
         handle.write("\n$new_job\n")
@@ -2727,6 +2740,8 @@ def append_reorganisation_energy_jobs(
         keywords = [functional, rel_token, main_basis, disp_corr, ri_jkx, aux_jk]
         if solvation_kw:
             keywords.append(solvation_kw)
+        if guess:
+            keywords.append(guess)
         handle.write("! " + " ".join(k for k in keywords if str(k).strip()) + "\n")
         handle.write(f'%base "{job_base}"\n')
         handle.write(f"%pal nprocs {pal} end\n")
