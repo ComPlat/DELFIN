@@ -761,6 +761,11 @@ def whole_system_realism(syms, P, top=6, arom_rings=None, flat_ring_kinds=None):
     # see nothing -> the eye scored a catastrophe 0.0.  clean-CCDC: decoord-metal 0/60, coordinate
     # span max 25 A -> flag a metal with no donor within 3.0 A, or a span > 60 A.
     disperse_pen = 0.0
+    # A HYDRIDE is a donor: a metal whose only ligands are H ([FeH6]4-, [ReH9]2-) is fully
+    # coordinated, yet the heavy-only search below calls it DECOORDINATED.  Behind
+    # WEDDELL2_HYDRIDE_DONOR=1 (default off, Paper-1 byte identity): an H within the M-H bond
+    # distance (covalent radii + 0.4 A; terminal M-H 1.5-1.7 A, bridging up to ~1.9 A) counts.
+    _hydride_donor = os.environ.get("WEDDELL2_HYDRIDE_DONOR", "0").strip() == "1"
     for mi in _metals:
         # metal-size-aware cutoff: this is the EXPLOSION catastrophe detector (metal flung away,
         # nearest atom >>5A).  A flat 3.0A false-flags legitimate IONIC / secondary coordination
@@ -768,7 +773,9 @@ def whole_system_realism(syms, P, top=6, arom_rings=None, flat_ring_kinds=None):
         # "decoordinated".  Scale by covalent radius so ionic contacts are spared while a truly
         # detached metal (nothing within ~cov+2.2 A) still fires.
         _dc = _COVR.get(syms[mi], 1.5) + 2.2
-        if not any(k != mi and syms[k] != "H" and float(D[mi, k]) < _dc for k in range(n)):
+        _dh = _COVR.get(syms[mi], 1.5) + _COVR["H"] + 0.4
+        if not any(k != mi and float(D[mi, k]) < (_dc if syms[k] != "H" else _dh)
+                   for k in range(n) if syms[k] != "H" or _hydride_donor):
             disperse_pen += 5.0
             anomalies.append((6.0, "decoord", f"{syms[mi]}{mi}",
                               f"metal fully DECOORDINATED (no donor within {_dc:.1f}A) — exploded/detached"))
