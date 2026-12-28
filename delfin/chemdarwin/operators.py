@@ -279,6 +279,12 @@ class RuleSetMorphingOperator:
                                   parent)
         seen: set[str] = set()
         kept: list[Candidate] = []
+        # What made each child, for a record that can reproduce it: the
+        # concrete rule line and the molecules that took part. The space
+        # verb writes this into every entry's origin; without it a
+        # product of 18 rules was recorded as "morphing:ruleset" with
+        # every supplied parent credited.
+        origins: list[tuple[str, str, tuple[str, ...]]] = []
         for smiles, _mol in result.products:
             canon = canonical(smiles)
             if canon is None or canon in seen or canon in parent_smiles:
@@ -296,6 +302,8 @@ class RuleSetMorphingOperator:
                 provenance=tuple(
                     part for parent in contributors
                     for part in parent.provenance) + (self.name,)))
+            origins.append((canon, _rule or self.name,
+                            tuple(p.smiles for p in contributors)))
         # Every raw product the engine made: the survivors plus every
         # reason one did not survive. Summing survivors and five of the
         # eight counters reported raw=1 for a proposal that ran 72 product
@@ -306,4 +314,5 @@ class RuleSetMorphingOperator:
                 raw=raw,
                 reason=f"{self.name} produced {raw} product(s), "
                        f"none a valid new molecule")
-        return OperatorOutcome(candidates=tuple(kept), raw=raw)
+        return OperatorOutcome(candidates=tuple(kept), raw=raw,
+                               origins=tuple(origins))

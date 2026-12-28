@@ -191,6 +191,47 @@ SOFTWARE.
   no CSD identifier is distributed, only the sha256 of the project's sorted id
   list (`delfin/weddell/calibration/CHECKSUMS`).
 
+### 1.5 GB_GA graph-GA operators in `delfin/agent/chemdarwin/arms.py`
+
+- File: `delfin/agent/chemdarwin/arms.py` (part of the wheel). The fourth
+  comparison arm of the ChemDarwin four-arm benchmark is a graph-based
+  genetic algorithm ported from **GB_GA**
+  (<https://github.com/jensengroup/GB_GA>), Jan H. Jensen, 2018 — the
+  mutation families and their weights (from upstream `mutate.py`), and the
+  fragment-and-stitch crossover (from upstream `crossover.py`). The driver,
+  budget meter, quality-diversity archive and chemical domain in the same
+  file are DELFIN's own. The method is Jensen, *Chem. Sci.* 2019, **10**,
+  3567 (<http://dx.doi.org/10.1039/C8SC05372C>).
+- Licence: MIT ("Copyright (c) 2018 Jensen Group"), verified from the
+  upstream `LICENSE` file; the audit trail is
+  `docs/design/chemdarwin-licence-audit.md`. SPDX:
+  `LGPL-3.0-or-later AND MIT` (mixed file, like the 3Dmol bundle above).
+  The MIT notice travels in this file and in the module docstring:
+
+```text
+MIT License
+
+Copyright (c) 2018 Jensen Group
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 2. Downloaded at install time, not distributed
 
 DELFIN's installers fetch these programs from their upstream into
@@ -209,6 +250,7 @@ their Corresponding Source or a written offer for it.
 | std2 | <https://github.com/grimme-lab/std2> | LGPL-3.0-or-later | `install_qm_tools.sh` (built from source) |
 | g-xTB | <https://github.com/grimme-lab/g-xtb> | GPL-3.0 | `install_qm_tools.sh` (release asset, checked against the release's `.sha256`) |
 | DFTB+ | <https://github.com/dftbplus/dftbplus> | LGPL-3.0-or-later | `install_qm_tools.sh` (conda-forge) |
+| tblite (Python package) | <https://github.com/tblite/tblite> | LGPL-3.0-or-later | `install_analysis_tools.sh` (PyPI wheel, into DELFIN's own environment; imported in process by `delfin/dashboard/climb.py`) |
 | MOPAC | <https://github.com/openmopac/mopac> | Apache-2.0 | `install_qm_tools.sh` (conda-forge) |
 | micromamba | <https://github.com/mamba-org/mamba> | BSD-3-Clause | the installers, when no conda is present |
 | Bun | <https://github.com/oven-sh/bun> | MIT; statically links JavaScriptCore/WebKit (LGPL-2.0) and further libraries listed in its `LICENSE.md` | `tui/scripts/install-bun.sh`, `delfin-agent tui` (version- and SHA-256-pinned) |
@@ -246,9 +288,9 @@ for any package of an extra that is neither checked nor declared.
 | PyMuPDF | extra `[pdf]` (also in `[dev]`) | AGPL-3.0, or Artifex commercial licence | Not installed by default. The file browser's PDF viewer, OCR page images and chat previews of PDFs need it; the viewer and the OCR check say so when it is missing, a chat card shows the file without a preview. PDF text, forms and merging work through pypdf without it. AGPL-3.0 section 13 adds a source offer for users of a modified version over a network; whether a dashboard served to other users is such a use is a legal question for whoever operates it. |
 | molSimplify | extra `[ai-complex]` | GPL-3.0 | Compatible with LGPL-3.0; a distributed combination that includes it is under GPL-3.0 terms. |
 | orca-pi (OPI, FACCTs GmbH) | extra `[orca]` | GPL-3.0 (its PyPI licence text, the same in 2.0.0 and 3.0.0; the wheel's trove classifier says "Other/Proprietary" in both, the `License` field and the bundled LICENSE are GPL-3.0; FACCTs notes that OPI also ships with ORCA under different terms) | Imported in-process by `delfin/opi_witness.py` only when installed. Compatible with LGPL-3.0; a distributed combination that includes it is under GPL-3.0 terms. ORCA itself is proprietary and never bundled. |
-| formulas (and its dependency schedula) | extras `[agent]`, `[office]` | EUPL-1.1-or-later (metadata "EUPL 1.1+"; the licence file is v1.1, the headers name "the EUPL" without a version) | Imported lazily to evaluate spreadsheet formulas; not modified, not shipped. The v1.1 copyleft clause allows a later version of the EUPL unless the work is expressly v1.1 only, which it is not, and EUPL-1.2 lists LGPL-3.0 among its compatible licences. Compatible with LGPL-3.0. An engineering reading, not reviewed by a lawyer. |
+| formulas (and its dependency schedula) | extra `[office]` (and `[full]`, which includes it); not `[agent]` | EUPL-1.1-or-later (metadata "EUPL 1.1+"; the licence file is v1.1, the headers name "the EUPL" without a version) | Imported lazily to evaluate spreadsheet formulas; without it a cell shows its formula and the note names `pip install "delfin-complat[office]"`. Not modified, not shipped. The licence check fails if the core or any other extra requires it (`only_in_extras`). The v1.1 copyleft clause allows a later version of the EUPL unless the work is expressly v1.1 only, which it is not, and EUPL-1.2 lists LGPL-3.0 among its compatible licences. Compatible with LGPL-3.0. An engineering reading, not reviewed by a lawyer. |
 | ase | core | LGPL-2.1-or-later | Compatible. |
-| odfpy | extras `[agent]`, `[office]` | per file: LGPL-2.1-or-later (`opendocument`, `namespaces`), GPL-2.0-or-later (`teletype`), Apache-2.0 or GPL-2.0-or-later (`userfield`) | Imported to read .ods/.odt, including `odf/teletype.py`. Compatible with LGPL-3.0; a distributed combination that includes it is under GPL-3.0 terms. |
+| odfpy | extra `[office]` (and `[full]`); not `[agent]` | per file: LGPL-2.1-or-later (`opendocument`, `namespaces`), GPL-2.0-or-later (`teletype`), Apache-2.0 or GPL-2.0-or-later (`userfield`) | Imported to read .ods/.odt, including `odf/teletype.py`; without it such a read is refused with the `[office]` install line. Compatible with LGPL-3.0; a distributed combination that includes it is under GPL-3.0 terms. |
 | paho-mqtt | extra `[lab-mqtt]` | EPL-2.0 or EDL-1.0 (BSD-3-Clause), at the user's choice | Used under EDL-1.0. Imported only when the lab's MQTT driver reaches a real broker. |
 | asyncua (opcua-asyncio) | extra `[lab-opcua]` | LGPL-3.0-or-later | Compatible. Imported only when the lab's OPC UA driver reaches a real device. |
 | gpiod (libgpiod Python bindings) | extra `[lab-gpio]` | LGPL-2.1-or-later | Compatible. Imported only when the lab's GPIO driver opens a /dev/gpiochip. |

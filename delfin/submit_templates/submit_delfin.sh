@@ -1841,7 +1841,7 @@ progress_heartbeat() {
         IFS='|' read -r kind counter grad total <<< "$line"
 
         local prev prev_counter="" prev_grad="" prev_stall=0 prev_time=""
-        prev="$(grep -F -m1 "$(printf '%s\t' "$rel")" "$state_file" 2>/dev/null)"
+        prev="$(grep -F -m1 "$(printf '%s\t' "$rel")" "$state_file" 2>/dev/null || true)"
         if [ -n "$prev" ]; then
             IFS=$'\t' read -r _ _ prev_counter prev_grad prev_stall prev_time <<< "$prev"
         fi
