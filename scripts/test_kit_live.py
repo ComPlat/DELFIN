@@ -166,7 +166,10 @@ def main() -> int:
         failures.append(f"agent did not use these expected tools: {missing}")
 
     # Did the agent actually run pytest? Check audit log.
-    if audit_log.exists():
+    if not audit_log.exists():
+        # No audit log proves nothing ran: a missing log is a failure, never a skip.
+        failures.append(f"audit log missing: {audit_log}")
+    else:
         log_lines = [
             json.loads(l) for l in audit_log.read_text().splitlines() if l
         ]
