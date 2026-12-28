@@ -62,17 +62,25 @@ def _covered(family: str, name: str, spans: list[str], text: str) -> bool:
 
 
 def m1(root: Path, names: dict[str, list[str]] | None = None) -> dict:
-    """Per family: covered, total, percent, and the missing names."""
+    """Per family: covered, total, percent, and the missing names.
+
+    A family that enumerated no names is an error, never a 100%: an empty
+    list means the product enumeration found nothing (a broken walker, a
+    moved source file), and scoring it as perfectly covered would hide
+    exactly the shrinkage M1 exists to catch.
+    """
     names = names if names is not None else product.families(root)
     manual = (root / MANUAL).read_text(encoding="utf-8")
     out: dict = {}
     for family, items in names.items():
+        if not items:
+            raise RuntimeError(f"M1 family {family!r} enumerated no names")
         text = chapter_text(manual, OWNERS[family])
         spans = mdtext.code_spans(text)
         missing = [n for n in items if not _covered(family, n, spans, text)]
         total = len(items)
         out[family] = {"covered": total - len(missing), "total": total,
-                       "percent": round(100.0 * (total - len(missing)) / total, 1) if total else 100.0,
+                       "percent": round(100.0 * (total - len(missing)) / total, 1),
                        "missing": missing}
     return out
 
@@ -99,17 +107,32 @@ def tokens(text: str) -> set[str]:
     return {t for t in found if len(t) >= 3}
 
 
-def _show(repo: Path, rev: str, rel: str) -> str:
+def _show(repo: Path, rev: str, rel: str, required: bool = False) -> str:
+    """``git show rev:rel``. A failed read of a ``required`` file (a revision
+    the caller named) raises — scoring it as empty text would report
+    "nothing lost" for a move whose old file was never read."""
     res = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{rel}"],
                          capture_output=True, text=True)
-    return res.stdout if res.returncode == 0 else ""
+    if res.returncode != 0:
+        if required:
+            raise RuntimeError(f"git show {rev}:{rel} failed: "
+                               + (res.stderr or "").strip()[-300:])
+        return ""
+    return res.stdout
 
 
 def r4(repo: Path, old: str, new: str) -> dict:
-    """Tokens of README at ``old`` not found in the doc set at ``new``."""
-    old_readme = _show(repo, old, "README.md")
-    new_readme = _show(repo, new, "README.md")
-    corpus = [new_readme, _show(repo, new, MANUAL)]
+    """Tokens of README at ``old`` not found in the doc set at ``new``.
+
+    The files the call names (both READMEs, the manual at ``new``) must be
+    readable: an unreachable revision is an error, never a 100%. A linked
+    corpus file missing at ``new`` is not — R5 scores broken links, and
+    R4's verdict stays conservative (tokens found in fewer sources can
+    only be reported lost more often).
+    """
+    old_readme = _show(repo, old, "README.md", required=True)
+    new_readme = _show(repo, new, "README.md", required=True)
+    corpus = [new_readme, _show(repo, new, MANUAL, required=True)]
     for _, target in links.links_of(new_readme):
         rel = target.split("#", 1)[0]
         if rel.endswith(".md") and not rel.startswith(("http://", "https://")):
