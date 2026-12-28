@@ -285,20 +285,26 @@ ADVISORY_KEYS: Tuple[Row, ...] = (
      "Most ORCA jobs that run at the same time; the PAL cores are shared between them.",
      "a whole number >= 1 (default 4)"),
     ("enable_job_timeouts", _SWITCH, "no",
-     "yes stops an ORCA job that runs longer than its *_timeout_hours.",
+     "yes stops an ORCA job whose computing time (CPU time per core) passes its limit, and any "
+     "job after ten times its limit in wall-clock time (the only limit where DELFIN cannot see "
+     "the job's processes). Not set means off. No job declares its kind yet, so each gets the "
+     "largest of the four *_timeout_hours.",
      _SWITCH_ALLOWED.format("no")),
     ("job_timeout_hours", _positive_number, 36,
-     "Wall-time limit in hours of an ORCA job without a more specific limit (with "
-     "enable_job_timeouts=yes).",
+     "Computing-time limit in hours of an ORCA job that declares no kind (all at present); it "
+     "gets the largest of this and the opt/frequency/sp limits (with enable_job_timeouts=yes).",
      "a number > 0 (hours; default 36)"),
     ("opt_timeout_hours", _positive_number, 14,
-     "Wall-time limit in hours of a geometry optimisation (with enable_job_timeouts=yes).",
+     "Computing-time limit in hours of a job declared a geometry optimisation; at present it only raises the "
+     "limit of undeclared jobs (with enable_job_timeouts=yes).",
      "a number > 0 (hours; default 14)"),
     ("frequency_timeout_hours", _positive_number, 36,
-     "Wall-time limit in hours of a frequency job (with enable_job_timeouts=yes).",
+     "Computing-time limit in hours of a job declared a frequency job; at present it only raises the "
+     "limit of undeclared jobs (with enable_job_timeouts=yes).",
      "a number > 0 (hours; default 36)"),
     ("sp_timeout_hours", _positive_number, 3,
-     "Wall-time limit in hours of a single point (with enable_job_timeouts=yes).",
+     "Computing-time limit in hours of a job declared a single point; at present it only raises the "
+     "limit of undeclared jobs (with enable_job_timeouts=yes).",
      "a number > 0 (hours; default 3)"),
     ("enable_auto_recovery", _SWITCH, "yes",
      "yes lets DELFIN restart a failed ORCA job with a changed setting instead of giving up.",

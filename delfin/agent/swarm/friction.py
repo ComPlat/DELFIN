@@ -59,6 +59,7 @@ _NOTICES = [
     (r"open task\(s\)", ("stop", "open_tasks")),
     (r"Context compacted", ("context", "compacted")),
     (r"announced an action", ("nudge", "announced_action")),
+    (r"\[deliverable\] \d+% of this turn's budget", ("nudge", "deliverable")),
     (r"\[empty turn\]", ("model", "empty_turn")),
 ]
 

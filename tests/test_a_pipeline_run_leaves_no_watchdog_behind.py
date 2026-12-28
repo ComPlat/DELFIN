@@ -112,6 +112,9 @@ def test_reset_ends_the_stdin_monitor(monkeypatch):
             return read_end
 
     monkeypatch.setattr(sys, "stdin", _Stdin())
+    # The monitor starts only on a terminal; the pipe stands in for one.
+    real_isatty = os.isatty
+    monkeypatch.setattr(os, "isatty", lambda fd: fd == read_end or real_isatty(fd))
     try:
         _start()
         monitors = [t for t in threading.enumerate()
