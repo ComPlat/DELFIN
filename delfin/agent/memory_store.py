@@ -122,22 +122,12 @@ def _atomic_write(path: Path, text: str) -> None:
 
     Memory files are rewritten on every recall, and a dashboard session and
     a CLI session can share one repo: a plain ``write_text`` truncates first,
-    so a reader racing the writer would observe an empty or torn file."""
-    import tempfile
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-        _set_file_perms(path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    so a reader racing the writer would observe an empty or torn file.
+    The rename is the keeper's (``state_file.write_bytes_atomic``);
+    ``mode_best_effort`` + ``chmod_after`` keep the best-effort 0600 this
+    set by hand."""
+    _state_file.write_bytes_atomic(path, text.encode("utf-8"),
+                                   mode_best_effort=True, chmod_after=0o600)
 
 
 # Frontmatter fields the store owns and rewrites itself; anything else found

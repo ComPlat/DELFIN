@@ -16,7 +16,7 @@ import _package_ast
 from delfin.agent.api_client import KitToolPermissions
 
 
-from conftest import requires_a_working_sandbox
+from conftest import requires_a_working_sandbox, the_filesystem_is_walled
 
 
 @pytest.fixture
@@ -59,8 +59,11 @@ def test_safe_bash_is_allowed(perms, cmd):
 
 @pytest.mark.parametrize("path", [
     "delfin/agent/api_client.py",
+    # The bash IO2 gate verdict, moved out of api_client.py.
+    "delfin/agent/local_tools/write_notes.py",
     "delfin/agent/engine.py",
     "delfin/agent/engine_parts/answer_caveats.py",
+    "delfin/agent/engine_parts/steering_blocks.py",
     "delfin/agent/engine_parts/turn_evidence.py",
     "delfin/dashboard/tab_agent.py",
     "delfin/agent/kit_confirm.py",
@@ -323,7 +326,7 @@ def _assert_no_filesystem_isolation(argv):
     It may still run in the process cage, which holds in every filesystem
     mode (test_nothing_an_agent_command_starts_outlives_it)."""
     assert argv[-3:] == ["/bin/bash", "-c", "echo hi"]
-    assert "--ro-bind" not in argv
+    assert not the_filesystem_is_walled(argv), argv
 
 
 def test_bash_isolation_default_setting_is_auto():

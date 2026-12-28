@@ -90,3 +90,33 @@ Van den Abeele, *Chem. Sci.* 2020, DOI 10.1039/D0SC03544K, and not from
 `Argenomic`. The wave specification must say so, and must forbid the member
 from fetching that repository -- a caged member cannot reach it anyway, which
 is a guard and not an accident.
+
+## The GB_GA port (arm 4 of the four-arm benchmark)
+
+`delfin/agent/chemdarwin/arms.py` ports the GB_GA operator set for the
+four-arm comparison. What the port takes: the SET of mutation families
+(append, insert, bond-order change, delete, atom change, ring/cyclisation
+edits), their probability weights, and the fragment-and-stitch crossover
+scheme. No upstream line is copied verbatim; every draw comes from the
+arm's seeded `random.Random` (upstream mixes module-level `random` and
+unseeded `numpy.random`), and children pass DELFIN's canonicalisation and
+shared validity filter.
+
+MIT requires the copyright and permission notice in all copies or
+substantial portions, so the notice ships in three places:
+
+1. the `GraphGaStrategy` docstring and this audit (in-source attribution);
+2. `THIRD_PARTY_NOTICES.md` section 1.5 (the repository's record);
+3. `REUSE.toml`, where `arms.py` carries an override annotation
+   `LGPL-3.0-or-later AND MIT` naming "2018 Jensen Group" — the same
+   mixed-file pattern as the vendored 3Dmol bundle.
+
+`LICENSES/` needed no new file: it already ships the MIT text (it is in
+use by the 3Dmol bundle annotation).
+
+## Verdict
+
+Port permitted with the notice above. The fourth arm of
+`delfin-agent chemdarwin bench --arms four` is therefore an *independent
+competitive baseline in the published sense*: the same operators the
+method paper reports, run under DELFIN's budget meter and seeds.
