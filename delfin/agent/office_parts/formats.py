@@ -48,6 +48,14 @@ _CONVERSION_ROUTES: dict[str, tuple[str, str]] = {
     ".doc": ("legacy Word document (Word 97-2003)", "docx"),
 }
 
+#: The one install line for every document backend. The [office] extra
+#: carries all of them; [agent] carries openpyxl, pypdf, python-docx and
+#: reportlab but not formulas or odfpy (EUPL / GPL, kept out of an agent
+#: install), so a missing backend always points here. The distribution is
+#: ``delfin-complat``: ``pip install delfin[office]`` installs an unrelated
+#: project from the package index.
+OFFICE_INSTALL_COMMAND = 'pip install "delfin-complat[office]"'
+
 # Suffix -> (import name, distribution name). The distribution name is
 # what the user has to install, and it differs from the import name for
 # python-docx, which is the classic reason a "just pip install docx"
@@ -164,7 +172,7 @@ def _require(kind: str) -> Any:
         raise OfficeError(
             f"{kind} support needs the '{dist}' package, which is not "
             f"installed ({exc}). Install it with "
-            f"'pip install delfin[office]' or 'pip install {dist}'."
+            f"{OFFICE_INSTALL_COMMAND} or 'pip install {dist}'."
         ) from exc
 
 

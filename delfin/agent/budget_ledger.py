@@ -116,6 +116,33 @@ def format_tokens(count: int) -> str:
     return f"{n:,}"
 
 
+def paused_s(started: float, now: float) -> float:
+    """Seconds of ``[started, now]`` this process spent frozen by its swarm
+    host guard, which the wall-clock ceiling does not count.
+
+    A swarm member is paused with the cgroup freezer when its host runs out
+    of headroom; its clock keeps running through the pause, and without this
+    a member thawed after an hour would end at once on ``run_budget_s``.
+    The guard writes the member's frozen intervals (a JSON list of
+    ``[start, end]``) to the file ``DELFIN_PAUSED_S_FILE`` names, outside
+    the member's write roots. Absent, unreadable or malformed reads 0; the
+    result never exceeds the elapsed time."""
+    import json as _json
+    import os as _os
+    path = _os.environ.get("DELFIN_PAUSED_S_FILE") or ""
+    if not path or started <= 0:
+        return 0.0
+    try:
+        with open(path, encoding="utf-8") as fh:
+            spans = _json.load(fh)
+        total = 0.0
+        for lo, hi in spans:
+            total += max(0.0, min(float(hi), now) - max(float(lo), started))
+    except (OSError, ValueError, TypeError):
+        return 0.0
+    return min(max(0.0, total), max(0.0, now - started))
+
+
 class BudgetLedger:
     """The run budget (USD / wall clock / turns), the per-turn cost
     breaker and the delegated-spend metering, reading its state through
@@ -182,7 +209,8 @@ class BudgetLedger:
             if secs > 0:
                 import time as _t
                 started = float(getattr(engine, "_run_started_at", 0.0) or 0.0)
-                if started > 0 and _t.time() - started >= secs:
+                now_t = _t.time()
+                if started > 0 and now_t - started - paused_s(started, now_t) >= secs:
                     hit = "run_budget_s"
             if not hit and usd > 0:
                 spent = (float(getattr(engine, "cost_usd", 0.0) or 0.0)
@@ -523,7 +551,9 @@ class BudgetLedger:
         if secs > 0:
             import time as _t
             started = float(getattr(engine, "_run_started_at", 0.0) or 0.0)
-            elapsed = max(0.0, _t.time() - started) if started > 0 else 0.0
+            now_t = _t.time()
+            elapsed = (max(0.0, now_t - started - paused_s(started, now_t))
+                       if started > 0 else 0.0)
             out.append(f"{elapsed:.0f}s of {secs:.0f}s "
                        f"({self._fraction_pct(elapsed, secs)})")
         turn_cap = self._run_budget_turns()
@@ -823,7 +853,8 @@ class BudgetLedger:
             import time as _t
             started = float(getattr(engine, "_run_started_at", 0.0) or 0.0)
             if started > 0:
-                share = (_t.time() - started) / secs
+                now_t = _t.time()
+                share = (now_t - started - paused_s(started, now_t)) / secs
                 if share > frac:
                     frac, dim = share, "agent.run_budget_s"
         if turns_cap > 0:
