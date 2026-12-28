@@ -180,8 +180,8 @@ def main(argv=None):
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
         with open(a.out, "w", encoding="utf-8") as fh:
-            fh.write(f"# mode: replace\tsource: {source}\t\tn: {n}\n")
-            fh.write("key\tvalue\n")
+            # the slot's own format: ``value<TAB>v1 v2`` (as ``export-defaults`` writes it)
+            fh.write(f"# source: {source}\n")
             fh.write(f"value\t{angles[0]} {angles[1]}\n")
         print(f"wrote {a.out}")
     return 0
