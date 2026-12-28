@@ -81,7 +81,6 @@ clone-size	116	delfin/occupier.py::load_covalent_radii|delfin/occupier.py::run_O
 clone-size	116	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._parse_method_from_inp|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._parse_method_from_inp
 clone-size	115	delfin/reporting/delfin_collector.py::parse_fluor_data|delfin/reporting/delfin_collector.py::parse_ic_data
 clone-size	115	delfin/reporting/delfin_docx_report.py::_create_dipole_moment_plot._autocrop_white|delfin/reporting/esp_report.py::_autocrop_white_pil
-clone-size	106	delfin/remote_archive.py::remote_mkdir|delfin/remote_archive.py::remote_rename
 clone-size	105	delfin/agent/credentials.py::_quarantine_store|delfin/agent/scheduler.py::Scheduler._quarantine_unreadable|delfin/agent/state_file.py::quarantine
 clone-size	104	delfin/cluster_bench/tool_workers/mace_convert.py::mace_donor_groups|delfin/common/external_builders.py::_mace_donor_groups
 clone-size	102	delfin/dashboard/climb.py::pieces_in|delfin/dashboard/structure_editor.py::build._pieces_in
