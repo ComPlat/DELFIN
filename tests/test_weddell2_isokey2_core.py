@@ -161,7 +161,8 @@ def test_switch_off_nothing_reads_the_module(monkeypatch):
              if p.name != "isomer_key2.py" and re.search(r"\bisomer_key2\b", p.read_text(errors="replace"))]
     # The frame query (a bench instrument that nothing of the package reads) imports the key lazily
     # and only with the switch on; test_weddell2_frame_query_isomer.py proves the off path never does.
-    allowed = {root / "weddell" / "bench" / "frame_query.py"}
+    # The query lives in delfin/weddell/pick.py; bench/frame_query.py keeps the bench names by import.
+    allowed = {root / "weddell" / "pick.py", root / "weddell" / "bench" / "frame_query.py"}
     assert [p for p in users if p not in allowed] == []
 
 
