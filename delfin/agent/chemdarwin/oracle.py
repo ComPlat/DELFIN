@@ -66,6 +66,10 @@ from delfin.tools._types import StepResult, StepStatus
 
 __all__ = [
     "DEFAULT_PROPERTY",
+    "HYPERPOL_PROPERTIES",
+    "HYPERPOL_PROPERTY",
+    "HYPERPOL_WAVELENGTH_NM",
+    "HyperpolOracle",
     "KNOWN_PROPERTIES",
     "OracleResult",
     "OracleRunner",
@@ -396,3 +400,299 @@ class XtbOracle:
             value=float(value),
             property_name=self.property_name,
         )
+
+#: The response-point keys the hyperpolarisability seam can answer with.
+#: Each is a key :func:``delfin.hyperpol.run_single_hyperpol_workflow`` puts on
+#: every point of ``HyperpolResult.response_points``.
+HYPERPOL_PROPERTIES: tuple[str, ...] = (
+    "beta_hrs_esu_30",
+    "beta_hrs_au",
+    "beta_zzz_aligned_esu_30",
+)
+
+#: The default: the hyper-Rayleigh average in 1e-30 esu, which is the unit
+#: and the average the HRS literature reports, so a number from here can be
+#: held against a measured one without a conversion in between.
+HYPERPOL_PROPERTY = "beta_hrs_esu_30"
+
+#: 1064 nm: the Nd:YAG fundamental nearly every reported EFISH and HRS
+#: hyperpolarisability was measured at.
+HYPERPOL_WAVELENGTH_NM = 1064.0
+
+
+class HyperpolOracle:
+    """Measure one candidate's first hyperpolarisability, or say why not.
+
+    The second rung of the same seam as :class:`XtbOracle`, and deliberately
+    its twin: three outcomes, never two, and a runner that is a constructor
+    argument so the conformance suite can exercise every branch without a
+    binary.
+
+    What it drives is the shipped workflow
+    :func:`delfin.hyperpol.run_single_hyperpol_workflow` -- xtb geometry,
+    xtb4stda wavefunction, std2 response -- and nothing of that chain is
+    reimplemented here. A second call site for those binaries would be a
+    second place for the thread pinning, the window and the parsing to drift.
+
+    MEASURED 2026-12-26, with this seam's own defaults (preopt xtb, std2,
+    1064 nm, beta_HRS in 1e-30 esu):
+
+        benzene                    0.00   centrosymmetric, as it must be
+        p-nitroaniline            16.50   EFISH in dioxane ~16.9
+        4-dimethylamino-4'-      232.16   EFISH beta_vec ~450-500; beta_HRS
+          nitrostilbene                   is a different average of the same
+                                          tensor, so the ORDER is the check
+
+    taking 0.4 s, 0.4 s and 1.1 s on one core, which is what makes this
+    usable as a search oracle at all.
+
+    WHY `cores` DEFAULTS TO 1: the response itself is pinned to one thread
+    inside the workflow (it is nondeterministic above one, measured and
+    recorded there). The stages before it do scale, so a caller measuring a
+    large molecule may raise this; the answer does not change with it.
+
+    NOT built here: a conformer search, and a wall-clock bound. The workflow
+    takes no timeout argument, so the bound is whatever the tools impose. For
+    the molecules this is meant for -- a few dozen atoms -- a measurement is
+    seconds, and inventing a bound the workflow cannot honour would be a
+    promise this seam does not keep.
+
+    Args:
+        runner: the measurement callable, defaulting to the shipped workflow.
+            Given one, this seam asks nothing of the host's binaries.
+        charge, mult: forwarded as charge and multiplicity.
+        engine: `std2` or `stda` -- the response program.
+        preopt: the geometry step the workflow runs first (`xtb` or `none`);
+            `none` measures the geometry it was handed.
+        wavelength_nm: the laser wavelength the answer is read at, or `None`
+            for the static (zero-frequency) point.
+        energy_window_ev: the sTDA energy window the response sums over.
+        cores: width for the stages that are deterministic at any width.
+        property_name: which key of the response point to answer with; one
+            of :data:`HYPERPOL_PROPERTIES`.
+    """
+
+    def __init__(
+        self,
+        *,
+        runner: Optional[Any] = None,
+        charge: int = 0,
+        mult: int = 1,
+        engine: str = "std2",
+        preopt: str = "xtb",
+        wavelength_nm: Optional[float] = HYPERPOL_WAVELENGTH_NM,
+        energy_window_ev: float = 10.0,
+        cores: int = 1,
+        property_name: str = HYPERPOL_PROPERTY,
+    ) -> None:
+        if property_name not in HYPERPOL_PROPERTIES:
+            raise ValueError(
+                f"unknown property {property_name!r}; "
+                f"choose from {list(HYPERPOL_PROPERTIES)}"
+            )
+        if engine not in {"std2", "stda"}:
+            raise ValueError(
+                f"unknown response engine {engine!r}; choose std2 or stda")
+        self._runner = runner
+        self.charge = int(charge)
+        self.mult = int(mult)
+        self.engine = str(engine)
+        self.preopt = str(preopt)
+        self.wavelength_nm = (None if wavelength_nm is None
+                              else float(wavelength_nm))
+        self.energy_window_ev = float(energy_window_ev)
+        self.cores = int(cores)
+        self.property_name = property_name
+
+    def unavailable(self) -> str:
+        """Why this machine cannot measure a hyperpolarisability, or "".
+
+        Asked BEFORE anything is written for a candidate, so a node without
+        the chemistry stack leaves no geometry behind for a run that never
+        happened.
+
+        The question goes to DELFIN's own resolver, not to `PATH`: the
+        product installs xtb4stda and std2 into its tool root, where `which`
+        does not find them, and a seam that asked `PATH` would report "not
+        installed" on the very machines that have them.
+        """
+        if self._runner is not None:
+            # A caller-supplied runner measures however it likes; asking the
+            # host about binaries it does not use would refuse a fake.
+            return ""
+        try:
+            from delfin.qm_runtime import (
+                get_xtb4stda_runtime_status,
+                resolve_tool,
+            )
+        except Exception as exc:  # noqa: BLE001 - a seam must not raise
+            return (f"no hyperpolarisability measurement available: "
+                    f"{type(exc).__name__}: {exc}")
+
+        needed = ["xtb4stda", self.engine]
+        if self.preopt != "none":
+            needed.insert(0, "xtb")
+        for tool in needed:
+            try:
+                found = resolve_tool(tool)
+            except Exception as exc:  # noqa: BLE001
+                return (f"no hyperpolarisability measurement available: "
+                        f"{tool} could not be resolved ({exc})")
+            if found is None:
+                return (f"no hyperpolarisability measurement available: "
+                        f"{tool} is not installed (the chain is xtb -> "
+                        f"xtb4stda -> {self.engine})")
+        try:
+            _root, missing = get_xtb4stda_runtime_status()
+        except Exception as exc:  # noqa: BLE001
+            return (f"no hyperpolarisability measurement available: the "
+                    f"xtb4stda parameter files could not be located ({exc})")
+        if missing:
+            return (f"no hyperpolarisability measurement available: the "
+                    f"xtb4stda parameter files are missing ({missing})")
+        return ""
+
+    def measure(self, work_dir: str | Path, *,
+                geometry: str | Path) -> OracleResult:
+        """Measure one geometry.  Never raises; always answers one of three.
+
+        Args:
+            work_dir: the directory the whole chain runs in. Every file the
+                three programs write lands under it.
+            geometry: the candidate's xyz file.
+
+        Returns:
+            :class:`OracleResult` -- SUCCESS with the property, FAILED with a
+            reason, or SKIPPED when there was nothing to measure with.
+        """
+        work = Path(work_dir)
+        geom = Path(geometry)
+
+        why = self.unavailable()
+        if why:
+            return OracleResult(StepStatus.SKIPPED, error=why,
+                                property_name=self.property_name)
+
+        # The candidate's own defect, reported the same way on every machine.
+        if not geom.is_file():
+            return OracleResult(StepStatus.FAILED,
+                                error=f"geometry not found: {geom}",
+                                property_name=self.property_name)
+
+        runner = self._runner
+        if runner is None:
+            try:
+                from delfin.hyperpol import run_single_hyperpol_workflow
+            except Exception as exc:  # noqa: BLE001
+                return OracleResult(
+                    StepStatus.SKIPPED,
+                    error=(f"no hyperpolarisability measurement available: "
+                           f"{type(exc).__name__}: {exc}"),
+                    property_name=self.property_name)
+            runner = run_single_hyperpol_workflow
+
+        from delfin.tadf_xtb import WorkflowEntry
+
+        work.mkdir(parents=True, exist_ok=True)
+        wavelengths = ([] if self.wavelength_nm is None
+                       else [self.wavelength_nm])
+        try:
+            result = runner(
+                WorkflowEntry(label=geom.stem, xyz_path=str(geom)),
+                charge=self.charge,
+                multiplicity=self.mult,
+                engine=self.engine,
+                preopt=self.preopt,
+                wavelengths_nm=wavelengths,
+                energy_window_ev=self.energy_window_ev,
+                cores=self.cores,
+                workdir=work,
+            )
+        except FileNotFoundError as exc:
+            # `run_tool` raises this when a binary is absent after all -- the
+            # resolver answered, the file did not. Still "nothing to measure
+            # with", not a bad candidate.
+            return OracleResult(
+                StepStatus.SKIPPED,
+                error=f"a hyperpolarisability tool is not installed: {exc}",
+                property_name=self.property_name)
+        except Exception as exc:  # noqa: BLE001 - a seam must not raise
+            return OracleResult(StepStatus.FAILED,
+                                error=f"{type(exc).__name__}: {exc}",
+                                property_name=self.property_name)
+
+        return self._interpret_response(result)
+
+    def _interpret_response(self, result: Any) -> OracleResult:
+        """Read the requested point out of a workflow result."""
+        points = list(getattr(result, "response_points", None) or [])
+        if not points:
+            return OracleResult(
+                StepStatus.FAILED,
+                error="the response produced no points at all",
+                property_name=self.property_name)
+
+        chosen = self._point(points)
+        if chosen is None:
+            asked = ("the static limit" if self.wavelength_nm is None
+                     else f"{self.wavelength_nm} nm")
+            had = ", ".join(
+                "static" if point.get("is_static")
+                else f"{point.get('wavelength_nm')}" for point in points)
+            return OracleResult(
+                StepStatus.FAILED,
+                error=(f"the response produced no point at {asked}; "
+                       f"it produced: {had}"),
+                property_name=self.property_name)
+
+        value = chosen.get(self.property_name)
+        if value is None:
+            # The chain ran and the point is there, but not this property --
+            # beta_zzz_aligned_* needs the dipole, which a failed dipole
+            # parse leaves out. A failure to answer, never a zero: a loop
+            # reading 0.0 here would select the molecule that produced
+            # nothing over one that produced a small number.
+            return OracleResult(
+                StepStatus.FAILED,
+                error=(f"the response point carries no {self.property_name}; "
+                       f"it carries: {sorted(chosen)}"),
+                property_name=self.property_name)
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return OracleResult(
+                StepStatus.FAILED,
+                error=f"{self.property_name} is not a number: {value!r}",
+                property_name=self.property_name)
+        if number != number or number in (float("inf"), float("-inf")):
+            return OracleResult(
+                StepStatus.FAILED,
+                error=f"{self.property_name} is not finite: {number}",
+                property_name=self.property_name)
+        return OracleResult(StepStatus.SUCCESS, value=number,
+                            property_name=self.property_name)
+
+    def _point(self, points: list) -> Optional[dict]:
+        """The response point this oracle was asked for, or `None`."""
+        if self.wavelength_nm is None:
+            for point in points:
+                if point.get("is_static"):
+                    return point
+            return None
+        want = self.wavelength_nm
+        # The workflow writes the wavelength as an energy and reads it back,
+        # so the point comes back as 1063.9999478 for a request of 1064.0.
+        # Measured on this host; a relative tolerance is what matches it.
+        tolerance = max(1e-3, 1e-5 * abs(want))
+        for point in points:
+            if point.get("is_static"):
+                continue
+            got = point.get("wavelength_nm")
+            if got is None:
+                continue
+            try:
+                if abs(float(got) - want) <= tolerance:
+                    return point
+            except (TypeError, ValueError):
+                continue
+        return None

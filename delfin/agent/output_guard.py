@@ -328,6 +328,10 @@ def scrub_secrets(text: str, *, exact_only: bool = False,
     cached = _scrub_cache_get(text, exact_values, exact_only)
     if cached is not None:
         return cached
+    # The memo is keyed on the text this call was ASKED about, not on the
+    # rewritten text below: the lookup above uses the input, so an entry
+    # stored under the scrubbed output could never answer that lookup.
+    input_text = text
     if exact_values is None:
         try:
             from .web_tools import _known_secret_values
@@ -371,13 +375,13 @@ def scrub_secrets(text: str, *, exact_only: bool = False,
         return WITHHELD
     text = held_out
     if exact_only:
-        _scrub_cache_put(text, exact_values, exact_only, text)
+        _scrub_cache_put(input_text, exact_values, exact_only, text)
         return text
     try:
         result = _redact_secrets(text, [])
     except Exception:
         result = text
-    _scrub_cache_put(text, exact_values, exact_only, result)
+    _scrub_cache_put(input_text, exact_values, exact_only, result)
     return result
 
 
