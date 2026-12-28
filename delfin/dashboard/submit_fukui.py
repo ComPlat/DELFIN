@@ -81,6 +81,11 @@ def submit_fukui_job(ctx, *, job_name, raw_input_value, control_text, time_limit
     cleaned_data, input_type = clean_input_data(raw_input_value)
 
     job_dir = ctx.calc_dir / safe_job_name
+    # The tab sends Fukui here before its own check for a taken folder:
+    # as every other submit path, never write over an earlier job.
+    if job_dir.exists():
+        print(f'Error: the job folder {safe_job_name} already exists: choose another job name.')
+        return False
     try:
         job_dir.mkdir(parents=True, exist_ok=True)
 

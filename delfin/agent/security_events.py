@@ -115,6 +115,8 @@ _KINDS = {
     "no_sandbox_mcp": ("🚫", "MCP tool refused: no sandbox configured"),
     "egress":         ("🌐", "Outbound data transfer"),
     "egress_blocked": ("🌐", "Network destination blocked (sandbox)"),
+    # The repeats of one refused local port, counted (egress_repeats).
+    "egress_denied_repeats": ("🌐", "Network destination blocked again (count)"),
     # The network of programs a command starts: which layer holds it.
     "network":        ("🌐", "Command network held by the egress proxy"),
     "network_missing": ("⚠", "Command network NOT (fully) held"),

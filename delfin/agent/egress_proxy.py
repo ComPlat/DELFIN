@@ -105,6 +105,8 @@ import weakref
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
+from . import egress_repeats as _repeats
+
 DEFAULT_ALLOWED_DOMAINS = (
     # Python packages
     "pypi.org", "files.pythonhosted.org",
@@ -617,6 +619,7 @@ class EgressProxy:
     def __init__(self, allowed_domains=None, allowed_ports=None, *,
                  connector: Optional[Callable[[str, int, float], socket.socket]] = None,
                  on_refusal: Optional[Callable[[str], None]] = None,
+                 on_repeats: Optional[Callable[[dict], None]] = None,
                  upload_ask_bytes: Optional[int] = None,
                  upload_domains=None):
         conf = _settings()
@@ -647,6 +650,9 @@ class EgressProxy:
         self._token_files: dict = {}
         # (id(perms), host, kind) -> the user's answer, kept for the session.
         self._answers: dict = {}
+        # A repeated refusal of one local port is recorded once (egress_repeats).
+        self._repeats = _repeats.LocalPortRefusals()
+        self._on_repeats = on_repeats
         self._ask_lock = threading.Lock()
         self._dir = tempfile.mkdtemp(prefix="dlf-egress-", dir=_short_base())
         os.chmod(self._dir, 0o700)
@@ -680,8 +686,18 @@ class EgressProxy:
         return self.tcp_port
 
     # -- lifecycle ----------------------------------------------------------
+    def _report_repeats(self, session: Optional[int] = None) -> None:
+        """Write the counted repeat refusals (``egress_repeats.flush``)."""
+        for row in self._repeats.flush(session):
+            try:
+                if self._on_repeats is not None:
+                    self._on_repeats(row)
+            except Exception:  # best-effort: a record callback must not break close or forget
+                pass
+
     def close(self) -> None:
         self._closed = True
+        self._report_repeats()
         for srv in (self._server, self._tcp):
             if srv is None:
                 continue
@@ -773,6 +789,7 @@ class EgressProxy:
         return path
 
     def _forget(self, key: int, token: str) -> None:
+        self._report_repeats(key)
         self._sessions.pop(token, None)
         if self._session_tokens.get(key) == token:
             self._session_tokens.pop(key, None)
@@ -890,7 +907,10 @@ class EgressProxy:
         """
         if not _is_loopback(host):
             return ""
-        return (" A server THIS session started is let through on the loopback "
+        return (" No local model server is available to commands: DELFIN "
+                "calls its configured provider itself, and that is the only "
+                "model route there is."
+                " A server THIS session started is let through on the loopback "
                 "with no setting at all: a listener of the command itself, or "
                 "one of the session's background jobs. This port is not one of "
                 "them, so whatever answers there was not started by this "
@@ -918,8 +938,8 @@ class EgressProxy:
         # the upload rules are unchanged, and no other host gains the port.
         if port not in self.allowed_ports and not _is_endpoint_address(host, port):
             return "deny", (
-                f"blocked by DELFIN's egress proxy: port {port} is not allowed "
-                f"(allowed: {', '.join(map(str, self.allowed_ports))}; "
+                _repeats.PORT_REFUSED.format(port=port)
+                + f" (allowed: {', '.join(map(str, self.allowed_ports))}; "
                 "setting agent.sandbox_network.allowed_ports)"
                 + self._refused_port_note(host, port)), False
         # The administrator's ceiling comes before every user rule, known
@@ -1123,7 +1143,8 @@ class EgressProxy:
                 if isinstance(host, str) and host:
                     self._answers[(key, host.lower(), "domain")] = bool(ok)
 
-    def _refuse(self, conn: socket.socket, code: int, reason: str) -> None:
+    def _refuse(self, conn: socket.socket, code: int, reason: str,
+                *, record: bool = True) -> None:
         body = (reason + "\n").encode("utf-8", "replace")
         head = (f"HTTP/1.1 {code} {'Forbidden' if code == 403 else 'Proxy Authentication Required' if code == 407 else 'Bad Gateway'}\r\n"
                 "Content-Type: text/plain; charset=utf-8\r\n"
@@ -1134,7 +1155,7 @@ class EgressProxy:
         # it, a client could read its 403 and look at the record before the
         # serving thread had written it (SLURM 7210626: proxy.refused == []
         # beside a correct 403) -- a security record trailing the event.
-        if code == 403 and self._on_refusal is not None:
+        if code == 403 and record and self._on_refusal is not None:
             try:
                 self._on_refusal(reason)
             except Exception:
@@ -1207,7 +1228,8 @@ class EgressProxy:
                     return
                 why = self.settle(host, port, perms=perms, peer_pid=peer)
                 if why:
-                    self._refuse(conn, 403, why)
+                    self._refuse(conn, 403, why, record=self._repeats.first(
+                        why, perms, host, port))
                     return
                 if self.upload_ask_bytes and (
                         not self.known(host, perms)
@@ -1247,7 +1269,8 @@ class EgressProxy:
                 if not why and not _own_server(perms, url.hostname, port, peer):
                     why = self._payload_refusal(target, url.hostname, perms)
                 if why:
-                    self._refuse(conn, 403, why)
+                    self._refuse(conn, 403, why, record=self._repeats.first(
+                        why, perms, url.hostname, port))
                     # Read and drop the body the client is still sending, so
                     # it reaches the 403 instead of a reset connection.
                     try:
@@ -1435,7 +1458,7 @@ def get_proxy() -> EgressProxy:
                                            blocked=True)
                 except Exception:
                     pass
-            _PROXY = EgressProxy(on_refusal=_record)
+            _PROXY = EgressProxy(on_refusal=_record, on_repeats=_repeats.record)
             import atexit
             atexit.register(_PROXY.close)
         return _PROXY
