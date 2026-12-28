@@ -77,6 +77,61 @@ def kill_process_group(proc):
         pass
 
 
+def process_tree_cpu_seconds(pid, proc_root="/proc"):
+    """CPU seconds (user + system) a child and everything it started have used.
+
+    The child's own ``utime + stime``, plus ``cutime + cstime`` (the children it
+    has already reaped), plus the same for every live descendant, found
+    through ``/proc/<pid>/task/<tid>/children``.  A process is counted once: a
+    descendant's time moves into its parent's ``cutime`` only when it is
+    reaped, and then it is no longer in the tree.
+
+    This is the clock of a time limit that must not depend on the machine: a
+    child that waits -- for the disk, for a core under load, stopped -- uses
+    no CPU time, so it cannot run out of it.  ``None`` when ``/proc`` cannot
+    say (not Linux, or the child is gone): the caller then has only the wall
+    clock.
+
+    Not counted: a descendant re-parented away from the tree (its parent
+    exited without reaping it).  A transient dip: a descendant reaped between
+    the read of its parent's ``stat`` and the read of its own drops out of
+    both for that one reading (its time is neither in the parent's ``cutime``
+    yet nor in a line of its own); the next reading has it again, in the
+    parent's ``cutime``.  A dip shifts a limit by at most one reading: the
+    judge keeps the largest reading so far (``max``), so a dip mostly delays
+    it; only when a dip coincides with an answer can the reset mark be up to
+    one poll interval low, and the limit then fires at most that much early.
+    The crystal key child compares each reading with its fixed start, so a
+    dip there only delays.
+    """
+    tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    total, seen, todo = 0, set(), [int(pid)]
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        try:
+            with open(f"{proc_root}/{p}/stat", encoding="ascii", errors="replace") as fh:
+                fields = fh.read().rsplit(")", 1)[1].split()
+            total += int(fields[11]) + int(fields[12]) + int(fields[13]) + int(fields[14])
+        except (OSError, IndexError, ValueError):
+            if p == int(pid):
+                return None
+            continue
+        try:
+            tasks = os.listdir(f"{proc_root}/{p}/task")
+        except OSError:
+            tasks = []
+        for tid in tasks:
+            try:
+                with open(f"{proc_root}/{p}/task/{tid}/children", encoding="ascii") as fh:
+                    todo.extend(int(x) for x in fh.read().split())
+            except (OSError, ValueError):
+                continue
+    return total / float(tick)
+
+
 def hapto_retry_wanted(error, hapto_approx, environ=None) -> bool:
     """Whether a hapto fail-fast answer is retried with ``hapto_approx=True``.
 
