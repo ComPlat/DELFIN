@@ -40,7 +40,7 @@ def test_non_destructive_commands_are_below_tier3():
     assert _command_tier("/orca set method PBE0") == 2
     assert _command_tier("/calc read CONTROL.txt") == 0
     assert _command_tier("/ui list") == 0
-    assert _command_tier("/ui refresh_btn click") == 2   # non-destructive button
+    assert _command_tier("/ui calc-copy-path-btn click") == 2   # non-destructive button
 
 
 # --- the hard gate decision -------------------------------------------------

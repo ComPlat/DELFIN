@@ -136,10 +136,19 @@ shared-rollback|shared-status)
     ssh -t "$HOST" "sudo $(pi_env)/usr/local/sbin/delfin-deploy ${action#shared-}"
     ;;
 landlock)
-    # As the admin (the agent user has no root), from the agent's deployed
-    # tree; tryboot falls back to the stock kernel by itself.
-    k="~${AGENT_USER:-delfin}/delfin/src/scripts/pi/pi_kernel_landlock.sh"
-    ssh -t "$HOST" "sudo bash $k build && sudo bash $k try"
+    # As the admin (the agent user has no root), with the script from THIS
+    # tree, uploaded into a mktemp directory of the admin's own: the copy in
+    # the agent's deployed tree is the agent account's to rewrite, and root
+    # never runs a file the agent account can write. tryboot falls back to
+    # the stock kernel by itself.
+    stage="$(mktemp -d)"
+    trap 'rm -rf "$stage"' EXIT
+    tr -d '\r' < "$HERE/pi_kernel_landlock.sh" > "$stage/pi_kernel_landlock.sh"
+    remote="$(tar -C "$stage" -cf - pi_kernel_landlock.sh \
+        | ssh "$HOST" 'd="$(mktemp -d)" && tar -xf - -C "$d" && echo "$d"')"
+    [[ "$remote" == /* ]] || { echo "error: upload of pi_kernel_landlock.sh failed" >&2; exit 1; }
+    k="$remote/pi_kernel_landlock.sh"
+    ssh -t "$HOST" "sudo bash '$k' build && sudo bash '$k' try; rc=\$?; rm -rf '$remote'; exit \$rc"
     ;;
 rollback|status)
     remote_env="$(pi_env)"

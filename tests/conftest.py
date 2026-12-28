@@ -15,6 +15,14 @@ from pathlib import Path
 
 import pytest
 
+# The shipped swarm slice is the live one: ``systemctl --user stop`` on it ends
+# every member running on the host. Set before any test module is imported
+# (collection included) and inherited by every child a test starts, so
+# ``swarm.guard_install._systemctl`` refuses a stop, kill or restart of any
+# unit that is not a test's own (``delfin-test-*``). Measured 2026-12-27: the
+# live slice was stopped five times by suite runs.
+os.environ["DELFIN_UNDER_TEST_SUITE"] = "1"
+
 # The suite runs every test in one process, and a process maps one C++
 # runtime: the first library that needs it decides for all later ones.
 # Test files import PyMuPDF directly (importorskip), past the product's
@@ -1607,6 +1615,25 @@ def _the_test_run_is_nobody_s_unattended_run(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_test_names_the_live_swarm_slice(monkeypatch):
+    """Every test's swarm settings name a slice of its own.
+
+    ``wave._DEFAULTS["slice"]`` is the live swarm's slice, and a test that
+    builds its settings from the defaults (``dict(wave._DEFAULTS, ...)``) and
+    reaches ``guard.emergency_stop`` ran ``systemctl --user stop`` on it:
+    ``tests/_swarm_misuse.Rig`` drove ``swarm wave emergency-stop`` twice and
+    stopped every running member on the host (2026-12-27). The refusal in
+    ``guard_install._systemctl`` is the second line: it raises on a stop of
+    any non-test unit while the suite runs, child processes included."""
+    try:
+        from delfin.agent.swarm import wave
+    except Exception:
+        return
+    monkeypatch.setitem(wave._DEFAULTS, "slice",
+                        "delfin-test-%d.slice" % os.getpid())
+
+
+@pytest.fixture(autouse=True)
 def _emergency_stop_reaches_no_real_process(monkeypatch):
     """The emergency stop ends this user's agent processes on the machine it
     is given from, found by command line and environment. From a test that
@@ -2075,6 +2102,27 @@ def requires_a_working_sandbox(fn):
         reason=(f"a caged command is refused here ({sandbox_refusal_reason()}); "
                 f"set {_ISOLATION_EXPECTED_ENV}=1 to make this a failure")
     )(fn)
+
+
+def the_filesystem_is_walled(argv) -> bool:
+    """Whether this argv confines the command's filesystem to its grants.
+
+    Not the same question as "does the word bwrap appear", nor as "does
+    ``--ro-bind`` appear". bwrap builds two different things: the WALL
+    (``--ro-bind / /`` plus the workspace bound writable) and the process
+    CAGE (``--dev-bind / /``, which unshares the pid namespace and masks
+    the session doors, a door that is a file with ``--ro-bind /dev/null
+    <file>``, and leaves the filesystem as it is). ``agent.bash_isolation``
+    switches the first, DELFIN_PROCESS_CAGE the second. The Landlock
+    wrapper walls with ``--fs <n>``; ``--fs 0`` is no wall.
+    """
+    parts = [str(p) for p in argv]
+    if any(parts[i:i + 3] == ["--ro-bind", "/", "/"] for i in range(len(parts))):
+        return True
+    if "--fs" in parts:
+        i = parts.index("--fs")
+        return i + 1 < len(parts) and parts[i + 1] != "0"
+    return False
 
 
 def sandbox_refusal_reason() -> str:
