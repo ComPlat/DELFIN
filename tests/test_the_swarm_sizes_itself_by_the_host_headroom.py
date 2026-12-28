@@ -239,11 +239,57 @@ def test_green_with_an_allowance_lets_a_member_start(rig, monkeypatch):
     assert _room(rig, monkeypatch) == (True, "")
 
 
-def test_yellow_starts_nothing(rig, monkeypatch):
+def _gelb(rig, mode):
+    cfg = rig["cfg"]
+    cfg["cfg"] = dict(cfg["cfg"], host_headroom=dict(cfg["cfg"]["host_headroom"],
+                                                     gelb=mode))
+
+
+def test_yellow_starts_nothing_under_the_stop_rule(rig, monkeypatch):
+    _gelb(rig, "stop")
     host_headroom.step(rig["cfg"]["cfg"], T0)
     _write(rig["ampel"], ampel="GELB", headroom=0.4)
     ok, why = _room(rig, monkeypatch)
     assert not ok and "GELB" in why
+
+
+@pytest.mark.parametrize("mode", ["", "Hold ", "bogus"])
+def test_an_unknown_gelb_rule_is_the_strict_one(mode):
+    got = host_headroom.config({"host_headroom": {"gelb": mode}})
+    assert got["gelb"] == ("hold" if mode.strip().lower() == "hold" else "stop")
+    assert host_headroom.config({"host_headroom": {}})["gelb"] == "hold"
+
+
+def test_yellow_holds_the_size_it_had(rig, monkeypatch):
+    """GELB keeps the allowance where it was: a low GELB headroom does not
+    lower it, a high one does not raise it, and a start that replaces an
+    ended member is let through."""
+    cfg = rig["cfg"]["cfg"]
+    host_headroom.step(cfg, T0)                         # GRUEN: first rise
+    assert host_headroom.allowance(cfg) == 10
+    _write(rig["ampel"], ampel="GELB", headroom=0.1, t=T0 + 60)
+    monkeypatch.setattr(host_headroom, "_now", lambda: T0 + 60)
+    got = host_headroom.step(cfg, T0 + 60)
+    assert (got["allowed"], got["decision"]) == (10, "GELB: hold")
+    assert host_headroom.allowance(cfg, T0 + 60) == 10  # not floor(0.1 x 40) = 4
+    assert autoscale.live_cap(cfg) == 10
+    ok, why = _room(rig, monkeypatch)              # held, but too low to replace
+    assert not ok and "below 0.50" in why
+    _write(rig["ampel"], ampel="GELB", headroom=0.5, t=T0 + 60)
+    assert host_headroom.allowance(cfg, T0 + 60) == 10
+    assert _room(rig, monkeypatch) == (True, "")
+    # Past the ramp interval GELB with full headroom still does not rise.
+    _write(rig["ampel"], ampel="GELB", headroom=1.0, t=T0 + 900)
+    monkeypatch.setattr(host_headroom, "_now", lambda: T0 + 900)
+    assert host_headroom.step(cfg, T0 + 900)["allowed"] == 10
+    # Back on GRUEN the ramp goes on from the held size.
+    _write(rig["ampel"], ampel="GRUEN", headroom=1.0, t=T0 + 1200)
+    monkeypatch.setattr(host_headroom, "_now", lambda: T0 + 1200)
+    assert host_headroom.step(cfg, T0 + 1200)["allowed"] == 20
+    # ROT and a stale reading still go to 0 as before.
+    _write(rig["ampel"], ampel="ROT", headroom=0.0, t=T0 + 1260)
+    monkeypatch.setattr(host_headroom, "_now", lambda: T0 + 1260)
+    assert host_headroom.step(cfg, T0 + 1260)["allowed"] == 0
 
 
 @pytest.mark.parametrize("ampel,t", [("ROT", T0), ("GRUEN", T0 - 600)])
