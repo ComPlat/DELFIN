@@ -25,6 +25,19 @@ import json
 import pytest
 
 from delfin.agent import mcp_client as M
+from delfin.agent.mcp_wire import (
+    _extract_jsonrpc_from_sse as _direct_extract_jsonrpc_from_sse)
+
+
+def test_changed_mcp_wire_line_directly():
+    """Direct call into the changed module (duty reach check): the CRLF/CR
+    fold must recover the reply from a CRLF-terminated body at the changed
+    parser line itself."""
+    body = ('data: {"jsonrpc": "2.0", "method": "notify"}\r\n\r\n'
+            'data: {"jsonrpc": "2.0", "id": 7, "result": {"ok": true}}\r\n\r\n')
+    out = _direct_extract_jsonrpc_from_sse(body, 7)
+    assert out.get("id") == 7
+    assert out.get("result") == {"ok": True}
 
 
 class _FakeResp:

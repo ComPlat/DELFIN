@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
+from delfin.agent.local_tools.code_language import (
+    _language_hint_for_write as _direct_hint_for_write)
 
 NOTE_MARKER = "non-English text in code"
 
@@ -52,6 +54,19 @@ def _edit(perms, name: str, content: str, old: str, new: str) -> str:
     _doc_executor.execute("read_file", {"path": name}, perms)
     return _doc_executor.execute("edit_file", {
         "path": name, "old_string": old, "new_string": new}, perms)
+
+
+def test_changed_code_language_line_directly():
+    """Direct call into the changed module (duty reach check): the inserted
+    filter inside ``_language_hint_for_write`` must report the new line even
+    when legacy lines already fill the cap."""
+    text = LEGACY + "# Neuer Kommentar: die Ausgabe\nx = 2\n"
+    out = _direct_hint_for_write(
+        Path("legacy.py"), text,
+        inserted=["# Neuer Kommentar: die Ausgabe\nx = 2"])
+    assert NOTE_MARKER in out
+    assert "Neuer Kommentar" in out
+    assert "Das ist alt" not in out
 
 
 def test_edit_below_the_cap_of_legacy_german_lines_is_still_flagged(perms):
