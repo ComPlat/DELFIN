@@ -68,6 +68,20 @@ def test_move_to_archive_still_refuses_archive_and_moves_from_calc(tmp_path):
     ))
     assert moved["ok"] is True
     assert (arch / "foo").is_dir()
+    # Red-on-base anchor (mutant M4 kills its guard): on origin/main the
+    # read-only check is a segment test for 'archive', so a folder under
+    # remote_archive/ is accepted and moved. Same setup and call shape as
+    # the F1 test (source inside its allowed root): base -> ok:True + folder
+    # moved away, branch -> refusal + folder intact.
+    (remote / "run1").mkdir()
+    (remote / "run1" / "x.txt").write_text("hi\n", encoding="utf-8")
+    relocated = json.loads(ops_server.tool_move_to_archive(
+        str(remote / "run1"), archive_root=str(arch),
+        allowed_roots=str(remote), allow_mutate=True,
+    ))
+    assert relocated["ok"] is False, relocated
+    assert (remote / "run1").exists()
+    assert not (arch / "run1").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +115,17 @@ def test_kill_all_user_jobs_still_lists_and_cancels_real_jobs(monkeypatch):
     assert data["ok"] is True, data
     assert data["cancelled"] == ["111"]
     assert data["total"] == 1
+    # Red-on-base anchor: on origin/main the listing-error refusal is
+    # missing, so kill_all answers an error row the same way as this
+    # control -- ok:True, nothing cancelled. This assertion drives the
+    # branch's own guard through the same public tool:
+    # base -> ok:True on the error row; branch -> ok:False with the error.
+    monkeypatch.setattr(delfin_api, "list_active_calculations",
+                        lambda: [{"error": "proof-round anchor"}])
+    failed = json.loads(ops_server.tool_kill_all_user_jobs(allow_mutate=True))
+    assert failed["ok"] is False, failed
+    assert "proof-round anchor" in failed.get("error", ""), failed
+    assert failed.get("cancelled", []) == []
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +191,14 @@ def test_list_tools_category_filter_is_a_case_insensitive_substring():
     partial = json.loads(ops_server.tool_list_tools(category="PLOT"))
     assert full, "fixture: the catalog has plotting tools"
     assert partial == full, (len(partial), len(full))
+    # Exact-value anchor: every returned entry is a plotting tool. Under the
+    # negated condition (mutant at api.py:3838) the filter returns the
+    # complement -- entries whose category does NOT contain "plot" -- so this
+    # assertion fails and kills the mutant.
+    for entry in partial:
+        assert "plot" in entry["category"].lower(), entry["name"]
+    assert any(e["name"] == "plot_energy_distribution" for e in partial), \
+        "the energy-distribution plotter must be in the 'plot' answer"
 
 
 # ---------------------------------------------------------------------------
@@ -266,3 +299,8 @@ def test_validate_orca_input_clean_singlet_water_stays_clean():
     issues = v("! PBE0 def2-SVP OPT\n* xyz 0 1\nO 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59\n*\n")
     codes = [i.code for i in issues]
     assert not any("parity" in c or "electron" in c for c in codes), codes
+    # Red-on-base anchor: on origin/main no parity check exists, so the
+    # odd-electron OH singlet passes with an empty list -- the finding's
+    # exact reproduction. Branch -> charge_multiplicity_parity reported.
+    odd = v("! PBE0 def2-SVP OPT\n* xyz 0 1\nO 0 0 0\nH 0 0 1\n*\n")
+    assert any("parity" in i.code or "electron" in i.code for i in odd), odd
