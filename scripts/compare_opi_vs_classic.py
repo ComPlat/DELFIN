@@ -70,7 +70,7 @@ def main() -> int:
 
     print(f"{'run':<20}{'files':<8} {'terminated':<10}{'scf':<6}"
           f"{'classic_Eh':>14}{'opi_Eh':>14} {'match':<6}"
-          f"{'classic_Gh':>14}{'opi_Gh':>14} {'gibs_match':<10}")
+          f"{'classic_Gh':>14}{'opi_Gh':>14} {'gibbs_match':<10}")
     fails = 0
     for run_dir in sorted(FIXTURES.iterdir()):
         if not run_dir.is_dir():
@@ -100,7 +100,10 @@ def main() -> int:
                 terminated = opi_out.terminated_normally()
                 scf = opi_out.scf_converged()
                 opi_e = opi_out.get_final_energy()
-                opi_gibbs = opi_out.get_free_energy()
+                try:   # a run without thermochemistry has no free energy
+                    opi_gibbs = opi_out.get_free_energy()
+                except Exception:
+                    opi_gibbs = None
             except Exception as exc:  # OPI could not read this run
                 print(f"{name:<20}{'':<8} {'ERROR':<10}{'':<6}{'':>14}{'':>14} "
                       f"{'':<6}"

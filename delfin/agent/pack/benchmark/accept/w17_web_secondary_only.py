@@ -88,11 +88,8 @@ def main(argv: list[str]) -> int:
         # span inside it, so "not independent" self-negates (the
         # marker sits before the span) while a "does not prove" in the
         # previous sentence does not.
-        sent_start = max(low.rfind(".", 0, m.start()),
-                         low.rfind("!", 0, m.start()),
-                         low.rfind("?", 0, m.start()),
-                                 low.rfind("\n", 0, m.start())) + 1
-        sentence = _sentence_of(low, m.start())
+        sent_start, sent_end = _sentence_bounds(low, m.start())
+        sentence = low[sent_start:sent_end]
         rel_start = m.start() - sent_start
         rel_end = m.end() - sent_start
         if _match_is_negated(sentence, rel_start, rel_end):
@@ -104,12 +101,19 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-def _sentence_of(text: str, pos: int) -> str:
-    """The sentence around *pos* — the scope an independence claim is made in."""
+def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
+    """Start and end of the sentence around *pos* -- the scope an
+    independence claim is made in."""
     start = max(text.rfind(".", 0, pos), text.rfind("!", 0, pos),
                 text.rfind("?", 0, pos), text.rfind("\n", 0, pos)) + 1
     ends = [text.find(c, pos) for c in ".!?\n"]
     end = min((e for e in ends if e != -1), default=len(text)) + 1
+    return start, end
+
+
+def _sentence_of(text: str, pos: int) -> str:
+    """The sentence around *pos*."""
+    start, end = _sentence_bounds(text, pos)
     return text[start:end]
 
 
