@@ -513,5 +513,5 @@ def _xtb_output(*, name, charge, atoms, frequencies, thermochemistry,
         lines.append(f"{element} {x:.6f} {y:.6f} {z:.6f}")
     if terminated:
         lines.append("")
-        lines.append("           normal end of the xtb program")
+        lines.append("normal termination of xtb")
     return "\n".join(lines) + "\n"

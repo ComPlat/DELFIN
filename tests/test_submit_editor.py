@@ -699,7 +699,11 @@ def test_polyhedra_are_offered_without_the_force_field_being_on_first():
     from delfin.dashboard import tab_submit
 
     source = _EDITOR_PY
-    handler = source.split('def on_submit_pick_sync')[1].split('\n    def ')[0]
+    # The pick handler hands the offer to the helper the method switch also
+    # asks, so the boxes come back when a browser method is chosen again.
+    picked = source.split('def on_submit_pick_sync')[1].split('\n    def ')[0]
+    assert '_offer_for_selection(indices)' in picked
+    handler = source.split('def _offer_for_selection')[1].split('\n    def ')[0]
     assert '_perception_for(xyz)' in handler
     assert "state.get('perceived')" not in handler
     # And when nothing can be offered for a metal, the reason is shown.
@@ -759,7 +763,7 @@ def test_a_held_polyhedron_survives_selecting_something_else():
     from delfin.dashboard import tab_submit
 
     source = _TAB_AND_EDITOR
-    handler = source.split('def on_submit_pick_sync')[1].split('\n    def ')[0]
+    handler = source.split('def _offer_for_selection')[1].split('\n    def ')[0]
     assert "state['poly_offer_metal'] = None" in handler
     assert "state['poly_metal'] = None" not in handler
     # Applying a geometry is what binds it to a metal, and removing it unbinds.
@@ -1278,7 +1282,7 @@ def test_a_hybridisation_can_be_forced_on_a_whole_selection():
 
     # The perception has to be available for any pick count, not just one --
     # it used to be fetched only inside the single-atom polyhedron branch.
-    sync = source.split('def on_submit_pick_sync')[1].split('\n    def ')[0]
+    sync = source.split('def _offer_for_selection')[1].split('\n    def ')[0]
     assert 'if xyz and indices:' in sync
     assert sync.index('_perception_for(xyz)') < sync.index('polyhedron_options(')
 
@@ -1327,7 +1331,7 @@ def test_a_polyhedron_held_on_one_metal_is_not_offered_for_the_next():
     from delfin.dashboard import tab_submit
 
     source = _EDITOR_PY
-    body = source.split('def on_submit_pick_sync')[1].split('\n    def ')[0]
+    body = source.split('def _offer_for_selection')[1].split('\n    def ')[0]
     assert 'offered = {code for code, _label in choices}' in body
     assert 'submit_poly_dd.value = applied if applied in offered else \'\'' in body
 

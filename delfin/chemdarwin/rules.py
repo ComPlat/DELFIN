@@ -40,6 +40,9 @@ __all__ = [
     "load_pattern_file",
     "register_rule_file",
     "rules_default_text",
+    "rule_file_digest",
+    "rule_file_digest_bytes",
+    "MAX_RULE_LINE_BYTES",
     "shipped_rules_dir",
     "SHIPPED_ORGANIC_RULES",
     "SHIPPED_FORBIDDEN_PATTERNS",
@@ -108,6 +111,44 @@ def _compiled_reaction(smarts: str):
     return reaction
 
 
+def rule_file_digest(path: Path | str) -> str:
+    """The sha256 of a rule (or pattern) file's bytes, hex.
+
+    Provenance belongs to the loader, not to every caller: a record that
+    quotes a rule set needs the digest of the bytes the loader READ, and a
+    caller computing its own digest would read the file a second time and
+    could read different bytes than the load did. This parses nothing -- it
+    hashes what is on disk -- so it is not a second loader.
+    """
+    file = Path(path)
+    if not file.is_file():
+        raise RuleFileError(f"rule file not found: {file}")
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+#: The per-line byte bound of a rule or pattern file, checked before the
+#: line reaches RDKit's compiler (see ``load_rule_file``). A curated rule
+#: line is a reaction SMARTS a chemist typed: a few hundred bytes. 1 MiB
+#: is generous to every legitimate line and still bounded -- the compile
+#: cost of one line scales with the line, and an unbounded read was
+#: measured past 8 GiB of resident memory on a 20 MiB line.
+MAX_RULE_LINE_BYTES = 1_000_000
+
+
+def rule_file_digest_bytes(data: bytes) -> str:
+    """The sha256 of the bytes a loader READ, hex -- not a second read.
+
+    ``rule_file_digest`` hashes what is on disk NOW; a caller that loads a
+    rule set and then hashes the path again can hash different bytes than
+    the load compiled, so the record's ``sha256`` names a file the space
+    was never built from. This helper hashes the bytes already in hand, so
+    the digest and the load are the SAME read: provenance belongs to the
+    bytes, not to the path. Pair them: ``load`` reads once, this digests
+    what the load read.
+    """
+    return hashlib.sha256(data).hexdigest()
+
+
 def _declared_count(comment_line: str, kind: str) -> int | None:
     """The count a header comment declares ("# rules: 18"), if any."""
     match = re.match(rf"#\s*{kind}:\s*(\d+)\s*$", comment_line)
@@ -135,19 +176,47 @@ def load_rule_file(path: Path | str) -> list[Rule]:
     silent skip. A missing file raises the same error, so a caller that
     points ``--rules`` at a typo learns the path, not ``None``.
     """
+    rules, _sha256 = load_rule_file_with_digest(path)
+    return rules
+
+
+def load_rule_file_with_digest(path: Path | str) -> tuple[list[Rule], str]:
+    """Read ONCE: the rules AND the digest of the same bytes.
+
+    A record that quotes a rule set needs the digest of the bytes the
+    loader READ -- not a second read of the path, which can name bytes
+    the rules were never compiled from (the file changed between the
+    load and the digest). One read here feeds both: ``rules`` are what
+    the engine compiles, ``sha256`` names those bytes in the record.
+
+    Raises :class:`RuleFileError` the same way ``load_rule_file`` does.
+    """
     file = Path(path)
     if not file.is_file():
         raise RuleFileError(f"rule file not found: {file}")
+    file_bytes = file.read_bytes()
+    sha256 = hashlib.sha256(file_bytes).hexdigest()
+    text = file_bytes.decode("utf-8")
     rules: list[Rule] = []
     declared: int | None = None
-    for number, raw in enumerate(
-            file.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             count = _declared_count(stripped, "rules")
             if count is not None:
                 declared = count
             continue
+        # The byte bound belongs BEFORE compile, not after: RDKit's
+        # reaction compiler expands a SMARTS without limit, and the cost
+        # of one line scales with the line (measured 1 MiB -> 2 s, 4 MiB
+        # -> 7.7 s, unbounded past that -- the review killed a process at
+        # 8 GiB). A curated rule file is hand-sized; anything over the cap
+        # is refused with the file and line number, as any malformed line
+        # is, before the compiler sees it.
+        if len(raw.encode("utf-8")) > MAX_RULE_LINE_BYTES:
+            raise RuleFileError(
+                f"{file}:{number}: line exceeds {MAX_RULE_LINE_BYTES} "
+                                f"bytes (the compile is unbounded past that)")
         smarts, comment = _strip_comment(stripped)
         if ">>" not in smarts:
             raise RuleFileError(
@@ -179,7 +248,7 @@ def load_rule_file(path: Path | str) -> list[Rule]:
         raise RuleFileError(
             f"{file}: the header declares {declared} rules but the file "
             f"holds {len(rules)}; it looks truncated or edited")
-    return rules
+    return rules, sha256
 
 
 def load_pattern_file(path: Path | str) -> list[str]:
@@ -210,6 +279,13 @@ def load_pattern_file(path: Path | str) -> list[str]:
         # terminal command inside a SMARTS string.
         if any(ord(c) < 32 or 127 <= ord(c) < 160 for c in stripped):
             raise RuleFileError(f"{file}:{number}: control character")
+        # The same byte bound the rule loader applies (see load_rule_file):
+        # a pattern line feeds the same RDKit compiler and the same kind
+        # of curated file, so the bound is one constant, named once.
+        if len(raw.encode("utf-8")) > MAX_RULE_LINE_BYTES:
+            raise RuleFileError(
+                f"{file}:{number}: line exceeds {MAX_RULE_LINE_BYTES} "
+                                f"bytes (the compile is unbounded past that)")
         # A pattern RDKit cannot read is not a constraint: it used to load,
         # and the engine then dropped it silently when MolFromSmarts
         # returned None -- so a typo in a shipped pattern file removed a
