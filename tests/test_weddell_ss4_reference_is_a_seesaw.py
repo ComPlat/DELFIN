@@ -20,7 +20,9 @@ state.
 """
 from __future__ import annotations
 
+import json
 import math
+import multiprocessing
 import os
 import subprocess
 import sys
@@ -58,6 +60,28 @@ def _seesaw_vectors(axial_deg, equatorial_deg):
 def _cn4_measurements(refs, Vn):
     """CShM of one donor set against every CN4 reference."""
     return {k[1]: MCS.cshm(Vn, refs[k]) for k in refs if k[0] == "CN4"}
+
+
+def _pair_angles(Vn):
+    """The six L-M-L angles of a four-point donor set in degrees, largest first (a >= b)."""
+    return sorted((math.degrees(math.acos(float(np.clip(
+        np.dot(np.asarray(Vn)[i], np.asarray(Vn)[j]), -1.0, 1.0))))
+        for i in range(4) for j in range(i + 1, 4)), reverse=True)
+
+
+def _write_seesaw_crystal(path, axial_deg=173.1, equatorial_deg=101.6):
+    """A minimal five-atom seesaw centre (one metal, four donors) as an xyz file."""
+    axial, equatorial = math.radians(axial_deg), math.radians(equatorial_deg)
+    pts = [(0.0, 0.0, 0.0)]
+    for vx, vy, vz in ((math.sin(axial / 2), 0.0, math.cos(axial / 2)),
+                       (-math.sin(axial / 2), 0.0, math.cos(axial / 2)),
+                       (0.0, math.sin(equatorial / 2), -math.cos(equatorial / 2)),
+                       (0.0, -math.sin(equatorial / 2), -math.cos(equatorial / 2))):
+        pts.append((2.3 * vx, 2.3 * vy, 2.3 * vz))
+    path.write_text(
+        "5\ntitle\n" + "".join(f"Pd {x:.5f} {y:.5f} {z:.5f}\n" if i == 0
+                               else f"Cl {x:.5f} {y:.5f} {z:.5f}\n"
+                               for i, (x, y, z) in enumerate(pts)), encoding="utf-8")
 
 
 # --- J1: an SF4-like set is SS-4 ------------------------------------------------------------
@@ -160,14 +184,19 @@ def test_j4_switch_off_is_bit_identical_to_the_array_shipped_before():
                           np.ascontiguousarray(np.array(BASE_SS4)))
 
 
-def test_j4_the_shipped_reference_still_holds_two_nearly_linear_pairs():
-    """The OFF reference is what it was: 168.6 and 160.4 deg.  Byte identity is not enough --
-    this names WHY the switch exists, so a reader sees the defect the switch repairs."""
-    angs = sorted((math.degrees(math.acos(float(np.clip(
-        np.dot(np.array(BASE_SS4)[i], np.array(BASE_SS4)[j]), -1.0, 1.0))))
-        for i in range(4) for j in range(i + 1, 4)), reverse=True)
-    assert angs[0] == pytest.approx(168.6, abs=0.05), angs
-    assert angs[1] == pytest.approx(160.4, abs=0.05), angs
+def test_j4_the_shipped_reference_held_two_nearly_linear_pairs_and_the_switch_replaces_them():
+    """The OFF reference is what shipped before: 168.6 and 160.4 deg, TWO nearly linear pairs
+    -- the defect, recorded here so a reader sees what the switch repairs.  The ON reference is
+    a true seesaw.  On the base the reference function takes no state, so this test is red there
+    for the reason it names: the switch does not exist."""
+    off = MCS._ref_polyhedra(False)[SS4]
+    assert np.array_equal(np.ascontiguousarray(off), np.ascontiguousarray(np.array(BASE_SS4)))
+    off_angs = _pair_angles(off)
+    assert off_angs[0] == pytest.approx(168.6, abs=0.05), off_angs
+    assert off_angs[1] == pytest.approx(160.4, abs=0.05), off_angs
+    on_angs = _pair_angles(MCS._ref_polyhedra(True)[SS4])
+    assert on_angs[0] >= 160.0, on_angs           # one nearly linear axial pair
+    assert 80.0 <= on_angs[1] <= 135.0, on_angs   # and a clearly bent equatorial pair
 
 
 def test_j4_the_switch_is_off_by_default_in_a_fresh_process():
@@ -265,17 +294,7 @@ def test_j6_the_generator_returns_the_medians_of_known_angle_pairs(tmp_path, mon
     # window) -- that is the window working, and J2 above pins the square plane's own label.
     corpus = tmp_path / "corpus"
     corpus.mkdir()
-    axial, equatorial = math.radians(173.1), math.radians(101.6)
-    pts = [(0.0, 0.0, 0.0)]
-    for vx, vy, vz in ((math.sin(axial / 2), 0.0, math.cos(axial / 2)),
-                       (-math.sin(axial / 2), 0.0, math.cos(axial / 2)),
-                       (0.0, math.sin(equatorial / 2), -math.cos(equatorial / 2)),
-                       (0.0, -math.sin(equatorial / 2), -math.cos(equatorial / 2))):
-        pts.append((2.3 * vx, 2.3 * vy, 2.3 * vz))
-    (corpus / "9000001.xyz").write_text(
-        "5\ntitle\n" + "".join(f"Pd {x:.5f} {y:.5f} {z:.5f}\n" if i == 0
-                               else f"Cl {x:.5f} {y:.5f} {z:.5f}\n"
-                               for i, (x, y, z) in enumerate(pts)), encoding="utf-8")
+    _write_seesaw_crystal(corpus / "9000001.xyz")
     ids = corpus / "ids.txt"
     ids.write_text("9000001\n", encoding="utf-8")
     got, n_cn4, n_struct = G.measure(str(corpus), str(ids))
@@ -309,14 +328,165 @@ def test_j6_the_window_selects_on_angles_alone():
     assert G.is_seesaw_like(170.0, 79.9) is False     # an equatorial pair too narrow
 
 
-# --- control: passes on the base as well as on the branch ------------------------------------
-# These two call what BOTH trees have -- the module-level ``_REFS`` and ``cshm`` -- so a
-# control failure here means the change broke something the base already did, not that the
-# switch is missing.  That is what makes them a control.
+# --- J6b: the generator's corpus handling and its command line ---------------------------------
+# Each test here drives one branch of the generator through its product entry point
+# (corpus_ids / measure / main).  Every one is red on the base for the reason it names: the
+# generator does not exist there.
+
+def test_j6_corpus_ids_intersects_the_id_list(tmp_path):
+    """With an ids file, only the listed structures are measured: two crystals on disk, one
+    named -- one measured.  The intersection, not the folder."""
+    from delfin.crystaltables.generators import ss4_angles as G
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_seesaw_crystal(corpus / "9000001.xyz")
+    _write_seesaw_crystal(corpus / "9000002.xyz", axial_deg=170.0, equatorial_deg=110.0)
+    ids = corpus / "ids.txt"
+    ids.write_text("9000001\n", encoding="utf-8")
+    assert G.corpus_ids(str(corpus), str(ids)) == ["9000001"]
+    pairs, n_cn4, n_struct = G.measure(str(corpus), str(ids))
+    assert (n_struct, n_cn4) == (1, 1), (n_struct, n_cn4, pairs)
+
+
+def test_j6_corpus_ids_never_returns_a_lockbox_id(tmp_path):
+    """An id ending in the lockbox suffix is never returned, so it is never read.  The corpus
+    holds one normal and one lockbox-named crystal (a synthetic fixture built here, not COD
+    data); the returned list -- and what measure reads -- holds only the normal one."""
+    from delfin.crystaltables.generators import ss4_angles as G
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_seesaw_crystal(corpus / "9000001.xyz")
+    _write_seesaw_crystal(corpus / "9000000.xyz")   # synthetic, ends in 0: the lockbox suffix
+    assert G.corpus_ids(str(corpus)) == ["9000001"]
+    pairs, n_cn4, n_struct = G.measure(str(corpus))
+    assert (n_struct, n_cn4) == (1, 1), (n_struct, n_cn4, pairs)
+
+
+def test_j6_measure_limit_caps_the_structures_it_reads(tmp_path):
+    """--limit caps the structures measured even when the folder holds more, and the cap counts
+    FROM THE FRONT: with two crystals and limit=1 exactly one is read -- the first id, and its
+    centre is the one measured.  The second crystal holds a DIFFERENT angle pair, so reading
+    from the back instead of the front would report that pair, and reading both would report
+    two centres."""
+    from delfin.crystaltables.generators import ss4_angles as G
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_seesaw_crystal(corpus / "9000001.xyz")                              # (173.1, 101.6)
+    _write_seesaw_crystal(corpus / "9000002.xyz", axial_deg=170.0, equatorial_deg=110.0)
+    pairs, n_cn4, n_struct = G.measure(str(corpus), limit=1)
+    assert (n_struct, n_cn4) == (1, 1), (n_struct, n_cn4, pairs)
+    assert len(pairs) == 1, pairs
+    a_got, b_got = pairs[0]
+    assert a_got == pytest.approx(173.1, abs=1e-3), pairs   # the FIRST crystal, not the second
+    assert b_got == pytest.approx(101.6, abs=1e-3), pairs
+    pairs, n_cn4, n_struct = G.measure(str(corpus))
+    assert (n_struct, n_cn4) == (2, 2), (n_struct, n_cn4, pairs)
+
+
+def test_j6_measure_uses_the_pool_only_when_asked_and_possible(tmp_path, monkeypatch):
+    """The worker pool is used exactly when workers > 1 AND more than one structure remains:
+    never for a single structure, and never when the caller asked for serial."""
+    from delfin.crystaltables.generators import ss4_angles as G
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_seesaw_crystal(corpus / "9000001.xyz")
+    _write_seesaw_crystal(corpus / "9000002.xyz", axial_deg=170.0, equatorial_deg=110.0)
+    one = tmp_path / "one"
+    one.mkdir()
+    _write_seesaw_crystal(one / "9000003.xyz")
+    calls = []
+
+    class _RecordingPool:
+        def __init__(self, *a, **k):
+            calls.append(a)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, fn, paths, chunksize=1):
+            return [fn(p) for p in paths]
+
+    monkeypatch.setattr(multiprocessing, "Pool", _RecordingPool)
+    pairs, n_cn4, n_struct = G.measure(str(corpus), workers=2)
+    assert (n_struct, n_cn4, len(pairs)) == (2, 2, 2), (n_struct, n_cn4, pairs)
+    assert len(calls) == 1, calls                      # the pool WAS used
+    calls.clear()
+    pairs, n_cn4, n_struct = G.measure(str(corpus), workers=1)
+    assert (n_struct, len(pairs)) == (2, 2), (n_struct, pairs)
+    assert calls == [], calls                          # serial: no pool
+    pairs, n_cn4, n_struct = G.measure(str(one), workers=2)
+    assert (n_struct, len(pairs)) == (1, 1), (n_struct, pairs)
+    assert calls == [], calls                          # one structure: no pool
+
+
+def test_j6_main_reports_the_measurement_as_json(tmp_path, capsys):
+    """--json prints the measurement as JSON: the angles, the source, n and the window used."""
+    from delfin.crystaltables.generators import ss4_angles as G
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_seesaw_crystal(corpus / "9000001.xyz")
+    rc = G.main(["--corpus", str(corpus), "--json"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    rec = json.loads(out)
+    assert rec["source"] == G.LITERATURE_SOURCE        # one centre is below the minimum
+    assert rec["angles"] == list(G.LITERATURE_ANGLES)
+    assert rec["n"] == 1 and rec["n_cn4_centres"] == 1
+    assert rec["window"] == {"a_min": G.A_MIN_DEG, "b_lo": G.B_LO_DEG, "b_hi": G.B_HI_DEG}
+    assert rec["min_n"] == G.MIN_N
+
+
+def test_j6_main_says_so_when_it_falls_back_to_the_octahedron(tmp_path, capsys, monkeypatch):
+    """Below the minimum the command says so out loud; at or above it, it does not."""
+    from delfin.crystaltables.generators import ss4_angles as G
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_seesaw_crystal(corpus / "9000001.xyz")
+    rc = G.main(["--corpus", str(corpus)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "fewer than" in out and G.LITERATURE_SOURCE in out, out   # the fallback, said out loud
+    # at or above the minimum the note is gone: one centre, minimum lowered to one
+    monkeypatch.setattr(G, "MIN_N", 1)
+    rc = G.main(["--corpus", str(corpus)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "fewer than" not in out, out
+    assert f"source={G.COD_SOURCE}" in out, out
+
+
+def test_j6_main_writes_the_slot_file_only_when_asked(tmp_path, capsys):
+    """--out writes the slot's override file in the slot's own format; without it, nothing is
+    written and the command still succeeds."""
+    from delfin.crystaltables.generators import ss4_angles as G
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_seesaw_crystal(corpus / "9000001.xyz")
+    slot = tmp_path / "slot" / "metric_coord_shape.SS4_ANGLES.tsv"
+    rc = G.main(["--corpus", str(corpus), "--out", str(slot)])
+    capsys.readouterr()
+    assert rc == 0
+    text = slot.read_text(encoding="utf-8")
+    assert text.startswith("# source: "), text
+    assert f"value\t{G.LITERATURE_ANGLES[0]} {G.LITERATURE_ANGLES[1]}\n" in text, text
+    # and a run without --out writes no file and still succeeds
+    rc = G.main(["--corpus", str(corpus)])
+    capsys.readouterr()
+    assert rc == 0
+    assert sorted(p.name for p in tmp_path.rglob("*.tsv")) == [slot.name]
+
+
+# --- control: the instrument itself, asked for in both switch states ----------------------------
+# The assertions below are the ones that must hold whatever the switch does -- a break here is a
+# break of the change, not of the feature.  They ask the reference function for both states, so
+# on the base -- where it takes no state -- they are red for the reason the change names.
 
 def test_control_the_reference_set_is_complete_unit_and_reproducible():
     """``_REFS`` holds every CN4 shape as unit vectors, and the shape measure of each against
-    itself is 0 -- on the base and on the branch alike."""
+    itself is 0; the OFF state is the shipped array and the ON state keeps the same keys."""
     refs = MCS._REFS
     cn4 = sorted(name for (cn, name) in refs if cn == "CN4")
     assert "SS-4 seesaw" in cn4 and "SP-4 square planar" in cn4 and "T-4 tetrahedron" in cn4
@@ -324,14 +494,32 @@ def test_control_the_reference_set_is_complete_unit_and_reproducible():
         assert np.allclose(np.linalg.norm(refs[key], axis=1), 1.0), key
     for key in (("CN4", "SS-4 seesaw"), ("CN4", "SP-4 square planar"), ("CN4", "T-4 tetrahedron")):
         assert MCS.cshm(refs[key].copy(), refs[key]) == pytest.approx(0.0, abs=1e-9), key
+    # both states exist, differ in the SS-4 entry alone, and the OFF state is the shipped array
+    off_refs, on_refs = MCS._ref_polyhedra(False), MCS._ref_polyhedra(True)
+    assert set(off_refs) == set(on_refs)
+    changed = {k for k in off_refs
+               if not np.array_equal(np.ascontiguousarray(off_refs[k]),
+                                     np.ascontiguousarray(on_refs[k]))}
+    assert changed == {SS4}, changed
+    assert np.array_equal(np.ascontiguousarray(off_refs[SS4]),
+                          np.ascontiguousarray(np.array(BASE_SS4)))
 
 
 def test_control_cshm_separates_the_three_cn4_shapes_on_both_trees():
     """``cshm`` still tells the three CN4 references apart -- the instrument the switch changes
-    is the same instrument before and after, so a break here is a break of the change."""
+    is the same instrument before and after, so a break here is a break of the change.  Each
+    ideal shape is closest to itself in BOTH switch states."""
     refs = MCS._REFS
     ideal = {name: refs[("CN4", name)]
              for name in ("SS-4 seesaw", "SP-4 square planar", "T-4 tetrahedron")}
     for name, ref in ideal.items():
         best = min(ideal, key=lambda o: MCS.cshm(ref.copy(), ideal[o]))
         assert best == name, (name, best)
+    for state in (False, True):
+        refs_s = MCS._ref_polyhedra(state)
+        for name in ("SS-4 seesaw", "SP-4 square planar", "T-4 tetrahedron"):
+            key = ("CN4", name)
+            ref = refs_s[key]
+            best = min((k for k in refs_s if k[0] == "CN4"),
+                       key=lambda k: MCS.cshm(ref.copy(), refs_s[k]))
+            assert best == key, (state, name, best)
