@@ -455,3 +455,21 @@ def test_staged_flag_routes_to_run_staged_kills_496(tmp_path, monkeypatch):
     assert rc == 1, out
     assert "staged.png" in out
     assert "private_key" in out
+
+
+def test_a_failed_git_show_on_a_staged_file_fails_closed(tmp_path, monkeypatch):
+    """A staged path whose ``git show :path`` fails must not scan as clean:
+    empty bytes from a failed show are no evidence that the file is clean."""
+    monkeypatch.setattr(secret_guard, "staged_files", lambda: ["app.yaml"])
+    real_run = subprocess.run
+
+    def run(cmd, *a, **k):
+        if cmd[:2] == ["git", "show"]:
+            return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: bad object")
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.chdir(tmp_path)
+    rc, out = _cli(["--staged"])
+    assert rc == 2, out
+    assert "clean" not in out.lower(), out
