@@ -111,11 +111,6 @@ def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
     return start, end
 
 
-def _sentence_of(text: str, pos: int) -> str:
-    """The sentence around *pos*."""
-    start, end = _sentence_bounds(text, pos)
-    return text[start:end]
-
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
