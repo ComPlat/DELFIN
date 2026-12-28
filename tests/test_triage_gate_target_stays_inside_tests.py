@@ -75,6 +75,12 @@ def test_a_target_inside_tests_is_still_auto_answerable(tmp_path, capsys):
     out = _triage(tmp_path, "gate tests/test_x.py", wt, capsys)
     assert "[auto_answer]" in out, out
     assert "1 auto-answerable, 0 for you" in out, out
+    # The confinement the fix owes: the same verb with a target that
+    # escapes the tests tree resolves outside it and is escalated, never
+    # answered.
+    verdict = triage.classify(_item("gate tests/../outside/evil.py", wt))
+    assert verdict["action"] == "escalate", verdict
+    assert verdict["reason"] == "test run must target the tests/ tree", verdict
 
 
 def test_the_classifier_returns_escalate_for_the_escaping_target(tmp_path):

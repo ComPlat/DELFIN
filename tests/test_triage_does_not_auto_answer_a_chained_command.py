@@ -60,6 +60,12 @@ def test_a_plain_gate_run_is_still_auto_answerable(tmp_path, capsys):
     out = _triage(tmp_path, "gate tests/test_x.py", capsys)
     assert "[auto_answer]" in out, out
     assert "1 auto-answerable, 0 for you" in out, out
+    # The exact verdict the plain run earns must stay an auto-answer even
+    # while the chain guard escalates everything else: the same command
+    # carrying a second line is escalated, never answered.
+    chained = triage.classify(_item("gate tests/test_x.py\npython /tmp/x.py"))
+    assert chained["action"] == "escalate", chained
+    assert chained["reason"] == "chained command", chained
 
 
 def test_triage_answer_refuses_the_chained_command(monkeypatch, tmp_path):

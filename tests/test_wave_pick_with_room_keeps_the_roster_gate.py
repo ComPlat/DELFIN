@@ -159,3 +159,15 @@ def test_a_served_model_still_starts(endpoint, waves):
     out = wave.start("r3", [_task("a", "alias-served-flash")],
                      str(waves["repo"]), wait=False)
     assert out["started"] == ["a"], out
+    # The exact refusal the fix owes on this same path: with the served
+    # model at cap, the fallback pick is the only picker left -- and it
+    # must refuse a model the endpoint does not list, never start it.
+    cfg["model_caps"] = {"alias-served-flash": 1}
+    wave.settings = lambda: dict(cfg)
+    out2 = wave.start("r4", [_task("a", "alias-served-flash"),
+                             _task("b", "gone-model")],
+                      str(waves["repo"]), wait=False)
+    assert out2["started"] == [], out2
+    ev = [e for e in _events(wave, "r4") if e["kind"] == "start_refused"]
+    assert any(e["id"] == "b"
+               and "does not list model gone-model" in e["why"] for e in ev), ev
