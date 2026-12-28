@@ -388,8 +388,16 @@ def staged_files() -> list[str]:
 def staged_blob(relpath: str) -> bytes:
     """The staged content as raw bytes: a binary (PNG, PDF, gzip) must not
     crash the pre-commit hook with a UnicodeDecodeError."""
-    return subprocess.run(["git", "show", f":{relpath}"], capture_output=True,
-                          timeout=120).stdout
+    try:
+        done = subprocess.run(["git", "show", f":{relpath}"], capture_output=True,
+                              timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"git show :{relpath}: {exc}") from exc
+    if done.returncode != 0:
+        # Fail closed like _git: empty bytes from a failed show would scan clean.
+        why = (done.stderr or b"").decode(errors="replace").strip().splitlines()
+        raise GitError(f"git show :{relpath} failed" + (f": {why[-1]}" if why else ""))
+    return done.stdout
 
 
 def _has_binary_suffix(relpath: str) -> bool:
