@@ -33,8 +33,17 @@ def start_room(cfg: dict) -> tuple[bool, str]:
     The contract ``wave._room`` always had -- the sentence is the refusal
     the gate made, word for word. ``cfg`` is the wave settings dict: only
     ``max_load_per_core``, ``min_available_gb`` and ``min_available_frac``
-    are read from it.
+    are read from it, and ``host_headroom`` when that block is on: the host
+    watch's light (GELB and ROT start nothing), its headroom (0 starts
+    nothing, fail-safe on a stale or missing reading) and the quiet window.
     """
+    try:
+        from . import host_headroom
+        why = host_headroom.start_refusal(cfg)
+        if why:
+            return False, why
+    except Exception as exc:  # a broken reader holds, it never waves through
+        return False, f"host headroom unreadable ({type(exc).__name__})"
     try:
         load1 = os.getloadavg()[0]
         cores = os.cpu_count() or 1
@@ -58,7 +67,10 @@ def _kind(why: str) -> str:
     """Which gate said it -- "load" or "memory" -- ignoring the numbers,
     so a hold that goes on for two hours at load 707 then 711 keeps its
     since stamp instead of restarting the clock on every pass."""
-    return "load" if str(why).startswith("load") else "memory"
+    text = str(why)
+    if text.startswith("host"):
+        return "host"
+    return "load" if text.startswith("load") else "memory"
 
 
 def note_room(run: str, room_ok: bool, why: str, launched: bool,
