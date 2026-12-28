@@ -323,7 +323,7 @@ def _donors(syms, P, m):
     return accepted + hapto_reps
 
 
-import json, os
+import json   # os is imported at the top of the module (SS4_SWITCH is read at import time)
 from delfin.weddell import _config as _wcfg
 # Calibration table (CShM p1/p99 band per shape, measured on the COD metal-complex set; the
 # paper's judge read the same values): DELFIN_CSHM_BANDS names the file explicitly, else
