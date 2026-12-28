@@ -295,19 +295,36 @@ def freeze_flags(constraints: Any = (), atoms: Optional[int] = None) -> Dict[str
     return {'frozen': frozen, 'held': held, 'pulls': pulls, 'dropped': dropped}
 
 
-def freeze_note(held: Dict[str, Any]) -> str:
-    """What was held, said out loud, in MOPAC's own terms."""
+def freeze_note(held: Dict[str, Any], engine: str = 'MOPAC') -> str:
+    """What was held, said out loud, in the terms of the engine that ran.
+
+    One sentence for every engine that can hold an atom and not a value:
+    MOPAC and SURFF on the server, and the force fields the editor runs itself
+    (RDKit's UFF takes ``AddFixedPoint``, Open Babel a list of fixed atoms;
+    neither has a restraint).  A fix is met by holding the atoms that name it,
+    which also stops them turning and moving, and a pull cannot be said at
+    all.  Measured on ethane before the force fields said so: C0-H2 pulled to
+    1.700 A and held came back from one press at 1.1104 A under "Optimised
+    with UFF." -- a held value given up in silence.
+    """
     said = []
     if held['held']:
         said.append(
             f"{held['held']} held value(s) kept by fixing the "
             f"{len(held['frozen'])} atom(s) they name, where they stand -- "
-            'MOPAC fixes atoms, not the value between them, so those atoms '
+            f'{engine} fixes atoms, not the value between them, so those atoms '
             'also stop turning and moving')
+    if held.get('every_atom'):
+        # An angle held on a water names all three atoms: nothing can move,
+        # and "Optimised" over a geometry nothing happened to is the silence
+        # this note exists to end.
+        said.append('and that is every atom in the structure, so there was '
+                    'nothing left to relax -- release one of them to let the '
+                    'rest of the molecule move')
     if held['pulls']:
-        said.append(f"{held['pulls']} pull(s) not honoured -- MOPAC's flag is "
-                    'on or off, so it has no value to negotiate with; hold '
-                    'them as fix, or optimise under a GFN method')
+        said.append(f"{held['pulls']} pull(s) not honoured -- {engine} holds "
+                    'an atom or lets it go, so there is no value to negotiate '
+                    'with; hold them as fix, or optimise under a GFN method')
     if held['dropped']:
         said.append(f"{len(held['dropped'])} held value(s) dropped -- they "
                     'name atoms this structure does not have')

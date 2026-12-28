@@ -42,13 +42,14 @@ from . import gfn_optimize as _gfn
 from . import ketcher as _ketcher
 from . import ketcher_panel as _ketcher_panel
 from .ketcher_panel import _KETCHER_SCROLL_HOLD_JS
-from . import mopac_optimize as _mopac
+from . import mopac_optimize as _mopac, surff as _surff
 from . import saddle as _saddle
 from . import saddle_joins as _saddle_joins
 from . import editor_map_panel as _map_panel, editor_saddle_press as _press
 from . import editor_marks as _marks, editor_temperature as _temperature
 from . import editor_download as _editor_download, editor_text as _text
 from . import editor_modes as _modes, push_ts as _push_ts
+from . import editor_mechanism as _mech
 from . import scan_profile as _scan_profile
 from . import separate_systems as _separate
 from . import solvents as _solvents
@@ -372,49 +373,6 @@ def _is_editor_comment(line):
     """Whether that comment line is this editor's own claim about a geometry."""
     text = str(line or '').strip().lower()
     return any(text.startswith(one) for one in _EDITOR_COMMENTS)
-
-
-def fixed_atoms_note(held):
-    """What a force field running here did with the held values, in its terms.
-
-    The counterpart of :func:`gfn_optimize.held_note` and
-    :func:`mopac_optimize.freeze_note`, and it reads the same shape MOPAC's
-    does, because the two engines can do the same one thing: RDKit's UFF takes
-    ``AddFixedPoint`` and Open Babel a list of fixed atoms, and neither has a
-    restraint.  So a fix is met by holding the atoms that name it still --
-    which is more than was asked, since those atoms also stop turning and
-    moving -- and a pull cannot be said at all.
-
-    Which of the two happened has to be said, because the alternative is what
-    this branch of Optimise did before it was handed anything: measured on
-    ethane with the bonding pinned, C0-H2 pulled out to 1.700 A and held
-    exactly came back from one press at 1.1104 A, under a status line reading
-    only "Optimised with UFF."  A held value that is silently given up makes
-    the result an answer to a question nobody asked.
-    """
-    said = []
-    if held['held']:
-        said.append(
-            f"{held['held']} held value(s) kept by fixing the "
-            f"{len(held['frozen'])} atom(s) they name, where they stand -- "
-            'the force field fixes atoms, not the value between them, so '
-            'those atoms also stop turning and moving')
-    if held.get('every_atom'):
-        # A small molecule runs out of atoms quickly: an angle held on a water
-        # names all three of them.  The press then cannot move anything, and
-        # saying "Optimised" over a geometry nothing happened to would be the
-        # same silence this function exists to end, one step further along.
-        said.append('and that is every atom in the structure, so there was '
-                    'nothing left to relax -- release one of them to let the '
-                    'rest of the molecule move')
-    if held['pulls']:
-        said.append(f"{held['pulls']} pull(s) not honoured -- an atom here is "
-                    'held or free, so there is no value to negotiate with; '
-                    'hold them as fix, or optimise under a GFN method')
-    if held['dropped']:
-        said.append(f"{len(held['dropped'])} held value(s) dropped -- they "
-                    'name atoms this structure does not have')
-    return (' ' + '; '.join(said) + '.') if said else ''
 
 
 #: Boltzmann, Planck and the gas constant, in the units this file speaks:
@@ -1653,7 +1611,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         options=[('UFF', 'uff'), ('MMFF94', 'mmff94'),
                  ('GFN-FF', 'gfnff'), ('GFN1-xTB', 'gfn1'),
                  ('GFN2-xTB', 'gfn2'), ('g-xTB', 'gxtb'),
-                 ('PM6-D3H4', 'pm6d3h4'), ('PM6', 'pm6'), ('PM7', 'pm7')],
+                 ('PM6-D3H4', 'pm6d3h4'), ('PM6', 'pm6'), ('PM7', 'pm7')] + _surff.offered(),
         value='uff',
         tooltip=(
             'What Optimise minimises with. UFF and MMFF94 run in the browser '
@@ -3139,7 +3097,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     #: the mode, and nothing else on the row -- the group fits on its line
     #: either way and nothing moves: measured, the toolbar is the same height
     #: to the pixel at 1920, 1536, 1280 and 1024 px.
-    submit_map = _map_panel.MapPanel()
+    submit_map, submit_mech = _map_panel.MapPanel(), _mech.MechanismStrip()
     submit_modes = _modes.ModesPanel()  # every mode + IR, after a Hessian
     submit_internal_group = widgets.HBox(
         [submit_internal_label, submit_internal_value,
@@ -3457,7 +3415,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # memory alone: the line said the budget was spent and the atom
             # went on moving, because nothing on the other side had ever seen
             # a wall.  A widget that is not in the tree is not in the DOM.
-            submit_gfn_wall, submit_map.panel, submit_modes.panel,
+            submit_gfn_wall, submit_mech.panel, submit_map.panel, submit_modes.panel,
         ],
         layout=widgets.Layout(
             display='none', gap='6px', align_items='center',
@@ -6225,7 +6183,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # undo -- the answer owns the atom, and without a push the
                     # answer is a free relaxation.
                     pull = (_pull_force()
-                            if not stale and not _mopac.is_mopac_method(method)
+                            if not stale and not _surff.placing(method)
                             else None)
                     # xtb takes one force constant for the whole block, and a
                     # push is three orders of magnitude softer than a hold.
@@ -6313,7 +6271,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         # swings.
                         if ((pricing or pull is not None
                              or bonds_kept is not None)
-                            and not _mopac.is_mopac_method(method)) else [])
+                            and not _surff.placing(method)) else [])
                     if contacts and state.pop('gfn_follow_opening', False):
                         # The first answer of a drag decides whether the hand
                         # is turning something or driving a contact, and the
@@ -6375,7 +6333,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # for it.
                     keeping = list(constraints)
                     if (submit_topology_btn.value and pull is None
-                            and not _mopac.is_mopac_method(method)):
+                            and not _surff.placing(method)):
                         walking = {tuple(sorted(one['atoms']))
                                    for one in contacts
                                    if len(one.get('atoms') or ()) == 2}
@@ -6393,7 +6351,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                             pull, value_of=_value_in, most=_pull_most())
                         contacts = _steady_hand(contacts)
                     warmth = None
-                    if _mopac.is_mopac_method(method):
+                    if _surff.placing(method):
                         # MOPAC takes no held internals and no topology file,
                         # so it is given what it does take. A few cycles, the
                         # same as the xtb side: enough to move towards the
@@ -6402,10 +6360,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         # against GFN-FF's 36, and COSMO takes that to 155 for
                         # PM7 and 175 for PM6-D3H4 -- half again, and still
                         # inside the budget for a drag.
-                        outcome = _mopac.optimize_with_mopac(
+                        outcome = _surff.optimize_placing(
                             current, method, charge=charge, uhf=uhf,
                             max_steps=_GFN_FOLLOW_CYCLES, timeout=None,
-                            should_stop=_hand_gone,
+                            should_stop=_hand_gone, topology=_gfn_topology_dir,
                             constraints=constraints, solvent=wet)
                     else:
                         # The electronic temperature this answer runs at,
@@ -6531,7 +6489,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # ever did.  The three other places in this step that ask
                     # the same question ask it out loud.
                     if (pricing and not outcome.get('converged')
-                            and not _mopac.is_mopac_method(method)):
+                            and not _surff.placing(method)):
                         anchor, ceiling = _thermal_budget()
                         raw = outcome.get('energy')
                         if (anchor is not None and raw is not None
@@ -9030,9 +8988,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # that is still a real calculation -- cut off, the file is not
                 # written and every later run perceives its own topology from
                 # a geometry the hand has since pulled about.
-                _gfn.relax_steps(seed, cycles=1, timeout=None,
-                                 charge=charge, uhf=uhf,
-                                 topology=Path(folder))
+                if not _surff.seed_topology(seed, folder, charge, uhf,
+                                            submit_ff_dd.value):
+                    _gfn.relax_steps(seed, cycles=1, timeout=None,
+                                     charge=charge, uhf=uhf,
+                                     topology=Path(folder))
             except Exception:
                 pass
         return Path(folder)
@@ -9297,15 +9257,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
 
         def _work():
             began = time.perf_counter()
-            if _mopac.is_mopac_method(method):
+            if _surff.placing(method):
                 # No topology to carry, but the held values and the solvent
                 # both are: a settle in water after a drag in water is the
                 # same question the drag was asking, and a value held while
                 # the drag ran is still held when the hand lets go.
-                outcome = _mopac.optimize_with_mopac(
+                outcome = _surff.optimize_placing(
                     xyz, method, charge=charge, uhf=uhf,
                     max_steps=None, timeout=None, on_frames=_push,
-                    constraints=constraints,
+                    constraints=constraints, topology=_gfn_topology_dir,
                     should_stop=_settle_stopped, solvent=wet)
             elif scanning:
                 # Auto M with nothing scanned yet.  Optimise would scan and
@@ -10243,7 +10203,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         method = submit_ff_dd.value
         gfn = _gfn.is_gfn_method(method)
-        pm = _mopac.is_mopac_method(method)
+        pm = _surff.placing(method)
         label = _server_label(method)
         charge = int(submit_gfn_charge.value or 0)
         # xtb counts unpaired electrons, not multiplicity: M = 2S+1.
@@ -10388,7 +10348,6 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                                  else _gfn_topology_dir(xyz))
                     if pm:
                         # MOPAC takes the spin state as a word and knows
-                        # MOPAC takes the spin state as a word and knows
                         # nothing of xtb's topology files, so those are not
                         # quietly passed along as though they had been
                         # honoured.  The held values it does take, in its own
@@ -10402,10 +10361,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         # solvent it takes as well: its COSMO is handed the
                         # dielectric constant of the same liquid the GFN side
                         # is given by name.
-                        outcome = _mopac.optimize_with_mopac(
+                        outcome = _surff.optimize_placing(
                             xyz, method, charge=charge, uhf=uhf,
                             should_stop=_stopped, timeout=None, solvent=wet,
-                            constraints=held,
+                            constraints=held, topology=_gfn_topology_dir,
                             on_frames=_push_frames if position == 0 else None)
                     elif gfn and autospin:
                         outcome = _gfn.optimize_autospin(
@@ -10718,14 +10677,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 kept = state.get('gfn_held')
                 if pm:
                     said += _mopac.freeze_note(kept or {
-                        'held': 0, 'pulls': 0, 'dropped': [], 'frozen': set()})
+                        'held': 0, 'pulls': 0, 'dropped': [], 'frozen': set()},
+                        _surff.engine(method))
                 elif gfn:
                     said += _gfn.held_note(kept or {
                         'held': 0, 'dropped': [], 'mixed': False,
                         'force': None})
                 else:
-                    said += fixed_atoms_note(kept or {
-                        'held': 0, 'pulls': 0, 'dropped': [], 'frozen': set()})
+                    said += _mopac.freeze_note(kept or {'held': 0, 'pulls': 0,
+                        'dropped': [], 'frozen': set()}, 'the force field')
                 aside = int(state.pop('held_set_aside', 0) or 0)
                 if aside:
                     # Said out loud rather than done quietly: a value held on
@@ -11224,11 +11184,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             _enable_live_forcefield()
         if not held:
             return ''
-        if _mopac.is_mopac_method(method):
+        if _surff.placing(method):
             reading = _mopac.freeze_flags(
                 held, atoms=len(_gfn.atom_lines(_current_xyz() or '')) or None)
             return (f'{_server_label(method)} holds them its own way.'
-                    + _mopac.freeze_note(reading))
+                    + _mopac.freeze_note(reading, _surff.engine(method)))
         if _gfn.is_gfn_method(method):
             # Said from the same function the run uses, so what is promised
             # here is what will actually be written into xtb.inp.
@@ -11626,7 +11586,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         that action.
         """
         return {
-            **_marks.kept(state),     # marking is an action, so Undo takes it
+            **_mech.kept(state),      # marks, mechanism: actions Undo takes
             'bond_edits': dict(state.get('bond_edits') or {}),
             'hand_bonds': dict(state.get('hand_bonds') or {}),
             # The arrows hung on atoms.  They are drawn on the structure, they
@@ -11931,7 +11891,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # instead of being forced.
         state['scan_ends'] = entry.get('scan_ends')
         state['scan_push'] = entry.get('scan_push')
-        _marks.put_back(state, entry)
+        _mech.put_back(state, entry)
         state['saddle_start_wish'] = entry.get('saddle_start') or 'here'
         # And the walk that made them, with the picture of it and whether the
         # points are still this structure's -- see :func:`_structure_marks`.
@@ -13501,15 +13461,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 'Arm the distance that is forming or breaking, or choose '
                 '"walk the value" for an angle or a torsion.')
             return
-        # And the one question this method has no way of answering.
-        #
-        # GFN-FF perceives its bonding once and holds it, so a scan that
-        # drives two atoms together across the line where they would be
-        # bonded is asking a force field with no term for that bond what
-        # making it costs.  Said here in the way an unparametrised solvent is
-        # -- before the run, because xtb does not refuse it: it converges, and
-        # reports repulsion as a barrier.  See :func:`_gfn.gfnff_refusal` for
-        # the measurement and for why breaking is a different case.
+        # And the one question this method has no way of answering.  GFN-FF
+        # perceives its bonding once and holds it, so a scan driving two atoms
+        # across the line where they would be bonded asks a force field with no
+        # term for that bond what making it costs; xtb does not refuse it, it
+        # reports repulsion as a barrier (see :func:`_gfn.gfnff_refusal`).
+        # SURFF's topology is fixed outright, so there it is refused every time.
+        if _surff.reaction_refusal(method):
+            _set_mol_status(_surff.reaction_refusal(method))
+            return
         if str(method).strip().lower() == 'gfnff':
             no = _gfn.gfnff_refusal(xyz, legs)
             if no:
@@ -15273,13 +15233,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         ends = _path_ends(start)
         if not ends:
             return
-        # And the one pair this method cannot walk between.
-        #
-        # All three ways from two ends go through xtb's path finder first, so
-        # all three are refused together.  Decidable here in a way it is not
-        # from a single structure: two ends say what the reaction is, and that
-        # is why climbing from what is on screen is left alone.  See
-        # :func:`_gfn.gfnff_pair_refusal` for what GFN-FF answers instead.
+        # And the one pair this method cannot walk between: all three ways from
+        # two ends go through xtb's path finder first, so all three are refused
+        # together (see :func:`_gfn.gfnff_pair_refusal`; SURFF, fixed, always).
+        if _surff.reaction_refusal(submit_ff_dd.value):
+            _set_mol_status(_surff.reaction_refusal(submit_ff_dd.value))
+            return
         if str(submit_ff_dd.value).strip().lower() == 'gfnff':
             no = _gfn.gfnff_pair_refusal(ends[0], ends[1])
             if no:
@@ -15432,7 +15391,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     kept = xyz_document(rows, f'Optimised to {said["name"]}')
                     _write_coords(kept)
                     _note_the_saddle(
-                        kept, found.get('imaginary'),
+                        kept, found.get('imaginary'), proof=ends,
                         first_order=said['first_order'])
                     lines.append('It is in the box; Undo takes it back.')
                     lines.extend(_the_mode_is_offered(found.get('imaginary')))
@@ -15558,7 +15517,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             f'from {where}. Says whether what it reached is one.')
         _show_the_temperature()     # a press that read T has ended
 
-    def _note_the_saddle(xyz, shape, first_order=None, by='a saddle search'):
+    def _note_the_saddle(xyz, shape, first_order=None, by='a saddle search',
+                         proof=None):
         """Write down that this structure has modes going the wrong way.
 
         Said by whichever search found it -- the press, the chain, the climb --
@@ -15614,23 +15574,19 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         else:
             state['saddle_found'] = {'xyz': xyz, 'order': order,
                                      'modes': modes}
-            # And the search hears about it.  One mode going the wrong way is
-            # a transition state, which is an extremum of the surface and
-            # belongs in the list beside the minima.  Without an energy: none
-            # is in hand where a search reports what it reached, and pricing
-            # it here would be a single point nobody asked for.  So it is
-            # listed as what it is and carries no number, rather than
-            # borrowing one that is about something else.
+            # And the search hears about it: a transition state is an extremum
+            # beside the minima, without an energy (none is in hand here); the
+            # mechanism joins it to two minima only by *proof*.
             if order == 1:
-                _keep_a_point(xyz, None, 'transition state', by)
+                _keep_a_point(xyz, None, 'transition state', by, proof)
         _refresh_saddle_controls()
 
-    def _a_saddle_is_here(xyz, shape, by):
+    def _a_saddle_is_here(xyz, shape, by, proof=None):
         """Note a saddle the way the three searches do, for the routes that
         reach one otherwise ("What is it?", the band); the lines naming its
         mode presses, which are then on screen."""
         first = _saddle.verdict(shape, '', advise=False)['first_order']
-        _note_the_saddle(xyz, shape, first_order=first, by=by)
+        _note_the_saddle(xyz, shape, first_order=first, by=by, proof=proof)
         return _the_mode_is_offered(shape)
 
     def _the_mode_is_offered(shape):
@@ -16199,10 +16155,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 '' if can_run and len(ways) > 1 else 'none')
             submit_path_from_btn.layout.display = (
                 '' if _gfn.is_gfn_method(chosen) else 'none')
-            # Which half of the gesture is next.  A mark that is waiting for
-            # its partner is a different press from one that has none, and a
-            # button reading the same in both states is what made this look
-            # like a press that does nothing.
+            # Which half of the gesture is next: a mark waiting for its partner
+            # is a different press from one that has none.
             submit_path_from_btn.description = (
                 'Clear the marks'
                 if state.get('path_from') and state.get('path_to')
@@ -16210,6 +16164,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 else 'Mark the beginning')
             _marks.refresh(submit_mark_show_btn, state, _current_xyz(),
                            _gfn.is_gfn_method(chosen))
+            submit_mech.refresh()
             _show_the_temperature()
             # And what there is to do with a saddle, which exists exactly when
             # a search has found one and the box still holds it.  Not "when a
@@ -16690,7 +16645,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         except Exception:                          # noqa: BLE001  a guess only
             return False
 
-    def _keep_a_point(xyz, energy, kind, how):
+    def _keep_a_point(xyz, energy, kind, how, proof=None):
         """Remember a stationary point this question has been through.
 
         Extrema and nothing else -- "only minimum TS, no in-between things, so
@@ -16711,6 +16666,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         here = _structure_fingerprint(xyz or '')
         if not rows or not here:
             return
+        submit_mech.note(xyz, kind, proof)
         try:
             value = None if energy is None else float(energy)
         except (TypeError, ValueError):
@@ -17614,7 +17570,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     # saddle reached by hand offers exactly what a saddle
                     # reached by pressing offers.  This is also the write that
                     # a host does not redraw -- see :func:`_note_the_saddle`.
-                    _note_the_saddle(kept, got.get('imaginary'))
+                    _note_the_saddle(kept, got.get('imaginary'), proof=ends)
                 # The module's own sentence, whichever rung ended the press:
                 # it is the one that knows which searches were tried, what
                 # each reached and whether the mode it found is the contact
@@ -17811,7 +17767,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     _temperature.note_priced(state, kept, warm)
                     _write_coords(kept)
                     _note_the_saddle(
-                        kept, found.get('imaginary'),
+                        kept, found.get('imaginary'), proof=joins,
                         first_order=said['first_order'])
                     lines.append('It is in the box; Undo takes it back.')
                     lines.extend(_the_mode_is_offered(found.get('imaginary')))
@@ -17947,7 +17903,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         band = xyz_document(*kept)
                         _temperature.note_priced(state, band, warm)
                         lines += _a_saddle_is_here(
-                            band, found.get('imaginary'), 'the band')
+                            band, found.get('imaginary'), 'the band', joins)
                 _set_mol_status(*lines)
 
             schedule_ui_update(_done)
@@ -19840,27 +19796,21 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     def _server_method(value=None):
         """Whether this method is computed on the server rather than the page.
 
-        Two engines now: xtb for the GFN family, MOPAC for the PM one. What
+        Three engines: xtb for the GFN family, MOPAC for PM, ORCA 7 for SURFF. What
         the rest of the tab needs to know about either is the same -- there is
         no force field in the browser for it, so the live relaxation and the
         drag behave differently -- so it asks one question instead of naming
         engines in a dozen places.
         """
         chosen = submit_ff_dd.value if value is None else value
-        return _gfn.is_gfn_method(chosen) or _mopac.is_mopac_method(chosen)
+        return _gfn.is_gfn_method(chosen) or _surff.placing(chosen)
 
     def _server_binary(value):
         """The program this method needs, whichever engine it belongs to."""
-        if _mopac.is_mopac_method(value):
-            return _mopac.find_mopac()
-        return _gfn.find_binary(value)
+        return _surff.server_binary(value)
 
     def _server_label(value):
-        if _gfn.is_gfn_method(value):
-            return _gfn.GFN_METHODS[value]['label']
-        if _mopac.is_mopac_method(value):
-            return _mopac.MOPAC_METHODS[value]['label']
-        return str(value).upper()
+        return _surff.server_label(value)
 
     def _live_ff_method():
         """The method the browser relaxes with while an atom is dragged.
@@ -19993,7 +19943,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         chosen = submit_ff_dd.value
         server = _server_method()
         xtb = _gfn.is_gfn_method(chosen)
-        mopac = _mopac.is_mopac_method(chosen)
+        mopac = _surff.placing(chosen)
         # Whether the live hand's engine can drive this method.  Steered
         # dynamics takes gradients from climb, which knows GFN2, GFN1 and
         # GFN-FF and nothing else -- g-xTB is an xtb method but climb cannot
@@ -20330,8 +20280,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 # whether there is an installer for it: MOPAC is not fetched
                 # by the xtb button, and saying "needs xtb" under PM7 sent
                 # people looking for the wrong thing.
-                needs = ('MOPAC' if _mopac.is_mopac_method(submit_ff_dd.value)
-                         else 'g-xTB' if submit_ff_dd.value == 'gxtb' else 'xtb')
+                needs = _surff.needs(submit_ff_dd.value)
                 offered = (_missing_tool() is not None
                            and _gfn.install_script() is not None)
                 said = (
@@ -20821,6 +20770,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         claim=_claim_the_frame_run, payload=_frame_payload, current=_frame_run_is_current,
         channel=submit_gfn_frame, stop=_stop_the_mode, start=lambda: (
             _ensure_manip_bootstrap(), schedule_ui_update(_install_gfn_frame_watcher)))
+    submit_mech.wire(**submit_map.hooks, remember=_remember, run_js=ctx.run_js,
+                     temperature=submit_temperature, controls=_refresh_saddle_controls)
     submit_swap_btn.on_click(on_submit_swap)
     submit_hold_mode.observe(on_submit_hold_mode, names='value')
     submit_bond_btn.on_click(on_submit_bond)

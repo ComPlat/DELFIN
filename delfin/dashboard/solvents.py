@@ -142,6 +142,7 @@ _BY_METHOD: Dict[str, Tuple[str, ...]] = {
     'pm6': ('cosmo',),
     'pm7': ('cosmo',),
     'pm6d3h4': ('cosmo',),
+    'surff': ('alpb',),
 }
 
 

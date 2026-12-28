@@ -31,6 +31,7 @@ def test_a_torn_straight_line_does_not_stop_the_band_before_it_starts(
     assert saddle.path_comes_apart(_FROM, _TO)
     asked = []
     monkeypatch.setattr(saddle, 'find_orca', lambda: asked.append(1))
+    monkeypatch.setattr('delfin.dashboard.surff.find_orca7', lambda: None)
     got = saddle.neb_to_saddle(_FROM, _TO, 'gfn2', charge=-1)
     assert asked, 'the band was refused before ORCA was looked for'
     assert 'comes apart' not in str(got.get('status'))

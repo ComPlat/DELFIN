@@ -165,7 +165,11 @@ def test_the_methods_stand_next_to_uff(editor):
     # lengths, PM6 is closer than GFN2 on small organics (5.0 against
     # 11.3 mA), and PM6-D3H4 keeps that while binding the water dimer that
     # plain PM6 lets come apart.
-    assert values[6:] == ["pm6d3h4", "pm6", "pm7"]
+    assert values[6:9] == ["pm6d3h4", "pm6", "pm7"]
+    # SURFF last, and only on a machine where an ORCA 7 is found.
+    from delfin.dashboard import surff
+
+    assert values[9:] == (["surff"] if surff.find_orca7() else [])
 
 
 def test_charge_and_spin_appear_only_for_a_gfn_method(editor):
@@ -5919,7 +5923,7 @@ def test_the_page_sends_the_wish_and_draws_the_answer(bare_editor):
     assert 'if pull is not None and contacts:' in source
     assert ('pull = (_pull_force()\n'
             '                            if not stale '
-            'and not _mopac.is_mopac_method(method)\n'
+            'and not _surff.placing(method)\n'
             '                            else None)') in source
 
 
