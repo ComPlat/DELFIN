@@ -31,8 +31,16 @@ def test_relspin_produces_are_vocabulary_tags():
         f"vocabulary of delfin/tools/_spec.py; nothing named "
         f"'result.json' is ever written by this adapter"
     )
-    # The step runs ORCA and reads back its output; those are the artifacts.
+    # Exact-set, not a subset: a tag silently dropped from the contract
+    # (e.g. property_json) must fail here — a subset check would stay green
+    # and a drop_constant_element mutant on the tuple would survive.
+    assert set(contract.produces) == {"qc_output", "property_json"}, (
+        f"produces={contract.produces!r} is missing a declared artifact; "
+        "the contract must keep BOTH — qc_output (the .out the run wrote) "
+        "and property_json (where the readers read D/E back)"
+    )
     assert "qc_output" in contract.produces, contract.produces
+    assert "property_json" in contract.produces, contract.produces
 
 
 def test_relspin_declares_opi_as_a_python_requirement():
