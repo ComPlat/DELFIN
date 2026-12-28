@@ -558,6 +558,12 @@ def read_rel_sp_result(wdir: Path, base_name: str) -> OrcaRelSpinResult:
                   "output); the energy is not reported")
     elif ok:
         energy = out.get_final_energy()
+        if energy is None:
+            # A single point that printed no final energy has no result;
+            # ok drives StepStatus.SUCCESS, so it must not stay True.
+            ok = False
+            reason = ("ORCA terminated normally but reported no final single "
+                      "point energy; the energy is not reported")
     elif reason is None:
         reason = "ORCA did not terminate normally"
     return OrcaRelSpinResult(
