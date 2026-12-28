@@ -776,11 +776,21 @@ def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
     hydrogens are RDKit's: sanitised as calc_policy counts the Submit
     structure (MolFromSmiles + AddHs), else from the valence model of the
     unsanitised molecule. Without RDKit, or for a text RDKit cannot parse,
-    the character scan below counts the heavy atoms only.
+    the character scan counts the heavy atoms only.
+    """
+    return _smiles_electrons_with_source(smiles)[0]
+
+
+def _smiles_electrons_with_source(smiles: str) -> Tuple[Optional[int], str]:
+    """(count, source) of _sum_atomic_numbers_from_smiles.
+
+    ``source`` is "smiles" when RDKit read the SMILES (its hydrogens are
+    counted) and "smiles_heavy_atoms" when only the character scan could,
+    which counts no implicit hydrogens.
     """
     text = str(smiles or "").strip()
     if not text:
-        return None
+        return None, "smiles"
 
     try:
         from rdkit import Chem
@@ -800,7 +810,7 @@ def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
         if mol is not None:
             total = sum(int(atom.GetAtomicNum()) + int(atom.GetTotalNumHs())
                         for atom in mol.GetAtoms())
-            return total if total > 0 else None
+            return (total if total > 0 else None), "smiles"
     except Exception:
         pass
 
@@ -850,13 +860,11 @@ def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
             total += _ATOM_ELECTRONS.get(organic_subset[ch], 0)
         i += 1
 
-    if total > 0:
-        return total
-
-    return None
+    return (total if total > 0 else None), "smiles_heavy_atoms"
 
 
-def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int, int]]:
+def calculate_total_electrons_txt(control_file_path: str, *,
+                                  with_source: bool = False) -> Optional[Tuple[int, ...]]:
     """Calculate total electron count and suggest spin multiplicity.
 
     Reads molecular geometry from CONTROL-referenced file and sums
@@ -865,13 +873,31 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
     Suggests initial spin multiplicity based on even/odd electron number
     AFTER charge correction.
 
+    A single line is read as a SMILES only when it is one token (the rule of
+    calc_policy.geometry_text_is_smiles) and no start.txt holds the built
+    structure; a one-atom coordinate line ("Cl 0.0 0.0 0.0") is coordinates.
+
     Args:
         control_file_path: Path to CONTROL.txt file
+        with_source: also return where the count came from (see Returns)
 
     Returns:
         Tuple of (total_electrons_neutral, suggested_multiplicity) or None on error
         Note: total_electrons_neutral is the electron count BEFORE charge correction
+        With ``with_source`` a third entry: "coordinates" (a geometry or
+        start.txt), "smiles" (a SMILES without a metal, RDKit's hydrogens:
+        exact by spin_parity.smiles_count_is_exact), "smiles_with_metal"
+        (RDKit's hydrogens next to a metal, not exact) or
+        "smiles_heavy_atoms" (RDKit could not read it, no hydrogens).
     """
+    result = _total_electrons_with_source(control_file_path)
+    if result is None or with_source:
+        return result
+    return result[0], result[1]
+
+
+def _total_electrons_with_source(control_file_path: str) -> Optional[Tuple[int, int, str]]:
+    """calculate_total_electrons_txt with its source, always."""
     # Read charge from CONTROL.txt
     control_path = resolve_path(control_file_path)
     charge = 0
@@ -925,6 +951,7 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
 
     # Check if input is SMILES (simple heuristic: single line = SMILES)
     non_empty_lines = [l for l in lines if l.strip()]
+    source = "coordinates"
     if len(non_empty_lines) == 1:
         logger.info(f"Single line detected in {input_file_path.name}, treating as SMILES")
 
@@ -936,9 +963,16 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
                 logger.debug("Using existing start.txt for electron counting")
             except Exception as e:
                 logger.warning(f"Could not read start.txt for electron counting: {e}")
-        else:
-            smiles_electrons = _sum_atomic_numbers_from_smiles(file_content.strip())
+        elif len(non_empty_lines[0].split()) == 1:
+            # A SMILES is one token; "Cl 0.0 0.0 0.0" is a one-atom geometry,
+            # which RDKit would read as HCl named "0.0 0.0 0.0".
+            smiles_text = file_content.strip()
+            smiles_electrons, source = _smiles_electrons_with_source(smiles_text)
             if smiles_electrons is not None:
+                if source == "smiles":
+                    from delfin.common.spin_parity import smiles_count_is_exact
+                    if not smiles_count_is_exact(smiles_text):
+                        source = "smiles_with_metal"
                 total_electrons_actual = smiles_electrons - charge
                 multiplicity_guess = 1 if (total_electrons_actual % 2 == 0) else 2
                 logger.debug(
@@ -948,7 +982,8 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
                     total_electrons_actual,
                     multiplicity_guess,
                 )
-                return smiles_electrons, multiplicity_guess
+                return smiles_electrons, multiplicity_guess, source
+            source = "smiles_heavy_atoms"
             logger.warning(
                 "Could not derive electron count directly from SMILES; falling back to line-based parsing."
             )
@@ -983,4 +1018,4 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
     logger.debug(f"Electron count: neutral={total_electrons_txt}, charge={charge}, "
                  f"actual={total_electrons_actual}, multiplicity={multiplicity_guess}")
 
-    return total_electrons_txt, multiplicity_guess
+    return total_electrons_txt, multiplicity_guess, source

@@ -1,33 +1,32 @@
 """A parity misfit stops a run only where the count is exact and the run reads the key.
 
-Independent review of the parity check (findings 1, 2, 3, 5):
+Independent review of the parity check (findings 1, 2, 3, 5 and its re-review):
 
-* F1: at Submit an electron count from a SMILES alone carries RDKit's
-  hydrogens, which can differ from the structure the converter builds. In
-  CP(C)(C)[Au]Cl RDKit puts one H on the unbracketed phosphorus (139
-  electrons); the built Au(I) complex has 138. A misfit counted that way is a
-  warning; counted on coordinates it stays an error.
-* F2: the run-start count from a SMILES (no start.txt) adds the hydrogens:
-  [CH3] has 9 electrons, so multiplicity_0=2 runs and 1 is refused.
-* F3: an error only for a key the run reads: method=manually with the step
-  switched on, multiplicity_0 with classic. Any other key is a warning.
-* F5: the BrokenSym warning says that the high-spin spelling NA+NB+1 and the
-  broken-symmetry spelling |NA-NB|+1 run the same.
+* F1: one rule for an electron count taken from a SMILES alone, at Submit,
+  at the run start, in the science gate and in the agent's job verdict: it
+  is exact unless the SMILES names a metal. Next to a metal RDKit's valence
+  model is uncertain: in CP(C)(C)[Au]Cl it puts one H on the unbracketed
+  phosphorus (139 electrons), the built Au(I) complex has none (138). Such a
+  misfit is a warning; water "O" as a doublet is still refused.
+* F2: the run-start count from a one-token SMILES (no start.txt) adds the
+  hydrogens ([CH3] = 9); a one-atom coordinate line stays coordinates.
+* F3: an error only for a key the run reads; the warning names who may
+  still read it (OCCUPIER without OCCUPIER.txt, the CO2 module, IMAG).
+  multiplicity_global_opt is read by every method.
+* F5: the high-spin spelling NA+NB+1 and |NA-NB|+1 run the same.
 
-Red on the branch head before this change: CP(C)(C)[Au]Cl with
-multiplicity_0=1 was refused at Submit, [CH3] counted 6 electrons, and a
-leftover multiplicity_red3 stopped an OCCUPIER run.
+The names this module tests are imported inside the tests, so on a tree
+without them each test fails on its own subject, not on the module import.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
-from delfin.common.spin_parity import (SMILES_COUNT_NOTE, redox_broken_sym_findings,
-                                       redox_keys_the_run_reads, redox_parity_findings)
-from delfin.config import get_multiplicity_hints, validate_control_text
+from delfin.config import validate_control_text
 
 AU_PHOSPHINE_SMILES = "CP(C)(C)[Au]Cl"
 
@@ -68,17 +67,24 @@ def _parity_errors_named(errors, key):
     return [e for e in errors if e.startswith(f"{key}=")]
 
 
-# --- F1: a SMILES-only count at Submit warns -----------------------------------
+def _any_multiplicity_error(errors):
+    return [e for e in errors if "multiplicity" in e]
+
+
+# --- F1: a SMILES count is exact unless the SMILES names a metal ---------------
 
 @pytest.mark.parametrize("mult", [1, 2])
 def test_the_au_phosphine_smiles_is_never_refused_at_submit(mult):
     errors = validate_control_text(_au_phosphine_control(multiplicity_0=mult),
                                    converts_smiles=True, geometry_text=AU_PHOSPHINE_SMILES)
-    assert _parity_errors_named(errors, "multiplicity_0") == [], errors
+    assert _any_multiplicity_error(errors) == [], errors
 
 
-def test_the_correct_au_multiplicity_is_shown_as_a_smiles_count_warning():
+def test_the_au_phosphine_hint_names_rdkits_count():
     """RDKit's 139 electrons make the correct singlet look odd: a warning, not a stop."""
+    from delfin.common.spin_parity import SMILES_COUNT_NOTE
+    from delfin.config import get_multiplicity_hints
+
     hints = get_multiplicity_hints(_au_phosphine_control(multiplicity_0=1),
                                    AU_PHOSPHINE_SMILES)
     assert len(hints) == 1, hints
@@ -88,10 +94,28 @@ def test_the_correct_au_multiplicity_is_shown_as_a_smiles_count_warning():
                                   AU_PHOSPHINE_SMILES) == []
 
 
-def test_the_smiles_key_of_the_control_counts_as_a_smiles_too():
+def test_the_au_phosphine_smiles_key_passes_every_check():
+    """The CONTROL's own SMILES key: the parity check and the science gate agree."""
+    from delfin.config import get_multiplicity_hints
+
     text = _au_phosphine_control(SMILES=AU_PHOSPHINE_SMILES, multiplicity_0=1)
-    assert _parity_errors_named(validate_control_text(text), "multiplicity_0") == []
+    assert _any_multiplicity_error(validate_control_text(text)) == []
     assert len(get_multiplicity_hints(text)) == 1
+
+
+@pytest.mark.parametrize("where", ["geometry", "smiles_key"])
+def test_water_with_a_doublet_is_still_refused_on_its_smiles(where):
+    """No metal: RDKit's hydrogens are the built structure's, so the count is exact."""
+    if where == "geometry":
+        errors = validate_control_text(_parity_ethanol_control("manually", multiplicity_0=2),
+                                       converts_smiles=True, geometry_text="O")
+    else:
+        text = (_parity_ethanol_control("manually", multiplicity_0=2, SMILES="O",
+                                        smiles_converter="QUICK")
+                .replace("input_file=input.txt\n", ""))
+        errors = validate_control_text(text)
+    assert [e for e in _parity_errors_named(errors, "multiplicity_0")
+            if "leaves 10 electrons" in e], errors
 
 
 def test_coordinates_still_stop_a_misfit_at_submit():
@@ -100,7 +124,7 @@ def test_coordinates_still_stop_a_misfit_at_submit():
     assert len(_parity_errors_named(errors, "multiplicity_0")) == 1, errors
 
 
-def test_the_submit_report_lists_the_smiles_warning_and_does_not_block():
+def test_the_submit_report_lists_the_metal_smiles_warning():
     from delfin.dashboard.submit_steps import validation_report
 
     lines, nothing_blocks = validation_report(
@@ -110,43 +134,83 @@ def test_the_submit_report_lists_the_smiles_warning_and_does_not_block():
     assert "Multiplicity hints (non-blocking):" in lines, lines
 
 
-# --- F2: the run-start count from a SMILES includes the hydrogens ------------
+@pytest.mark.parametrize("smiles,metals", [
+    ("CP(C)(C)[Au]Cl", ["Au"]), ("[Fe+2].[Cl-].[Cl-]", ["Fe"]), ("[Na+].[Cl-]", ["Na"]),
+    ("Cl[Sn](Cl)(Cl)[Ir]", ["Sn", "Ir"]), ("c1cc[nH]c1", []), ("C[Se]C", []),
+    ("CSc1ccccc1", []), ("[B-](F)(F)(F)F", []), ("[CH3]", [])])
+def test_the_metals_a_smiles_names(smiles, metals):
+    from delfin.common.spin_parity import smiles_count_is_exact, smiles_metal_atoms
 
-def _methyl_folder(tmp_path: Path, mult: int) -> Path:
+    assert smiles_metal_atoms(smiles) == metals
+    assert smiles_count_is_exact(smiles) is (not metals)
+
+
+# --- F2: the run-start count -----------------------------------------------------
+
+def _run_folder(tmp_path: Path, geometry: str, **keys) -> Path:
     control = tmp_path / "CONTROL.txt"
-    control.write_text(f"charge=0\ninput_file=input.txt\nmethod=manually\n"
-                       f"multiplicity_0={mult}\n", encoding="utf-8")
-    (tmp_path / "input.txt").write_text("[CH3]\n", encoding="utf-8")
+    control.write_text("charge=0\ninput_file=input.txt\nmethod=manually\n"
+                       + "".join(f"{k}={v}\n" for k, v in keys.items()), encoding="utf-8")
+    (tmp_path / "input.txt").write_text(geometry + "\n", encoding="utf-8")
     return control
 
 
-def test_the_run_start_counts_the_hydrogens_of_a_smiles(tmp_path):
+def test_the_methyl_radical_counts_its_hydrogens_at_the_run_start(tmp_path):
     from delfin.utils import calculate_total_electrons_txt
 
-    control = _methyl_folder(tmp_path, 2)
+    control = _run_folder(tmp_path, "[CH3]")
     assert not (tmp_path / "start.txt").exists()
     assert calculate_total_electrons_txt(str(control)) == (9, 2)
+    assert calculate_total_electrons_txt(str(control), with_source=True) == (9, 2, "smiles")
 
 
 @pytest.mark.parametrize("mult,refused", [(2, False), (1, True)])
 def test_the_methyl_radical_runs_as_a_doublet_and_not_as_a_singlet(tmp_path, mult, refused):
+    from delfin.common.spin_parity import run_start_parity_findings
     from delfin.utils import calculate_total_electrons_txt
 
-    control = _methyl_folder(tmp_path, mult)
-    neutral, _guess = calculate_total_electrons_txt(str(control))
-    errors, _warnings = redox_parity_findings(
-        {"charge": 0, "method": "manually", "multiplicity_0": mult}, neutral)
+    control = _run_folder(tmp_path, "[CH3]", multiplicity_0=mult)
+    neutral, _guess, source = calculate_total_electrons_txt(str(control), with_source=True)
+    errors, _warnings = run_start_parity_findings(
+        {"charge": 0, "method": "manually", "multiplicity_0": mult}, neutral, source)
     assert bool(errors) is refused, errors
 
 
-@pytest.mark.parametrize("smiles,electrons", [
-    ("CCO", 26), ("c1ccccc1", 42), ("[CH3]", 9), ("[NH4+]", 11), ("[H][H]", 2)])
-def test_the_smiles_count_matches_the_submit_count(smiles, electrons):
-    from delfin.agent.calc_policy import electrons_of, geometry_text_symbols
-    from delfin.utils import _sum_atomic_numbers_from_smiles
+@pytest.mark.parametrize("line,electrons", [
+    ("Cl 0.0 0.0 0.0", 17), ("N 0.0 0.0 0.0", 7), ("F 0.0 0.0 0.0", 9), ("C 0.0 0.0 0.0", 6)])
+def test_a_one_atom_coordinate_line_is_coordinates_not_a_smiles(tmp_path, line, electrons):
+    """RDKit would read "Cl 0.0 0.0 0.0" as HCl named "0.0 0.0 0.0" (18 electrons)."""
+    from delfin.utils import calculate_total_electrons_txt
 
-    assert _sum_atomic_numbers_from_smiles(smiles) == electrons
-    assert electrons_of(geometry_text_symbols(smiles)) == electrons
+    control = _run_folder(tmp_path, line)
+    neutral, guess, source = calculate_total_electrons_txt(str(control), with_source=True)
+    assert (neutral, source) == (electrons, "coordinates")
+    assert guess == (1 if electrons % 2 == 0 else 2)
+
+
+def test_the_au_phosphine_fallback_count_warns_at_the_run_start(tmp_path):
+    from delfin.common.spin_parity import RUN_START_SMILES_NOTE, run_start_parity_findings
+    from delfin.utils import calculate_total_electrons_txt
+
+    control = _run_folder(tmp_path, AU_PHOSPHINE_SMILES, multiplicity_0=1)
+    neutral, _guess, source = calculate_total_electrons_txt(str(control), with_source=True)
+    assert (neutral, source) == (139, "smiles_with_metal")
+    errors, warnings = run_start_parity_findings(
+        {"charge": 0, "method": "manually", "multiplicity_0": 1}, neutral, source)
+    assert errors == []
+    assert len(warnings) == 1 and warnings[0].endswith(RUN_START_SMILES_NOTE), warnings
+
+
+def test_an_unreadable_smiles_counts_heavy_atoms_and_only_warns(tmp_path):
+    from delfin.common.spin_parity import HEAVY_ATOM_COUNT_NOTE, run_start_parity_findings
+    from delfin.utils import calculate_total_electrons_txt
+
+    control = _run_folder(tmp_path, "C1CC")  # ring 1 never closes
+    neutral, _guess, source = calculate_total_electrons_txt(str(control), with_source=True)
+    assert (neutral, source) == (18, "smiles_heavy_atoms")
+    errors, warnings = run_start_parity_findings(
+        {"charge": 0, "method": "manually", "multiplicity_0": 2}, neutral, source)
+    assert errors == [] and warnings[0].endswith(HEAVY_ATOM_COUNT_NOTE), warnings
 
 
 def test_a_smiles_rdkit_cannot_sanitise_still_gets_its_hydrogens():
@@ -160,61 +224,156 @@ def test_a_smiles_rdkit_cannot_sanitise_still_gets_its_hydrogens():
     assert _sum_atomic_numbers_from_smiles("N(C)(C)(C)C") == 7 + 4 * 9
 
 
+@pytest.mark.parametrize("smiles,electrons", [
+    ("CCO", 26), ("c1ccccc1", 42), ("[CH3]", 9), ("[NH4+]", 11), ("[H][H]", 2)])
+def test_the_smiles_count_matches_the_submit_count(smiles, electrons):
+    from delfin.agent.calc_policy import electrons_of, geometry_text_symbols
+    from delfin.utils import _sum_atomic_numbers_from_smiles
+
+    assert _sum_atomic_numbers_from_smiles(smiles) == electrons
+    assert electrons_of(geometry_text_symbols(smiles)) == electrons
+
+
+def test_a_manual_job_on_a_metal_smiles_count_runs_as_set():
+    """cli.py warned at the run start, so the manual job does not stop on that count."""
+    from delfin.workflows.engine.classic import _manual_redox_multiplicity
+
+    config = {"method": "manually", "multiplicity_ox1": 1,
+              "_electron_count_source": "smiles_with_metal"}
+    assert _manual_redox_multiplicity(config, "multiplicity_ox1", 1, 139, "ox_step_1") == 1
+    with pytest.raises(RuntimeError, match="multiplicity_ox1=1 is impossible"):
+        _manual_redox_multiplicity({**config, "_electron_count_source": "coordinates"},
+                                   "multiplicity_ox1", 1, 140, "ox_step_1")
+
+
 # --- F3: only the keys the run reads stop it -----------------------------------
 
-def test_the_keys_each_method_reads():
-    assert redox_keys_the_run_reads({"method": "OCCUPIER", "oxidation_steps": "1,2"}) == set()
-    assert redox_keys_the_run_reads({"method": "classic", "oxidation_steps": "1"}) == {
-        "multiplicity_0"}
-    assert redox_keys_the_run_reads(
-        {"method": "manually", "oxidation_steps": "1, 3", "reduction_steps": ["2"]}) == {
-        "multiplicity_0", "BrokenSym_0", "multiplicity_ox1", "BrokenSym_ox1",
+def test_the_keys_each_method_reads_for_certain():
+    from delfin.common.spin_parity import redox_keys_the_run_reads as read
+
+    start = {"multiplicity_global_opt"}
+    assert read({"method": "OCCUPIER", "oxidation_steps": "1,2"}) == start
+    assert read({"method": "classic", "oxidation_steps": "1"}) == start
+    assert read({"method": "classic", "ESD_modul": "yes", "calc_prop_of_interest": "yes",
+                 "properties_of_interest": "IP,EA"}) == start | {"multiplicity_0"}
+    assert read({"method": "OCCUPIER", "oxidation_steps": "1", "calc_prop_of_interest": "yes",
+                 "reorganisation_energy": "lambda_p"}) == start | {"multiplicity_0"}
+    assert read({"method": "OCCUPIER", "oxidation_steps": "2", "calc_prop_of_interest": "yes",
+                 "reorganisation_energy": "lambda_p"}) == start
+    assert read({"method": "manually", "oxidation_steps": "1, 3",
+                 "reduction_steps": ["2"]}) == start | {
+        "multiplicity_0", "multiplicity_ox1", "BrokenSym_ox1",
         "multiplicity_ox3", "BrokenSym_ox3", "multiplicity_red2", "BrokenSym_red2"}
-    assert redox_keys_the_run_reads({"method": "manually", "oxidation_steps": ""}) == {
-        "multiplicity_0", "BrokenSym_0"}
+    assert read({"method": "manually", "oxidation_steps": ""}) == start | {"multiplicity_0"}
 
 
-def test_a_leftover_key_does_not_stop_an_occupier_run():
-    """red3 of ethanol has 29 electrons: multiplicity 1 misfits, OCCUPIER never reads it."""
+def test_the_manual_alias_is_read_like_manually():
+    from delfin.common.spin_parity import redox_keys_the_run_reads as read
+
+    assert read({"method": "manual", "oxidation_steps": "1"}) == read(
+        {"method": "manually", "oxidation_steps": "1"})
+
+
+def test_a_leftover_redox_key_warns_an_occupier_run_and_names_the_fallback():
+    """red3 of ethanol has 29 electrons: multiplicity 1 misfits. The sequence
+    decides; only a missing OCCUPIER.txt would make OCCUPIER read the key."""
+    from delfin.common.spin_parity import redox_parity_findings
+
     config = {"charge": 0, "method": "OCCUPIER", "reduction_steps": "1,2,3",
               "multiplicity_red3": 1, "multiplicity_0": 2}
     errors, warnings = redox_parity_findings(config, 26)
     assert errors == []
-    assert [w for w in warnings if w.startswith("multiplicity_red3=1")
-            and "method=occupier does not read it" in w], warnings
-    assert [w for w in warnings if w.startswith("multiplicity_0=2")], warnings
+    red3 = [w for w in warnings if w.startswith("multiplicity_red3=1")]
+    assert red3 and "OCCUPIER takes multiplicity and broken symmetry from its sequence" in red3[0]
+    assert "when OCCUPIER.txt of this state is missing" in red3[0]
+    off = redox_parity_findings({**config, "reduction_steps": "1"}, 26)[1]
+    assert [w for w in off if w.startswith("multiplicity_red3=1")
+            and "so this run does not use multiplicity_red3" in w], off
 
 
-def test_a_manual_key_stops_the_run_only_with_its_step_switched_on():
-    config = {"charge": 0, "method": "manually", "reduction_steps": "1",
-              "multiplicity_red3": 1}
-    errors, warnings = redox_parity_findings(config, 26)
-    assert errors == [] and "its step is not switched on" in warnings[0], warnings
-    errors, _ = redox_parity_findings({**config, "reduction_steps": "1,3"}, 26)
-    assert _parity_errors_named(errors, "multiplicity_red3"), errors
+def test_occupier_reads_multiplicity_0_for_the_reorganisation_energy():
+    from delfin.common.spin_parity import redox_parity_findings
+
+    config = {"charge": 0, "method": "OCCUPIER", "oxidation_steps": "1",
+              "calc_prop_of_interest": "yes", "reorganisation_energy": "lambda_p",
+              "multiplicity_0": 2}
+    errors, _ = redox_parity_findings(config, 26)
+    assert _parity_errors_named(errors, "multiplicity_0"), errors
 
 
-def test_classic_is_stopped_by_multiplicity_0_only():
+def test_classic_reads_multiplicity_0_only_for_the_esd_s0_job():
+    from delfin.common.spin_parity import redox_parity_findings
+
     config = {"charge": 0, "method": "classic", "oxidation_steps": "1",
               "multiplicity_0": 2, "multiplicity_ox1": 1}
     errors, warnings = redox_parity_findings(config, 26)
+    assert errors == [], errors
+    assert [w for w in warnings if w.startswith("multiplicity_0=2")
+            and "reads multiplicity_0 only for the ESD S0 IP/EA job" in w], warnings
+    errors, _ = redox_parity_findings({**config, "ESD_modul": "yes", "calc_prop_of_interest": "yes",
+                                       "properties_of_interest": "IP"}, 26)
     assert [e.split("=")[0] for e in errors] == ["multiplicity_0"], errors
-    assert [w for w in warnings if w.startswith("multiplicity_ox1=1")
-            and "method=classic reads only multiplicity_0" in w], warnings
+
+
+@pytest.mark.parametrize("method", ["classic", "manually", "OCCUPIER", "none"])
+def test_the_starting_multiplicity_must_fit_for_every_method(method):
+    from delfin.common.spin_parity import redox_parity_findings
+
+    errors, _ = redox_parity_findings(
+        {"charge": 0, "method": method, "multiplicity_global_opt": 2}, 26)
+    assert [e for e in errors if e.startswith("multiplicity_global_opt=2 is impossible")
+            and "Use 1 or 3" in e], errors
+    assert redox_parity_findings(
+        {"charge": 0, "method": method, "multiplicity_global_opt": 3}, 26) == ([], [])
 
 
 def test_a_broken_symmetry_clash_in_an_unread_key_is_a_warning():
+    from delfin.common.spin_parity import redox_broken_sym_findings
+
     config = {"method": "OCCUPIER", "multiplicity_ox1": 2, "BrokenSym_ox1": "1,1"}
     errors, warnings = redox_broken_sym_findings(config)
     assert errors == []
-    assert [w for w in warnings if w.startswith("BrokenSym_ox1=1,1 and multiplicity_ox1=2")]
+    clash = [w for w in warnings if w.startswith("BrokenSym_ox1=1,1 and multiplicity_ox1=2")]
+    assert clash and "IMAG (IMAG=yes, --imag) reads it with any method" in clash[0]
     errors, _ = redox_broken_sym_findings({**config, "method": "manually",
                                            "oxidation_steps": "1"})
     assert errors, "a read key keeps its error"
 
 
+def test_imag_makes_the_broken_symmetry_keys_read():
+    from delfin.common.spin_parity import redox_broken_sym_findings, redox_keys_the_run_reads
+
+    config = {"method": "OCCUPIER", "IMAG": "yes", "oxidation_steps": "1",
+              "multiplicity_ox1": 2, "BrokenSym_ox1": "1,1"}
+    assert {"BrokenSym_0", "BrokenSym_ox1"} <= redox_keys_the_run_reads(config)
+    assert "BrokenSym_ox1" not in redox_keys_the_run_reads({**config, "IMAG_scope": "initial"})
+    errors, _ = redox_broken_sym_findings(config)
+    assert errors
+
+
+def test_the_co2_module_is_named_as_a_possible_reader():
+    from delfin.common.spin_parity import redox_parity_findings
+
+    config = {"charge": 0, "method": "classic", "co2_coordination": "on",
+              "co2_species_delta": -1, "multiplicity_red1": 1}
+    _errors, warnings = redox_parity_findings(config, 26)
+    assert [w for w in warnings if "the CO2 module reads it when it finds no OCCUPIER.txt" in w]
+
+
+def test_manually_runs_its_initial_job_without_brokensym_0():
+    from delfin.common.spin_parity import redox_parity_findings
+
+    errors, warnings = redox_parity_findings(
+        {"charge": 0, "method": "manually", "BrokenSym_0": "1,0"}, 26)
+    assert errors == []
+    assert [w for w in warnings if "runs without BrokenSym_0" in w], warnings
+
+
 def test_a_manual_control_with_an_unread_key_validates_on_coordinates():
-    text = _parity_ethanol_control("manually", multiplicity_red3=1, reduction_steps="1")
+    from delfin.config import get_multiplicity_hints
+
+    text = _parity_ethanol_control("manually", multiplicity_red3=1, reduction_steps="1",
+                                   multiplicity_red1=2)
     errors = validate_control_text(text, converts_smiles=False,
                                    geometry_text=ETHANOL_COORDS_PARITY)
     assert _parity_errors_named(errors, "multiplicity_red3") == [], errors
@@ -222,9 +381,80 @@ def test_a_manual_control_with_an_unread_key_validates_on_coordinates():
     assert [h for h in hints if h.startswith("multiplicity_red3=1")], hints
 
 
+# --- the science gate follows the same rules ------------------------------------
+
+def _science_control(smiles: str, method: str, mult: int, charge: int = 0) -> str:
+    return (_BASE.replace("input_file=input.txt\n", "").replace("charge=0", f"charge={charge}")
+            + f"SMILES={smiles}\nsmiles_converter=QUICK\nmethod={method}\n"
+            f"multiplicity_0={mult}\n")
+
+
+def _science_parity(errors):
+    return [e for e in errors if "electron-multiplicity-parity" in e]
+
+
+def test_the_science_gate_follows_the_same_rule():
+    """Water as a doublet: refused where the run reads multiplicity_0, not for OCCUPIER;
+    the Au phosphine: never refused on RDKit's count."""
+    assert _science_parity(validate_control_text(_science_control("O", "manually", 2)))
+    assert _science_parity(validate_control_text(_science_control("O", "OCCUPIER", 2))) == []
+    assert _science_parity(validate_control_text(
+        _science_control(AU_PHOSPHINE_SMILES, "manually", 1))) == []
+
+
+def test_the_science_gate_counts_the_charge_once():
+    """[NH4+] at charge 1 has 10 electrons: a singlet, not a doublet."""
+    assert _science_parity(validate_control_text(_science_control("[NH4+]", "manually", 1, 1))) == []
+    assert _science_parity(validate_control_text(_science_control("[NH4+]", "manually", 2, 1)))
+
+
+# --- the agent's job verdict (tab_agent, check_delfin_folder) --------------------
+
+def _agent_control(mult: int, method: str = "classic") -> str:
+    from delfin.define import TEMPLATE
+
+    t = TEMPLATE.replace("charge=[CHARGE]", "charge=0")
+    t = t.replace("method=[classic|manually|OCCUPIER]", f"method={method}")
+    t = t.replace("[SOLVENT]", "water")
+    t = re.sub(r"^smiles_converter=.*$", "smiles_converter=QUICK", t, flags=re.M)
+    t = re.sub(r"^multiplicity_0=.*$", f"multiplicity_0={mult}", t, flags=re.M)
+    return re.sub(r"^PAL=.*$", "PAL=48", t, flags=re.M)
+
+
+@pytest.fixture
+def parity_cluster(monkeypatch):
+    from delfin.agent import calc_policy
+
+    monkeypatch.setattr(calc_policy, "host_kind", lambda env=None: "login_node")
+    monkeypatch.setattr(calc_policy, "partition_limits", lambda name: {
+        "PartitionName": "cpu", "MaxTime": "3-00:00:00", "MaxCPUsPerNode": "64"})
+    monkeypatch.setattr(calc_policy, "queued_jobs", lambda: 0)
+
+
+@pytest.mark.parametrize("method", ["classic", "manually"])
+def test_the_agent_verdict_warns_on_the_au_phosphine_smiles(tmp_path, parity_cluster, method):
+    from delfin.agent import calc_policy
+
+    v = calc_policy.judge_delfin_job(_agent_control(1, method), 48, 4500, "12:00:00",
+                                     base_dir=tmp_path, name="CONTROL.txt",
+                                     geometry_text=AU_PHOSPHINE_SMILES)
+    assert "multiplicity" not in v.reason, v.reason
+    assert [n for n in v.notes if n.startswith("multiplicity_0=1 is impossible")], v.notes
+
+
+def test_the_agent_verdict_refuses_water_as_a_doublet(tmp_path, parity_cluster):
+    from delfin.agent import calc_policy
+
+    v = calc_policy.judge_delfin_job(_agent_control(2), 48, 4500, "12:00:00",
+                                     base_dir=tmp_path, name="CONTROL.txt", geometry_text="O")
+    assert not v.admit and "multiplicity 2" in v.reason, v
+
+
 # --- F5: both BrokenSym spellings run the same ---------------------------------
 
 def test_the_high_spin_spelling_is_named_as_running_the_same():
+    from delfin.common.spin_parity import redox_broken_sym_findings
+
     _errors, warnings = redox_broken_sym_findings(
         {"method": "manually", "oxidation_steps": "1",
          "multiplicity_ox1": 5, "BrokenSym_ox1": "3,1"})
@@ -237,12 +467,16 @@ def test_the_high_spin_spelling_is_named_as_running_the_same():
 
 
 def test_the_broken_symmetry_spelling_needs_no_warning():
+    from delfin.common.spin_parity import redox_broken_sym_findings
+
     assert redox_broken_sym_findings(
         {"method": "manually", "oxidation_steps": "1",
          "multiplicity_ox1": 3, "BrokenSym_ox1": "3,1"}) == ([], [])
 
 
 def test_a_multiplicity_of_neither_spelling_says_so():
+    from delfin.common.spin_parity import redox_broken_sym_findings
+
     _errors, warnings = redox_broken_sym_findings(
         {"method": "manually", "oxidation_steps": "1",
          "multiplicity_ox1": 7, "BrokenSym_ox1": "3,1"})

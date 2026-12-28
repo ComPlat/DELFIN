@@ -11,14 +11,16 @@ the OCCUPIER sequence check share:
   |NA-NB|+1 is the multiplicity, and site A carries the larger number.
 
 The redox states of a CONTROL file sit at ``charge + delta``: multiplicity_0
+(and multiplicity_global_opt, the run's starting multiplicity)
 at delta 0, multiplicity_oxN at +N, multiplicity_redN at -N, so the state of
 key K has N_q = N_0 - (charge + delta) electrons, N_0 being the sum of the
 atomic numbers of the structure.
 
 Nothing here changes a value. A multiplicity that does not fit is reported
 with its allowed neighbours, never replaced. It is an error only for a key
-the run reads (redox_keys_the_run_reads) and an electron count taken on
-coordinates; otherwise it is a warning.
+the run reads (redox_keys_the_run_reads) and an exact electron count (on
+coordinates, or on a SMILES that names no metal: smiles_count_is_exact);
+otherwise it is a warning.
 """
 
 from __future__ import annotations
@@ -130,25 +132,29 @@ def multiplicity_parity_error(key: str, multiplicity: int, charge: int,
 
 def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional[int], *,
                           count_is_exact: bool = True,
+                          inexact_note: Optional[str] = None,
                           keys_read: Optional[frozenset] = None) -> Tuple[List[str], List[str]]:
-    """(errors, warnings) for the set multiplicity_0/oxN/redN (and BrokenSym_* without one) that misfit the electrons.
+    """(errors, warnings) for the set multiplicity_global_opt/0/oxN/redN (and BrokenSym_* without one) that misfit the electrons.
 
     ``neutral_electrons`` is the sum of the atomic numbers of the structure;
     without it, or without a whole-number charge, nothing is said (the run
     checks again where DELFIN counts the electrons itself, cli.py).
 
-    A misfit is an error only when the count is exact (``count_is_exact``:
-    counted on coordinates) and the run reads the key (``keys_read``,
-    default redox_keys_the_run_reads of the config). A count taken from a
-    SMILES alone adds RDKit's hydrogens, which can differ from the structure
-    DELFIN builds (an unbracketed phosphorus on a metal gets one more), so
-    there every misfit is a warning and the run start checks on the built
-    structure.
+    A misfit is an error only when the count is exact (``count_is_exact``,
+    see smiles_count_is_exact) and the run reads the key (``keys_read``,
+    default redox_keys_the_run_reads of the config). An inexact count turns
+    every misfit into a warning ending in ``inexact_note`` (default
+    SMILES_COUNT_NOTE).
     """
     charge = _whole_number(config.get("charge"))
     if charge is None or neutral_electrons is None or int(neutral_electrons) <= 0:
         return [], []
     found: List[str] = []
+    start = _whole_number(config.get("multiplicity_global_opt"))
+    if start is not None and not multiplicity_fits_electrons(
+            start, int(neutral_electrons) - charge):
+        found.append(multiplicity_parity_error(
+            "multiplicity_global_opt", start, charge, int(neutral_electrons) - charge))
     for mult_key, bs_key, delta in REDOX_STATE_KEYS:
         state_charge = charge + delta
         electrons = int(neutral_electrons) - state_charge
@@ -165,14 +171,132 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
                 f"unpaired electrons and charge {state_charge:+d} leaves {electrons} "
                 f"electrons ({_parity_word(electrons)}), ORCA stops such a run")
     if not count_is_exact:
-        return [], [text + SMILES_COUNT_NOTE for text in found]
+        note = SMILES_COUNT_NOTE if inexact_note is None else inexact_note
+        return [], [text + note for text in found]
     return _split_by_keys_read(config, found, [], keys_read)
 
 
-#: What a misfit counted on a SMILES alone adds to its warning.
+#: What a misfit counted on a SMILES with a metal adds to its warning at Submit.
 SMILES_COUNT_NOTE = (
-    " (warning only: the electron count comes from the SMILES with RDKit's hydrogens, "
-    "the structure DELFIN builds can differ, and the run checks again on it at its start)")
+    " (warning only: the electron count comes from a SMILES with a metal, with RDKit's "
+    "hydrogens, and the structure DELFIN builds can carry other hydrogens (e.g. none on "
+    "an unbracketed donor bound to the metal), and the run checks again on the built "
+    "structure at its start)")
+
+#: The same at the run start, where no built structure was found (no start.txt).
+RUN_START_SMILES_NOTE = (
+    " (warning only: no built structure was found, so the electron count comes from "
+    "a SMILES with a metal, with RDKit's hydrogens, which the structure DELFIN builds "
+    "can differ from, e.g. none on an unbracketed donor bound to the metal)")
+
+#: The same where RDKit could not read the SMILES and only heavy atoms were counted.
+HEAVY_ATOM_COUNT_NOTE = (
+    " (warning only: RDKit could not read the SMILES, so the electron count holds "
+    "its heavy atoms only and no hydrogens)")
+
+#: Non-metals and metalloids. Every other element named in a SMILES is a metal here.
+_PARITY_NON_METALS = frozenset({
+    "H", "He", "B", "C", "N", "O", "F", "Ne", "Si", "P", "S", "Cl", "Ar",
+    "Ge", "As", "Se", "Br", "Kr", "Sb", "Te", "I", "Xe", "At", "Rn",
+})
+
+#: The element of a bracket atom (isotope skipped; aromatic lower case allowed).
+_SMILES_BRACKET_ATOM = re.compile(r"\[\d*([A-Z][a-z]?|[a-z]{1,2})")
+
+
+def smiles_metal_atoms(smiles: Any) -> List[str]:
+    """The metal elements a SMILES names, in order of first appearance.
+
+    A metal can be written only as a bracket atom (outside brackets only the
+    organic subset B C N O P S F Cl Br I is allowed), so the bracket atoms
+    are read: [Au], [Fe+2], [Sn], [Na+] are metals; [nH], [se], [B-] are not.
+    """
+    found: List[str] = []
+    for match in _SMILES_BRACKET_ATOM.finditer(str(smiles or "")):
+        sym = match.group(1)
+        sym = sym[0].upper() + sym[1:]
+        if sym not in _PARITY_NON_METALS and sym not in found:
+            found.append(sym)
+    return found
+
+
+def smiles_count_is_exact(smiles: Any) -> bool:
+    """Whether an electron count taken from ``smiles`` alone (RDKit's hydrogens) is exact.
+
+    The one rule for Submit, the run start and the agent's job check. RDKit
+    fixes the hydrogens of an organic SMILES by its valence model, as the
+    structure DELFIN builds does. Next to a metal that model is uncertain:
+    RDKit gives an unbracketed donor bound to a metal the hydrogens of its
+    free valence (one on the P of CP(C)(C)[Au]Cl, 139 electrons), the built
+    Au(I) complex has none (138). So a count is exact unless the SMILES
+    names a metal.
+    """
+    return not smiles_metal_atoms(smiles)
+
+
+def run_start_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional[int],
+                              source: str) -> Tuple[List[str], List[str]]:
+    """redox_parity_findings at the run start (cli.py) on DELFIN's own count.
+
+    ``source`` is where utils.calculate_total_electrons_txt took the count
+    (with_source): "coordinates" and "smiles" (no metal) are exact,
+    "smiles_with_metal" and "smiles_heavy_atoms" are not.
+    """
+    return redox_parity_findings(
+        config, neutral_electrons,
+        count_is_exact=source in ("coordinates", "smiles"),
+        inexact_note=(HEAVY_ATOM_COUNT_NOTE if source == "smiles_heavy_atoms"
+                      else RUN_START_SMILES_NOTE))
+
+
+def _parent_multiplicity_of(config: Mapping[str, Any], delta: int) -> Tuple[str, Optional[int]]:
+    """(key, set value) of the state one electron nearer the CONTROL's charge.
+
+    For ox1/red1 that is multiplicity_0, else multiplicity_global_opt (the
+    starting multiplicity) when multiplicity_0 is empty.
+    """
+    if abs(delta) > 1:
+        step = abs(delta) - 1
+        key = f"multiplicity_{'ox' if delta > 0 else 'red'}{step}"
+        return key, _whole_number(config.get(key))
+    start = _whole_number(config.get("multiplicity_0"))
+    if start is not None:
+        return "multiplicity_0", start
+    return "multiplicity_global_opt", _whole_number(config.get("multiplicity_global_opt"))
+
+
+def manual_empty_slot_errors(config: Mapping[str, Any]) -> List[str]:
+    """Errors for every switched-on redox step of method=manually whose multiplicity is empty.
+
+    method=manually is the mode in which the person sets multiplicity and
+    broken symmetry of every state; filling a slot is classic's job (user
+    decision 28.12.). So an empty slot is refused, never filled, at any
+    parent multiplicity. A one-electron step changes S by 1/2: the message
+    names the parent's neighbours M-1 / M+1 as a suggestion when the parent
+    multiplicity is set. Any value of the right parity is accepted.
+    """
+    if _parity_method_of(config) != "manually":
+        return []
+    errors: List[str] = []
+    for mult_key, _bs_key, delta in REDOX_STATE_KEYS:
+        if delta == 0 or not _parity_steps_on_for(config, delta):
+            continue
+        if _whole_number(config.get(mult_key)) is not None:
+            continue
+        parent_key, parent = _parent_multiplicity_of(config, delta)
+        if parent is not None and parent >= 1:
+            hint = " or ".join(str(m) for m in (parent - 1, parent + 1) if m >= 1)
+            suggestion = (f"one electron from {parent_key}={parent} gives {hint} "
+                          f"(any multiplicity of the right parity is accepted)")
+        else:
+            suggestion = ("one electron from the parent state gives its multiplicity "
+                          "M-1 or M+1 (any multiplicity of the right parity is accepted)")
+        step = f"{'oxidation' if delta > 0 else 'reduction'} step {abs(delta)}"
+        errors.append(
+            f"{mult_key} is empty, but method=manually runs {step}: set its multiplicity, "
+            f"{suggestion}. With method=manually you set M and BrokenSym yourself, "
+            f"DELFIN never fills them (method=classic does)")
+    return errors
 
 
 def redox_parity_errors(config: Mapping[str, Any],
@@ -241,9 +365,18 @@ def _broken_sym_spelling_note(bs_key: str, na: int, nb: int, mult_key: str,
 
 # --- which keys a run reads ---------------------------------------------------
 
+#: The method spellings pipeline.interpret_method_alias accepts.
+_PARITY_METHOD_ALIASES = {"manual": "manually", "occ": "occupier", "occuper": "occupier"}
+
+
 def _parity_method_of(config: Mapping[str, Any]) -> str:
-    """The CONTROL's method, lower case ("" when not set)."""
-    return str(config.get("method") or "").strip().lower()
+    """The CONTROL's method, lower case, aliases resolved ("" when not set)."""
+    method = str(config.get("method") or "").strip().lower()
+    return _PARITY_METHOD_ALIASES.get(method, method)
+
+
+def _parity_flag_on(value: Any) -> bool:
+    return str(value or "").strip().lower() in ("yes", "true", "1", "on")
 
 
 def _parity_step_on(raw: Any, step: int) -> bool:
@@ -263,37 +396,100 @@ def _parity_step_on(raw: Any, step: int) -> bool:
     return str(step) in tokens
 
 
-def redox_keys_the_run_reads(config: Mapping[str, Any]) -> frozenset:
-    """The multiplicity_* / BrokenSym_* keys the configured run reads.
+def _parity_steps_on_for(config: Mapping[str, Any], delta: int) -> bool:
+    """Whether the state at ``delta`` is computed: always for 0, else its step is listed."""
+    if delta == 0:
+        return True
+    steps = config.get("oxidation_steps" if delta > 0 else "reduction_steps")
+    return _parity_step_on(steps, abs(delta))
 
-    method=manually reads multiplicity_0 / BrokenSym_0 and the keys of every
-    oxidation or reduction step that is switched on; method=classic reads
-    multiplicity_0 for its starting state. OCCUPIER picks multiplicity and
-    broken symmetry of every charge from its sequence and reads none of them.
+
+def redox_keys_the_run_reads(config: Mapping[str, Any]) -> frozenset:
+    """The multiplicity_* / BrokenSym_* keys the configured run reads for certain.
+
+    * multiplicity_global_opt: every method starts from it when it is set
+      (cli.py; the pre-optimisation, classic's states, the empty slots).
+    * method=manually: multiplicity_0 (its initial job runs without
+      BrokenSym_0) and the keys of every
+      oxidation or reduction step that is switched on.
+    * method=classic: its states start from multiplicity_global_opt or the
+      parity default; multiplicity_0 only for the ESD S0 IP/EA job
+      (ESD_modul, calc_prop_of_interest and properties_of_interest set).
+    * method=OCCUPIER: the sequence picks multiplicity and broken symmetry
+      of every charge; multiplicity_0 is read for the reorganisation-energy
+      single point of the neutral state (calc_prop_of_interest on,
+      reorganisation_energy set, ox1 or red1 switched on).
+    * IMAG=yes (cli_imag, any method): the BrokenSym_* of every state it
+      re-runs (initial with calc_initial, ox/red steps with IMAG_scope=all).
+
+    Keys a run may read only on a fallback (OCCUPIER without OCCUPIER.txt,
+    the CO2 module) are not in the set; _not_read_note names them.
     """
     method = _parity_method_of(config)
-    if method == "classic":
-        return frozenset({"multiplicity_0"})
-    if method != "manually":
-        return frozenset()
-    keys = {"multiplicity_0", "BrokenSym_0"}
-    for mult_key, bs_key, delta in REDOX_STATE_KEYS:
-        if delta == 0:
-            continue
-        steps = config.get("oxidation_steps" if delta > 0 else "reduction_steps")
-        if _parity_step_on(steps, abs(delta)):
-            keys.update((mult_key, bs_key))
+    keys = {"multiplicity_global_opt"}
+    if method == "manually":
+        for mult_key, bs_key, delta in REDOX_STATE_KEYS:
+            if delta == 0:
+                keys.add(mult_key)  # the initial job runs without BrokenSym_0
+            elif _parity_steps_on_for(config, delta):
+                keys.update((mult_key, bs_key))
+    elif method == "classic":
+        if (_parity_flag_on(config.get("ESD_modul"))
+                and _parity_flag_on(config.get("calc_prop_of_interest"))
+                and str(config.get("properties_of_interest") or "").strip("[]' \"")):
+            keys.add("multiplicity_0")
+    elif method == "occupier":
+        if (_parity_flag_on(config.get("calc_prop_of_interest"))
+                and str(config.get("reorganisation_energy") or "").strip("[]' \"")
+                and (_parity_steps_on_for(config, 1) or _parity_steps_on_for(config, -1))):
+            keys.add("multiplicity_0")
+    if _parity_flag_on(config.get("IMAG")):
+        scope = str(config.get("IMAG_scope") or "all").strip().lower()
+        calc_initial = str(config.get("calc_initial") or "yes").strip().lower() == "yes"
+        for _mult_key, bs_key, delta in REDOX_STATE_KEYS:
+            if delta == 0:
+                if calc_initial and scope in ("initial", "all"):
+                    keys.add(bs_key)
+            elif scope == "all" and _parity_steps_on_for(config, delta):
+                keys.add(bs_key)
     return frozenset(keys)
 
 
+def _delta_of_key(key: str) -> Optional[int]:
+    for mult_key, bs_key, delta in REDOX_STATE_KEYS:
+        if key in (mult_key, bs_key):
+            return delta
+    return None
+
+
 def _not_read_note(config: Mapping[str, Any], key: str) -> str:
+    """Why a misfit in ``key`` is only a warning: who does not read it, and who may."""
     method = _parity_method_of(config) or "not set"
-    if method == "manually":
+    delta = _delta_of_key(key)
+    may = []
+    if method == "occupier" and delta is not None and _parity_steps_on_for(config, delta):
+        may.append("OCCUPIER reads it in place of the sequence's winner when OCCUPIER.txt "
+                   "of this state is missing")
+    if _parity_flag_on(config.get("co2_coordination")) and delta is not None:
+        co2_delta = _whole_number(config.get("co2_species_delta"))
+        if delta == (co2_delta or 0):
+            may.append("the CO2 module reads it when it finds no OCCUPIER.txt")
+    if key.startswith("BrokenSym_") and not _parity_flag_on(config.get("IMAG")):
+        may.append("IMAG (IMAG=yes, --imag) reads it with any method")
+    if method == "manually" and key == "BrokenSym_0":
+        why = "the initial job of method=manually runs without BrokenSym_0"
+    elif method == "manually":
         why = "its step is not switched on"
     elif method == "classic":
-        why = "method=classic reads only multiplicity_0"
+        why = ("method=classic starts its states from multiplicity_global_opt or the "
+               "parity default and reads multiplicity_0 only for the ESD S0 IP/EA job")
+    elif method == "occupier":
+        why = ("OCCUPIER takes multiplicity and broken symmetry from its sequence "
+               "(multiplicity_0 only for the reorganisation-energy single point)")
     else:
         why = f"method={method} does not read it"
+    if may:
+        return f" (warning only: {why}, but {' and '.join(may)}. Check {key})"
     return f" (warning only: {why}, so this run does not use {key})"
 
 
@@ -315,14 +511,20 @@ def _split_by_keys_read(config: Mapping[str, Any], errors: List[str], warnings: 
 __all__ = [
     "REDOX_STATE_KEYS",
     "broken_symmetry_misfits",
+    "manual_empty_slot_errors",
     "multiplicity_fits_electrons",
     "multiplicity_neighbours",
     "multiplicity_parity_error",
     "parity_default_multiplicity",
     "parse_broken_sym_pair",
+    "HEAVY_ATOM_COUNT_NOTE",
+    "RUN_START_SMILES_NOTE",
     "SMILES_COUNT_NOTE",
     "redox_broken_sym_findings",
     "redox_keys_the_run_reads",
     "redox_parity_errors",
     "redox_parity_findings",
+    "run_start_parity_findings",
+    "smiles_count_is_exact",
+    "smiles_metal_atoms",
 ]

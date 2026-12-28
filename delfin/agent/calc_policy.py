@@ -1323,7 +1323,8 @@ def check_delfin_control(text: str, base_dir: Path,
     The geometry is ``geometry_text`` (the Submit tab's input), else the
     CONTROL's SMILES, else its input_file under ``base_dir``. For classic
     and manually, a multiplicity_0 that is set must fit the electrons at
-    `charge`; OCCUPIER takes its multiplicities from the sequence of the
+    `charge` (not on a SMILES that names a metal: delfin_parity_notes says
+    it then); OCCUPIER takes its multiplicities from the sequence of the
     electron count's parity, which occupier_sequence_problems checks.
     """
     try:
@@ -1351,16 +1352,9 @@ def check_delfin_control(text: str, base_dir: Path,
         if problems:
             return 0, None, "OCCUPIER: " + "; ".join(problems[:2])
     if geometry_text is None:
-        smiles = str(cfg.get("SMILES") or "").strip()
-        if smiles:
-            geometry_text = smiles
-        else:
-            name = str(cfg.get("input_file") or "input.txt").strip()
-            try:
-                geometry_text = _resolve(Path(base_dir), name).read_text(
-                    encoding="utf-8", errors="replace")
-            except OSError:
-                return 0, None, f"CONTROL.txt: input_file {name} does not exist"
+        geometry_text, problem = _delfin_job_geometry(cfg, base_dir)
+        if problem:
+            return 0, None, problem
     symbols = geometry_text_symbols(geometry_text)
     if not symbols:
         return 0, None, ("the DELFIN job's geometry could not be read "
@@ -1373,11 +1367,48 @@ def check_delfin_control(text: str, base_dir: Path,
         return 0, None, "CONTROL.txt: charge is not a whole number"
     n = electrons - charge
     mult = _int(cfg.get("multiplicity_0"))
-    if method in ("classic", "manually") and mult is not None and (
+    # A count on a SMILES that names a metal carries RDKit's hydrogens, which
+    # the built structure can lack (spin_parity.smiles_count_is_exact, the
+    # rule of Submit and the run start): a note then (delfin_parity_notes),
+    # and the run start checks on the built structure.
+    from delfin.common.spin_parity import smiles_count_is_exact
+    exact = not geometry_text_is_smiles(geometry_text) or smiles_count_is_exact(
+        geometry_text.strip())
+    if method in ("classic", "manually") and mult is not None and exact and (
             mult < 1 or not spin_allowed(n, mult - 1)):
         return 0, None, (f"CONTROL.txt: {n} electrons at charge {charge} "
                          f"cannot have multiplicity {mult}")
     return (_int(cfg.get("PAL")) or 1), _int(cfg.get("maxcore")), ""
+
+
+def _delfin_job_geometry(cfg: dict, base_dir: Path) -> tuple:
+    """(geometry text, problem) of a DELFIN job without a Submit geometry:
+    the CONTROL's SMILES, else its input_file under ``base_dir``."""
+    smiles = str(cfg.get("SMILES") or "").strip()
+    if smiles:
+        return smiles, ""
+    name = str(cfg.get("input_file") or "input.txt").strip()
+    try:
+        return _resolve(Path(base_dir), name).read_text(
+            encoding="utf-8", errors="replace"), ""
+    except OSError:
+        return None, f"CONTROL.txt: input_file {name} does not exist"
+
+
+def delfin_parity_notes(text: str, base_dir: Path,
+                        geometry_text: Optional[str] = None) -> list:
+    """The non-blocking multiplicity notes on a DELFIN job (config.get_multiplicity_hints).
+
+    A misfit counted on a SMILES with a metal, or in a key the run does not
+    read: the job is admitted, and the verdict carries the note.
+    """
+    try:
+        from delfin.config import get_multiplicity_hints, parse_control_text
+        if geometry_text is None:
+            geometry_text, _problem = _delfin_job_geometry(parse_control_text(text), base_dir)
+        return get_multiplicity_hints(text, geometry_text)
+    except Exception:  # noqa: BLE001 - a note never blocks the verdict
+        return []
 
 
 def check_delfin_folder(folder: Path) -> tuple:
@@ -1414,8 +1445,10 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
             "(PAL in CONTROL.txt)"))
     if pal_is_the_request:
         cores = int(pal)
-    return _judge_job_resources(name, cores, time_limit, kind, limits_of,
-                                jobs_now)
+    verdict = _judge_job_resources(name, cores, time_limit, kind, limits_of,
+                                   jobs_now)
+    verdict.notes.extend(delfin_parity_notes(text, base_dir, geometry_text))
+    return verdict
 
 
 def judge_delfin_submission(folder: Path, pal: int, maxcore: int,

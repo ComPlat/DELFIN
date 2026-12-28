@@ -5,7 +5,8 @@ is odd exactly when N is even. The redox state of multiplicity_oxK sits at
 charge + K, multiplicity_redK at charge - K, with N_q = N_0 - q electrons.
 A set value that misfits is refused when the run reads the key and the count
 is taken on coordinates, names the allowed neighbours M-1 / M+1
-and is never changed; an empty value is not refused. The BrokenSym_* pair of
+and is never changed; with method=manually an empty value of a switched-on
+step is refused too (user decision 28.12.). The BrokenSym_* pair of
 a state is checked by the rules the OCCUPIER sequences are checked with.
 
 Red on origin/main: the ox/red multiplicities were only read as integers,
@@ -75,8 +76,16 @@ ETHANOL_XYZ = "\n".join([
     "H 1.398 -0.123 -0.152", "H 0.589 0.237 -1.674", "H 1.645 2.044 -0.519"])
 
 
+#: method=manually needs the multiplicity of every switched-on step (user
+#: decision 28.12.): parity-correct values for ox1 (25 e), ox2 (24), red1
+#: (27), red2 (28). A test overrides one, or drops it with None.
+ETHANOL_SET_SLOTS = {"multiplicity_ox1": 2, "multiplicity_ox2": 1,
+                     "multiplicity_red1": 2, "multiplicity_red2": 1}
+
+
 def _ethanol(**keys) -> str:
-    return ETHANOL_CONTROL + "".join(f"{k}={v}\n" for k, v in keys.items())
+    values = {**ETHANOL_SET_SLOTS, **keys}
+    return ETHANOL_CONTROL + "".join(f"{k}={v}\n" for k, v in values.items() if v is not None)
 
 
 def _validate_on_ethanol_coordinates(text: str) -> list:
@@ -116,9 +125,12 @@ def test_a_multiplicity_of_the_right_parity_passes(key, value):
     assert _validate_on_ethanol_coordinates(_ethanol(**{key: value})) == []
 
 
-def test_an_empty_multiplicity_passes():
-    text = _ethanol(multiplicity_ox1="", multiplicity_red1="", multiplicity_0="")
-    assert _validate_on_ethanol_coordinates(text) == []
+def test_an_empty_redox_multiplicity_is_refused_but_an_empty_start_passes():
+    """method=manually: the person sets each switched-on step (user decision 28.12.)."""
+    assert _validate_on_ethanol_coordinates(_ethanol(multiplicity_0="")) == []
+    errors = _validate_on_ethanol_coordinates(_ethanol(multiplicity_ox1="", multiplicity_red1=""))
+    assert [e.split(" ")[0] for e in errors] == ["multiplicity_ox1", "multiplicity_red1"], errors
+    assert all(" is empty, but method=manually" in e for e in errors)
 
 
 def test_the_submit_geometry_decides_the_electron_count():
@@ -128,7 +140,7 @@ def test_the_submit_geometry_decides_the_electron_count():
     high-spin quartet, never a singlet.
     """
     base = COBALT_CONTROL
-    assert validate_control_text(base, converts_smiles=False,
+    assert validate_control_text(base + "multiplicity_red1=2\n", converts_smiles=False,
                                  geometry_text=COBALT_HEXAMMINE) == []
     assert validate_control_text(base + "multiplicity_red1=4\n", converts_smiles=False,
                                  geometry_text=COBALT_HEXAMMINE) == []
@@ -183,9 +195,10 @@ def test_a_broken_symmetry_pair_that_fits_passes():
 
 def test_a_broken_symmetry_pair_without_a_multiplicity_meets_the_electron_count():
     """ox1 of ethanol has 25 electrons: BrokenSym 1,1 (2 unpaired) cannot run."""
-    errors = _validate_on_ethanol_coordinates(_ethanol(BrokenSym_ox1="1,1"))
+    errors = _validate_on_ethanol_coordinates(_ethanol(multiplicity_ox1=None, BrokenSym_ox1="1,1"))
     assert [e for e in errors if e.startswith("BrokenSym_ox1=1,1 is impossible")], errors
-    assert _validate_on_ethanol_coordinates(_ethanol(BrokenSym_ox1="2,1")) == []
+    errors = _validate_on_ethanol_coordinates(_ethanol(multiplicity_ox1=None, BrokenSym_ox1="2,1"))
+    assert [e.split(" ")[0] for e in errors] == ["multiplicity_ox1"], errors
 
 
 def test_another_multiplicity_or_a_swapped_pair_is_a_warning(caplog):
@@ -257,5 +270,5 @@ def test_the_help_says_occupier_ignores_the_redox_multiplicities():
                 "multiplicity_red1", "multiplicity_red2", "multiplicity_red3"):
         assert "Ignored with method=OCCUPIER: OCCUPIER picks multiplicity and broken " \
                "symmetry per charge itself from its sequence." in helps[key], key
-        assert "Needed only for method=manually; empty = parity-correct default" in helps[key], key
+        assert "Needed only for method=manually, where you set it yourself: an empty slot" in helps[key], key
     assert "initial OCCUPIER run picks" in helps["multiplicity_0"]

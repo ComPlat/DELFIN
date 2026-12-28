@@ -805,15 +805,15 @@ def _redox_parity_findings_of_text(config: Dict[str, Any],
     """(errors, warnings) of spin_parity.redox_parity_findings for a parsed CONTROL and its structure."""
     from delfin.common.spin_parity import redox_parity_findings
 
-    neutral, from_coordinates = _neutral_electrons_of_structure(config, geometry_text)
-    return redox_parity_findings(config, neutral, count_is_exact=from_coordinates)
+    neutral, exact = _neutral_electrons_of_structure(config, geometry_text)
+    return redox_parity_findings(config, neutral, count_is_exact=exact)
 
 
 def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = None) -> List[str]:
     """The non-blocking multiplicity notes on a CONTROL and its structure.
 
     A set multiplicity that misfits an electron count taken from a SMILES
-    alone, or misfits for a key the run does not read: the run is not
+    with a metal, or misfits for a key the run does not read: the run is not
     refused for it, but the person sees it before SUBMIT.
     """
     try:
@@ -828,14 +828,14 @@ def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = Non
 
 def _neutral_electrons_of_structure(config: Dict[str, Any],
                                     geometry_text: Optional[str]) -> Tuple[Optional[int], bool]:
-    """(sum of the atomic numbers, hydrogens included, of the run's structure; counted on coordinates).
+    """(sum of the atomic numbers, hydrogens included, of the run's structure; whether it is exact).
 
     ``geometry_text`` (coordinate lines, or a SMILES on its own) wins over the
     CONTROL's SMILES key; read with the agent's CONTROL policy readers
     (calc_policy.geometry_text_symbols / electrons_of), the count the Submit
-    check of a DELFIN job already uses. The count is None when unknown; the
-    flag is False for a SMILES, whose hydrogens come from RDKit and can
-    differ from the structure the converter builds.
+    check of a DELFIN job already uses. The count is None when unknown. It
+    is exact on coordinates, and on a SMILES unless the SMILES names a metal
+    (spin_parity.smiles_count_is_exact, the rule the run start applies too).
     """
     text = geometry_text if geometry_text and str(geometry_text).strip() else None
     if text is None:
@@ -844,13 +844,16 @@ def _neutral_electrons_of_structure(config: Dict[str, Any],
             return None, False
         text = smiles
     try:
+        from delfin.common.spin_parity import smiles_count_is_exact
         from delfin.agent.calc_policy import (electrons_of, geometry_text_is_smiles,
                                               geometry_text_symbols)
 
         symbols = geometry_text_symbols(str(text))
         if not symbols:
             return None, False
-        return electrons_of(symbols), not geometry_text_is_smiles(str(text))
+        exact = (not geometry_text_is_smiles(str(text))
+                 or smiles_count_is_exact(str(text).strip()))
+        return electrons_of(symbols), exact
     except Exception:  # noqa: BLE001 - an unread structure is an unchecked parity, not an error
         return None, False
 

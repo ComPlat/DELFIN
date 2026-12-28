@@ -2207,7 +2207,7 @@ def main(argv: list[str] | None = None) -> int:
             config['relativity'] = 'none'
     
     
-        electron_result = calculate_total_electrons_txt(str(control_file_path))
+        electron_result = calculate_total_electrons_txt(str(control_file_path), with_source=True)
         if electron_result is None:
             logger.error(
                 "Cannot determine electron count or multiplicity: the input geometry "
@@ -2217,7 +2217,10 @@ def main(argv: list[str] | None = None) -> int:
                 "(this commonly bites a recalc whose geometry file was not staged to scratch)."
             )
             return _finalize(1)
-        total_electrons_txt, multiplicity_guess = electron_result
+        total_electrons_txt, multiplicity_guess = electron_result[0], electron_result[1]
+        count_source = electron_result[2] if len(electron_result) > 2 else "coordinates"
+        # classic._manual_redox_multiplicity reads it (ELECTRON_COUNT_SOURCE_KEY).
+        config['_electron_count_source'] = count_source
         try:
             total_electrons_txt = int(total_electrons_txt)
         except (TypeError, ValueError):
@@ -2231,10 +2234,12 @@ def main(argv: list[str] | None = None) -> int:
         # state's electron count. Validation without a structure (a CONTROL
         # text alone) cannot count the electrons; DELFIN does here, so the
         # run stops before any job, with the message the Submit check gives.
-        # Only for a key this run reads (spin_parity.redox_keys_the_run_reads);
-        # a misfit in a key it ignores is logged as a warning.
-        from delfin.common.spin_parity import redox_parity_findings
-        parity_errors, parity_warnings = redox_parity_findings(config, total_electrons_txt)
+        # Only for a key this run reads (spin_parity.redox_keys_the_run_reads)
+        # and an exact count (coordinates, start.txt, or a SMILES without a
+        # metal, spin_parity.smiles_count_is_exact); otherwise a warning.
+        from delfin.common.spin_parity import run_start_parity_findings
+        parity_errors, parity_warnings = run_start_parity_findings(
+            config, total_electrons_txt, count_source)
         for note in parity_warnings:
             logger.warning("CONTROL.txt: %s", note)
         if parity_errors:

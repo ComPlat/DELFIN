@@ -2786,47 +2786,49 @@ def _parse_int(value: Any, fallback: int = 0) -> int:
 #: empty and it filled with the run's starting multiplicity.
 DERIVED_MULTIPLICITY_KEYS = "_multiplicity_derived_keys"
 
+#: Config entry in which cli.py says where the run's electron count came from
+#: (utils.calculate_total_electrons_txt with_source).
+ELECTRON_COUNT_SOURCE_KEY = "_electron_count_source"
+
 
 def _manual_redox_multiplicity(config: Dict[str, Any], mult_key: str, charge: int,
                                neutral_electrons: Any, label: str) -> int:
-    """The multiplicity a method=manually redox job runs with.
+    """The multiplicity a method=manually redox job runs with: the one the CONTROL sets.
 
-    A value the CONTROL sets runs as set; one the electron count of
-    ``charge`` cannot have stops the job before ORCA with the validator's
-    message (cli.py refuses it at the run start already). An empty slot,
-    which cli.py fills with the run's starting multiplicity, keeps that
-    value when its parity fits this charge, as before; otherwise it takes
-    the parity-correct default (1 for an even, 2 for an odd electron count,
-    delfin.common.spin_parity) instead of a multiplicity ORCA refuses. So
-    every input that ran before is written unchanged, and only the case
-    that stopped on the parity runs now.
+    With method=manually the person sets multiplicity and broken symmetry of
+    every state; filling a slot is classic's job (user decision 28.12.). So
+    an empty slot -- also one cli.py filled with the starting multiplicity
+    (DERIVED_MULTIPLICITY_KEYS) -- stops the job before ORCA with the
+    validator's message (spin_parity.manual_empty_slot_errors, which
+    refuses it at validation already). A set value the electron count of
+    ``charge`` cannot have stops it too (cli.py refuses it at the run start
+    already), unless that count came from a SMILES with a metal, where
+    cli.py only warned. Nothing is ever changed.
     """
-    from delfin.common.spin_parity import (multiplicity_fits_electrons,
-                                           multiplicity_parity_error,
-                                           parity_default_multiplicity)
+    from delfin.common.spin_parity import (manual_empty_slot_errors,
+                                           multiplicity_fits_electrons,
+                                           multiplicity_parity_error)
 
+    derived_keys = set(config.get(DERIVED_MULTIPLICITY_KEYS) or ())
     raw = config.get(mult_key)
     value = None if raw is None or str(raw).strip() == "" else _parse_int(raw, fallback=None)
+    if value is None or mult_key in derived_keys:
+        as_written = {key: (None if key in derived_keys else val) for key, val in config.items()}
+        as_written[mult_key] = None
+        said = [e for e in manual_empty_slot_errors(as_written) if e.startswith(f"{mult_key} ")]
+        raise RuntimeError(said[0] if said else (
+            f"{mult_key} is empty, but method=manually runs {label}: set its multiplicity"))
     neutral = _parse_int(neutral_electrons, fallback=0)
     if neutral <= 0:
-        return value if value is not None else 1
-    electrons = neutral - charge
-    derived = mult_key in (config.get(DERIVED_MULTIPLICITY_KEYS) or ())
-    if value is not None and not derived:
-        if multiplicity_fits_electrons(value, electrons):
-            return value
-        raise RuntimeError(multiplicity_parity_error(mult_key, value, charge, electrons))
-    if value is not None and multiplicity_fits_electrons(value, electrons):
         return value
-    default = parity_default_multiplicity(electrons)
-    inherited = (f" and the starting multiplicity {value} does not fit"
-                 if value is not None else "")
-    logger.info(
-        "[manually] %s is empty%s: %s (charge %+d, %d electrons) runs with the "
-        "parity-correct default multiplicity %d, the lowest spin its parity allows. "
-        "For a transition-metal centre of unknown spin, method=OCCUPIER searches "
-        "the spin state.", mult_key, inherited, label, charge, electrons, default)
-    return default
+    electrons = neutral - charge
+    if multiplicity_fits_electrons(value, electrons):
+        return value
+    if config.get(ELECTRON_COUNT_SOURCE_KEY, "coordinates") not in ("coordinates", "smiles"):
+        # cli.py warned already: the count came from a SMILES with a metal
+        # (or without hydrogens), so the value the CONTROL sets runs as set.
+        return value
+    raise RuntimeError(multiplicity_parity_error(mult_key, value, charge, electrons))
 
 
 def _warn_classic_lowest_spin(config: Dict[str, Any], metals: Any) -> None:
