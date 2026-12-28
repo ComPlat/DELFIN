@@ -44,6 +44,85 @@ def _orca_s2_deviation(out_file: str) -> Optional[float]:
     p = Path(out_file)
     return read(p.parent, p.stem, Quantity.S2_DEVIATION).value
 
+
+#: ORCA's approximate spin projection schemes (ORCA 7.0 manual 5.28.1).
+AP_SCHEMES = {1: "Noodleman", 2: "Ruiz", 3: "Yamaguchi"}
+
+_RE_APM = re.compile(r"^\|\s*\d+>\s*APMethod\s+(\d+)", re.M | re.I)
+_RE_BS_IN = re.compile(r"^\|\s*\d+>.*?BrokenSym\s+(\d+)\s*,\s*(\d+)", re.M | re.I)
+_BS_BLOCK = "BROKEN SYMMETRY MAGNETIC COUPLING ANALYSIS"
+_RE_BS_VALUES = {
+    "S_hs": re.compile(r"^S\(High-Spin\)\s*=\s*(\S+)", re.M),
+    "s2_hs": re.compile(r"^<S\*\*2>\(High-Spin\)\s*=\s*(\S+)", re.M),
+    "s2_bs": re.compile(r"^<S\*\*2>\(BrokenSym\)\s*=\s*(\S+)", re.M),
+    "E_hs": re.compile(r"^E\(High-Spin\)\s*=\s*(-?\d+\.\d+)\s*Eh", re.M),
+    "E_bs": re.compile(r"^E\(BrokenSym\)\s*=\s*(-?\d+\.\d+)\s*Eh", re.M),
+}
+_RE_TOTAL_SCF = re.compile(r"^TOTAL SCF ENERGY\s*\n-+\s*\n\s*\nTotal Energy\s*:\s*(-?\d+\.\d+)\s*Eh", re.M)
+
+
+def ap_projection_shift(out_file) -> Optional[tuple[int, Optional[float]]]:
+    """(APMethod, E_AP - E_BS in Eh) of a broken-symmetry run that projected.
+
+    None when the run did not project (APMethod 0, ORCA's default, or not
+    written): its energy is the unprojected E_BS already. The shift is None
+    when the run projected but the shift cannot be read back reliably: the
+    last BROKEN SYMMETRY MAGNETIC COUPLING ANALYSIS block must belong to the
+    last SCF, and E_AP = alpha*E_BS - (alpha-1)*E_HS of the scheme the input
+    names (ORCA 7.0 manual 5.28.1, eqs. 5.196-5.199) must reproduce that
+    SCF's total energy. Reporting only; nothing compares this value.
+    """
+    try:
+        text = Path(out_file).read_text(errors="replace")
+    except OSError:
+        return None
+    apm = _RE_APM.findall(text)
+    if not apm or int(apm[-1]) not in AP_SCHEMES:
+        return None
+    scheme = int(apm[-1])
+    block = text.rfind(_BS_BLOCK)
+    totals = list(_RE_TOTAL_SCF.finditer(text))
+    pair = _RE_BS_IN.findall(text)
+    if block < 0 or not totals or not pair or totals[-1].start() < block:
+        return scheme, None
+    if len(totals) > 1 and totals[-2].start() > block:
+        return scheme, None  # the analysis belongs to an earlier SCF
+    tail = text[block:totals[-1].start()]
+    vals = {}
+    for key, rx in _RE_BS_VALUES.items():
+        m = rx.search(tail)
+        if not m:
+            return scheme, None
+        vals[key] = float(m.group(1))
+    s_hs = vals["S_hs"]
+    sz = (int(pair[-1][0]) - int(pair[-1][1])) / 2.0
+    numerator = s_hs * (s_hs + 1) - sz * (sz + 1)
+    denominator = {1: s_hs ** 2, 2: s_hs * (s_hs + 1), 3: vals["s2_hs"] - vals["s2_bs"]}[scheme]
+    if abs(denominator) < 1e-12:
+        return scheme, None
+    alpha = numerator / denominator
+    e_ap = alpha * vals["E_bs"] - (alpha - 1) * vals["E_hs"]
+    e_total = float(totals[-1].group(1))
+    if abs(e_ap - e_total) > 2e-5:  # E_BS/E_HS are printed to 1e-6 Eh
+        return scheme, None
+    return scheme, e_total - vals["E_bs"]
+
+
+def spin_multiplicity_of(entry: dict) -> Optional[int]:
+    """2S+1 of the state a candidate stands for: |NA-NB|+1 for BrokenSym NA,NB, else m."""
+    bs = str(entry.get("BS") or "").strip()
+    if bs and "," in bs:
+        try:
+            na, nb = (int(tok) for tok in bs.split(",", 1))
+            return abs(na - nb) + 1
+        except ValueError:
+            return None
+    try:
+        m = int(entry.get("m"))
+    except (TypeError, ValueError):
+        return None
+    return m if m >= 1 else None
+
 # Create default config instance for accessing default parameter values
 _DEFAULT_CONFIG = DelfinConfig()
 
@@ -517,254 +596,314 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
             len(outcomes),
         )
         return
-    valid = [pair for pair in valid_all if within_dev_limit(pair[0])] or valid_all
-    energies_by_idx = {i: f for i, f in valid_all}
 
-    def energy_key(val: float) -> float:
-        if method == "rounding":   return round(val, prec)
-        if method == "truncation": return truncate(val, prec)
-        return val  # tolerance -> raw
+    def _select(valid_all, quiet=False):
+        """The selection: (winner index, its energy, the rules that decided).
 
-    if method in ("rounding", "truncation"):
-        processed = [(i, f, energy_key(f)) for i, f in valid]
-        best_key = min(v for _, _, v in processed)
-        cands = [(i, f) for i, f, v in processed if v == best_key]
-        min_raw = min(f for _, f in valid)
-    else:
-        min_raw = min(f for _, f in valid)
-        eps_eff = epsilon + 1e-12
-        cands = [(i, f) for i, f in valid if (f - min_raw) <= eps_eff]
+        Called once on the compared energies. In E mode it is called a second
+        time, quietly, on the energies shifted by -T*S_el, only to say whether the
+        winner would differ; that second call changes nothing.
+        """
+        _info = (lambda *_a, **_k: None) if quiet else logger.info
 
-    # Which rule decided, step by step, written into OCCUPIER.txt. Bookkeeping
-    # only: nothing below reads it.
-    if len(cands) == 1:
-        decision = ["lowest energy"]
-    elif method == "tolerance":
-        decision = [f"tie band ({len(cands)} states within {epsilon:g} Eh of the lowest)"]
-    else:
-        decision = [f"tie band ({len(cands)} states share the lowest {method} to {prec} decimals)"]
-    if len(valid) < len(valid_all):
-        decision[0] += f" (dev_max={dev_max:g} left {len(valid)} of {len(valid_all)} states)"
+        valid = [pair for pair in valid_all if within_dev_limit(pair[0])] or valid_all
+        energies_by_idx = {i: f for i, f in valid_all}
 
-    # --- AF override (unchanged logic, but parameters configurable) --------------
-    if len(cands) == 1:
-        best_idx, _best_val = cands[0]
-        if effective_dev(best_idx) >= DEV_HIGH:
+        def energy_key(val: float) -> float:
+            if method == "rounding":   return round(val, prec)
+            if method == "truncation": return truncate(val, prec)
+            return val  # tolerance -> raw
+
+        if method in ("rounding", "truncation"):
+            processed = [(i, f, energy_key(f)) for i, f in valid]
+            best_key = min(v for _, _, v in processed)
+            cands = [(i, f) for i, f, v in processed if v == best_key]
+            min_raw = min(f for _, f in valid)
+        else:
+            min_raw = min(f for _, f in valid)
+            eps_eff = epsilon + 1e-12
+            cands = [(i, f) for i, f in valid if (f - min_raw) <= eps_eff]
+
+        # Which rule decided, step by step, written into OCCUPIER.txt. Bookkeeping
+        # only: nothing below reads it.
+        if len(cands) == 1:
+            decision = ["lowest energy"]
+        elif method == "tolerance":
+            decision = [f"tie band ({len(cands)} states within {epsilon:g} Eh of the lowest)"]
+        else:
+            decision = [f"tie band ({len(cands)} states share the lowest {method} to {prec} decimals)"]
+        if len(valid) < len(valid_all):
+            decision[0] += f" (dev_max={dev_max:g} left {len(valid)} of {len(valid_all)} states)"
+
+        # --- AF override (unchanged logic, but parameters configurable) --------------
+        if len(cands) == 1:
+            best_idx, _best_val = cands[0]
+            if effective_dev(best_idx) >= DEV_HIGH:
+                extra = []
+                for i, f in valid:
+                    if i == best_idx or not entry_is_bs(i):
+                        continue
+                    d = effective_dev(i)
+                    if d >= DEV_HIGH and abs(d - effective_dev(best_idx)) <= DEV_SIMILARITY and (f - min_raw) <= EPS_AF + 1e-12:
+                        extra.append((i, f))
+                if extra:
+                    cands = cands + extra  # unify flow below
+                    decision.append(f"AF override (+{len(extra)} BS states as contaminated as the lowest, within {EPS_AF:g} Eh)")
+
+        # --- Clean override: pull in cleaner candidates that are close in energy ----
+        if len(cands) == 1:
+            best_idx, _ = cands[0]
+            q_best = (abs(effective_dev(best_idx) - bs_pair_count(best_idx))
+                      if entry_is_bs(best_idx) else effective_dev(best_idx))
             extra = []
             for i, f in valid:
-                if i == best_idx or not entry_is_bs(i):
+                if i == best_idx:
                     continue
-                d = effective_dev(i)
-                if d >= DEV_HIGH and abs(d - effective_dev(best_idx)) <= DEV_SIMILARITY and (f - min_raw) <= EPS_AF + 1e-12:
-                    extra.append((i, f))
+                if (f - min_raw) <= CLEAN_OVERRIDE_H + 1e-12:
+                    q_i = (abs(effective_dev(i) - bs_pair_count(i))
+                           if entry_is_bs(i) else effective_dev(i))
+                    if ((q_best - q_i) >= CLEAN_Q_IMPROVE) or (q_i <= CLEAN_Q_GOOD):
+                        if (i, f) not in cands:
+                            extra.append((i, f))
             if extra:
-                cands = cands + extra  # unify flow below
-                decision.append(f"AF override (+{len(extra)} BS states as contaminated as the lowest, within {EPS_AF:g} Eh)")
+                cands = cands + extra
+                decision.append(f"clean override (+{len(extra)} spin-cleaner states within {CLEAN_OVERRIDE_H:g} Eh)")
 
-    # --- Clean override: pull in cleaner candidates that are close in energy ----
-    if len(cands) == 1:
-        best_idx, _ = cands[0]
-        q_best = (abs(effective_dev(best_idx) - bs_pair_count(best_idx))
-                  if entry_is_bs(best_idx) else effective_dev(best_idx))
-        extra = []
-        for i, f in valid:
-            if i == best_idx:
-                continue
-            if (f - min_raw) <= CLEAN_OVERRIDE_H + 1e-12:
-                q_i = (abs(effective_dev(i) - bs_pair_count(i))
-                       if entry_is_bs(i) else effective_dev(i))
-                if ((q_best - q_i) >= CLEAN_Q_IMPROVE) or (q_i <= CLEAN_Q_GOOD):
-                    if (i, f) not in cands:
-                        extra.append((i, f))
-        if extra:
-            cands = cands + extra
-            decision.append(f"clean override (+{len(extra)} spin-cleaner states within {CLEAN_OVERRIDE_H:g} Eh)")
+        # ----------------------- tie-breaking (single flow) ------------------------
+        min_fspe_index: Optional[int] = None
+        min_fspe_value: Optional[float] = None
 
-    # ----------------------- tie-breaking (single flow) ------------------------
-    min_fspe_index: Optional[int] = None
-    min_fspe_value: Optional[float] = None
+        if len(cands) == 1:
+            min_fspe_index, min_fspe_value = cands[0]
+        elif cands:
+            # reclassify pseudo-CS BS to non-BS
+            raw_bs = [(i, f) for i, f in cands if entry_is_bs(i)]
+            raw_nb = [(i, f) for i, f in cands if not entry_is_bs(i)]
+            nb_cands = raw_nb + [(i, f) for i, f in raw_bs if is_pseudo_closed_shell(i)]
+            bs_cands = [(i, f) for i, f in raw_bs if not is_pseudo_closed_shell(i)]
 
-    if len(cands) == 1:
-        min_fspe_index, min_fspe_value = cands[0]
-    elif cands:
-        # reclassify pseudo-CS BS to non-BS
-        raw_bs = [(i, f) for i, f in cands if entry_is_bs(i)]
-        raw_nb = [(i, f) for i, f in cands if not entry_is_bs(i)]
-        nb_cands = raw_nb + [(i, f) for i, f in raw_bs if is_pseudo_closed_shell(i)]
-        bs_cands = [(i, f) for i, f in raw_bs if not is_pseudo_closed_shell(i)]
+            # scores
+            def score_nb(i: int):
+                # prefer smaller deviation; prefer genuine non-BS over pseudo (flag 0 < 1)
+                pseudo_flag = 1 if is_pseudo_closed_shell(i) else 0
+                return (effective_dev(i), pseudo_flag, i)
 
-        # scores
-        def score_nb(i: int):
-            # prefer smaller deviation; prefer genuine non-BS over pseudo (flag 0 < 1)
-            pseudo_flag = 1 if is_pseudo_closed_shell(i) else 0
-            return (effective_dev(i), pseudo_flag, i)
+            def score_bs(i: int):
+                # deviation-prior then mismatch then index
+                mis = bs_mismatch(i)
+                return (mis > DEV_MATCH_WINDOW, mis, effective_dev(i), i)
 
-        def score_bs(i: int):
-            # deviation-prior then mismatch then index
-            mis = bs_mismatch(i)
-            return (mis > DEV_MATCH_WINDOW, mis, effective_dev(i), i)
+            # regime check
+            def _min_eff_dev(pairs):
+                vals = [effective_dev(i) for i, _ in pairs]
+                return min(vals) if vals else float("inf")
 
-        # regime check
-        def _min_eff_dev(pairs):
-            vals = [effective_dev(i) for i, _ in pairs]
-            return min(vals) if vals else float("inf")
+            min_dev_bs = _min_eff_dev(bs_cands)
+            min_dev_nb = _min_eff_dev(nb_cands)
 
-        min_dev_bs = _min_eff_dev(bs_cands)
-        min_dev_nb = _min_eff_dev(nb_cands)
-
-        if bs_cands and nb_cands:
-            # A) non-BS clearly cleaner and not high-contamination → pick best non-BS candidate
-            if (min_dev_nb + DEV_GOOD_MARGIN < min_dev_bs) and (min_dev_nb < DEV_HIGH):
-                pick = min(nb_cands, key=lambda p: score_nb(p[0]))
-                decision.append("pure before BS (the pure state is clearly cleaner)")
-            # B) similar in quality and both high → pick the BS candidate with the better mismatch score
-            elif (abs(min_dev_nb - min_dev_bs) <= DEV_SIMILARITY) and (min_dev_nb > DEV_HIGH) and (min_dev_bs > DEV_HIGH):
+            if bs_cands and nb_cands:
+                # A) non-BS clearly cleaner and not high-contamination → pick best non-BS candidate
+                if (min_dev_nb + DEV_GOOD_MARGIN < min_dev_bs) and (min_dev_nb < DEV_HIGH):
+                    pick = min(nb_cands, key=lambda p: score_nb(p[0]))
+                    decision.append("pure before BS (the pure state is clearly cleaner)")
+                # B) similar in quality and both high → pick the BS candidate with the better mismatch score
+                elif (abs(min_dev_nb - min_dev_bs) <= DEV_SIMILARITY) and (min_dev_nb > DEV_HIGH) and (min_dev_bs > DEV_HIGH):
+                    pick = min(bs_cands, key=lambda p: score_bs(p[0]))
+                    decision.append("BS pair match (pure and BS states equally contaminated)")
+                # C) Fallback → combine, prefer cleaner (non-BS first), then Dev, then Index
+                else:
+                    def fallback_score(i: int):
+                        return (1 if entry_is_bs(i) else 0, effective_dev(i), i)
+                    pick = min(cands, key=lambda p: fallback_score(p[0]))
+                    decision.append("pure before BS, then smaller <S2> deviation")
+            elif bs_cands:
                 pick = min(bs_cands, key=lambda p: score_bs(p[0]))
-                decision.append("BS pair match (pure and BS states equally contaminated)")
-            # C) Fallback → combine, prefer cleaner (non-BS first), then Dev, then Index
+                decision.append("BS pair match")
             else:
-                def fallback_score(i: int):
-                    return (1 if entry_is_bs(i) else 0, effective_dev(i), i)
-                pick = min(cands, key=lambda p: fallback_score(p[0]))
-                decision.append("pure before BS, then smaller <S2> deviation")
-        elif bs_cands:
-            pick = min(bs_cands, key=lambda p: score_bs(p[0]))
-            decision.append("BS pair match")
-        else:
-            pick = min(nb_cands, key=lambda p: score_nb(p[0]))
-            decision.append("smaller <S2> deviation")
+                pick = min(nb_cands, key=lambda p: score_nb(p[0]))
+                decision.append("smaller <S2> deviation")
 
-        min_fspe_index, min_fspe_value = pick
+            min_fspe_index, min_fspe_value = pick
 
-    # ----------------------- clean-bias before energy-bias ---------------------
-    def _qual_metric(i: int) -> float:
-        # spin cleanliness: smaller is better
-        return bs_mismatch(i) if entry_is_bs(i) else effective_dev(i)
+        # ----------------------- clean-bias before energy-bias ---------------------
+        def _qual_metric(i: int) -> float:
+            # spin cleanliness: smaller is better
+            return bs_mismatch(i) if entry_is_bs(i) else effective_dev(i)
 
-    if (min_fspe_index is not None) and cands:
-        pick_i = min_fspe_index
-        pick_E = energies_by_idx.get(pick_i, float("inf"))
-        pick_Q = _qual_metric(pick_i)
+        if (min_fspe_index is not None) and cands:
+            pick_i = min_fspe_index
+            pick_E = energies_by_idx.get(pick_i, float("inf"))
+            pick_Q = _qual_metric(pick_i)
 
-        # 1) Clean-Bias: if E is close, take the clearly cleaner one
-        for j, _ in cands:
-            if j == pick_i:
-                continue
-            Ej = energies_by_idx.get(j, float("inf"))
-            Qj = _qual_metric(j)
-            energy_close = abs(Ej - pick_E) <= CLEAN_BIAS_H
-            if energy_close and (pick_Q - Qj) >= QUAL_BIAS_WIN:
-                pick_i, pick_E, pick_Q = j, Ej, Qj
-        if pick_i != min_fspe_index:
-            decision.append(f"clean bias (cleaner state within {CLEAN_BIAS_H:g} Eh)")
-        _before_energy_bias = pick_i
+            # 1) Clean-Bias: if E is close, take the clearly cleaner one
+            for j, _ in cands:
+                if j == pick_i:
+                    continue
+                Ej = energies_by_idx.get(j, float("inf"))
+                Qj = _qual_metric(j)
+                energy_close = abs(Ej - pick_E) <= CLEAN_BIAS_H
+                if energy_close and (pick_Q - Qj) >= QUAL_BIAS_WIN:
+                    pick_i, pick_E, pick_Q = j, Ej, Qj
+            if pick_i != min_fspe_index:
+                decision.append(f"clean bias (cleaner state within {CLEAN_BIAS_H:g} Eh)")
+            _before_energy_bias = pick_i
 
-        # 2) Energy bias (only when quality is practically identical)
-        for j, _ in cands:
-            if j == pick_i:
-                continue
-            Ej = energies_by_idx.get(j, float("inf"))
-            Qj = _qual_metric(j)
-            close_in_quality = abs(Qj - pick_Q) <= MIS_BIAS
-            close_in_energy  = abs(Ej - pick_E) <= E_BIAS_H
-            if close_in_quality and close_in_energy and Ej < pick_E:
-                pick_i, pick_E, pick_Q = j, Ej, Qj
-        if pick_i != _before_energy_bias:
-            decision.append(f"energy bias (lower state of equal spin quality within {E_BIAS_H:g} Eh)")
+            # 2) Energy bias (only when quality is practically identical)
+            for j, _ in cands:
+                if j == pick_i:
+                    continue
+                Ej = energies_by_idx.get(j, float("inf"))
+                Qj = _qual_metric(j)
+                close_in_quality = abs(Qj - pick_Q) <= MIS_BIAS
+                close_in_energy  = abs(Ej - pick_E) <= E_BIAS_H
+                if close_in_quality and close_in_energy and Ej < pick_E:
+                    pick_i, pick_E, pick_Q = j, Ej, Qj
+            if pick_i != _before_energy_bias:
+                decision.append(f"energy bias (lower state of equal spin quality within {E_BIAS_H:g} Eh)")
 
-        min_fspe_index = pick_i
-        min_fspe_value = pick_E
+            min_fspe_index = pick_i
+            min_fspe_value = pick_E
 
-    # ----------------------- raw spin contamination override -------------------
-    if min_fspe_index is not None:
-        base_dev = effective_dev(min_fspe_index)
-        if (base_dev is not None) and (base_dev >= SPIN_BIAS_TRIGGER):
-            base_E = energies_by_idx.get(min_fspe_index, float("inf"))
-            fallback_idx = min_fspe_index
-            fallback_E = base_E
-            best_tuple: Optional[tuple[float, float, int]] = None  # (dev, energy, idx)
+        # ----------------------- raw spin contamination override -------------------
+        if min_fspe_index is not None:
+            base_dev = effective_dev(min_fspe_index)
+            if (base_dev is not None) and (base_dev >= SPIN_BIAS_TRIGGER):
+                base_E = energies_by_idx.get(min_fspe_index, float("inf"))
+                fallback_idx = min_fspe_index
+                fallback_E = base_E
+                best_tuple: Optional[tuple[float, float, int]] = None  # (dev, energy, idx)
+                for idx, energy in valid_all:
+                    if idx == min_fspe_index:
+                        continue
+                    if abs(energy - base_E) > SPIN_BIAS_WINDOW + 1e-12:
+                        continue
+                    cand_dev = effective_dev(idx)
+                    if not cand_dev < float("inf"):
+                        continue
+                    if (base_dev - cand_dev) < SPIN_BIAS_GAIN:
+                        continue
+                    cand_tuple = (cand_dev, energy, idx)
+                    if (best_tuple is None) or (cand_tuple < best_tuple):
+                        best_tuple = cand_tuple
+                if best_tuple is not None:
+                    best_dev, best_energy, best_idx = best_tuple
+                    _info(
+                        "OCCUPIER spin-contamination bias: replacing index %s (dev %.4f) with %s (dev %.4f, ΔE %.6f)",
+                        fallback_idx,
+                        base_dev,
+                        best_idx,
+                        best_dev,
+                        best_energy - base_E,
+                    )
+                    min_fspe_index = best_idx
+                    min_fspe_value = best_energy
+                    decision.append(f"spin-contamination override (within {SPIN_BIAS_WINDOW:g} Eh)")
+
+        # ----------------------- BS(M,k) pair preference override ------------------
+        if min_fspe_index is not None and SPIN_PAIR_WINDOW > 0 and SPIN_PAIR_DEV > 0:
+            base_energy = energies_by_idx.get(min_fspe_index, float("inf"))
+            base_pair = bs_pair_count(min_fspe_index)
+            base_dev = effective_dev(min_fspe_index)
+            base_mismatch = float("inf")
+            if base_pair in (1, 2) and base_dev < float("inf"):
+                base_mismatch = abs(base_dev - base_pair)
+
+            best_tuple: Optional[tuple[float, float, int]] = None
             for idx, energy in valid_all:
-                if idx == min_fspe_index:
+                bs_count = bs_pair_count(idx)
+                if bs_count not in (1, 2):
                     continue
-                if abs(energy - base_E) > SPIN_BIAS_WINDOW + 1e-12:
+                if abs(energy - base_energy) > SPIN_PAIR_WINDOW + 1e-12:
                     continue
-                cand_dev = effective_dev(idx)
-                if not cand_dev < float("inf"):
+                dev = effective_dev(idx)
+                if not dev < float("inf"):
                     continue
-                if (base_dev - cand_dev) < SPIN_BIAS_GAIN:
+                mismatch = abs(dev - bs_count)
+                if mismatch > SPIN_PAIR_DEV:
                     continue
-                cand_tuple = (cand_dev, energy, idx)
-                if (best_tuple is None) or (cand_tuple < best_tuple):
-                    best_tuple = cand_tuple
+                cand = (mismatch, energy, idx)
+                if best_tuple is None or cand < best_tuple:
+                    best_tuple = cand
+
             if best_tuple is not None:
-                best_dev, best_energy, best_idx = best_tuple
-                logger.info(
-                    "OCCUPIER spin-contamination bias: replacing index %s (dev %.4f) with %s (dev %.4f, ΔE %.6f)",
-                    fallback_idx,
-                    base_dev,
-                    best_idx,
-                    best_dev,
-                    best_energy - base_E,
+                best_mismatch, best_energy, best_idx = best_tuple
+                improvement = base_mismatch - best_mismatch
+                needs_switch = (
+                    (base_pair not in (1, 2))
+                    or (base_mismatch > SPIN_PAIR_DEV)
+                    or (improvement >= SPIN_PAIR_GAIN)
                 )
-                min_fspe_index = best_idx
-                min_fspe_value = best_energy
-                decision.append(f"spin-contamination override (within {SPIN_BIAS_WINDOW:g} Eh)")
+                if needs_switch and min_fspe_index != best_idx:
+                    _info(
+                        "OCCUPIER BS pair bias: switching preferred index %s (pair=%s, dev=%.4f) -> %s (pair=%s, dev=%.4f, ΔE %.6f)",
+                        min_fspe_index,
+                        base_pair,
+                        base_dev if base_dev < float("inf") else float("nan"),
+                        best_idx,
+                        bs_pair_count(best_idx),
+                        effective_dev(best_idx),
+                        best_energy - base_energy,
+                    )
+                    min_fspe_index = best_idx
+                    min_fspe_value = best_energy
+                    decision.append(f"BS-pair preference (within {SPIN_PAIR_WINDOW:g} Eh)")
 
-    # ----------------------- BS(M,k) pair preference override ------------------
-    if min_fspe_index is not None and SPIN_PAIR_WINDOW > 0 and SPIN_PAIR_DEV > 0:
-        base_energy = energies_by_idx.get(min_fspe_index, float("inf"))
-        base_pair = bs_pair_count(min_fspe_index)
-        base_dev = effective_dev(min_fspe_index)
-        base_mismatch = float("inf")
-        if base_pair in (1, 2) and base_dev < float("inf"):
-            base_mismatch = abs(base_dev - base_pair)
+        return min_fspe_index, min_fspe_value, decision
 
-        best_tuple: Optional[tuple[float, float, int]] = None
-        for idx, energy in valid_all:
-            bs_count = bs_pair_count(idx)
-            if bs_count not in (1, 2):
-                continue
-            if abs(energy - base_energy) > SPIN_PAIR_WINDOW + 1e-12:
-                continue
-            dev = effective_dev(idx)
-            if not dev < float("inf"):
-                continue
-            mismatch = abs(dev - bs_count)
-            if mismatch > SPIN_PAIR_DEV:
-                continue
-            cand = (mismatch, energy, idx)
-            if best_tuple is None or cand < best_tuple:
-                best_tuple = cand
+    min_fspe_index, min_fspe_value, decision = _select(valid_all)
+    energies_by_idx = {i: f for i, f in valid_all}
 
-        if best_tuple is not None:
-            best_mismatch, best_energy, best_idx = best_tuple
-            improvement = base_mismatch - best_mismatch
-            needs_switch = (
-                (base_pair not in (1, 2))
-                or (base_mismatch > SPIN_PAIR_DEV)
-                or (improvement >= SPIN_PAIR_GAIN)
-            )
-            if needs_switch and min_fspe_index != best_idx:
-                logger.info(
-                    "OCCUPIER BS pair bias: switching preferred index %s (pair=%s, dev=%.4f) -> %s (pair=%s, dev=%.4f, ΔE %.6f)",
-                    min_fspe_index,
-                    base_pair,
-                    base_dev if base_dev < float("inf") else float("nan"),
-                    best_idx,
-                    bs_pair_count(best_idx),
-                    effective_dev(best_idx),
-                    best_energy - base_energy,
-                )
-                min_fspe_index = best_idx
-                min_fspe_value = best_energy
-                decision.append(f"BS-pair preference (within {SPIN_PAIR_WINDOW:g} Eh)")
+    # ----------------------- information only (nothing below selects) ----------
+    k_b_ha_per_k = 3.166811563e-6  # Boltzmann constant in Hartree/K
+    temperature = _parse_temperature()
+    # E mode compares electronic energies; ORCA's G (G mode) already carries
+    # S(el) = R ln(2S+1). Shown is -T*S_el per state and whether the same
+    # selection on E - T*S_el would pick another state.
+    t_s_el: dict[int, float] = {}
+    entropy_winner: Optional[int] = None
+    if not use_gibbs:
+        for entry in sequence:
+            g = spin_multiplicity_of(entry)
+            if g is not None:
+                t_s_el[entry["index"]] = k_b_ha_per_k * temperature * math.log(g)
+        if min_fspe_index is not None and len(t_s_el) == len(sequence):
+            shifted = [(i, f - t_s_el[i]) for i, f in valid_all]
+            entropy_winner = _select(shifted, quiet=True)[0]
+    # G mode: ORCA drops an imaginary mode from the thermochemistry, so the G of
+    # a state that has one lacks that mode's term (about 0.5-2 kcal/mol).
+    imag_by_idx: dict[int, list[float]] = {}
+    if use_gibbs:
+        from delfin.imag import collect_imaginary_modes
+
+        for idx, _f in valid_all:
+            path = Path(file_for_index(idx))
+            if path.exists():
+                modes = [freq for _mode, freq in collect_imaginary_modes(str(path))]
+                if modes:
+                    imag_by_idx[idx] = modes
+    imag_hints: list[str] = []
+    if min_fspe_index is not None and imag_by_idx:
+        win_e = energies_by_idx[min_fspe_index]
+        near = [i for i, f in valid_all
+                if i != min_fspe_index and abs(f - win_e) * HARTREE_TO_KCAL_MOL <= 1.0]
+        for i in near:
+            gap = f"{abs(energies_by_idx[i] - win_e) * HARTREE_TO_KCAL_MOL:.2f} kcal/mol"
+            for marked in (i, min_fspe_index):
+                if marked not in imag_by_idx:
+                    continue
+                mode = f"an imaginary mode ({imag_by_idx[marked][0]:.0f} cm-1)"
+                if marked == i:
+                    where = f"state ({i}) has {mode} and lies {gap} from the winner"
+                else:
+                    where = f"the winner ({marked}) has {mode} and state ({i}) lies {gap} from it"
+                imag_hints.append(
+                    f"{where}; G lacks that mode's term (about 0.5-2 kcal/mol), "
+                    f"so at a true minimum the order may differ")
 
     # ----------------------- Boltzmann distribution ----------------------------
-    temperature = _parse_temperature()
     boltzmann_weights: dict[int, float] = {}
     boltzmann_warning = ""
     boltzmann_context = ""
-    k_b_ha_per_k = 3.166811563e-6  # Boltzmann constant in Hartree/K
     kbt = k_b_ha_per_k * temperature
     if kbt > 0 and valid_all:
         min_energy = min(f for _, f in valid_all)
@@ -886,6 +1025,30 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
             w = boltzmann_weights.get(idx)
             weight_str = "N/A" if w is None else f"{w * 100:.2f} %"
             fspe_lines += _kv(f"Boltzmann weight @ {temperature:.2f} K", weight_str) + "\n"
+        # Information lines: nothing reads them back for the selection.
+        if is_bs_flag and fspe is not None:
+            projection = ap_projection_shift(file_for_index(idx))
+            if projection is not None:
+                scheme, shift = projection
+                scheme_txt = f"APMethod {scheme} = {AP_SCHEMES[scheme]}"
+                if shift is None:
+                    unproj = f"N/A (the value above is projected, {scheme_txt})"
+                else:
+                    unproj = (f"{fmt_energy(fspe - shift)} (H)   (the value above is projected, "
+                              f"{scheme_txt}: {shift * HARTREE_TO_KCAL_MOL:+.2f} kcal/mol)")
+                fspe_lines += _kv("Without spin projection", unproj, delim="=") + "\n"
+        if idx in t_s_el:
+            g = spin_multiplicity_of(entry)
+            ts_txt = (f"{(-t_s_el[idx] or 0.0) * HARTREE_TO_KCAL_MOL:5.2f} kcal/mol "
+                      f"(2S+1 = {g} at {temperature:.2f} K; information, not compared)")
+            if (idx == min_fspe_index and entropy_winner is not None
+                    and entropy_winner != min_fspe_index):
+                ts_txt += f"; would differ with electronic entropy: ({entropy_winner})"
+            fspe_lines += _kv("-T*S_el", ts_txt) + "\n"
+        if idx in imag_by_idx:
+            modes_txt = ", ".join(f"{freq:.0f}" for freq in imag_by_idx[idx])
+            fspe_lines += _kv("Imaginary mode", f"imag. mode accepted: {modes_txt} cm-1 "
+                              f"(G has no term for it)") + "\n"
         fspe_lines += "----------------------------------------------------------------\n"
 
     # ----------------------- method line / metals block ------------------------
@@ -933,6 +1096,15 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
                 f"kcal/mol above the lowest state"
             )
 
+    notes_after_decision = ""
+    if entropy_winner is not None and entropy_winner != min_fspe_index:
+        notes_after_decision += (
+            f"(Electronic entropy: with -T*S_el added, the same rules would pick state "
+            f"({entropy_winner}); this E mode compares electronic energies only, "
+            f"OCCUPIER_compare=G includes the term)\n")
+    for hint in imag_hints:
+        notes_after_decision += f"(Hint: {hint})\n"
+
     # ----------------------- write report --------------------------------------
     banner = build_occupier_banner(header_indent=6, info_indent=6)
 
@@ -949,6 +1121,7 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
             f"TOTAL RUN TIME: {duration_format}\n\n"
             f"{lowest_label} {lowest_str}\n\n"
             f"(Decided by: {decided})\n"
+            f"{notes_after_decision}"
             f"(Selection: {method}, APmethod {ap_str}, precision={prec}, epsilon={epsilon if method=='tolerance' else 'n/a'})\n"
             f"(Energy-bias: energy_bias_window_h={E_BIAS_H}, mismatch_bias_window={MIS_BIAS} -> prefer lower E only when qualities are similar)\n"
             f"(Clean-bias: clean_bias_window_h={CLEAN_BIAS_H}, quality_bias_window={QUAL_BIAS_WIN} -> prefer cleaner when energies are close)\n"
