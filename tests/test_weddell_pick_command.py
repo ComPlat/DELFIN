@@ -598,3 +598,27 @@ def test_M_the_long_line_check_measures_utf8_bytes_not_characters(tmp_path, caps
     assert rc == 2, cap.out + cap.err              # character mutant exits 0 here
     assert "longer than" in cap.err
     assert "Traceback" not in cap.err
+
+
+def test_M_the_long_line_boundary_is_strict_over_the_cap(tmp_path, capsys):
+    # cli_weddell_pick.py line 64, boundary mutant: `>` -> `>=`.  A line of
+    # EXACTLY MAX_LINE_BYTES is legal and must read; one byte over is refused.
+    # Measured (scratch/probe_line64_variants.py): with `>=` the exactly-at-cap
+    # file is refused with rc 2, so this test fails; with `>` it picks, rc 0.
+    # Red on the base: delfin.cli_weddell_pick does not exist.
+    from delfin import cli
+    from delfin.cli_weddell_pick import MAX_LINE_BYTES, _read_frames
+    # A VALID coordinate line padded with x to exactly MAX_LINE_BYTES bytes
+    # (the bench reader drops lines whose payload is not a float coordinate,
+    # measured with scratch/probe_atcap3.py: "N xxxx" reads as 0 frames).
+    head = "N 1.0 2.0 3.0 "
+    at_cap = head + "x" * (MAX_LINE_BYTES - len(head))   # exactly MAX_LINE_BYTES
+    assert len(at_cap.encode("utf-8")) == MAX_LINE_BYTES
+    path = tmp_path / "at_cap.xyz"
+    path.write_text(f"1\ncomment\n{at_cap}\n", encoding="utf-8")
+    assert len(_read_frames(path)) == 1                 # the guard stays silent
+    rc = cli.main(["weddell", "pick", str(path), "--where", "nat=1", "--no-judge"])
+    cap = capsys.readouterr()
+    assert rc == 0, cap.out + cap.err                   # `>=` mutant exits 2 here
+    assert "# 1 of 1 frames;" in cap.out
+    assert "Traceback" not in cap.err
