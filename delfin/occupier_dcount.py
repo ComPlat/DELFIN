@@ -2,10 +2,13 @@
 
 Today's OCCUPIER computes one fixed list of spin configurations per electron
 parity (define.py, ``OCCUPIER_sequence_profiles``: m 1,3,5 or 2,4,6 with
-BrokenSym variants), whatever the metal.  A Cr(III) d3 centre is then also
-optimised as a sextet, which three d electrons cannot form, and a Fe(III) d5
-centre gets BrokenSym 3,2 and 5,2, two-centre states of a complex that has
-one spin centre.  This module builds the list from the d count instead.
+BrokenSym variants), whatever the metal.  A Cr(III) d3 centre then gets a
+sextet as a bare guess, which three d electrons cannot form on their own, and
+a Fe(III) d5 centre gets BrokenSym 3,2 and 5,2, two-centre states of a complex
+that has one spin centre.  This module builds the list from the d count
+instead, and every candidate has a named origin: a Cr(III) parent gets
+m 2, 4, 6 and BrokenSym 2,1 and 4,1, where m = 6 is Cr(II) d4 high spin with a
+ligand radical cation (ferro) and never a Cr(III) sextet.
 
 Chemistry (ligand-field picture, one metal):
 
@@ -212,8 +215,11 @@ def dcount_candidates(
     n_metals: number of d-block metal atoms; only 1 is handled here.
     electrons_even: electron parity of this species when known; a parity the
         d count cannot give means the d count is wrong for this structure.
-    prune_heavy_high_spin: drop the high-spin end of d4-d6 for 4d/5d metals
-        (named in ``notes``); default keeps it as the last plain candidate.
+    prune_heavy_high_spin: drop the high-spin end of the d4-d6 ladder of a
+        4d/5d metal (named in ``notes``); default keeps it as the last plain
+        candidate.  Only that metal state goes: the same multiplicity stays
+        when a neighbouring d count or a ligand radical gives it (Ru(II) d6
+        keeps m = 5 through Ru(III) d5 or Ru(I) d7 with a ferro ligand radical).
     ligand_radical_pairs: for an even number j >= 2 of electrons on the
         ligands, also offer two ligand radicals instead of a closed-shell
         ligand: a ligand triplet (S_L = 1) coupled to the metal spin S_M
@@ -257,7 +263,9 @@ def dcount_candidates(
     def _ladder(d_m: int) -> List[int]:
         ladder = spin_ladder(d_m)
         if prune_heavy_high_spin and row in ("4d", "5d") and 4 <= d_m <= 6 and len(ladder) >= 3:
-            notes.append(f"{row} d{d_m}: high-spin m={ladder[-1]} dropped on request")
+            notes.append(f"{row} d{d_m}: the high-spin state of the d{d_m} metal itself (m={ladder[-1]}) "
+                         f"is left out on request; m={ladder[-1]} stays where another d count or a "
+                         "ligand radical gives it")
             return ladder[:-1]
         return ladder
 

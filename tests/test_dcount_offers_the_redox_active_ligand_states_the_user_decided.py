@@ -135,6 +135,20 @@ def test_an_s_block_metal_bound_to_the_complex_still_counts():
     assert info["status"] == "multinuclear"
 
 
+@pytest.mark.parametrize("smiles", [
+    "[K].[K].[K].N#C[Fe-3](C#N)(C#N)(C#N)(C#N)C#N",   # neutral K atoms, not K+
+    "[Mg].Cl[Fe](Cl)Cl",
+    "[Na-].Cl[Fe-](Cl)(Cl)Cl",
+])
+def test_a_lone_s_block_atom_that_is_no_cation_still_counts(smiles):
+    # Only a cation is a counter-ion.  Dropping a neutral [K] would also drop it
+    # from the SMILES charge: ferricyanide with [K].[K].[K] at CONTROL charge 0
+    # then read as three oxidations of [Fe(CN)6]3-.
+    info = parent_from_smiles(smiles, 0)
+    assert info["status"] == "multinuclear", info
+    assert "charge_shift" not in info
+
+
 def test_a_lone_d_block_or_f_block_ion_still_counts():
     assert parent_from_smiles("Cl[Fe-](Cl)(Cl)Cl.[Gd+3]", 0)["status"] == "multinuclear"
     assert parent_from_smiles("Cl[Fe-](Cl)(Cl)Cl.[Cu+]", 0)["status"] == "multinuclear"
@@ -147,6 +161,17 @@ def test_a_carbon_donor_with_implicit_hydrogens_is_not_trusted(smiles):
     info = parent_from_smiles(smiles, 0)
     assert info["status"] == "donor_unreadable", info
     assert "C donor" in info["reason"] and "metal_oxidation_state" in info["reason"]
+
+
+@pytest.mark.parametrize("smiles, order", [
+    ("C[Pt](C)(Cl)Cl", "single"),
+    ("C=[Fe](Cl)(Cl)Cl", "double"),
+])
+def test_the_carbon_donor_reason_names_the_bond_order_it_saw(smiles, order):
+    info = parent_from_smiles(smiles, 0)
+    assert info["status"] == "donor_unreadable", info
+    assert f"by a {order} bond" in info["reason"]
+    assert "plain bond" not in info["reason"]
 
 
 def test_a_carbon_donor_without_hydrogens_is_still_read():

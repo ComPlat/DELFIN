@@ -6,9 +6,14 @@ inputs, names and OCCUPIER.txt as before.
 
 The parent d count is read once per run, from the SMILES only -- the CONTROL
 ``SMILES=`` or a SMILES in the input file -- by DELFIN's bond cut
-(``delfin/manta/_oxidation_state._ox_cut_full``) with the CONTROL charge as the
-total charge, or from ``metal_oxidation_state`` when the user states
-it.  Start coordinates alone never give a d count: DELFIN's xyz-to-SMILES
+(``delfin/manta/_oxidation_state._ox_cut_full``) on the SMILES as written, or
+from ``metal_oxidation_state`` when the user states it.  A CONTROL charge
+other than the SMILES charge is taken as that many more redox steps of the
+SMILES species (``charge_shift``), metal- and ligand-centred alike, never all
+on the metal (user decision 29.12.2026).  A lone alkali or alkaline-earth
+cation (K+, Ca2+ as its own fragment) is a counter-ion, not a second metal;
+written neutral or negative, or bound, it still counts.  Start coordinates
+alone never give a d count: DELFIN's xyz-to-SMILES
 assigned the ligand charges so that the d count from coordinates agreed with
 the SMILES in 57 of 158 archived runs.  With a stated oxidation state and no
 SMILES the metal is taken from the start geometry's element list.  The result
@@ -20,7 +25,9 @@ the fixed sequence (and never removes a record another stage wrote).
 
 Every way this can fail ends in today's fixed sequence with the reason in the
 log and in OCCUPIER.txt: no SMILES, several metals, a bond cut that cannot
-read the SMILES, an oxidation state outside the window of
+read the SMILES, a donor writing the cut would misread (a pyridine-type
+aromatic N or an N/P/As/O/S/Se donor with implicit hydrogens on a plain bond,
+a C donor with implicit hydrogens), an oxidation state outside the window of
 ``PLAUSIBLE_OXIDATION_STATES``, an electron parity the d count cannot give.
 
 Smart recalc: d-count candidates carry indices that name the configuration
@@ -138,13 +145,16 @@ _S_BLOCK_Z = frozenset({3, 11, 19, 37, 55, 87, 4, 12, 20, 38, 56, 88})
 
 
 def _is_counter_ion(atom) -> bool:
-    """A lone alkali / alkaline-earth atom with no bond (K+, Na+, Ca2+ as their own SMILES fragment).
+    """A lone alkali / alkaline-earth cation with no bond (K+, Na+, Ca2+ as their own SMILES fragment).
 
     Such a counter-ion is no second spin centre: it does not make the complex
     multinuclear (user decision 29.12.2026).  An s-block metal bound to the
-    complex still counts as a metal.
+    complex still counts as a metal, and so does a lone one written neutral
+    or negative ([K], [Mg], [Na-]): it is no counter-ion of the complex, and
+    dropping it would also make the SMILES charge, and with it the redox
+    shift against the CONTROL charge, wrong ([K].[K].[K] with ferricyanide).
     """
-    return atom.GetAtomicNum() in _S_BLOCK_Z and atom.GetDegree() == 0
+    return atom.GetAtomicNum() in _S_BLOCK_Z and atom.GetDegree() == 0 and atom.GetFormalCharge() > 0
 
 
 def _metal_census(symbols: List[str]) -> Tuple[List[str], List[str]]:
@@ -201,16 +211,20 @@ def _donor_reading_problem(mol, metal_idx: int, smiles: str = "") -> str:
             return (f"a {donor.GetSymbol()} donor with implicit hydrogens is bound to the metal by a plain bond, "
                     "which reads as an anion (amide, hydroxide, phosphide); write it charge-separated "
                     f"([NH3+]) or dative (->), or set {OXIDATION_STATE_KEY}")
-        # A carbon donor with implicit hydrogens on a plain bond: an NHC or
-        # another carbene drawn as an sp3 carbon reads as an alkyl anion and
-        # moves the oxidation state by one per such donor, unseen.  A real
-        # alkyl (CH3-) is read right, but the SMILES cannot tell the two apart,
-        # so the d count is not trusted (user decision 29.12.2026).
+        # A carbon donor with implicit hydrogens on a non-dative bond (single,
+        # or double as in M=CH2): an NHC or another carbene drawn as an sp3
+        # carbon reads as an alkyl anion and moves the oxidation state by one
+        # per such donor, unseen.  A real alkyl (CH3-) or alkylidene (CH2=) is
+        # read right, but the SMILES cannot tell them apart, so the d count is
+        # not trusted (user decision 29.12.2026); the reason names the bond
+        # order it saw.  A bracket [CH] is read as drawn (explicit hydrogens).
         if (donor.GetSymbol() == "C" and donor.GetFormalCharge() == 0
                 and donor.GetNumImplicitHs() > 0):
-            return ("a C donor with implicit hydrogens is bound to the metal by a plain bond; a carbene (NHC) "
-                    "written that way reads as an alkyl anion, so the oxidation state is not trusted; write the "
-                    f"carbene dative (->) or charge-separated, or set {OXIDATION_STATE_KEY}")
+            order = str(bond.GetBondType()).lower()
+            return (f"a C donor with implicit hydrogens is bound to the metal by a {order} bond; the bond cut "
+                    "reads such a carbon as an anion (alkyl, alkylidene), which a carbene (NHC) written that way "
+                    "is not, so the oxidation state is not trusted; write the carbene dative (->), "
+                    f"charge-separated or as [C], or set {OXIDATION_STATE_KEY}")
     return ""
 
 

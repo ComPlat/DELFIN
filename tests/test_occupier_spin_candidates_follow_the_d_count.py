@@ -138,6 +138,19 @@ def test_heavy_metal_high_spin_is_labelled_and_dropped_only_on_request():
     assert pruned.notes
 
 
+def test_the_heavy_metal_prune_note_does_not_call_a_kept_multiplicity_dropped():
+    # With the parent ligand radical (default) Ru(II) d6 keeps m = 5 through
+    # Ru(III) d5 / Ru(I) d7 plus a ferro ligand radical; only the d6 metal's own
+    # high-spin state goes, and the note must say that, not "m=5 dropped".
+    pruned = dcount_candidates(d_parent=6, delta=0, metal="Ru", electrons_even=True, prune_heavy_high_spin=True)
+    pairs = _pairs(pruned.sequence)
+    assert (5, "") in pairs
+    note = [n for n in pruned.notes if "d6" in n]
+    assert note and "metal itself (m=5)" in note[0]
+    for m, _bs in pairs:
+        assert not any(f"m={m} dropped" in n for n in pruned.notes), pruned.notes
+
+
 @pytest.mark.parametrize("d", range(11))
 @pytest.mark.parametrize("delta", [-3, -2, 2, 3])
 def test_ligand_radical_pairs_also_pass_the_orca_convention_check(d, delta):
