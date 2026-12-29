@@ -2141,6 +2141,14 @@ START_INFO_KEYS = (
     "smiles",
 )
 
+#: Keys written after the schema only when the payload carries them: a result
+#: a time limit cut short says so (``deadline_truncated`` and what each cut
+#: stage reached); every other file is byte-identical to the schema alone.
+START_INFO_OPTIONAL_KEYS = (
+    "deadline_truncated",
+    "deadline_cuts",
+)
+
 
 def write_start_info_json(start_path: Path, payload: Dict[str, Any]) -> Path:
     """Write ``start_info.json`` beside *start_path* and return its path.
@@ -2161,10 +2169,9 @@ def write_start_info_json(start_path: Path, payload: Dict[str, Any]) -> Path:
         raise ValueError(f"start_info.json is missing '{missing[0]}'")
 
     info_path = start_path.parent / "start_info.json"
-    info_path.write_text(
-        json.dumps({key: payload[key] for key in START_INFO_KEYS}, indent=2, default=str),
-        encoding="utf-8",
-    )
+    record = {key: payload[key] for key in START_INFO_KEYS}
+    record.update({key: payload[key] for key in START_INFO_OPTIONAL_KEYS if key in payload})
+    info_path.write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
     logger.info("Wrote %s (constructor %s, frame %s).", info_path.name,
                 payload["constructor"], payload["frame_label"])
     return info_path
