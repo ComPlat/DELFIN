@@ -134,8 +134,11 @@ HOST_KINDS = ("login_node", "workstation", "slurm_job")
 
 
 def _declared_host_kind(env: dict) -> str:
-    """The kind the person named: ``DELFIN_HOST_KIND``, else the user
-    setting ``hpc.host_kind``; "" for "guess" (``auto``, unset, unknown).
+    """The kind the person named: ``DELFIN_HOST_KIND``, else the setting
+    ``hpc.host_kind`` as the declared files have it (the personal file
+    over the account's defaults layer, through
+    ``user_settings.load_declared_settings``); "" for "guess" (``auto``,
+    unset, unknown).
 
     The guess only sees that SLURM's client is installed. A group server
     or a workstation can have it too and is not a shared login node: there
@@ -145,12 +148,11 @@ def _declared_host_kind(env: dict) -> str:
     named = str(env.get("DELFIN_HOST_KIND", "")).strip().lower()
     if not named:
         try:
-            import json as _json
-            from delfin.user_settings import get_settings_path
-            data = _json.loads(Path(get_settings_path()).read_text(
-                encoding="utf-8"))
-            hpc = data.get("hpc") if isinstance(data, dict) else None
-            named = str((hpc or {}).get("host_kind") or "").strip().lower()
+            from delfin.user_settings import load_declared_settings
+            hpc = load_declared_settings().get("hpc")
+            if not isinstance(hpc, dict):
+                hpc = {}
+            named = str(hpc.get("host_kind") or "").strip().lower()
         except Exception:
             named = ""
     return named if named in HOST_KINDS else ""
@@ -915,6 +917,11 @@ def sbatch_options(script_text: str, argv: list) -> dict:
             key, val = w, None
             if "=" in w and w.startswith("--"):
                 key, val = w.split("=", 1)
+            elif w[:2] in _SBATCH_VALUED and len(w) > 2 and w[1] != "-":
+                # getopt's attached short form, which sbatch accepts:
+                # `-t72:00` is `--time=72:00`, `-N4` is `--nodes=4`.
+                # Dropped, it left the wall time and node count unchecked.
+                key, val = w[:2], w[2:]
             if val is None and key in _SBATCH_VALUED and i + 1 < len(words):
                 val = words[i + 1]
                 i += 1

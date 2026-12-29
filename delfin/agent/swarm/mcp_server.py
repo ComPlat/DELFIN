@@ -208,12 +208,28 @@ def h_emergency_stop(why: str) -> str:
     return _answer(guard.emergency_stop, why or "stopped by the orchestrator")
 
 
+def _persons(verb: str, fn):
+    """*fn* run only where a person runs it: lifting an emergency stop and
+    a model's hold are a person's decisions (the CLI help says so), so the
+    verb refuses inside an agent session, by the one rule every person-only
+    verb asks (``approval_guard.inside_agent_session``: the marker, or the
+    marker in this process's or an ancestor's start environment)."""
+    def run(*args):
+        from ..approval_guard import inside_agent_session
+        if inside_agent_session():
+            raise wave.WaveError(f"{verb} is a person's decision and is not "
+                                 "run from inside an agent session: ask the "
+                                 "user to run it")
+        return fn(*args)
+    return run
+
+
 def h_clear_stop() -> str:
-    return _answer(guard.clear_stop)
+    return _answer(_persons("clear-stop", guard.clear_stop))
 
 
 def h_release_hold(model: str, reason: str) -> str:
-    return _answer(guard.release_hold, model, reason)
+    return _answer(_persons("release-hold", guard.release_hold), model, reason)
 
 
 def h_review(run: str, member: str) -> str:
@@ -325,6 +341,11 @@ def h_land(runs: list | None = None, member: str = "", push: bool = False) -> st
     happen."""
     def land_them():
         from . import land
+        # Every named run passes the run rule first, as at the CLI door:
+        # ``..`` or an absolute path would otherwise be read (and logged
+        # into) outside the waves root, and an unknown name crashed.
+        for run in runs or ():
+            run_gate.require_started(run)
         lines: list[str] = []
         results = land.land(list(runs) if runs else None, dry_run=not push,
                             only={member} if member else None, log=lines.append)

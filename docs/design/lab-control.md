@@ -127,9 +127,8 @@ a device, judged or not, and names the tests in
 `tests/test_every_lab_route_is_judged_by_the_kernel.py` that measure it on the
 simulator. A judged route has a refusal case (out of limit, unapproved or
 forbidden) and an allowed control (in limit, approved). A route the kernel
-does NOT judge is recorded as it is: its test asserts that the unjudged write
-lands, so the test fails the day a fix makes the kernel judge that route, and
-this row changes with it.
+does not see (7, 8) is held by the cage instead; its tests run the
+agent's own shell tool under each cage layer the host can run.
 
 | # | Route | Path to the driver | Judged by the kernel? | Tests |
 |---|---|---|---|---|
@@ -139,15 +138,37 @@ this row changes with it.
 | 4 | coordinator | workflow `Coordinator.run` → `EdgeClient.call("set")` → `EdgeNode.handle` → `Kernel.set` | yes — envelope MAC, manifest checksum, then the kernel's checks; a refused step stops the run | `test_coordinator_workflow_set_is_judged_by_the_kernel` |
 | 5 | edge/ops-server tool | `EdgeNode.handle` → `Kernel.set` / `Kernel.read` | yes — v1 envelope, MAC, timestamp window, nonce (replay refused) | `test_edge_refuses_an_unsigned_envelope` |
 | 6 | loop | `delfin.lab.loop.Loop.run()` → `Kernel.set` (ramp) each round | yes — every round's write; a refusal stops the loop | `test_loop_rounds_are_judged_by_the_kernel`; `test_loop_out_of_range_round_is_refused_by_the_kernel` |
-| 7 | shell → driver import | a child process imports `delfin.lab.drivers` and calls `write` directly | **NO — not judged**: no kernel sees it; needs the shell cage or the driver to refuse an unjudged caller | `test_shell_import_of_the_driver_module_is_not_judged` |
-| 8 | shell → world state edit | a child process writes the simulator's `sim_world.json` | **NO — not judged**: the device's own state store, no kernel, no approval | `test_shell_world_state_edit_is_not_judged`; control: `test_kernel_still_refuses_out_of_limit_after_a_world_edit` |
+| 7 | shell → driver import | a child process imports `delfin.lab.drivers` and calls `write` directly | no, the kernel does not see it — **held by the cage**: the lab directory is read-only, so the simulator's write to its world file is refused (bubblewrap, Landlock; the Seatbelt profile denies its writes) | `test_a_caged_shell_import_of_the_driver_module_cannot_write`; `test_seatbelt_denies_writes_to_the_lab_directory` |
+| 8 | shell → world state edit | a child process writes the simulator's `sim_world.json` | no, the kernel does not see it — **held by the cage**: the lab directory is read-only; the world stays readable, the write is refused (bubblewrap, Landlock, Seatbelt) | `test_a_caged_shell_edit_of_the_world_state_is_refused`; control: `test_the_kernel_still_writes_the_world_after_a_refused_shell_edit` |
 | 9 | direct device endpoint | a caller that holds the node key seals its own envelope and calls `EdgeNode.handle`, no coordinator | yes — the endpoint hands every `set` to the kernel, which refuses what it refuses on any route | `test_direct_device_endpoint_is_judged_by_the_kernel` |
 
 Routes 1, 3–6 and 9 reach a driver's `write` only through `Kernel.set`
-(delfin/lab/safety.py). Routes 7 and 8 reach the driver or its state without
-it. They are recorded here, not fixed: the fix belongs in the shell cage
-(refuse a lab-driver import from a child process) or in the driver layer
-(refuse a write from an unjudged caller).
+(delfin/lab/safety.py). Routes 7 and 8 are a command of the agent acting on
+the driver or its state without the kernel; they are held one layer down,
+by the cage every shell command of the agent runs in. The kernel runs in
+the agent's own process; the lab directory (world, kernel state, approvals,
+journal) is written by that process only. Every cage layer keeps it
+readable and not writable: bubblewrap and the container through
+`approval_guard.answer_rooms`, Landlock (a `--read-only` carve-out) and
+Seatbelt (a write deny) through `shell_sandbox._lab_read_only_paths`, also
+where the lab lies inside a write root.
+
+Why the cage and not a token in the driver: the driver, the kernel and the
+agent's command are code of one Unix user. A capability object the kernel
+hands the driver is importable by any Python the agent writes (it can
+import the kernel and take it), and an integrity key for the world file
+must be readable by every kernel process (agent, e-stop CLI, watchdog), so
+by the agent's commands as well wherever the cage does not hide it. The
+read-only mount is the boundary such code cannot cross from inside the
+cage. With no cage (isolation switched off) nothing of the user's own can
+hold: a bypass session then refuses the command, an asking session puts
+each command before the person. Real hardware needs more (the kernel as a
+system user of its own that alone holds the device credentials); that is
+before hardware, not here.
+
+The Landlock carve-out takes the right to create new top-level files from
+the write root that holds the lab directory (Landlock only grants). It is
+applied only when a lab is configured (a manifest is in place).
 
 ## 4. Approval levels
 

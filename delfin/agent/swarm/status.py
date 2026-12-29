@@ -34,11 +34,14 @@ STATUS_SCHEMA: dict[str, Any] = {
                     "name": {"type": "string"},
                     # Phase of the package as a whole, from the members'
                     # states: starting -> building -> in_review -> qs_ok
-                    # -> pr -> merged.
+                    # -> pr -> merged. "ended" is every member's session
+                    # gone with no verified merge of its branch;
+                    # "merged" is kept for a branch git proves landed
+                    # (finding F3).
                     "phase": {"type": "string",
                               "enum": ["starting", "building", "in_review",
                                        "qs_ok", "pr", "merged", "blocked",
-                                       "stopped"]},
+                                       "stopped", "ended"]},
                     "members": {
                         "type": "array",
                         "items": {
@@ -285,29 +288,82 @@ def collect_status(spec: dict[str, Any], *,
         "packages": [],
         "waiting_for_user": waiting,
     }
+    repo = str((row or {}).get("repo") or spec.get("repo") or "")
     for pkg in spec.get("packages", []):
         members = members_by_pkg[pkg["name"]]
         report["packages"].append({
             "name": pkg["name"],
-            "phase": _phase_of(members),
+            "phase": _phase_of(members, _package_merged(repo, members)),
             "members": members,
         })
     return report
 
 
-def _phase_of(members: list[dict[str, Any]]) -> str:
-    """The package phase from member health states."""
+def _package_merged(repo: str, members: list[dict[str, Any]]) -> bool:
+    """Whether every ended member's branch is verified merged into the base.
+
+    Empty when any member is not ended: the question only arises once the
+    members' sessions are gone (finding F3).
+    """
+    if not repo or not members or any(m.get("health") != "ended"
+                                       for m in members):
+        return False
+    return all(_branch_merged(repo, f"swarm/{m['name']}") for m in members)
+
+
+def _branch_merged(repo: str, branch: str) -> bool:
+    """Whether *branch* exists, carries work and is contained in the base.
+
+    Read through the product's own git helpers (``base_ref`` for the refs,
+    ``landline.contains`` for ``merge-base --is-ancestor``), fail-closed: a
+    git that cannot answer is not merged.
+    """
+    from . import base_ref, landline
+    try:
+        base_tip = (base_ref.remote_tracking_tip(repo, "origin/main")
+                    or base_ref.local_branch_tip(repo, "main"))
+        tip = base_ref.local_branch_tip(repo, branch)
+    except Exception:
+        return False
+    if not base_tip or not tip:
+        return False
+    if tip == base_tip:
+        # A fast-forward merge (merge.py) leaves the branch at the base tip,
+        # exactly like a branch that never got a commit: the branch's own
+        # reflog tells them apart. Unreadable reflog -> not merged.
+        return _branch_committed(repo, branch)
+    return landline.contains(repo, tip, base_tip)
+
+
+def _branch_committed(repo: str, branch: str) -> bool:
+    """Whether *branch*'s reflog records a commit made on it (fail-closed)."""
+    from delfin.agent import safe_git
+    res = safe_git.run(["reflog", "show", "--format=%gs",
+                        f"refs/heads/{branch}"], repo)
+    if res.returncode != 0:
+        return False
+    return any(line.startswith("commit") for line in res.stdout.splitlines())
+
+
+def _phase_of(members: list[dict[str, Any]],
+              merged: bool = False) -> str:
+    """The package phase from member health states.
+
+    An all-ended package is 'ended' -- the members' sessions are gone --
+    unless the caller verified every branch merged (finding F3: 'ended'
+    used to read as 'merged' without checking anything landed).
+    """
     states = {m["health"] for m in members}
     if "stalled" in states:
         return "blocked"
     if "waiting" in states:
         return "in_review"
-    if "ended" in states:
-        return "merged"
     if states & {"active", "idle"}:
         return "building"
     if states & {"starting", "started"}:
         return "starting"
+    if "ended" in states:
+        return "merged" if merged else "ended"
     return "stopped"
 
 

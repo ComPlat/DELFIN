@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import difflib
 import math
+import functools
 import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
@@ -1015,6 +1016,42 @@ def _as_positive_int(value: Any) -> int:
     return parsed
 
 
+def _as_pal(value: Any) -> int:
+    """PAL: the total CPU cores, a positive integer.
+
+    0 stays accepted because a CONTROL file may rely on one path: the
+    ``delfin`` CLI run calls delfin/cluster_utils.py
+    auto_configure_resources, which replaces a falsy PAL with the detected
+    CPU count (capped at the local-run limit outside a scheduler job) --
+    but only when it detects available CPUs.  Every other path keeps
+    PAL=0.  validate_control_config logs it once per process.  A negative
+    PAL was never a core count: it went verbatim into ``%pal nprocs -4``.
+    """
+    parsed = _as_int(value)
+    if parsed < 0:
+        raise ValueError("must be a positive integer (total CPU cores)")
+    return parsed
+
+
+@functools.lru_cache(maxsize=1)
+def _warn_pal_zero_once() -> None:
+    """Log the PAL=0 note once per process, not on every validation."""
+    logger.warning(
+        "CONTROL validation: PAL=0 is not a core count. Only the delfin CLI "
+        "run replaces it (auto_configure_resources), and only when it "
+        "detects available CPUs; otherwise PAL stays 0. Set PAL to the "
+        "cores the run may use.")
+
+
+def _as_etkdg_conformer_count(value: Any) -> int:
+    """ETKDG_CONFORMERS: 1 .. etkdg_builder.ETKDG_CONFORMERS_MAX (2000)."""
+    from delfin.common.etkdg_builder import ETKDG_CONFORMERS_MAX
+    parsed = _as_positive_int(value)
+    if parsed > ETKDG_CONFORMERS_MAX:
+        raise ValueError(f"must be at most {ETKDG_CONFORMERS_MAX}")
+    return parsed
+
+
 _GUPPY_START_STRATEGIES = {"isomers", "isomers+random", "full"}
 
 
@@ -1082,6 +1119,32 @@ def _as_str(value: Any) -> str:
     return str(value)
 
 
+def _as_sequence_profile(value: Any) -> Any:
+    """An OCCUPIER sequence (even_seq/odd_seq) exactly as the parser read it.
+
+    The parser turns ``even_seq = [ {...}, ... ]`` into a list of mappings, and
+    every reader (delfin/occupier_sequences.py, delfin/thread_safe_helpers.py,
+    delfin/occupier.py) iterates that list.  ``_as_str`` made it its ``str()``:
+    the auto tree lost its baseline and a redox stage that fell back to the
+    top-level sequence stopped on ``'str' object has no attribute 'get'``.
+    The structure is checked once, in ``_validate_sequence_list`` of
+    validate_control_config, which refuses anything but a list of mappings.
+    """
+    return value
+
+
+def _as_comma_text(value: Any) -> str:
+    """A comma-separated value as the text it was written as.
+
+    The parser splits ``a,b`` into a list; ``str()`` of that list is
+    ``"['a', 'b']"``, which the reader that splits on commas again cannot
+    use (hyperpol_xTB_wavelengths=1064,532 died in float("['1064'")).
+    """
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(item).strip() for item in value)
+    return _as_str(value)
+
+
 def _as_yes_no(value: Any) -> str:
     text = str(value or "no").strip().lower()
     return "yes" if text in {"yes", "true", "1", "on"} else "no"
@@ -1094,6 +1157,23 @@ def _as_on_off(value: Any) -> str:
     if text in {"off", "no", "false", "0", "disable", "disabled"}:
         return "off"
     raise ValueError("must be on or off")
+
+
+def _as_stereo_gate_mode(value: Any) -> str:
+    """off | report | pick for global_opt_stereo_gate (default off = today)."""
+    text = str(value or "off").strip().lower()
+    if text.startswith("[") and text.endswith("]") and "|" in text:
+        return "off"          # the template's choice list, nothing chosen
+    if text in {"none", "no", "false", "0"}:
+        return "off"
+    if text in {"off", "report", "pick"}:
+        return text
+    raise ValueError("must be off, report, or pick")
+
+
+def _as_freeze_cistrans(value: Any) -> str:
+    """yes | no for goat_freeze_cistrans (default no)."""
+    return _as_yes_no(value)
 
 
 def _as_preopt_mode(value: Any) -> str:
@@ -1774,16 +1854,14 @@ def _as_ri_jkx(value: Any) -> str:
     if text.upper().replace("-", "").replace("_", "") == "NOSPLITRIJK":
         raise ValueError("NoSplitRIJK is a keyword ORCA 6.1.1 stops on (UNRECOGNIZED); "
                          "write NoSplitRIJ, which it reads")
-    # Case blind, '-' and '_' out: RI-JK, rijcosx, Split-RI-J.  The pattern
-    # used to be r"[-_\\s]", which in a raw string removes '-', '_', a
-    # backslash and the LETTER s (not whitespace), so every lower-case
-    # spelling with an s (rijcosx, nosfitting, splitrij) was refused; what
-    # that reading accepted is still accepted.  A space inside the word is
-    # not removed: ORCA reads "RIJ COSX" as two words and stops.
-    candidates = {re.sub(r"[-_\\s]", "", text).upper()}
-    if not re.search(r"\s", text):
-        candidates.add(re.sub(r"[-_]", "", text).upper())
-    if candidates & _RI_JKX_KEYWORDS:
+    # Case blind, '-' and '_' out: RI-JK, rijcosx, Split-RI-J.  A space
+    # inside the word is not removed: ORCA reads "RIJ COSX" as two words and
+    # stops.  The pattern used to be r"[-_\\s]", which in a raw string
+    # removes '-', '_', a backslash and the LETTER s; a candidate built with
+    # it let words that are no keyword through (sri, rijks, nosri -> RI,
+    # RIJK, NORI), and the value goes verbatim into the ORCA '!' line
+    # (delfin/xyz_io.py _build_bang_line), where ORCA stops on it.
+    if not re.search(r"\s", text) and re.sub(r"[-_]", "", text).upper() in _RI_JKX_KEYWORDS:
         return text
     raise ValueError(
         "must be one of: RI, NORI, SplitRIJ, NoSplitRIJ, RIJONX, RIJDX, "
@@ -1913,7 +1991,10 @@ def _as_properties_of_interest(value: Any) -> list[str] | str:
             return ""
         text = text.strip("[]").replace("'", "").replace('"', '')
         items = [item.strip() for item in text.split(",") if item.strip()]
-    normalized = [item.upper() for item in items]
+    normalized: list[str] = []
+    for item in (item.upper() for item in items):
+        # "both" is what the help and the error message name: IP and EA.
+        normalized.extend(("IP", "EA") if item == "BOTH" else (item,))
     for item in normalized:
         if item not in {"IP", "EA"}:
             raise ValueError("must be IP, EA, both, or empty")
@@ -1947,7 +2028,10 @@ def _as_reorganisation_energy(value: Any) -> list[str] | str:
         "LAMDA+": "LAMBDA_P",
         "LAMDA-": "LAMBDA_M",
     }
-    normalized = [aliases.get(item.upper(), item.upper()) for item in items]
+    normalized: list[str] = []
+    for item in (aliases.get(item.upper(), item.upper()) for item in items):
+        # "both" is what the help and the error message name.
+        normalized.extend(("LAMBDA_P", "LAMBDA_M") if item == "BOTH" else (item,))
     for item in normalized:
         if item not in {"LAMBDA_P", "LAMBDA_M"}:
             raise ValueError("must be lambda_p, lambda_m, both, or empty")
@@ -2536,6 +2620,16 @@ def _as_selection_scope(value: Any) -> str:
                                     "ISOMERS_CONFORMERS", "ALL"), "SELECTION_SCOPE")
 
 
+def _as_selection_energy(value: Any) -> str:
+    """none (WEDDELL's order), gfnff, gfn2 or gxtb (case-insensitive)."""
+    return _as_upper_choice(value, ("NONE", "GFNFF", "GFN2", "GXTB"), "SELECTION_ENERGY")
+
+
+def _as_selection_energy_mode(value: Any) -> str:
+    """sp (single point on the built frame) or opt (held-shell optimisation's energy)."""
+    return _as_upper_choice(value, ("SP", "OPT"), "SELECTION_ENERGY_MODE")
+
+
 def _as_screen_order(value: Any) -> str:
     """ENERGY (today) or WEDDELL (energy orders conformers inside an isomer only)."""
     return _as_upper_choice(value, ("ENERGY", "WEDDELL"), "MANTA_SCREEN_ORDER")
@@ -2667,7 +2761,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="System charge, required: an integer like -2, 0, or +3. In OCCUPIER workflows it is the redox state the walk starts from."),
     FieldSpec("multiplicity_global_opt", _as_int, allow_none=True,
              help="Override the multiplicity used for the pre-optimisation / global-optimisation stage."),
-    FieldSpec("PAL", _as_int, default=6,
+    FieldSpec("PAL", _as_pal, default=6,
              help="Total CPU cores for ORCA across the whole run. One pool hands them out: a job that can use more gets more when nothing else is waiting. pal_jobs caps how many jobs run at once."),
     FieldSpec("maxcore", _as_optional_positive_int, default=4500,
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
@@ -2799,11 +2893,17 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # docs/CONSTRUCTOR_FUNNEL.md).  Every key below is new; absent, each one
     # means what the run did before it existed.
     FieldSpec("PRESET", _as_preset, default="",
-             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined. STANDARD: AUTO, WEDDELL keeps the best 10 isomers, gfn2 screen in WEDDELL order, held-shell xTB optimisation, GOAT on the best 3, an advisory order of 3 spin states in the report. THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, 2 branches. smiles_converter stays a required key for a SMILES run.",
+             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined inside MANTA. STANDARD: AUTO, WEDDELL ranks against the crystal statistics and keeps the best 10 isomers (1 conformer each), gfn2 screen in WEDDELL order keeping 10, held-shell xTB optimisation, one spin state (MANTA_MULTIPLICITIES=auto), no GOAT (global_optimizer=none; GOAT on the funnel winner measured +4 pt crystal isomer, p 0.62, for about 14 core-hours per run). THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, keep 20, 2 branches. smiles_converter stays a required key for a SMILES run.",
              allowed="FAST, STANDARD or THOROUGH (empty = no preset)"),
     FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
              help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
              allowed="yes or no (empty = no)"),
+    FieldSpec("AUTO_ORGANIC_ROUTE", _as_yes_no, default="no",
+             help="smiles_converter=AUTO only: yes builds a metal-free SMILES's first frame with the ETKDG ensemble (RDKit ETKDGv3 + MMFF94s, seed-fixed, delfin/common/etkdg_builder.py) before the measured MANTA2 + Molassembler pair, which stays as the comparison arm; a metal builds exactly as before. The ensemble size is min(300, 10 + 20 * rotatable bonds); ETKDG_CONFORMERS overrides it.",
+             allowed="yes or no (empty = no)"),
+    FieldSpec("ETKDG_CONFORMERS", _as_etkdg_conformer_count, default="",
+              help="AUTO_ORGANIC_ROUTE=yes only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
+              allowed="integer 1 to 2000 (empty = the size rule)"),
     FieldSpec("SELECTION", _as_selection, default="",
              help="WEDDELL judges every built frame, puts them in WEDDELL's order, drops frames with a hard finding (never all of them) and keeps the frames SELECTION_SCOPE asks for; that is the ensemble MANTA_SCREEN sees. Every decision is written to SELECT/selection_report.json. NONE (or empty) keeps the old path. AUTO and BEST select with WEDDELL unless this says NONE.",
              allowed="NONE or WEDDELL (empty = NONE; WEDDELL under AUTO/BEST)"),
@@ -2825,6 +2925,21 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("SELECTION_MAX_FRAMES", _bounded_count(1, 100000, "SELECTION_MAX_FRAMES"), default="",
              help="Upper bound on the frames the selection hands on (SELECTION_SCOPE=ALL and ALL_ISOMERS).",
              allowed="positive integer (empty = 200)"),
+    FieldSpec("SELECTION_ENERGY", _as_selection_energy, default="",
+             help="SELECTION=WEDDELL only: the first SELECTION_ENERGY_K clean frames of WEDDELL's order (no hard finding, judged) go in energy order, WEDDELL's order breaking ties; a clean frame that gets no energy keeps its place; the other clean frames follow, the unjudged and hard ones stay behind every clean one. When no frame gets an energy, WEDDELL's order stands whole. On raw builder frames neither energy picks the crystal isomer more often than WEDDELL's order (gfn2 is then the cheap choice, a fifth of g-xTB's cost); on relaxed ensembles gxtb picks the lowest-DFT frame far more often than WEDDELL's order or GFN2. A frame g-xTB cannot answer is computed with GFN2, that multiplicity is then ordered by GFN2 throughout, and the report says so per frame. GFN2 and GFN-FF single points run in the screen's solvent (ALPB), g-xTB and opt in the gas phase. Energies use the funnel's charge and every multiplicity its screen ranks the frames at (never chosen here, never compared across), each keyed by its multiplicity, so the screen reuses them where it keys by multiplicity too. Written to SELECT/selection_report.json (selection_energy). none or empty: WEDDELL's order, unchanged.",
+             allowed="none, gfnff, gfn2 or gxtb (empty = none)"),
+    FieldSpec("SELECTION_ENERGY_MODE", _as_selection_energy_mode, default="",
+             help="SELECTION_ENERGY only. sp: a single point on the frame as built. opt: the energy after an optimisation with the metal and its donors held (the MANTA_OPT held-shell runner, gas phase); the frame handed on stays the built one.",
+             allowed="sp or opt (empty = sp)"),
+    FieldSpec("SELECTION_ENERGY_K", _bounded_count(1, 200, "SELECTION_ENERGY_K"), default="",
+             help="SELECTION_ENERGY only: how many clean frames, in WEDDELL's order, get an energy and may move by it.",
+             allowed="1-200 (empty = 10)"),
+    FieldSpec("SELECTION_ENERGY_TIE", _as_non_negative_float, default="",
+             help="SELECTION_ENERGY only: energies this close (kcal/mol, counted from the lowest in bins of this width) count as tied and WEDDELL's order decides between them. 0 or empty: only exact ties.",
+             allowed="non-negative number in kcal/mol (empty = 0)"),
+    FieldSpec("SELECTION_ENERGY_TIMEOUT", _bounded_count(10, 86400, "SELECTION_ENERGY_TIMEOUT"), default="",
+             help="SELECTION_ENERGY_MODE=opt only: seconds one held-shell optimisation may run; a frame that takes longer gets no energy and keeps WEDDELL's place.",
+             allowed="10-86400 (empty = 600)"),
     FieldSpec("MANTA_SCREEN_ORDER", _as_screen_order, default="",
                help="ENERGY: the screen orders the (frame, multiplicity) pairs by single-point energy. WEDDELL: WEDDELL's isomer order stays; the energy orders only the conformers inside one isomer and one multiplicity (several multiplicities take turns), and a pair the screen could not score is dropped. Empty: WEDDELL under SELECTION=WEDDELL, ENERGY otherwise -- the selection decides, because GFN2 does not pick the crystal isomer (lowest GFN2 58.8 % vs WEDDELL top-1 60.4 %). An explicit value always wins.",
                allowed="ENERGY or WEDDELL (empty = WEDDELL under SELECTION=WEDDELL, else ENERGY)"),
@@ -2885,7 +3000,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("initial_guess", _as_initial_guess, default="PModel",
              help="SCF initial guess, e.g. PModel (default), Hcore, or a reader."),
     FieldSpec("relativity", _as_relativity, default="none",
-             help="Relativistic method for heavy elements: ZORA, X2C, DKH (DKH2), or none. Switches the basis to the _rel variants."),
+             help="Relativistic method for heavy elements: ZORA, X2C, DKH (DKH2), or none. Switches the basis to the _rel variants; with none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead."),
     FieldSpec("geom_opt", _as_geom_opt, default="OPT",
              help="ORCA geometry-optimisation keyword, e.g. OPT, OPTTS, LOPT; extra ORCA flags may follow."),
     FieldSpec("geom_opt_OCCUPIER", _as_geom_opt, default="OPT",
@@ -2997,10 +3112,13 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("pass_wavefunction", _as_yes_no, default="no",
              help="OCCUPIER: hand the converged wavefunction of each stage on to the next (moinp/moinp-like restart) instead of starting every job from scratch.",
              allowed="yes or no"),
-    FieldSpec("even_seq", _as_str, default="",
+    # Check only (advisory): the list stays the list the parser read and an
+    # unset key stays unset, as before these two keys had a spec.  The
+    # structure is refused in _validate_sequence_list, not here.
+    FieldSpec("even_seq", _as_sequence_profile, default="", advisory=True,
              help="OCCUPIER sequence profile for even-electron systems: a JSON list of mappings, each {\"index\": n, \"m\": multiplicity, \"BS\": \"a,b\" or \"\", \"from\": index} -- the configuration ladder OCCUPIER walks for even electron counts. Shipped template shows the standard 7-step ladder.",
              allowed="JSON list of mappings {index, m, BS, from}"),
-    FieldSpec("odd_seq", _as_str, default="",
+    FieldSpec("odd_seq", _as_sequence_profile, default="", advisory=True,
              help="OCCUPIER sequence profile for odd-electron systems: same format as even_seq.",
              allowed="JSON list of mappings {index, m, BS, from}"),
     FieldSpec("OWN_progressive_from", _as_yes_no, default="no",
@@ -3081,7 +3199,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              allowed="one of: std2, stda (default std2)"),
     FieldSpec("hyperpol_xTB_bfw", _as_yes_no, default="no",
              help="Bandwidth-filtered weights (-BFW) for the xTB response calculation."),
-    FieldSpec("hyperpol_xTB_wavelengths", _as_str, default="1064",
+    FieldSpec("hyperpol_xTB_wavelengths", _as_comma_text, default="1064",
              help="Wavelengths in nm for the frequency-dependent hyperpolarizability, comma-separated (1064,532); none or static for the static tensor only."),
     FieldSpec("hyperpol_xTB_energy_window", _as_non_negative_float, default=15.0,
              help="Energy window (eV) for the excited states the response engine includes."),
@@ -3106,7 +3224,12 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("stability_constant_mode", _as_stability_constant_mode, default="auto",
              help="How the reaction is defined: auto (derived from the complex SMILES) or reaction (the explicit stability_reaction line)."),
     FieldSpec("stability_reaction", _as_str, default="",
-             help="Explicit formation reaction for reaction mode, as SMILES with stoichiometry: a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}..."),
+             help="Explicit formation reaction for reaction mode, as SMILES with stoichiometry: a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}... "
+                  "The charge of a species is the sum of the formal charges in its SMILES. Its spin can be chosen per species after the SMILES: "
+                  "{SMILES|m=3} sets the multiplicity by hand, {SMILES|occ=yes} lets OCCUPIER find it (also without a metal), "
+                  "{SMILES|m=1|bs=1,1} adds broken symmetry. Without options a species with a metal gets OCCUPIER and one without is a singlet; "
+                  "a radical without an option is reported before the run. "
+                  "Example (high-spin complex + O2 >>> peroxo adduct): {[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}"),
     FieldSpec("n_explicit_solvent", _as_positive_int, default=6,
              help="Number of explicit solvent molecules in the thermodynamic cycle."),
     FieldSpec("logK_exp", _as_str, default="",
@@ -3135,6 +3258,32 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
                    "stays xTB-only. Weights: UMA gated (own HF login), MACE "
                    "non-commercial (Academic Software License).",
               allowed="empty, or xtb/none/off for GOAT with the xTB method, an xTB keyword (XTB2, XTB1, XTB0, XTBFF, GXTB), or mlip:BACKEND with BACKEND one of aimnet2, mace, orb, uma"),
+    # Stereo gate after the global optimisation (opt-in; off = today's
+    # behaviour, byte-identical). Report warns and records stereo_gate.json;
+    # pick uses the lowest-energy stereo-matching frame instead of the
+    # swapped minimum (delfin/common/stereo_gate.py).
+    FieldSpec("global_opt_stereo_gate", _as_stereo_gate_mode, default="off",
+              help="Stereo gate on the result of the global-optimisation stage "
+                   "(GOAT, MLIP GOAT, CREST): off (default) = the global "
+                   "minimum is used as-is; report = warn loudly when its E/Z "
+                   "or R/S is not the one the SMILES orders, and write "
+                   "stereo_gate.json; pick = use the lowest ensemble frame "
+                   "that is the ordered molecule instead; when no frame is, "
+                   "the start structure if its stereo is confirmed, else the "
+                   "minimum with a warning. A result the gate cannot judge "
+                   "(no graph mapping onto the SMILES, e.g. many metal "
+                   "complexes, or the SMILES of another species) is left "
+                   "as it is. GUPPY's own GOAT refinement is not gated.",
+              allowed="one of: off, report, pick"),
+    FieldSpec("goat_freeze_cistrans", _as_freeze_cistrans, default="no",
+              help="Write ORCA's %goat block option freezecistrans so the "
+                   "GOAT optimiser keeps the input cis/trans "
+                   "configuration instead of exploring E/Z flips. "
+                   "no (default) = the GOAT input is unchanged. Applies to "
+                   "the global-optimisation stage (classic and MLIP GOAT); "
+                   "GUPPY's GOAT refinement and the OPI GOAT tool take the "
+                   "option through their own settings.",
+              allowed="yes or no"),
     FieldSpec("global_opt_mlip_provider", _as_global_opt_mlip_provider, default="auto",
               help="auto (default): orca-external-tools when installed with the "
                    "backend (one model server for the job), else orca-mlips; "
@@ -3413,7 +3562,9 @@ def _manta_funnel_notes(validated: Mapping[str, Any]) -> list[str]:
             "and largely tied, so nothing measured which frames those should "
             "be. Set MANTA_SCREEN=gfn2 so the kept frames are the lowest ones.")
 
-    if optimise == 'none' and funnel['refine'] != 'none':
+    # MANTA refines only with MANTA_REFINE_TOPK > 0 (default 0: the winner
+    # goes to start.txt and global_optimizer refines it downstream).
+    if optimise == 'none' and funnel['refine'] != 'none' and funnel['refine_topk'] > 0:
         notes.append(
             "MANTA_OPT=none hands unoptimised builder geometries straight to "
             f"{funnel['refine'].upper()}. That is allowed, but the frames "
@@ -3454,7 +3605,8 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     catalog with RIJCOSX).  def2/JK has always been accepted in aux_jk, so
     there it is a warning; every other /JK set is accepted only with
     ri_jkx=RIJK.  aux_jk_rel=cc-pVTZ/C, also accepted since before, is a
-    warning too: DELFIN writes aux_jk_rel only for a 4d/5d/4f/5f metal, and
+    warning too: DELFIN writes aux_jk_rel only for a 4d/5d/4f/5f metal under
+    relativity=ZORA, X2C or DKH (with relativity=none it writes aux_jk), and
     there ORCA 6.1.1 stops on it ("There are no AuxC basis functions on
     atom ... (Ag)", with PBE and with B2PLYP).
     """
@@ -3462,7 +3614,8 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     notes: list[str] = []
     if str(config.get("aux_jk_rel") or "").strip().upper() == "CC-PVTZ/C":
-        notes.append("aux_jk_rel=cc-pVTZ/C: DELFIN writes aux_jk_rel for a 4d/5d/4f/5f metal, and "
+        notes.append("aux_jk_rel=cc-pVTZ/C: DELFIN writes aux_jk_rel for a 4d/5d/4f/5f metal under "
+                     "relativity=ZORA, X2C or DKH, and "
                      "with one ORCA 6.1.1 stops on it ('There are no AuxC basis functions on "
                      "atom ...'); write aux_jk_rel=SARC/J")
     if ri == "RIJK":
@@ -3523,15 +3676,6 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     if "OCCUPIER_method" in config and str(config.get("OCCUPIER_method", "")).strip() == "":
         errors.append("OCCUPIER_method must be auto or manually")
-
-    # First pass: validate OCCUPIER_method to determine if tree validation is needed
-    occupier_method_raw = config.get("OCCUPIER_method", None)
-    occupier_method = "manually"  # default
-    if occupier_method_raw is not None and occupier_method_raw != "":
-        try:
-            occupier_method = _as_occupier_method(occupier_method_raw)
-        except Exception:  # noqa: BLE001
-            occupier_method = "manually"
 
     # Check if ESD_modul is enabled
     esd_modul_raw = config.get("ESD_modul", "no")
@@ -3794,6 +3938,9 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     for note in _manta_funnel_notes(validated):
         logger.warning("CONTROL validation: %s", note)
+
+    if validated.get("PAL") == 0:
+        _warn_pal_zero_once()
 
     for w in validated.get("manta_alias_warnings", []):
         logger.warning("CONTROL validation: %s", w)

@@ -198,11 +198,8 @@ def resolve_target(layer: str, *, workspace, scope: str = "",
 # ---------------------------------------------------------------------------
 
 def _refuse_in_agent_session() -> None:
-    try:
-        from .approval_guard import ENV_MARKER
-    except Exception:
-        ENV_MARKER = "DELFIN_AGENT_SESSION"
-    if os.environ.get(ENV_MARKER):
+    from .approval_guard import inside_agent_session
+    if inside_agent_session():
         raise ShareRefused("this runs inside an agent session; sharing and "
                            "curating are the person's own acts")
 
