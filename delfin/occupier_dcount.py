@@ -49,7 +49,7 @@ Chemistry (ligand-field picture, one metal):
   Fe(III)(ISQ)2Cl drawn as Fe(I)(IBQ)2Cl (BrokenSym 5,2), [Cr(bpy)3]0 drawn
   as Cr(0) (BrokenSym 3,3).  The caller decides how many
   (delfin/occupier_dcount_source.py, initial_ligand_radicals: by default
-  one per redox-active ligand on the metal, at most three, none without
+  one per redox-active ligand unit on the metal, at most three, none without
   one; the expert key OCCUPIER_initial_bs=yes|no overrides).
 * ``from`` (which earlier candidate's geometry, and wavefunction when
   ``pass_wavefunction=yes``, seeds this one): the lowest plain multiplicity

@@ -49,7 +49,7 @@ def _pairs(seq):
     ("[NH3+][Co-3]([NH3+])([NH3+])([NH3+])([NH3+])[NH3+]", 3, []),
     ("CC1=CC(C)=[O+][Cu-2]2(O1)OC(C)=CC(C)=[O+]2", 0, []),     # acac is not on the list
 ])
-def test_the_redox_active_ligands_are_counted_per_ligand(smiles, charge, expected):
+def test_the_redox_active_ligand_units_are_found_by_class(smiles, charge, expected):
     info = parent_from_smiles(smiles, charge)
     assert info["redox_ligands"] == expected
 

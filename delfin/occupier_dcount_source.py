@@ -65,9 +65,10 @@ logger = logging.getLogger(__name__)
 SOURCE_KEY = "OCCUPIER_candidates"
 OXIDATION_STATE_KEY = "metal_oxidation_state"
 RECORD_NAME = ".delfin_occ_dcount_parent.json"
-#: 3: the record also holds the redox-active ligands (redox_ligands); an older
+#: 3: the record also holds the redox-active ligands (redox_ligands); 4: counted per
+#: redox-active unit, porphyrins and azolylpyridines included; an older
 #: record is read again when the run starts (ensure_parent_record).
-RECORD_VERSION = 3
+RECORD_VERSION = 4
 _CONFIG_KEY = "_occupier_dcount_parent"
 _ROMAN = ["0", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"]
 _NOTED: set = set()
@@ -233,19 +234,32 @@ def _donor_reading_problem(mol, metal_idx: int, smiles: str = "") -> str:
     return ""
 
 
-# Redox-active (non-innocent) chelating ligands, the one place they are
-# recognised (user decision 29.12.2026).  Atoms mapped :1 are the donors, and
-# every one of them must be bound to the metal; each ligand (a fragment of
-# the SMILES without the metal) counts once, by the first class it matches.
-# Written in any oxidation level: the bond orders between the donors are left
-# open (~), so the closed-shell drawing (catecholate, amidophenolate, diamide,
-# dithiolate, neutral diimine) is found as well as the quinone or radical one.
-# The carbons between the donors carry no more than three connections (sp2).
+# Redox-active (non-innocent) ligand units, the one place they are recognised
+# (user decisions 29.12.2026).  Atoms mapped :1 are the donors, and every one
+# of them must be bound to the metal.  Each UNIT counts once: matches that
+# share a donor atom are one unit (terpy, a porphyrin), two units linked in
+# one molecule count twice (a bridged bis-phenanthroline); a unit is named by
+# the first class below it matches.  Written in any oxidation level: the bond
+# orders are left open (~), so the closed-shell drawing (catecholate,
+# amidophenolate, diamide, dithiolate, neutral diimine, porphyrin dianion) is
+# found as well as the quinone or radical one.  Matched without the metal, so
+# ring sizes are those of the ligand.
 # Kaim and Schwederski, Coord. Chem. Rev. 2010, 254, 1580; Chirik and
 # Wieghardt, Science 2010, 327, 794; Chaudhuri et al., J. Am. Chem. Soc.
 # 2001, 123, 2213 (iminosemiquinones); Travieso-Puente et al., J. Am. Chem.
-# Soc. 2016, 138, 5503 (formazanate).
+# Soc. 2016, 138, 5503 (formazanate); Roemelt et al., Inorg. Chem. 2017, 56,
+# 4745 and Tarrago et al., Inorg. Chem. 2021, 60, 4966 (iron porphyrins);
+# Ghosh, Chem. Rev. 2017, 117, 3798 (corroles); Lever, J. Porphyrins
+# Phthalocyanines 1999, 3, 488 (phthalocyanines).
 REDOX_ACTIVE_LIGANDS: Tuple[Tuple[str, str], ...] = (
+    # corrole: two pyrrole N joined by the direct Ca-Ca bond; both Ca also lie
+    # in the macrocycle ring (in more than one ring), which a 2,2'-biazole has not
+    ("corrole", "[#7;r5:1]~[#6;r5;!R1]~[#6;r5;!R1]~[#7;r5:1]"),
+    # porphyrin: two pyrrole N joined through a meso carbon of the macrocycle
+    # (N-Ca-Cmeso-Ca-N; the meso C lies in the macrocycle ring, not in a 5-ring)
+    ("porphyrin", "[#7;r5:1]~[#6;r5]~[#6X3;R;!r5]~[#6;r5]~[#7;r5:1]"),
+    # phthalocyanine / tetraazaporphyrin: the same through a meso aza N
+    ("phthalocyanine", "[#7;r5:1]~[#6;r5]~[#7X2;R;!r5]~[#6;r5]~[#7;r5:1]"),
     # Ar-N=N-C(R)=N-N-Ar, bound by the two terminal N (formazanate / verdazyl level)
     ("formazanate", "[#7:1]~[#7]~[#6X3]~[#7]~[#7:1]"),
     # o-dioxolene on a six-membered ring: catecholate, semiquinone, o-quinone
@@ -256,9 +270,13 @@ REDOX_ACTIVE_LIGANDS: Tuple[Tuple[str, str], ...] = (
     ("phenylenediamide", "[#7;!R:1]~[#6X3;r6]~[#6X3;r6]~[#7;!R:1]"),
     # dithiolene and benzene-1,2-dithiolate (ene-1,2-dithiolate, thioketone level)
     ("dithiolene", "[#16:1]~[#6X3]~[#6X3]~[#16:1]"),
-    # alpha-diimine N=C-C=N: diazabutadiene, pyridine-imine, bpy, phen, terpy
-    # (each N sp2: a double or aromatic bond)
+    # alpha-diimine N=C-C=N, each N sp2 (a double or aromatic bond): diazabutadiene,
+    # pyridyl-imine, bpy, phen, terpy, 2,2'-bipyrimidine, C-linked pyridyl-triazole
+    # and pyridyl-azole, N-heteroaryl-aryl chelates in general
     ("diimine", "[#7;$([#7]=*),$([#7]:*):1]~[#6X3]~[#6X3]~[#7;$([#7]=*),$([#7]:*):1]"),
+    # N-linked azolyl-pyridine: a heteroaromatic N, its ring carbon, the N1 of an
+    # azole and the azole's N2 (pyrazol-1-yl-, 1,2,4-triazol-1-yl-pyridine)
+    ("azolylpyridine", "[#7;a:1]~[#6;a]~[#7X3;a]~[#7;a:1]"),
 )
 _REDOX_PATTERNS: List[Tuple[str, Any, Tuple[int, ...]]] = []
 
@@ -274,12 +292,14 @@ def _redox_patterns() -> List[Tuple[str, Any, Tuple[int, ...]]]:
 
 
 def redox_active_ligands(mol, metal_idx: int) -> List[str]:
-    """The class of every redox-active chelating ligand on the metal, one entry per ligand.
+    """The class of every redox-active ligand unit on the metal, one entry per unit.
 
-    A ligand is a connected piece of the molecule once the metal is taken
-    out; it counts when one of :data:`REDOX_ACTIVE_LIGANDS` matches it with
-    all donor atoms bound to the metal (terpy and a bis-chelating ligand
-    count once).  An unbound or monodentate fragment does not count.
+    A unit is a set of donor atoms bound to the metal that one of
+    :data:`REDOX_ACTIVE_LIGANDS` matches; matches sharing a donor atom are one
+    unit (terpy, the four N of a porphyrin), so a molecule with two separate
+    chelating units (a bridged bis-phenanthroline) gives two entries (user
+    decision 29.12.2026: count per redox-active unit).  An unbound or
+    monodentate fragment does not count.
     """
     from rdkit import Chem
     metal_idx = int(metal_idx)
@@ -291,20 +311,34 @@ def redox_active_ligands(mol, metal_idx: int) -> List[str]:
     rw.RemoveAtom(metal_idx)
     ligands = rw.GetMol()
     ligands.UpdatePropertyCache(strict=False)
-    Chem.FastFindRings(ligands)
-    piece_of: Dict[int, int] = {}
-    for n, atoms in enumerate(Chem.GetMolFrags(ligands, asMols=False, sanitizeFrags=False)):
-        for a in atoms:
-            piece_of[a] = n
-    found: Dict[int, str] = {}
-    for name, query, donors in _redox_patterns():
+    Chem.GetSymmSSSR(ligands)
+    parent: Dict[int, int] = {}
+
+    def _root(a: int) -> int:
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    named: List[Tuple[int, str, Tuple[int, ...]]] = []
+    for rank, (name, query, donors) in enumerate(_redox_patterns()):
         for match in ligands.GetSubstructMatches(query, uniquify=True, useChirality=False):
-            if not all(match[i] in bound for i in donors):
+            atoms = tuple(match[i] for i in donors)
+            if not all(a in bound for a in atoms):
                 continue
-            piece = piece_of[match[0]]
-            if piece not in found:
-                found[piece] = name
-    return [found[p] for p in sorted(found)]
+            for a in atoms[1:]:
+                parent[_root(a)] = _root(atoms[0])
+            named.append((rank, name, atoms))
+    units: Dict[int, Tuple[int, str, int]] = {}    # root -> (best rank, its name, lowest donor index)
+    for rank, name, atoms in named:
+        root = _root(atoms[0])
+        known = units.get(root)
+        if known is None:
+            units[root] = (rank, name, min(atoms))
+        else:
+            best = (rank, name) if rank < known[0] else known[:2]
+            units[root] = (best[0], best[1], min(known[2], min(atoms)))
+    return [name for _rank, name, _first in sorted(units.values(), key=lambda u: u[2])]
 
 
 def redox_ligand_summary(names: List[str]) -> str:
@@ -593,7 +627,7 @@ def _record_at(place: Path, config: Dict[str, Any], delta: Optional[int]) -> Tup
     if not own:
         return None, "the parent record belongs to another run folder"
     if int(record.get("record_version") or 0) < RECORD_VERSION:
-        return None, "the parent record is older than this DELFIN (no redox-active ligand count)"
+        return None, "the parent record is older than this DELFIN (older redox-active ligand count)"
     why = _record_mismatch(record, config, delta)
     return (None, why) if why else (record, "")
 
@@ -687,10 +721,13 @@ def initial_ligand_radicals(config: Dict[str, Any], info: Dict[str, Any]) -> Tup
     OCCUPIER_initial_bs (expert key, user decision 29.12.2026): ``no`` gives
     the metal spins only, ``yes`` one, two and three ligand radicals for every
     complex.  ``auto`` (default) spends candidates only where the chemistry
-    asks for them: one ligand radical per redox-active ligand on the metal
+    asks for them: one ligand radical per redox-active ligand unit on the metal
     (:data:`REDOX_ACTIVE_LIGANDS`), three at most; a complex without one gets
     its metal spins only.  Ligands not read (no sanitisable SMILES, start
     geometry with a stated oxidation state): one ligand radical (decision 1).
+    The ligand-to-ligand states (a radical anion and a radical cation on the
+    same d^n, three radicals on d^(n+-1)) come with the pairs and triples, so
+    under auto only with at least two (three) units (user decision 29.12.2026).
     """
     from delfin.common.control_validator import _as_occupier_initial_bs
     mode = _as_occupier_initial_bs(config.get(INITIAL_BS_KEY))
@@ -702,10 +739,11 @@ def initial_ligand_radicals(config: Dict[str, Any], info: Dict[str, Any]) -> Tup
     if ligands is None:
         return 1, f"initial: ligands not read -> {_WHAT[1]}"
     if not ligands:
-        return 0, f"initial: no redox-active ligand -> {_WHAT[0]}"
+        return 0, f"initial: no redox-active ligand unit -> {_WHAT[0]}"
     n = min(len(ligands), 3)
-    word = "ligand" if len(ligands) == 1 else "ligands"
-    return n, f"initial: {len(ligands)} redox-active {word} ({redox_ligand_summary(ligands)}) -> {_WHAT[n]}"
+    word = "unit" if len(ligands) == 1 else "units"
+    summary = redox_ligand_summary(ligands)
+    return n, f"initial: {len(ligands)} redox-active ligand {word} ({summary}) -> {_WHAT[n]}"
 
 
 def charge_shift(info: Dict[str, Any]) -> int:

@@ -6,7 +6,7 @@ template: everyone gets ``auto`` without setting anything.
 * no:   the initial stage gets its metal spins only (no ligand radical, no
         broken symmetry, no pairs or triples).
 * yes:  one, two and three ligand radicals for every complex.
-* auto: one ligand radical per redox-active ligand on the metal, three at
+* auto: one ligand radical per redox-active ligand unit on the metal, three at
         most ("immer BS bis 3,3 in initial teurer"); a complex without one
         gets its metal spins only.
 
@@ -83,7 +83,7 @@ def test_auto_gives_an_innocent_complex_the_same_list_as_no(case):
     _info, auto, note = _initial(case)
     _info, no, _note = _initial(case, "no")
     assert auto == no
-    assert "initial: no redox-active ligand -> metal spins only" in note
+    assert "initial: no redox-active ligand unit -> metal spins only" in note
 
 
 def test_auto_caps_the_radicals_by_the_number_of_redox_active_ligands():
@@ -91,18 +91,18 @@ def test_auto_caps_the_radicals_by_the_number_of_redox_active_ligands():
     info, seq, note = _initial(NI_DITHIOLENE)
     assert (1, "1,1") in _pairs(seq) and (1, "2,2") not in _pairs(seq)
     assert seq == dcount_candidates(d_parent=info["d"], delta=0, metal="Ni", parent_ligand_radicals=1).sequence
-    assert "initial: 1 redox-active ligand (dithiolene) -> metal spins + one ligand radical" in note
+    assert "initial: 1 redox-active ligand unit (dithiolene) -> metal spins + one ligand radical" in note
     # two iminosemiquinonates: the pair (BS 5,2), no triple
     info, seq, note = _initial(FE_ISQ2)
     assert (4, "5,2") in _pairs(seq)
     assert seq == dcount_candidates(d_parent=info["d"], delta=0, metal="Fe", parent_ligand_radicals=2).sequence
-    assert "initial: 2 redox-active ligands (iminosemiquinone x2) -> metal spins + ligand radicals and " \
+    assert "initial: 2 redox-active ligand units (iminosemiquinone x2) -> metal spins + ligand radicals and " \
            "ligand-radical pairs" in note
     # three bpy: the triple (BS 3,3)
     for case in (CR_BPY3, RU_BPY3):
         info, seq, note = _initial(case)
         assert (1, "3,3") in _pairs(seq)
-        assert "3 redox-active ligands (diimine x3)" in note
+        assert "3 redox-active ligand units (diimine x3)" in note
     # the aqua complex: none
     info, seq, _note = _initial(FE_AQUA)
     assert seq == _plain_ladder(info)

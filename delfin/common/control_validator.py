@@ -2288,10 +2288,13 @@ METAL_OXIDATION_STATE_HELP = (
 OCCUPIER_INITIAL_BS_HELP = (
     "Expert key, read only with OCCUPIER_candidates=dcount: whether the starting structure (initial "
     "stage, no charge change) also gets ligand-radical and broken-symmetry candidates. auto (default, "
-    "nothing to set): only with redox-active ligands on the metal (catecholate, iminosemiquinone, "
-    "phenylenediamide, dithiolene, bpy/phen/terpy-type diimine, formazanate), at most one ligand radical "
-    "per such ligand and three in all; a complex without one (aqua, ammine, halide, phosphine, CO) gets "
-    "its metal spins only. yes: one, two and three ligand radicals for every complex. no: metal spins "
+    "nothing to set): only with redox-active ligand units on the metal (catecholate, iminosemiquinone, "
+    "phenylenediamide, dithiolene, formazanate, an N^N diimine such as bpy, phen, terpy, bipyrimidine, "
+    "pyridyl-imine, pyridyl-triazole or pyrazolylpyridine, porphyrin, phthalocyanine, corrole), one ligand "
+    "radical per unit (two chelating units in one molecule count twice, terpy or a porphyrin once) and "
+    "three in all, the ligand-to-ligand states with two or three units only; a complex without one (aqua, "
+    "ammine, halide, phosphine, CO, acac) gets its metal spins only. yes: one, two and three ligand "
+    "radicals for every complex. no: metal spins "
     "only. The log and OCCUPIER.txt say in one line what auto chose and why."
 )
 _INITIAL_BS_WARNED: set = set()
