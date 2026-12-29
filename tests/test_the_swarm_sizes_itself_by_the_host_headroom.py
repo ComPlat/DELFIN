@@ -32,6 +32,7 @@ try:     # the modules this change adds; on the base the tests fail on behaviour
     from delfin.agent.swarm import host_headroom, member_tmp
 except ImportError:
     host_headroom = member_tmp = None
+_REAL_FILL = getattr(member_tmp, "fill_pct", None)
 
 SLICE = f"delfin-test-hr{os.getpid()}.slice"
 T0 = 1_800_000_000.0            # a fixed now, minute 0 of its hour in UTC
@@ -78,6 +79,8 @@ def rig(tmp_path, monkeypatch):
         f"0::/user.slice/user-1.slice/user@1.service/delfin.slice/{SLICE}/"
         f"delfin-test-m{pid}.scope\n"))
     monkeypatch.setattr(wave, "member_alive", lambda a: bool(a.get("alive")))
+    # The host's own temp file system is not the test's: a fixed low fill.
+    monkeypatch.setattr(member_tmp, "fill_pct", lambda cfg: 10.0)
     return {"ampel": ampel, "cfg": state, "rec": rec, "tmp": tmp_path}
 
 
@@ -632,3 +635,93 @@ def test_the_status_shows_the_root_disk(rig):
     host_headroom.step(rig["cfg"]["cfg"], T0)
     v = host_headroom.view(rig["cfg"]["cfg"])
     assert v["enabled"] and v["root_disk_pct"] == 80 and v["ampel"] == "GRUEN"
+
+
+# -- members follow the headroom without the CPU load (2026-12-28) ---------------
+
+def test_a_gelb_from_the_load_alone_neither_holds_nor_shrinks_the_members(rig, monkeypatch):
+    """The host's calculations fill the CPU; members mostly wait on a model
+    endpoint. The watch's headroom_ohne_last sizes them, so a load GELB
+    lets the ramp rise and a replacement start, where the plain headroom
+    would have held it at 0.24 x max."""
+    cfg = rig["cfg"]["cfg"]
+    _write(rig["ampel"], ampel="GELB", headroom=0.24, limit_by="load",
+           headroom_ohne_last=1.0)
+    got = host_headroom.step(cfg, T0)
+    assert (got["allowed"], got["decision"]) == (10, "up")
+    r = host_headroom.read(_auto(rig), T0)
+    assert r["headroom"] == 1.0 and r["headroom_cpu"] == 0.24 and r["load_only"]
+    assert host_headroom.allowance(cfg, T0) == 10
+    assert _room(rig, monkeypatch) == (True, "")
+
+
+def test_a_gelb_from_the_file_system_still_holds_under_the_member_key(rig, monkeypatch):
+    cfg = rig["cfg"]["cfg"]
+    host_headroom.step(cfg, T0)
+    _write(rig["ampel"], ampel="GELB", headroom=0.3, limit_by="dnodes",
+           headroom_ohne_last=0.3, t=T0 + 900)
+    monkeypatch.setattr(host_headroom, "_now", lambda: T0 + 900)
+    got = host_headroom.step(cfg, T0 + 900)
+    assert (got["allowed"], got["decision"]) == (10, "GELB: hold")
+    ok, why = _room(rig, monkeypatch)
+    assert not ok and "below 0.50" in why
+
+
+@pytest.mark.parametrize("extra,key,want", [
+    ({}, "headroom_ohne_last", 0.4),                         # older watch: fallback
+    ({"headroom_ohne_last": "x"}, "headroom_ohne_last", 0.4),
+    ({"headroom_ohne_last": 0.9}, "", 0.4),                  # switched off
+    ({"headroom_ohne_last": 0.9}, "headroom_ohne_last", 0.9),
+])
+def test_the_member_key_falls_back_to_the_plain_headroom(rig, extra, key, want):
+    _write(rig["ampel"], headroom=0.4, limit_by="load", **extra)
+    auto = dict(_auto(rig), member_key=key)
+    r = host_headroom.read(auto, T0)
+    assert r["headroom"] == want
+    assert bool(r.get("load_only")) == (want == 0.9)
+    assert host_headroom.config({"host_headroom": {}})["member_key"] == "headroom_ohne_last"
+
+
+def test_a_full_temp_file_system_starts_no_member(rig, monkeypatch):
+    host_headroom.step(rig["cfg"]["cfg"], T0)
+    monkeypatch.setattr(member_tmp, "fill_pct", lambda cfg: 80.0)
+    ok, why = _room(rig, monkeypatch)
+    assert not ok and "80 % full" in why
+    monkeypatch.setattr(member_tmp, "fill_pct", lambda cfg: 79.0)
+    assert _room(rig, monkeypatch) == (True, "")
+    monkeypatch.setattr(member_tmp, "fill_pct", lambda cfg: None)
+    assert _room(rig, monkeypatch) == (True, "")
+
+
+def test_the_fill_pauses_the_largest_members_first_and_thaws_them_below_resume(rig, monkeypatch):
+    cfg = rig["cfg"]["cfg"]
+    ms = [_member(rig, tid=f"m{i}", pid=20 + i) for i in range(3)]
+    gb = 1024 ** 3
+    sizes = {"m0": 1 * gb, "m1": 6 * gb, "m2": 3 * gb}
+    monkeypatch.setattr(member_tmp, "size_bytes", lambda p: sizes.get(Path(p).name, 0))
+
+    class _St:                                       # a 100 GB file system
+        f_blocks, f_frsize, f_bavail = 100 * gb // 4096, 4096, 0
+    monkeypatch.setattr(member_tmp.os, "statvfs", lambda p: _St)
+    did = member_tmp.check_fill(ms, cfg, T0, pct=90.5)     # 90.5 - 6 < 85: one is enough
+    assert did["paused"] == ["r1/m1"]
+    assert wave.load_state("r1")["agents"]["m1"]["frozen_by"] == "tmp_fill"
+    did = member_tmp.check_fill(ms, cfg, T0 + 60, pct=87.0)  # between: nothing changes
+    assert did["paused"] == [] and did["thawed"] == []
+    did = member_tmp.check_fill(ms, cfg, T0 + 120, pct=84.0)
+    assert did["thawed"] == ["r1/m1"]
+    did = member_tmp.check_fill(ms, cfg, T0 + 180, pct=95.0)
+    assert sorted(did["paused"]) == ["r1/m0", "r1/m1", "r1/m2"]
+    assert not any(c[0] in ("stop", "kill") for c in rig["rec"].calls)
+
+
+def test_a_member_keeps_only_its_latest_pytest_basetemp(rig):
+    cfg = rig["cfg"]["cfg"]
+    env: dict = {}
+    assert member_tmp.prepare(cfg, "r1", "m1", env) is not None
+    assert env["PYTEST_ADDOPTS"] == "-o tmp_path_retention_count=1"
+    own = {"PYTEST_ADDOPTS": "-x -o tmp_path_retention_policy=all"}
+    member_tmp.prepare(cfg, "r1", "m2", own)
+    assert own["PYTEST_ADDOPTS"] == "-x -o tmp_path_retention_policy=all"
+    pct = _REAL_FILL(cfg)
+    assert pct is not None and 0.0 <= pct <= 100.0
