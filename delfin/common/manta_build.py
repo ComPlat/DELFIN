@@ -77,6 +77,41 @@ def kill_process_group(proc):
         pass
 
 
+def process_tree_cpu_seconds(pid, proc_root="/proc"):
+    """CPU seconds (user + system) a child and everything it started have used.
+
+    The child's own ``utime + stime``, plus ``cutime + cstime`` (the children it
+    has already reaped), plus the same for every live descendant, found
+    through ``/proc/<pid>/task/<tid>/children``.  A process is counted once: a
+    descendant's time moves into its parent's ``cutime`` only when it is
+    reaped, and then it is no longer in the tree.
+
+    This is the clock of a time limit that must not depend on the machine: a
+    child that waits -- for the disk, for a core under load, stopped -- uses
+    no CPU time, so it cannot run out of it.  ``None`` when ``/proc`` cannot
+    say (not Linux, or the child is gone): the caller then has only the wall
+    clock.
+
+    Not counted: a descendant re-parented away from the tree (its parent
+    exited without reaping it).  A transient dip: a descendant reaped between
+    the read of its parent's ``stat`` and the read of its own drops out of
+    both for that one reading (its time is neither in the parent's ``cutime``
+    yet nor in a line of its own); the next reading has it again, in the
+    parent's ``cutime``.  A dip shifts a limit by at most one reading: the
+    judge keeps the largest reading so far (``max``), so a dip mostly delays
+    it; only when a dip coincides with an answer can the reset mark be up to
+    one poll interval low, and the limit then fires at most that much early.
+    The crystal key child compares each reading with its fixed start, so a
+    dip there only delays.
+
+    The reading itself is the scheduler's
+    (:func:`delfin.workflows.scheduling.pool_metrics.tree_cpu_seconds`, the same
+    walk); this name stays for the judge and the crystal key child.
+    """
+    from delfin.workflows.scheduling.pool_metrics import tree_cpu_seconds
+    return tree_cpu_seconds(int(pid), proc_root=proc_root)
+
+
 def hapto_retry_wanted(error, hapto_approx, environ=None) -> bool:
     """Whether a hapto fail-fast answer is retried with ``hapto_approx=True``.
 

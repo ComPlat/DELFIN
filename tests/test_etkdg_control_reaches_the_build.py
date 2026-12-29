@@ -30,13 +30,13 @@ def _no_override_in_the_environment(monkeypatch):
 
 
 def test_the_rule_builds_more_than_one_frame_for_octane():
-    frames, error = funnel._build_one("etkdg", OCTANE, {}, {}, None)
+    frames, error, _cut = funnel._build_one("etkdg", OCTANE, {}, {}, None)
     assert error is None, error
     assert len(frames) > 1, len(frames)
 
 
 def test_the_control_key_changes_the_built_frame_count():
-    frames, error = funnel._build_one("etkdg", OCTANE, {},
+    frames, error, _cut = funnel._build_one("etkdg", OCTANE, {},
                                       {"ETKDG_CONFORMERS": "1"}, None)
     assert error is None, error
     assert len(frames) == 1, len(frames)
@@ -44,7 +44,7 @@ def test_the_control_key_changes_the_built_frame_count():
 
 def test_the_validated_control_value_reaches_the_build_too():
     # validate_control_config turns the key into an int.
-    frames, error = funnel._build_one("etkdg", OCTANE, {},
+    frames, error, _cut = funnel._build_one("etkdg", OCTANE, {},
                                       {"ETKDG_CONFORMERS": 2}, None)
     assert error is None, error
     assert 1 <= len(frames) <= 2, len(frames)

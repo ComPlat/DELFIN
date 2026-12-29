@@ -104,6 +104,7 @@ def adapt_geometry_faults(syms, P, smiles=None):
 
 
 from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+from delfin.weddell.detectors import n_environment as _NENV  # noqa: E402  (WEDDELL2_SP2N: N band per class)
 from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL, register slots cod_recal.*)
 
 
@@ -631,6 +632,9 @@ def adapt_pyramidalization(syms, P, smiles=None):
             except Exception:
                 _force = None
         r = _m.analyze_pyramidalization(_atoms_T(syms, P), force_sp2=_force)
+        # WEDDELL2_SP2N: a nitrogen is judged against the COD band of its chemical environment class
+        # (conjugation partner, metal, N-H; n_environment), not against the band of its neighbour list.
+        _ncls = _NENV.classify_n(syms, P) if _NENV.sp2n_on() else None
         for sp in r.get("sp2_centers", []):
             if _METALS_R3:
                 _nbm = sum(1 for _i in sp.get("neighbor_idxs", [])
@@ -643,12 +647,15 @@ def adapt_pyramidalization(syms, P, smiles=None):
             thr = _PYR_ENV.get(env)
             if thr is None:
                 thr = _PYR_AROM_THR if ctx.startswith("aromatic") else _PYR_CTX_THR.get(ctx, _PYR_DEFAULT)
+            band = f"env[{env}] p99.9 ceiling"
+            if _ncls is not None and sp.get("atom_idx") in _ncls:
+                thr, band = _NENV.n_ceiling(_ncls[sp.get("atom_idx")], thr, band)
             if w <= thr:
                 continue
             idx, nb = sp.get("atom_idx"), sp.get("neighbor_idxs", [])
             out.append({"type": "pyramidal_sp2", "where": _lab(syms, [idx]),
                         "detail": f"{ctx} sp2 centre pyramidalized: Walsh {w:.0f} deg "
-                                  f"(planar sp2 ~0; env[{env}] p99.9 ceiling {thr:.0f})",
+                                  f"(planar sp2 ~0; {band} {thr:.0f})",
                         "severity": round(1.0 + (w - thr) / 20.0, 3),
                         "atoms": ([idx] if idx is not None else []) + list(nb)})
         return out
@@ -1964,6 +1971,14 @@ _DCOUNT_POLY_ENTRY = ("dcount_polyhedron", adapt_dcount_polyhedron, "hard",
 if os.environ.get("WEDDELL2_DCOUNT_POLY", "0").strip() == "1":
     _REGISTRY.append(_DCOUNT_POLY_ENTRY)    # registered only when switched on: off = the registry is unchanged
 
+# WEDDELL2: the COD coordinate likelihood (cod_coord_likelihood) -- a gated note per coordinate
+# beyond the calibrated p99.9 line and the frame's cod_coord_score; never n_hard.  Registered
+# (and the module imported) only when WEDDELL2_COD_LIKELIHOOD=1: off = the registry is unchanged.
+_CODLIK = None
+if os.environ.get("WEDDELL2_COD_LIKELIHOOD", "0").strip() == "1":
+    from delfin.weddell.detectors import cod_coord_likelihood as _CODLIK
+    _REGISTRY.append(_CODLIK.REGISTRY_ENTRY)
+
 # detectors deliberately LEFT OUT of the verdict (documented, not silently dropped)
 _LEFT_OUT = {
     "find_ligand_collapse": "false-positive: 139 anomalies on 32/60 clean (1.20A heavy cut flags "
@@ -2247,15 +2262,28 @@ def _run_full_battery(syms, P, smiles, include_core):
         per_det[key] = len(res)
     tier_of = {k: t for k, _, t, _, _ in _REGISTRY}
     tier_of["core"] = "core"
-    merged = _dedup(findings)
+    if _CODLIK is not None:
+        # the likelihood's notes stay out of _dedup: a note never merges into, renames or
+        # re-sources a finding of another detector (each note is its own entry, never hard)
+        notes = [f for f in findings if f.get("source") == "cod_coord_likelihood"]
+        findings = [f for f in findings if f.get("source") != "cod_coord_likelihood"]
+        merged = _dedup(findings) + [
+            {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
+             "severity": float(f.get("severity", 1.0)), "atoms": _norm_atoms(f.get("atoms")),
+             "sources": [f["source"]], "types": [f["type"]]} for f in notes]
+    else:
+        merged = _dedup(findings)
     n_hard = 0
     for m in merged:
         tiers = {tier_of.get(s, "gated") for s in m["sources"]}
         if tiers & {"hard", "topology", "core"}:
             n_hard += 1
         m["hard"] = bool(tiers & {"hard", "topology", "core"})
-    return {"realism_score": score, "n_findings": len(merged), "n_hard": n_hard,
-            "findings": merged, "per_detector": per_det}
+    out = {"realism_score": score, "n_findings": len(merged), "n_hard": n_hard,
+           "findings": merged, "per_detector": per_det}
+    if _CODLIK is not None:                  # the switch is on: the likelihood as a score
+        out["cod_coord_score"] = _CODLIK.verdict_score(syms, P)
+    return out
 
 
 if __name__ == "__main__":
