@@ -147,9 +147,14 @@ def pins(root: Path) -> dict:
     import subprocess
 
     def date(rev: str) -> int:
-        out = subprocess.run(["git", "-C", str(root), "show", "-s", "--format=%ct", rev],
-                             capture_output=True, text=True).stdout.strip()
-        return int(out) if out else 0
+        res = subprocess.run(["git", "-C", str(root), "show", "-s", "--format=%ct", rev],
+                             capture_output=True, text=True)
+        # Fail with a named reason: a 0 date would make an unreadable pin
+        # look brand-new (age 0), the opposite of what a pin measures.
+        if res.returncode != 0 or not res.stdout.strip():
+            raise RuntimeError(f"pin age: git show -s --format=%ct {rev} in {root} "
+                               f"failed: {(res.stderr or res.stdout).strip()[-300:]}")
+        return int(res.stdout.strip())
 
     head = date("HEAD")
     shas: dict[str, int] = {}
