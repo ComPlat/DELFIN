@@ -162,11 +162,20 @@ def pins(root: Path) -> dict:
                 % (rev, res.returncode, (res.stderr or "").strip()[-300:]))
         return int(out)
 
-    head = date("HEAD")
+    def head_date() -> int:
+        """HEAD commit date, read lazily: a tree with no pins never asks
+        git for HEAD (a synthetic docs tree is not a git repository, and
+        the clean walk must still succeed); a tree WITH pins that git
+        cannot read raises with the named reason."""
+        return date("HEAD")
+
     shas: dict[str, int] = {}
     gone: list[str] = []
+    head = None
     for page in sorted((root / "website").glob("*.html")):
         for sha, path in _PIN_RE.findall(page.read_text(encoding="utf-8")):
+            if head is None:
+                head = head_date()
             if sha not in shas:
                 t = date(sha)
                 shas[sha] = round((head - t) / 86400) if t else -1
