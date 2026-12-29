@@ -117,11 +117,12 @@ def variants(syms, pts, seed=7):
 
 
 def no_table(monkeypatch, tmp_path):
-    """Make the COD table unreachable for the resolver of the likelihood member
-    (nothing to do when the member is not installed: then there is no table anyway)."""
+    """Switch the COD table off for the resolver of the likelihood member (the variable set to none;
+    otherwise the shipped table is read; nothing to do when the member is not installed)."""
     if not HAVE_MEMBER:
         return
     import delfin.weddell.detectors.cod_coord_likelihood as ccl
-    monkeypatch.delenv(ccl.TABLE_ENV_VAR, raising=False)
+    monkeypatch.setenv(ccl.TABLE_ENV_VAR, "none")        # the shipped COD table too: no table at all
     monkeypatch.delenv(ccl.TABLE_DIRS_ENV, raising=False)
-    monkeypatch.setattr(ccl, "TABLE_DIR_DEFAULT", str(tmp_path / "absent"))
+    import delfin.crystaltables as ct
+    monkeypatch.setattr(ct, "DEFAULT_ROOT", str(tmp_path / "absent"))
