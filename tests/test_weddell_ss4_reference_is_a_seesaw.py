@@ -32,6 +32,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from conftest import child_env
 from delfin.weddell.detectors import metric_coord_shape as MCS
 
 REPO = Path(__file__).resolve().parents[1]
@@ -199,7 +200,7 @@ def test_j4_the_shipped_reference_held_two_nearly_linear_pairs_and_the_switch_re
     assert 80.0 <= on_angs[1] <= 135.0, on_angs   # and a clearly bent equatorial pair
 
 
-def test_j4_the_switch_is_off_by_default_in_a_fresh_process():
+def test_j4_the_switch_is_off_by_default_in_a_fresh_process(tmp_path):
     """A process with no WEDDELL2_SS4_COD set builds the shipped reference."""
     code = textwrap.dedent("""
         from delfin.weddell.detectors import metric_coord_shape as MCS
@@ -208,7 +209,8 @@ def test_j4_the_switch_is_off_by_default_in_a_fresh_process():
         print("ON" if MCS.ss4_cod_on() else "OFF",
               np.array_equal(MCS._REFS[('CN4','SS-4 seesaw')], base))
         """ % (BASE_SS4,))
-    env = {k: v for k, v in os.environ.items() if k != MCS.SS4_SWITCH}
+    env = child_env(tmp_path)
+    env.pop(MCS.SS4_SWITCH, None)
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        timeout=300, env=env, cwd=str(REPO))
     assert r.returncode == 0, r.stderr[-2000:]
@@ -223,8 +225,9 @@ def test_j5_an_override_file_changes_the_reference(tmp_path):
     slot.mkdir()
     (slot / "metric_coord_shape.SS4_ANGLES.tsv").write_text(
         "# source: COD\nvalue\t173.1 101.6\n", encoding="utf-8")
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("DELFIN_TABLE_METRIC_COORD_SHAPE")}
+    env = child_env(tmp_path)
+    for k in [k for k in env if k.startswith("DELFIN_TABLE_METRIC_COORD_SHAPE")]:
+        del env[k]
     env["DELFIN_CRYSTAL_TABLES_DIR"] = str(tmp_path)
     code = textwrap.dedent("""
         from delfin.weddell.detectors import metric_coord_shape as MCS
@@ -249,8 +252,9 @@ def test_j5_a_malformed_override_file_is_refused_naming_slot_and_file(tmp_path):
     slot.mkdir()
     bad = slot / "metric_coord_shape.SS4_ANGLES.tsv"
     bad.write_text("# source: COD\nvalue\t173.1\n", encoding="utf-8")
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("DELFIN_TABLE_METRIC_COORD_SHAPE")}
+    env = child_env(tmp_path)
+    for k in [k for k in env if k.startswith("DELFIN_TABLE_METRIC_COORD_SHAPE")]:
+        del env[k]
     env["DELFIN_CRYSTAL_TABLES_DIR"] = str(tmp_path)
     code = ("from delfin.weddell.detectors import metric_coord_shape\n"
             "print(metric_coord_shape.SS4_ANGLES)\n")
