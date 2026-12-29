@@ -76,9 +76,12 @@ def test_neutral_chromium_tris_catecholate_gets_bs33_from_a_stated_chromium_six(
 
 
 @pytest.mark.parametrize("smiles, charge, d, metal", [(FE_AQUA, 2, 6, "Fe"), (CISPLATIN, 0, 8, "Pt")])
-def test_innocent_complexes_keep_their_parent_list(smiles, charge, d, metal):
+def test_innocent_complexes_get_no_ligand_radical_pairs_or_triples(smiles, charge, d, metal):
+    # E adds nothing without a redox-active ligand; since OCCUPIER_initial_bs=auto (G) such a
+    # parent gets its metal spins only, not even the single ligand radical of decision 1
     _info, seq, _note = _parent_list(smiles, charge)
-    assert seq == dcount_candidates(d_parent=d, delta=0, metal=metal, electrons_even=d % 2 == 0).sequence
+    assert seq == dcount_candidates(d_parent=d, delta=0, metal=metal, electrons_even=d % 2 == 0,
+                                    parent_ligand_radical=False).sequence
 
 
 @pytest.mark.parametrize("d", range(11))

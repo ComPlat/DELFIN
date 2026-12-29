@@ -110,7 +110,9 @@ def test_without_a_charge_difference_nothing_moves():
     assert info["charge_shift"] == 0
     config = {"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": info, "charge": -1}
     seq, note = dcount_resolution(config, 0, "odd")
-    assert seq == dcount_candidates(d_parent=5, delta=0, metal="Fe", electrons_even=False).sequence
+    # FeCl4- has no redox-active ligand: under OCCUPIER_initial_bs=auto the parent gets its metal spins only
+    assert seq == dcount_candidates(d_parent=5, delta=0, metal="Fe", electrons_even=False,
+                                    parent_ligand_radical=False).sequence
     assert "differs" not in note
 
 

@@ -2272,9 +2272,9 @@ OCCUPIER_CANDIDATES_HELP = (
     "OCCUPIER_sequence_profiles, later stages derived from the previous winner. manually: you give "
     "every sequence yourself. dcount: built per charge from the metal's d-electron count in the "
     "starting SMILES -- the spin ladder from low to high spin, at every oxidation and reduction both "
-    "the metal-centred and the ligand-centred states (one, two or three ligand radicals, and at the "
-    "start d(n+1) or d(n-1) with one ligand radical, with broken symmetry only between real spin "
-    "centres). Without a SMILES (and without metal_oxidation_state), with "
+    "the metal-centred and the ligand-centred states (one, two or three ligand radicals, at the start "
+    "only with redox-active ligands on the metal, see OCCUPIER_initial_bs; broken symmetry only between "
+    "real spin centres). Without a SMILES (and without metal_oxidation_state), with "
     "several metals, an implausible oxidation state or a high one without an oxo, imido, nitrido or "
     "fluoride donor (e.g. Mn(V), Fe(IV)) dcount uses the fixed ladder and OCCUPIER.txt "
     "says why. The older key OCCUPIER_method=auto|manually is still read; where both are set and "
@@ -2285,6 +2285,31 @@ METAL_OXIDATION_STATE_HELP = (
     "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES. With a "
     "start geometry and no SMILES, setting it lets dcount run (the metal is taken from the geometry)."
 )
+OCCUPIER_INITIAL_BS_HELP = (
+    "Expert key, read only with OCCUPIER_candidates=dcount: whether the starting structure (initial "
+    "stage, no charge change) also gets ligand-radical and broken-symmetry candidates. auto (default, "
+    "nothing to set): only with redox-active ligands on the metal (catecholate, iminosemiquinone, "
+    "phenylenediamide, dithiolene, bpy/phen/terpy-type diimine, formazanate), at most one ligand radical "
+    "per such ligand and three in all; a complex without one (aqua, ammine, halide, phosphine, CO) gets "
+    "its metal spins only. yes: one, two and three ligand radicals for every complex. no: metal spins "
+    "only. The log and OCCUPIER.txt say in one line what auto chose and why."
+)
+_INITIAL_BS_WARNED: set = set()
+
+
+def _as_occupier_initial_bs(value: Any) -> str:
+    """auto, yes or no; an unknown value warns and runs as auto (a typo never stops a run)."""
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("", "auto"):
+        return "auto"
+    if text in ("yes", "true", "on", "1"):
+        return "yes"
+    if text in ("no", "false", "off", "0"):
+        return "no"
+    if text not in _INITIAL_BS_WARNED:
+        _INITIAL_BS_WARNED.add(text)
+        logger.warning("OCCUPIER_initial_bs=%s is not auto, yes or no; running as auto", value)
+    return "auto"
 
 
 def _as_occupier_candidates(value: Any) -> str:
@@ -3124,6 +3149,9 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("metal_oxidation_state", _as_metal_oxidation_state, default="",
              help=METAL_OXIDATION_STATE_HELP,
              allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
+    FieldSpec("OCCUPIER_initial_bs", _as_occupier_initial_bs, default="auto",
+             help=OCCUPIER_INITIAL_BS_HELP,
+             allowed="one of: auto, yes, no (empty = auto; anything else warns and runs as auto)"),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
              help="MANUALLY mode: multiplicity of the neutral state. Empty lets the spin from the input structure stand. Also the ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),
@@ -3445,7 +3473,7 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
     knowingly or carry defaults, and warning about them would be noise
     (QS ruling, CT1 wave 24).
 
-    The four findings, each traced to where its contradiction bites:
+    The five findings, each traced to where its contradiction bites:
 
     1. ``solvent`` without ``implicit_solvation_model`` -- the solvation
        keyword builder returns "" with no word (delfin/common/solvation.py:31-32)
@@ -3463,6 +3491,9 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
        those keys are read by the OCCUPIER workflow only, so with
        method=classic/manually they are inert in a way the writer probably
        did not intend.
+    5. ``OCCUPIER_initial_bs`` set to yes or no without
+       OCCUPIER_candidates=dcount -- only the d-count candidates read it
+       (delfin/occupier_dcount_source.py, initial_ligand_radicals).
     """
     notes: list[str] = []
 
@@ -3576,6 +3607,14 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
             f"determine multiplicity\" (delfin/co2/chain_setup.py:371-375, "
             f"delfin/occupier_auto.py:135, delfin/workflows/pipeline.py:327-331). "
             f"Set method=OCCUPIER to feed the CO2 setup."
+        )
+
+    # 5. OCCUPIER_initial_bs only shapes the d-count candidates.
+    initial_bs = str(config.get("OCCUPIER_initial_bs", "") or "").strip().lower()
+    if initial_bs in ("yes", "no") and resolve_occupier_candidates(config) != "dcount":
+        notes.append(
+            f"OCCUPIER_initial_bs={initial_bs} is read only with OCCUPIER_candidates=dcount; "
+            f"ignored here (OCCUPIER_candidates={resolve_occupier_candidates(config)})."
         )
 
     return notes

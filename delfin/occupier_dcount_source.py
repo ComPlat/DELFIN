@@ -675,20 +675,37 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
     return result.sequence, note
 
 
+INITIAL_BS_KEY = "OCCUPIER_initial_bs"
+_WHAT = {0: "metal spins only", 1: "metal spins + one ligand radical",
+         2: "metal spins + ligand radicals and ligand-radical pairs",
+         3: "metal spins + ligand radicals, pairs and triples"}
+
+
 def initial_ligand_radicals(config: Dict[str, Any], info: Dict[str, Any]) -> Tuple[int, str]:
     """(most ligand radicals the parent is offered, one line saying why) at delta 0.
 
-    One ligand radical always (decision 1); with a redox-active ligand on the
-    metal (:data:`REDOX_ACTIVE_LIGANDS`) also two and three (user decision
-    29.12.2026).  Ligands unknown (no sanitisable SMILES): one.
+    OCCUPIER_initial_bs (expert key, user decision 29.12.2026): ``no`` gives
+    the metal spins only, ``yes`` one, two and three ligand radicals for every
+    complex.  ``auto`` (default) spends candidates only where the chemistry
+    asks for them: one ligand radical per redox-active ligand on the metal
+    (:data:`REDOX_ACTIVE_LIGANDS`), three at most; a complex without one gets
+    its metal spins only.  Ligands not read (no sanitisable SMILES, start
+    geometry with a stated oxidation state): one ligand radical (decision 1).
     """
+    from delfin.common.control_validator import _as_occupier_initial_bs
+    mode = _as_occupier_initial_bs(config.get(INITIAL_BS_KEY))
+    if mode == "no":
+        return 0, f"initial: {INITIAL_BS_KEY}=no -> {_WHAT[0]}"
+    if mode == "yes":
+        return 3, f"initial: {INITIAL_BS_KEY}=yes -> {_WHAT[3]}"
     ligands = info.get("redox_ligands")
     if ligands is None:
-        return 1, "initial: ligands not read -> metal spins + one ligand radical"
+        return 1, f"initial: ligands not read -> {_WHAT[1]}"
     if not ligands:
-        return 1, "initial: no redox-active ligand -> metal spins + one ligand radical"
-    return 3, (f"initial: {len(ligands)} redox-active ligand(s) ({redox_ligand_summary(ligands)}) "
-               "-> metal spins + one, two or three ligand radicals")
+        return 0, f"initial: no redox-active ligand -> {_WHAT[0]}"
+    n = min(len(ligands), 3)
+    word = "ligand" if len(ligands) == 1 else "ligands"
+    return n, f"initial: {len(ligands)} redox-active {word} ({redox_ligand_summary(ligands)}) -> {_WHAT[n]}"
 
 
 def charge_shift(info: Dict[str, Any]) -> int:
@@ -709,6 +726,10 @@ def dcount_bundle(config: Dict[str, Any], delta: int, fixed_bundle: Dict[str, An
             _NOTED.add(key)
             logger.warning("OCCUPIER sequence source dcount, charge %+d: fixed sequence (%s)", delta, note)
         return None, note
+    initial = next((part for part in note.split("; ") if part.startswith("initial: ")), "")
+    if initial and (delta, initial) not in _NOTED:
+        _NOTED.add((delta, initial))
+        logger.info("OCCUPIER sequence source dcount: %s", initial)
     if parity_hint:
         seq_key = "even_seq" if str(parity_hint).lower().startswith("even") else "odd_seq"
     else:
