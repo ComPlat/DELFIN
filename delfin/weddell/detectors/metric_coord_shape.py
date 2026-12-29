@@ -13,11 +13,12 @@ Used both as a battery metric (flag distortion beyond the COD band — TWO-SIDED
 symmetry: too-distorted AND suspiciously-perfect) and for shape classification.
 """
 from __future__ import annotations
-import itertools, math, sys
+import itertools, math, os, sys
 import numpy as np
 import delfin.manta._bond_decollapse as bd    # NATIVE import, no hard-coded path (caller puts delfin on path)
 
 from delfin.manta import _elements as _EL   # noqa: E402  ONE M-D criterion (16.08.2026)
+from delfin.crystaltables import table as _crystal_table   # noqa: E402  the SS-4 angle slot
 # 1.65 was a COMPENSATION for the missing metal radius in bd._COV -- the hapto helper below
 # works it out itself (`bd._ideal_bond(Ir,C)=1.66` instead of 2.17).  With real radii the
 # factor drops to 1.30.  Default OFF -> unchanged 1.65.
@@ -25,13 +26,74 @@ from delfin.manta import _elements as _EL   # noqa: E402  ONE M-D criterion (16.
 # how the loop sets it); a later os.environ assignment has no effect and would look like reach 0.
 MD_FACTOR = _EL.md_factor(1.65, "coord_shape")
 
+# --- THE SS-4 SEESAW REFERENCE: WHAT IT IS BUILT FROM ---------------------------------------
+# The reference shipped before this change was four nearly linear pairs folded together: its two
+# largest L-M-L angles measured 168.6 and 160.4 deg, i.e. TWO nearly linear pairs -- a folded
+# square, not a seesaw.  Measured consequence: a square-planar d8 centre folded along one
+# diagonal (both trans angles 170 deg) fits that reference better (CShM 0.249) than SP-4 (0.76),
+# so a detector expecting SP-4 for d8 fires on real Pd and Pt crystals.
+# A seesaw (C2v) has ONE nearly linear axial pair and a clearly bent equatorial pair: SF4 has
+# 173.1 and 101.6 deg (Tolles and Gwinn, J. Chem. Phys. 1962, 36, 1119, DOI 10.1063/1.1732702),
+# and the continuous-shape-measure reference for four-coordinate transition metals is the
+# cis-divacant octahedron, 180 and 90 deg (Cirera, Alemany, Alvarez, Chem. Eur. J. 2004, 10, 190,
+# DOI 10.1002/chem.200305074).
+# WEDDELL2_SS4_COD=1 (default OFF) builds the reference from those two angles.  OFF returns the
+# array this module has always shipped, bit for bit.  IMPORT TIME: the switch must be in the
+# process environment BEFORE the import (as for MD_FACTOR above); a later os.environ assignment
+# has no effect on _REFS and would look like reach 0.
+SS4_SWITCH = "WEDDELL2_SS4_COD"
+
+#: The SS-4 reference angles (axial, equatorial) in degrees: an embedded crystal-table constant,
+#: so a licence holder replaces it with a file and ``delfin crystal-tables status`` lists it.
+#: Measured from the four-coordinate metal and main-group centres of the COD dev crystals by
+#: ``python -m delfin.crystaltables.generators.ss4_angles`` (see scratch/PR.md for n and the
+#: fallback rule: fewer than 200 centres in the window -> the cis-divacant octahedron, 180/90).
+SS4_ANGLES = _crystal_table(
+    "metric_coord_shape.SS4_ANGLES", default=(180.0, 90.0), source="literature",
+    generator={"cod": "python -m delfin.crystaltables.generators.ss4_angles", "csd": None},
+    what="SS-4 seesaw reference angles (axial, equatorial) in deg; COD median over four-coordinate "
+         "centres with a>=160 and 80<=b<=135, cis-divacant octahedron when fewer than 200 centres "
+         "qualify (metric_coord_shape)")
+
+
+def ss4_cod_on(environ=None):
+    """Is the seesaw reference switch on?  Read at import for ``_REFS``; a test may ask both."""
+    env = os.environ if environ is None else environ
+    return env.get(SS4_SWITCH, "0") == "1"
+
+
+def _ss4_reference(axial_deg, equatorial_deg):
+    """The SS-4 seesaw reference as four unit vectors from TWO angles (C2v).
+
+    ``axial_deg`` is the angle of the axial pair, ``equatorial_deg`` that of the equatorial pair,
+    and the two pairs lie in PERPENDICULAR planes (the C2v seesaw: the axial pair in the xz plane,
+    the equatorial pair in the yz plane).  ``(180, 90)`` is the cis-divacant octahedron; SF4 is
+    ``(173.1, 101.6)``.
+    """
+    a = math.radians(float(axial_deg))
+    e = math.radians(float(equatorial_deg))
+    return _norm_rows(np.array(
+        [[math.sin(a / 2), 0.0, math.cos(a / 2)],     # axial +
+         [-math.sin(a / 2), 0.0, math.cos(a / 2)],    # axial -
+         [0.0, math.sin(e / 2), -math.cos(e / 2)],    # equatorial +
+         [0.0, -math.sin(e / 2), -math.cos(e / 2)]],  # equatorial -
+        float))
+
 
 def _norm_rows(V):
     return V / np.linalg.norm(V, axis=1, keepdims=True)
 
 
-def _ref_polyhedra():
-    """Unit-vector reference polyhedra per coordination number."""
+def _ref_polyhedra(ss4_cod=None):
+    """Unit-vector reference polyhedra per coordination number.
+
+    ``ss4_cod`` asks for the seesaw reference built from :data:`SS4_ANGLES` (two angles,
+    perpendicular planes) instead of the array this module always shipped; ``None`` reads the
+    environment through :func:`ss4_cod_on`.  OFF (the default) returns every entry as before, the
+    SS-4 one included, bit for bit.
+    """
+    if ss4_cod is None:
+        ss4_cod = ss4_cod_on()
     R = {}
     # CN4
     t = 1 / math.sqrt(3)
@@ -75,9 +137,15 @@ def _ref_polyhedra():
         [[math.cos(a) * 0.94, math.sin(a) * 0.94, -0.33] for a in
          (0, 2 * math.pi / 3, 4 * math.pi / 3)]))
     R[("CN3", "TS-3 T-shaped")] = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0]], float)
-    # CN4 see-saw (SF4-type: 2 axial bent + 2 equatorial)
-    R[("CN4", "SS-4 seesaw")] = _norm_rows(np.array(
-        [[0, 0.17, 0.985], [0, 0.17, -0.985], [1, 0, 0.1], [-1, 0, 0.1]], float))
+    # CN4 see-saw (SF4-type: 2 axial bent + 2 equatorial).  OFF (the default) keeps the array this
+    # module always shipped -- its two largest L-M-L angles are 168.6 and 160.4 deg, TWO nearly
+    # linear pairs, a folded square; see the note above SS4_SWITCH for what it costs.  ON builds a
+    # true seesaw from SS4_ANGLES (one nearly linear axial pair, one clearly bent equatorial pair).
+    if ss4_cod:
+        R[("CN4", "SS-4 seesaw")] = _ss4_reference(*SS4_ANGLES)
+    else:
+        R[("CN4", "SS-4 seesaw")] = _norm_rows(np.array(
+            [[0, 0.17, 0.985], [0, 0.17, -0.985], [1, 0, 0.1], [-1, 0, 0.1]], float))
     # CN7 capped variants
     R[("CN7", "CTPR-7 capped trigonal prism")] = _norm_rows(np.array(
         [[1, 0, 0.7], [-0.5, _s3, 0.7], [-0.5, -_s3, 0.7],
@@ -255,7 +323,7 @@ def _donors(syms, P, m):
     return accepted + hapto_reps
 
 
-import json, os
+import json   # os is imported at the top of the module (SS4_SWITCH is read at import time)
 from delfin.weddell import _config as _wcfg
 # Calibration table (CShM p1/p99 band per shape, measured on the COD metal-complex set; the
 # paper's judge read the same values): DELFIN_CSHM_BANDS names the file explicitly, else
