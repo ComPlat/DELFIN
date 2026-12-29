@@ -294,3 +294,25 @@ def test_a_full_id_match_reaches_a_real_reason(run):
         "scratch/PR.md judgement: tests/test_other.py::test_other -- not ours")
     got = landcheck.read_record(RUN, TID)
     assert got["not_red"][0]["reason"] == "", got["not_red"]
+
+
+def test_a_node_without_spellings_is_filled_by_the_full_id_path(run):
+    """Kills text_readers.py:179 ``swap_operator`` on ``at >= 0``.
+
+    ``_spellings("tests/test_x.py::ab")`` returns [] (measured): a node
+    whose last ``::`` segment is under four characters carries NO spelling,
+    so the spelling path cannot answer it and the FULL-ID path is the only
+    one that can. Swapping ``at >= 0`` to ``at <= 0`` would refuse the full
+    id at a nonzero offset and the reason column would stay empty -- the
+    read must fill it.
+    """
+    run["record"].write_text(json.dumps(dict(
+        RECORD, not_red=[{"test": "tests/test_x.py::ab", "state": "skip",
+                          "reason": ""}])))
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "scratch/PR.md judgement: tests/test_x.py::ab -- the test is a pin "
+        "of the budget fixture's existing row, a stated reason")
+    got = landcheck.read_record(RUN, TID)
+    node = got["not_red"][0]
+    assert node["reason"], got["not_red"]
+    assert "pin of the budget fixture" in node["reason"]
