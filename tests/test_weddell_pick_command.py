@@ -548,9 +548,8 @@ def test_M_a_line_longer_than_the_cap_is_a_usage_error_not_a_traceback(tmp_path,
     # The mutants: swap_operator `>` -> `<` (the guard fires on every SHORT
     # line, so any ensemble read fails), drop_raise (the ValueError is never
     # raised, so a long line is read and the pick runs on truncated data).
-    # Asserting exit 2 with the line named kills swap_operator; asserting
-    # _read_frames itself raises on a long file and NOT on a short one kills
-    # drop_raise.
+    # Both directions are pinned at the _read_frames API level, then the CLI
+    # end to end: long line -> rc 2 naming the line; short line -> rc 0.
     from delfin import cli
     from delfin.cli_weddell_pick import _read_frames, MAX_LINE_BYTES
     long_line = "N " + "x" * (MAX_LINE_BYTES + 10)
@@ -567,3 +566,35 @@ def test_M_a_line_longer_than_the_cap_is_a_usage_error_not_a_traceback(tmp_path,
     err = capsys.readouterr().err
     assert rc == 2, err
     assert "Traceback" not in err and "longer than" in err
+    # The swap_operator mutant makes EVERY read fail: a short, valid ensemble
+    # must pick and exit 0 end to end.  With the mutant this rc is 2
+    # ("longer than" on a short file); without it, 0.  (nat=1: a lone N frame
+    # satisfies it; CN=1 would NOT — a lone N has CN=0 and the correct rc is 1.)
+    capsys.readouterr()  # drain the failed run before the next one
+    rc = cli.main(["weddell", "pick", str(short), "--where", "nat=1", "--no-judge"])
+    cap = capsys.readouterr()
+    assert rc == 0, cap.out + cap.err
+    assert "# 1 of 1 frames;" in cap.out          # product format, cli_weddell_pick.py:109
+    assert "Traceback" not in cap.err
+
+
+def test_M_the_long_line_check_measures_utf8_bytes_not_characters(tmp_path, capsys):
+    # cli_weddell_pick.py line 64, operator operand: len(line.encode("utf-8",
+    # errors="replace"))  vs  len(line).  A line of ~524290 three-byte
+    # characters is ~1.05 MB in utf-8 (over the 1 MiB cap) but only ~524290
+    # characters (under it).  The character mutant reads it; the byte check
+    # refuses it.  Red on the base: delfin.cli_weddell_pick does not exist.
+    from delfin import cli
+    from delfin.cli_weddell_pick import MAX_LINE_BYTES
+    assert MAX_LINE_BYTES == 1 << 20
+    n_three_byte = MAX_LINE_BYTES // 3 + 100      # ~790k chars -> ~2.37 MB in utf-8
+    line = "N " + "中" * n_three_byte              # 中 is three bytes in utf-8
+    assert len(line.encode("utf-8")) > MAX_LINE_BYTES, "fixture must exceed the cap in bytes"
+    assert len(line) < MAX_LINE_BYTES, "fixture must be under the cap in characters"
+    path = tmp_path / "wide.xyz"
+    path.write_text(f"1\ncomment\n{line}\n", encoding="utf-8")
+    rc = cli.main(["weddell", "pick", str(path), "--where", "CN=1", "--no-judge"])
+    cap = capsys.readouterr()
+    assert rc == 2, cap.out + cap.err              # character mutant exits 0 here
+    assert "longer than" in cap.err
+    assert "Traceback" not in cap.err
