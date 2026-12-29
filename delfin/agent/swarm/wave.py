@@ -1316,14 +1316,16 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     for ref in collected_refs(run, task, load_state(run)):
         orun, _, otid = ref.partition("/")
         src = run_dir(orun) / otid
-        _copy_in(src, wt, f"scratch/arms/{otid}")
         # A collected member whose worktree is gone leaves the integrator
         # with no scratch/arms/<tid>/ at all (measured: v5-routing-picks,
-        # one arm's report and proposals unreachable). An event is recorded
-        # instead, so `swarm wave proposals` can count it; no marker file.
+        # one arm's report and proposals unreachable). The check comes
+        # BEFORE the copy: _copy_in on a missing source raises, and the
+        # event would never be recorded. An event, not a marker file.
         if not src.exists():
             record(run, "arms_scratch_missing", tid, ref=ref, why="no worktree")
-        elif not (src / "scratch").exists():
+            continue
+        _copy_in(src, wt, f"scratch/arms/{otid}")
+        if not (src / "scratch").exists():
             record(run, "arms_scratch_missing", tid, ref=ref, why="no scratch dir")
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",

@@ -76,17 +76,15 @@ def _add_measure_parsers(wsub) -> None:
         "proposals",
         help="What the members proposed, merged and counted, plus pipeline health",
         description="delfin/agent/swarm/proposals.py: every member's "
-                    "scratch/proposals.json read through the wave state (never a "
-                    "recursive scan), identical (file, line, what) rows merged with "
-                    "their count and members, then the per-run health number the "
-                    "operator watches: members started, briefs that carried the "
-                    "PROPOSALS duty (rule P), files written, unreadable, empty. "
-                    "Read-only toward every member.")
+                    "scratch/proposals.json read through the wave state, "
+                    "identical rows merged with their count and members, then "
+                    "the per-run health number (started | rule P in brief | "
+                    "written | unreadable | empty). --days N bounds the window "
+                    "for un-named runs (default 3). Read-only toward members.")
     p.add_argument("runs", nargs="*", metavar="RUN",
-                   help="Limit the population to these runs (default: every run "
-                        "whose members started in the last --days days)")
+                   help="Limit the population to these runs (default: the window)")
     p.add_argument("--days", type=int, default=3, metavar="N",
-                   help="The window for un-named runs: a run whose members all "
+                   help="Window for un-named runs: a run whose members all "
                         "started more than N days ago is left out (default 3)")
     p.add_argument("--json", action="store_true", help="Print the report as JSON")
 

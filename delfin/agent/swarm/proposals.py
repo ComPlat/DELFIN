@@ -281,6 +281,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             i += 2
             continue
+        if w == "--json":
+            i += 1
+            continue
         if w.startswith("--"):
             print(f"ERROR: unknown flag {w!r} for `swarm wave proposals`",
                   file=sys.stderr)
