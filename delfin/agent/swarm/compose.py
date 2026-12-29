@@ -279,13 +279,30 @@ reach is dead code. (6) What bounds CPU, memory and time for every parser \
 of hostile or heavy input, and what happens with two concurrent callers on \
 a loaded machine? A question you cannot answer is the finding to fix now, \
 not the one the final tier finds after four reviewers passed it.""",
+    # P: the proposals duty (2026-12-29 TRIAGE: 553 started members had no
+    # PROPOSALS line because compose.py never carries one -- the line only
+    # reached a brief when an operator pasted it in by hand, and 90 briefs
+    # carried it while the collector dropped files, tripled rows and let
+    # kinds outside the three through). Data like the other rules, so the
+    # duty reaches EVERY role's brief instead of the 9 of 16 tasks an
+    # operator's paste reached.
+    "P": """EVERY ROLE WRITES ITS PROPOSALS. By the end of the run, write \
+scratch/proposals.json: a JSON list of objects with the keys kind, file, \
+line, what, evidence, why -- kind is defect, friction or idea; file and \
+line locate what you noticed; evidence is the command and its key output; \
+why is what fixing it would change. Only what you noticed OUTSIDE your \
+own task: a bug, a missing test, a tool or guard that misfired, a module \
+that made the work hard. An empty list is fine; inventing items is not. \
+The integrator reads them with ``delfin-agent swarm wave proposals``.""",
 }
 
-#: The keys of each stage's share of ``LANDING_RULES``.
+#: The keys of each stage's share of ``LANDING_RULES``. The lander reads
+#: every rule, so it carries the proposals duty (P) too: its report is the
+#: one a person reads first, and it saw packages nobody measured.
 LANDER_RULES = tuple(LANDING_RULES)
-#: The fixer edits the bundle itself, so it carries the two rules that decide
-#: what a line of that bundle may look like -- not the merge rules.
-FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K", "L", "M")
+#: The fixer edits the bundle itself, so it carries the rules that decide
+#: what a line of that bundle may look like, plus the proposals duty (P).
+FIXER_RULES = ("B", "E", "G", "H", "I", "J", "K", "L", "M", "P")
 
 #: What a revision name may carry into a brief. The briefs are full of shell
 #: commands the members are told to run, and ``base`` is filled into them, so
@@ -299,8 +316,9 @@ _BASE_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]*$")
 #: merge nothing, and the other five would dilute their own package text.
 COMMIT_RULES = ("E",)
 #: What every stage that WRITES code carries, and every reviewer checks the
-#: bundle against: rules G-M.
-BUILD_RULES = ("G", "H", "I", "J", "K", "L", "M")
+#: bundle against: rules G-M plus P -- an arm writes scratch/proposals.json
+#: like everything else its brief names.
+BUILD_RULES = ("G", "H", "I", "J", "K", "L", "M", "P")
 
 
 def _rules_text(keys, *, land_ref: str, base: str) -> str:
