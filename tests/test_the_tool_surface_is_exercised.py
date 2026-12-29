@@ -548,6 +548,15 @@ def test_a_fetched_page_arrives_as_text_inside_the_fence(box, perms,
                      ("93.184.216.34", 0))]
     monkeypatch.setattr(web_tools, "socket",
         types.SimpleNamespace(getaddrinfo=_Resolver.getaddrinfo))
+    # The held-credential lookup is stood in at the product's own seam:
+    # ``_known_secret_values`` is the one function a test replaces with a
+    # plain list (its docstring says so). In a cage the credential store
+    # cannot be read and the lookup fails closed -- ``_check_url`` refuses
+    # the URL with the lookup's error, not the fence's verdict. An empty
+    # complete list is the documented "nothing is held" answer: a store
+    # that is merely absent refuses nothing, and the egress check runs on
+    # it exactly as on a machine with no credentials held.
+    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [])
     # The user named the page: in bypass a host neither known nor named
     # is refused before anything is sent (web_fetch's host decision).
     perms.user_named_urls.add("https://example.com")
