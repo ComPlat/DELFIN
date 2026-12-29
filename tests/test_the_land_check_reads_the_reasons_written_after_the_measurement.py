@@ -123,3 +123,174 @@ def test_the_measurement_columns_are_never_rewritten_by_pr_md(run):
     # The control's OWN claim must be judged too: the stored finding stands,
     # because a PR.md sentence cannot waive a finding it does not name.
     assert got["findings"] == RECORD["findings"] or got["waived"] == [], got
+
+
+# --- Mutation-proof strengthening (land gate, proof round 1) --------------
+# Each test below kills one surviving mutant by asserting the exact branch
+# the mutant flips, on the changed lines of landcheck.py / text_readers.py.
+
+def test_a_record_missing_one_complete_column_is_a_stub(run):
+    """Kills landcheck.py:491 ``drop_constant_element`` on ``_COMPLETE``.
+
+    The stub guard is ``all(k in result for k in _COMPLETE)``: dropping ONE
+    column from the tuple (``merged``, say) would let a record carrying the
+    other three be RE-COMPOSED -- findings invented from a half-record. The
+    stub guard must refuse a record missing exactly that one column, whatever
+    the other three carry.
+    """
+    for missing in ("tests", "merged", "mutants_chosen", "added_tests"):
+        stub = {k: v for k, v in RECORD.items() if k != missing}
+        run["record"].write_text(json.dumps(stub))
+        (run["wt"] / "scratch" / "PR.md").write_text(REASON_LINE)
+        got = landcheck.read_record(RUN, TID)
+        assert got == stub, (missing, got)
+
+
+def test_an_empty_pr_md_reads_no_waiver(run):
+    """Kills landcheck.py:545 ``negate_condition`` on ``if answered:``.
+
+    ``waived`` runs only when the PR.md ANSWERED (``bool(text.strip())``):
+    negated, the waiver reader runs on an EMPTY PR.md and moves ``waived``
+    without anything written. An empty PR.md must leave ``waived`` exactly
+    as the stored record carried it -- nothing added, nothing dropped.
+    """
+    run["record"].write_text(json.dumps(dict(
+        RECORD, evidence_files=[{"file": "scratch/proof.json",
+                                 "detail": "the duty's own read"}])))
+    (run["wt"] / "scratch" / "PR.md").write_text("")
+    got = landcheck.read_record(RUN, TID)
+    assert got["waived"] == [], got
+    assert got["findings"] == [
+        "not red on the base: tests/test_x.py::test_x (it is SKIPPED there, "
+        "so it never ran on the base either)",
+        "the duty measured nothing: the consuming selection was empty, so no "
+        "test ran against it (not a pass)",
+        "the bundle ships its own evidence (scratch/proof.json): read by the "
+        "duty's own read; a person may waive it with a reason line in "
+        "scratch/PR.md",
+    ], got
+
+
+def test_a_nonzero_offset_full_id_is_matched(run):
+    """Kills text_readers.py:179 ``swap_operator`` on ``at >= 0``.
+
+    ``_names_the_node`` matches the full id at a NON-ZERO offset (the name
+    sits after ``judgement: `` on the line). Swapping ``>= 0`` to ``<= 0``
+    would match only a line that STARTS with the node -- a report line with
+    any prefix before it must still fill the reason column.
+    """
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "scratch/PR.md judgement: tests/test_x.py::test_x -- the test is a "
+        "pin of the budget fixture's existing row, stated after a prefix")
+    got = landcheck.read_record(RUN, TID)
+    node = got["not_red"][0]
+    assert node["reason"], got["not_red"]
+    assert "pin of the budget fixture" in node["reason"]
+
+
+def test_a_tail_of_three_characters_is_no_reason_and_four_are(run):
+    """Kills text_readers.py:89 ``swap_operator`` on ``< 4``.
+
+    ``_reason_after`` refuses a tail of fewer than FOUR alphanumeric
+    characters and accepts four or more: swapped, a ``|  |`` cell would be
+    read as a reason and a real reason refused. Both sides are asserted --
+    the three-character tail fills nothing, the four-character tail fills.
+    """
+    from delfin.agent.swarm.text_readers import _reason_after
+    assert _reason_after("| ab |") == "", "a 3-alnum tail is no reason"
+    assert _reason_after("| ab c |") == "", "a 3-alnum tail with a space too"
+    assert _reason_after("| ab cd |") == "ab cd |", "a 4-alnum tail is one"
+    assert _reason_after("| ab cde |") == "ab cde |", "longer tails stand"
+    assert _reason_after("ab cd -- a stated reason") == "ab cd -- a stated reason", "no leading separator: the whole tail stands"
+
+
+def test_spellings_drop_the_directory_and_keep_the_test(run):
+    """Kills text_readers.py:120/122 ``negate_condition`` on the separators.
+
+    ``_spellings`` adds a start AFTER a ``/`` (the directory part dropped)
+    and AT a ``::`` (the colons kept): negated, the ``/`` spelling would
+    carry ``tests/`` and the ``::`` spelling would be missing. Both are
+    asserted against the exact list.
+    """
+    from delfin.agent.swarm.text_readers import _spellings
+    got = _spellings("tests/test_x.py::test_x")
+    assert "test_x.py::test_x" in got, got        # the "tests/" part dropped
+    assert "tests/test_x.py::test_x" in got, got  # the node's own start
+    assert "::test_x" in got, got                 # the "::" spelling kept
+    assert "test_x" in got, got                    # the "::" one, colons dropped
+
+
+def test_a_short_last_segment_is_no_spelling_and_a_long_one_is(run):
+    """Kills text_readers.py:130 ``swap_operator`` on ``< 4``.
+
+    ``_spellings`` refuses a spelling whose last ``::`` segment is shorter
+    than FOUR characters -- ``::ab`` is a fragment that matches every line.
+    Swapped to ``> 4`` it would refuse every real name and keep fragments.
+    Both sides are asserted: the fragment is refused, the real name stands.
+    """
+    from delfin.agent.swarm.text_readers import _spellings
+    got = _spellings("tests/test_x.py::test_x")
+    assert not any(s.split("::")[-1] == "te" for s in got), got
+    assert "test_x.py::test_x" in got, got
+    assert "test_x" in got, got
+
+
+def test_the_index_is_not_rebuilt_from_a_built_index(run):
+    """Kills text_readers.py:176 ``negate_condition`` on ``isinstance``.
+
+    ``_names_the_node`` accepts a plain list and builds the index, or the
+    index dict itself; negated, a dict would be rebuilt from ``_spelling_index``
+    -- which expects NODES, not compiled patterns, and raises or mis-matches.
+    The reader must answer the same question with either form.
+    """
+    from delfin.agent.swarm.text_readers import (
+        _names_the_node, _spelling_index, not_red_reasons)
+    nodes = ["tests/test_x.py::test_x"]
+    line = "scratch/PR.md judgement: tests/test_x.py::test_x -- a pin"
+    built = _spelling_index(nodes)
+    at_list, end_list = _names_the_node(line, nodes[0], nodes)
+    at_dict, end_dict = _names_the_node(line, nodes[0], built)
+    assert at_list >= 0 and at_dict >= 0, (at_list, at_dict)
+    assert at_list == at_dict and end_list == end_dict, (at_list, at_dict)
+    # And the reader itself, with the reason line on disk: the reason stands
+    # whatever shape the index took.
+    (run["wt"] / "scratch" / "PR.md").write_text(line)
+    reasons = not_red_reasons(run["wt"], nodes)
+    assert reasons.get(nodes[0], ""), reasons
+
+
+def test_another_files_test_fills_nothing(run):
+    """Kills text_readers.py:213 ``negate_return`` on ``_names_another_files_test``.
+
+    A line naming ``tests/other.py::test_x`` is a sentence about ANOTHER
+    file's test of the same name; negated, the reader would fill OUR reason
+    column from it -- a blocking finding released by somebody else's
+    sentence. It must fill nothing.
+    """
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "scratch/PR.md judgement: tests/other.py::test_x -- a sentence about "
+        "another file's test explains nothing about ours")
+    got = landcheck.read_record(RUN, TID)
+    node = got["not_red"][0]
+    assert node["reason"] == "", got["not_red"]
+
+
+def test_a_full_id_match_reaches_a_real_reason(run):
+    """Kills text_readers.py:69 ``swap_operator`` on ``if at < 0: continue``.
+
+    The scan skips a line that does NOT name the node; swapped, it skips
+    every line that DOES -- the reason column would fill only from lines the
+    spelling path matched, and a plain full-id line would answer nothing.
+    A full-id line with its reason must fill the column.
+    """
+    (run["wt"] / "scratch" / "PR.md").write_text(REASON_LINE)
+    got = landcheck.read_record(RUN, TID)
+    node = got["not_red"][0]
+    assert node["reason"], got["not_red"]
+    assert "pin of the budget fixture" in node["reason"]
+    # And the negative that pins the branch: a line naming ANOTHER test
+    # fills nothing for ours.
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "scratch/PR.md judgement: tests/test_other.py::test_other -- not ours")
+    got = landcheck.read_record(RUN, TID)
+    assert got["not_red"][0]["reason"] == "", got["not_red"]
