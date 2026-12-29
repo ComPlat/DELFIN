@@ -178,6 +178,8 @@ def test_the_verb_collects_keeps_and_merges_what_the_collector_dropped(tmp_path,
                                                 "why": "filled later"}]})
     _member(root, "r1", "m3", doc=[{"kind": "missing guard", "file": "b.py",
                                     "line": 1, "what": "guard it"}])
+    _member(root, "r1", "m6", doc=[{"kind": "friction", "file": "f.py",
+                                    "line": 9, "what": "the gate fired"}])
     _member(root, "r1", "m4", doc=[{"kind": "idea", "file": "c.py", "line": 2,
                                     "what": "bad json"}])
     (root / "r1" / "m4" / "scratch" / "proposals.json").write_text("{not json")
@@ -198,15 +200,22 @@ def test_the_verb_collects_keeps_and_merges_what_the_collector_dropped(tmp_path,
     foreign = by[("b.py", 1)]
     assert foreign["kind"] == "idea" and foreign["kind_raw"] == "missing guard", foreign
 
+    kept = by[("f.py", 9)]
+    assert kept["kind"] == "friction", "the known kind friction survives, not coerced"
+
+    # The exact row count: the merged defect, the foreign kind, friction,
+    # the unreadable broken JSON and the unreadable absent file. A stray
+    # row (a document shape the module did not expect) would show here.
+    assert len(rows) == 5, rows
     kinds = {r["kind"] for r in rows}
-    assert "unreadable" in kinds, "the broken JSON and the absent file are named, not lost"
+    assert kinds == {"defect", "idea", "friction", "unreadable"}, kinds
     unreadable = [r for r in rows if r["kind"] == "unreadable"]
     assert len(unreadable) == 2, unreadable
 
     # The verb's own window: r1 is recent, so --days 3 keeps it; the health
     # row is the number the operator watches.
     health = rep["health"][0]
-    assert health["run"] == "r1" and health["members"] == 5, health
+    assert health["run"] == "r1" and health["members"] == 6, health
 
 
 def test_the_window_leaves_out_a_run_whose_members_all_started_long_ago(tmp_path, monkeypatch):
@@ -223,8 +232,12 @@ def test_the_window_leaves_out_a_run_whose_members_all_started_long_ago(tmp_path
                                        "what": "fresh run"}])
     rc, out, err = _cli(["wave", "proposals", "--json"])
     assert rc == 0, err or out
-    runs = {r["run"] for r in json.loads(out)["proposals"] if r["file"]}
+    rep = json.loads(out)
+    runs = {r["run"] for r in rep["proposals"] if r["file"]}
     assert "fresh" in runs and "old" not in runs, runs
+    # The same window bounds the health rows: the old run has no health row.
+    health_runs = {h["run"] for h in rep["health"]}
+    assert "fresh" in health_runs and "old" not in health_runs, health_runs
     # named: the window does not apply
     rc, out, err = _cli(["wave", "proposals", "old", "--json"])
     assert rc == 0 and "o.py" in out, (rc, out, err)
