@@ -1716,6 +1716,12 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.repro_bundle import main as _repro_main
 
         return _repro_main(arg_list[1:])
+    if arg_list[:2] == ["weddell", "pick"]:
+        # The frames of an ensemble that satisfy every condition of --where, in
+        # fine order (the frame query, delfin/weddell/pick.py).
+        from delfin.cli_weddell_pick import main as _weddell_pick_main
+
+        return int(_weddell_pick_main(arg_list[2:]) or 0)
     if arg_list[:2] == ["weddell", "judge"]:
         # Every frame of an ensemble, judged in parallel with progress on stderr
         # (the dashboard's SORT FRAMES wrapper, delfin/common/weddell_judge.py).

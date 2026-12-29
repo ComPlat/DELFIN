@@ -89,7 +89,20 @@ delfin weddell full      structure.xyz "SMILES"        # the whole calibrated ba
 delfin weddell coverage  manifold.xyz  "SMILES"        # isomers built vs theory (group-theoretic axis)
 delfin weddell inspect   structure.xyz "SMILES"        # human-readable report with atom indices
 delfin weddell check     structure.xyz "SMILES"        # SMILES-exact local geometry only
+delfin weddell pick      ensemble.xyz --where "CN=6; ML(N)<2.10; clean"
+                                                       # the frames that satisfy every condition
 ```
+
+`delfin weddell pick` is the frame query of [`delfin/weddell/pick.py`](pick.py) as a command:
+it keeps the frames of an xyz ensemble whose record satisfies every `--where` condition
+(conditions, fields and rules in the module text: `CN`, `M`, `shape`, `donors`, `n(E)`,
+`ML(E)`, `hapto`, `clean`/`hard`, `n_hard`, `nat`, `F`, `F_met`, `F_lig`, `Z`, `max_s`),
+prints them in fine order (`--sort fine`, the default) or input order, with `--top N`,
+`--smiles S`, `--config NAME`, `--no-judge`, `--json` and `--out PICKED.xyz` (the picked
+frames in pick order, with their original comment lines).  Exit codes: 0 at least one
+frame picked; 1 no frame satisfies the conditions -- the condition that excluded every
+frame is named and no "next best" frame is printed; 2 a usage error, an unknown field or
+a malformed term (the term is named).
 
 `delfin-weddell` and `python -m delfin.weddell` are the same command line. From Python:
 
