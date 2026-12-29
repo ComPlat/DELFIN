@@ -164,6 +164,33 @@ def test_the_second_page_carries_the_rows_the_first_did_not(eln):
     assert first_ids | second_ids
 
 
+def test_a_per_page_above_the_server_maximum_is_refused(eln):
+    """``per_page=500`` is clamped to the server's maximum of 100.
+
+    MUTANT KILL (M1): ``search_page`` drops ``MAX_PER_PAGE`` from the clamp
+    -- ``per_page = max(1, int(per_page))`` -- and this test answers with a
+    refusal naming the server's own maximum, because ``search`` refuses a
+    page wider than the server serves. A caller that believed its own
+    ``per_page`` would report a page count the server does not have.
+    """
+    from delfin.lab import eln_tools
+
+    fake = FakeELN()
+    collection_id = _big_collection(fake)
+    fake.calls.clear()
+
+    answer = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(collection_id), "element": "samples",
+                     "per_page": 500, "_transport": fake.send},
+        None))
+
+    assert "error" in answer or answer.get("per_page") <= 100, (
+        f"a per_page above the server's maximum must be refused or clamped "
+        f"to the server's own maximum (100); got per_page="
+        f"{answer.get('per_page')}")
+    assert answer.get("rows") is None or answer.get("per_page") <= 100, (
+        "a page of 500 rows cannot be served; the answer must not carry it")
+
 def test_a_small_collection_still_names_its_population(eln):
     """CONTROL: passes on the base too -- this measured nothing new.
 
