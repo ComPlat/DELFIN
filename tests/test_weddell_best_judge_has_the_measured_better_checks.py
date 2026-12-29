@@ -1,7 +1,7 @@
 """The best WEDDELL judge is the paper's judge plus the checks measured better since.
 
 ``best_2026_12`` (delfin/weddell/configs/best_2026_12.env) is ``paper_2026`` and
-exactly nine switches more: the d-electron count against the CN4 polyhedron
+exactly ten switches more: the d-electron count against the CN4 polyhedron
 (``WEDDELL2_DCOUNT_POLY``), methyl groups from the SMILES graph
 (``WEDDELL_METHYL_BY_GRAPH``), one bond graph per frame shared by the checks
 (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do not
@@ -10,9 +10,10 @@ makes before calling a real structure broken (``WEDDELL2_FALSEALARM2``), the ste
 reading the frame through its bond graph (``WEDDELL_STEREO_GRAPHMAP``), the
 metal-ligand, rest, torsion, angle and hydrogen statistics of the detectors read from the
 shipped COD table (``WEDDELL_COD_RECAL=ml,rest,torsion,angle,h``), the nitrogen
-pyramidality ceiling of the N's chemical class (``WEDDELL2_SP2N``), and hydrides
-counted as donors in the decoordination check (``WEDDELL2_HYDRIDE_DONOR``, the
-user's decision of 27.12.2026).
+pyramidality ceiling of the N's chemical class (``WEDDELL2_SP2N``), the per-coordinate
+COD crystal likelihood that orders frames after the hard verdict (``WEDDELL2_COD_LIKELIHOOD``,
+with the shipped COD table; it adds no hard finding), and hydrides counted as donors in the
+decoordination check (``WEDDELL2_HYDRIDE_DONOR``, the user's decision of 27.12.2026).
 ``best_config()`` names it, so the dashboard and the agent's ``weddell_judge``
 tool run it.  The two checks measured NOT better stay out of it.  The package
 defaults stay off: an unconfigured run is the paper's judge.
@@ -28,7 +29,8 @@ _ADDED = {"WEDDELL2_DCOUNT_POLY": "1", "WEDDELL_METHYL_BY_GRAPH": "1",
           "WEDDELL2_FAST_PREFILTER": "1", "WEDDELL2_ORIENT_INVARIANT": "1",
           "WEDDELL2_FALSEALARM2": "1", "WEDDELL_STEREO_GRAPHMAP": "1",
           "WEDDELL_COD_RECAL": "ml,rest,torsion,angle,h",
-          "WEDDELL2_SP2N": "1", "WEDDELL2_HYDRIDE_DONOR": "1"}
+          "WEDDELL2_SP2N": "1", "WEDDELL2_COD_LIKELIHOOD": "1",
+          "WEDDELL2_HYDRIDE_DONOR": "1"}
 
 
 def test_best_config_names_best_2026_12():
@@ -67,6 +69,9 @@ def test_the_package_defaults_keep_every_added_switch_off(monkeypatch):
         assert not FA2.fa2_on()
         from delfin.weddell.detectors import n_environment as NENV
         assert not NENV.sp2n_on()
+        from delfin.weddell.detectors import cod_coord_likelihood as CL
+        assert not CL.switch_on()
+        assert "cod_coord_likelihood" not in [e[0] for e in FV._REGISTRY]
         from delfin.weddell.detectors import stereo_consistency as SC
         assert not SC.stereo_graphmap_enabled()
         from delfin.weddell.detectors import _cod_recal as CR
