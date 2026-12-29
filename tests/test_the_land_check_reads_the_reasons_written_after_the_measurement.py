@@ -62,6 +62,25 @@ def test_a_reason_written_after_the_measurement_releases_the_bundle(run):
     assert "pin of the budget fixture" in node["reason"]
 
 
+def test_an_abbreviation_names_the_test(run):
+    """lt-b: a reason line that names the test by its table spelling -- the
+    path-less ``::test_x`` a report cell writes -- fills the reason column.
+
+    RED on the base for its own reason: main's reader matches with a raw
+    ``line.find(node)`` of the FULL node id, so an abbreviated line misses
+    and the reason column stays empty (a fail-to-fill, the same defect the
+    reason-release answers). GREEN after: ``_names_the_node`` matches the
+    suffix spelling as a WHOLE name.
+    """
+    (run / "scratch" / "PR.md").write_text(
+        "scratch/PR.md judgement: ::test_x -- the test is a pin of the "
+        "budget fixture's existing row, a stated reason")
+    got = landcheck.read_record(RUN, TID)
+    node = got["not_red"][0]
+    assert node["reason"], got["not_red"]
+    assert "pin of the budget fixture" in node["reason"]
+
+
 def test_the_measurement_columns_are_never_rewritten_by_pr_md(run):
     """The read only ADDS what the lander wrote: every measured column of the
     stored record stands as it was, whatever PR.md now says (control, green on
