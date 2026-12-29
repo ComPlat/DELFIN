@@ -42,6 +42,7 @@ configuration is computed again, so nothing finished is overwritten.
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -66,11 +67,14 @@ SOURCE_KEY = "OCCUPIER_candidates"
 OXIDATION_STATE_KEY = "metal_oxidation_state"
 RECORD_NAME = ".delfin_occ_dcount_parent.json"
 #: 3: the record also holds the redox-active ligands (redox_ligands); 4: counted per
-#: redox-active unit, porphyrins and azolylpyridines included; an older
+#: redox-active unit, porphyrins and azolylpyridines included; 5: with the direction of
+#: each unit (redox_directions) and the narrowed classes; an older
 #: record is read again when the run starts (ensure_parent_record).
-RECORD_VERSION = 4
+RECORD_VERSION = 5
 _CONFIG_KEY = "_occupier_dcount_parent"
 _ROMAN = ["0", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"]
+#: (run root, charge, note) already logged: once per run, not once per process (a
+#: long-lived process such as the dashboard runs several jobs; review K2)
 _NOTED: set = set()
 
 
@@ -233,17 +237,23 @@ def _donor_reading_problem(mol, metal_idx: int, smiles: str = "") -> str:
                     f"charge-separated or as [C], or set {OXIDATION_STATE_KEY}")
     return ""
 
-
 # Redox-active (non-innocent) ligand units, the one place they are recognised
 # (user decisions 29.12.2026).  Atoms mapped :1 are the donors, and every one
 # of them must be bound to the metal.  Each UNIT counts once: matches that
 # share a donor atom are one unit (terpy, a porphyrin), two units linked in
 # one molecule count twice (a bridged bis-phenanthroline); a unit is named by
 # the first class below it matches.  Written in any oxidation level: the bond
-# orders are left open (~), so the closed-shell drawing (catecholate,
-# amidophenolate, diamide, dithiolate, neutral diimine, porphyrin dianion) is
-# found as well as the quinone or radical one.  Matched without the metal, so
-# ring sizes are those of the ligand.
+# orders inside the chelate are left open (~), so the closed-shell drawing
+# (catecholate, amidophenolate, diamide, dithiolate, neutral diimine,
+# porphyrin dianion) is found as well as the quinone one.  Matched without
+# the metal, so ring sizes and donor degrees are those of the ligand.  An O
+# or S donor has no other heavy neighbour (O-, OH, =O; S-, SH, =S: never an
+# ether or thioether); an exocyclic N donor has at most an aryl besides its
+# ring carbon (NH, NH-, =NH, N-aryl: never a tertiary amine, never the
+# imine N of a salicylidene); a diimine N is double or aromatic towards its
+# own backbone carbon (not salophen) and carries no O (not an oxime such as
+# dimethylglyoxime); the dioxolene ring is carbocyclic (not maltolate,
+# deferiprone or kojate).
 # Kaim and Schwederski, Coord. Chem. Rev. 2010, 254, 1580; Chirik and
 # Wieghardt, Science 2010, 327, 794; Chaudhuri et al., J. Am. Chem. Soc.
 # 2001, 123, 2213 (iminosemiquinones); Travieso-Puente et al., J. Am. Chem.
@@ -251,55 +261,98 @@ def _donor_reading_problem(mol, metal_idx: int, smiles: str = "") -> str:
 # 4745 and Tarrago et al., Inorg. Chem. 2021, 60, 4966 (iron porphyrins);
 # Ghosh, Chem. Rev. 2017, 117, 3798 (corroles); Lever, J. Porphyrins
 # Phthalocyanines 1999, 3, 488 (phthalocyanines).
+_O_OR_S = "$([#8,#16;D1])"
+_EXO_N = "!R;$([#7;D1]),$([#7;D2](~[R])~[a])"
+_DIIMINE_N = "!$([#7]~[#8])"
 REDOX_ACTIVE_LIGANDS: Tuple[Tuple[str, str], ...] = (
     # corrole: two pyrrole N joined by the direct Ca-Ca bond; both Ca also lie
     # in the macrocycle ring (in more than one ring), which a 2,2'-biazole has not
     ("corrole", "[#7;r5:1]~[#6;r5;!R1]~[#6;r5;!R1]~[#7;r5:1]"),
     # porphyrin: two pyrrole N joined through a meso carbon of the macrocycle
-    # (N-Ca-Cmeso-Ca-N; the meso C lies in the macrocycle ring, not in a 5-ring)
+    # (N-Ca-Cmeso-Ca-N; the meso C lies in the macrocycle ring, not in a 5-ring,
+    # which the open-chain meso carbon of a dipyrrin does not)
     ("porphyrin", "[#7;r5:1]~[#6;r5]~[#6X3;R;!r5]~[#6;r5]~[#7;r5:1]"),
     # phthalocyanine / tetraazaporphyrin: the same through a meso aza N
     ("phthalocyanine", "[#7;r5:1]~[#6;r5]~[#7X2;R;!r5]~[#6;r5]~[#7;r5:1]"),
     # Ar-N=N-C(R)=N-N-Ar, bound by the two terminal N (formazanate / verdazyl level)
     ("formazanate", "[#7:1]~[#7]~[#6X3]~[#7]~[#7:1]"),
-    # o-dioxolene on a six-membered ring: catecholate, semiquinone, o-quinone
-    ("dioxolene", "[#8:1]~[#6X3;r6]~[#6X3;r6]~[#8:1]"),
+    # o-dioxolene on a carbocyclic six-membered ring: catecholate, semiquinone, o-quinone
+    ("dioxolene", f"[#8;{_O_OR_S}:1]~[#6X3;r6;$([#6]1~[#6]~[#6]~[#6]~[#6]~[#6]1)]"
+                  f"~[#6X3;r6;$([#6]1~[#6]~[#6]~[#6]~[#6]~[#6]1)]~[#8;{_O_OR_S}:1]"),
     # o-aminophenolate / iminosemiquinone / iminoquinone
-    ("iminosemiquinone", "[#8:1]~[#6X3;r6]~[#6X3;r6]~[#7;!R:1]"),
+    ("iminosemiquinone", f"[#8;{_O_OR_S}:1]~[#6X3;r6]~[#6X3;r6]~[#7;{_EXO_N}:1]"),
     # o-phenylenediamide / diiminosemiquinone / diiminoquinone (exocyclic N)
-    ("phenylenediamide", "[#7;!R:1]~[#6X3;r6]~[#6X3;r6]~[#7;!R:1]"),
+    ("phenylenediamide", f"[#7;{_EXO_N}:1]~[#6X3;r6]~[#6X3;r6]~[#7;{_EXO_N}:1]"),
     # dithiolene and benzene-1,2-dithiolate (ene-1,2-dithiolate, thioketone level)
-    ("dithiolene", "[#16:1]~[#6X3]~[#6X3]~[#16:1]"),
-    # alpha-diimine N=C-C=N, each N sp2 (a double or aromatic bond): diazabutadiene,
-    # pyridyl-imine, bpy, phen, terpy, 2,2'-bipyrimidine, C-linked pyridyl-triazole
-    # and pyridyl-azole, N-heteroaryl-aryl chelates in general
-    ("diimine", "[#7;$([#7]=*),$([#7]:*):1]~[#6X3]~[#6X3]~[#7;$([#7]=*),$([#7]:*):1]"),
+    ("dithiolene", f"[#16;{_O_OR_S}:1]~[#6X3]~[#6X3]~[#16;{_O_OR_S}:1]"),
+    # alpha-diimine N=C-C=N, each N double or aromatic towards its backbone carbon:
+    # diazabutadiene, pyridyl-imine, bpy, phen, terpy, 2,2'-bipyrimidine, C-linked
+    # pyridyl-triazole and pyridyl-azole, N-heteroaryl-aryl chelates in general
+    ("diimine", f"[#7;{_DIIMINE_N}:1]=,:[#6X3]~[#6X3]=,:[#7;{_DIIMINE_N}:1]"),
     # N-linked azolyl-pyridine: a heteroaromatic N, its ring carbon, the N1 of an
     # azole and the azole's N2 (pyrazol-1-yl-, 1,2,4-triazol-1-yl-pyridine)
     ("azolylpyridine", "[#7;a:1]~[#6;a]~[#7X3;a]~[#7;a:1]"),
 )
-_REDOX_PATTERNS: List[Tuple[str, Any, Tuple[int, ...]]] = []
+
+# Which way a unit's hidden ligand radicals go (user decision 29.12.2026, C5):
+# an acceptor only takes electrons (radical anions), a donor only gives them
+# (radical cations), "both" does either.  The alpha-diimines and N-heteroaryl
+# diimines are pi acceptors, bpy -> bpy*- (Scarborough et al., Inorg. Chem.
+# 2011, 50, 12446; Chirik and Wieghardt 2010); porphyrin and phthalocyanine
+# are taken as acceptors as decided (ring reductions: Roemelt et al. 2017;
+# Lever 1999).  Corroles are non-innocent as the oxidised corrole*2- on a
+# M(III) centre (Ghosh, Chem. Rev. 2017, 117, 3798): donors.  Formazanate
+# (Gilroy and Otten, Chem. Soc. Rev. 2020, 49, 85) and dithiolene (Eisenberg
+# and Gray, Inorg. Chem. 2011, 50, 9741) go both ways.  The dioxolene,
+# iminosemiquinone and phenylenediamide series (cat2- / SQ*- / Q; Pierpont,
+# Coord. Chem. Rev. 2001, 219-221, 415; Chaudhuri et al. 2001) go from the
+# level they are DRAWN at towards the semiquinone: a catecholate,
+# amidophenolate or diamide gives an electron (radical cation), a quinone,
+# iminoquinone or diiminoquinone takes one (radical anion), so Fe(I)(IBQ)2Cl
+# still reaches Fe(III)(ISQ)2Cl.  "level": read from the donor-carbon bonds.
+REDOX_DIRECTION: Dict[str, str] = {
+    "diimine": "anion", "azolylpyridine": "anion", "porphyrin": "anion", "phthalocyanine": "anion",
+    "corrole": "cation", "formazanate": "both", "dithiolene": "both",
+    "dioxolene": "level", "iminosemiquinone": "level", "phenylenediamide": "level",
+}
 
 
-def _redox_patterns() -> List[Tuple[str, Any, Tuple[int, ...]]]:
-    if not _REDOX_PATTERNS:
-        from rdkit import Chem
-        for name, smarts in REDOX_ACTIVE_LIGANDS:
-            query = Chem.MolFromSmarts(smarts)
-            donors = tuple(a.GetIdx() for a in query.GetAtoms() if a.GetAtomMapNum() == 1)
-            _REDOX_PATTERNS.append((name, query, donors))
-    return _REDOX_PATTERNS
+@functools.lru_cache(maxsize=1)
+def _redox_patterns() -> Tuple[Tuple[str, Any, Tuple[int, ...]], ...]:
+    from rdkit import Chem
+    patterns = []
+    for name, smarts in REDOX_ACTIVE_LIGANDS:
+        query = Chem.MolFromSmarts(smarts)
+        donors = tuple(a.GetIdx() for a in query.GetAtoms() if a.GetAtomMapNum() == 1)
+        patterns.append((name, query, donors))
+    return tuple(patterns)
 
 
-def redox_active_ligands(mol, metal_idx: int) -> List[str]:
-    """The class of every redox-active ligand unit on the metal, one entry per unit.
+def _drawn_level_direction(ligands, query, match, donors) -> str:
+    """'cation' (all donor-carbon bonds single: reduced end), 'anion' (all double: quinone end), else 'both'."""
+    from rdkit import Chem
+    orders = []
+    for d in donors:
+        for bond in query.GetAtomWithIdx(d).GetBonds():
+            other = bond.GetOtherAtomIdx(d)
+            real = ligands.GetBondBetweenAtoms(match[d], match[other])
+            orders.append(real is not None and real.GetBondType() == Chem.BondType.DOUBLE)
+    if all(orders):
+        return "anion"
+    return "cation" if not any(orders) else "both"
+
+
+def redox_active_units(mol, metal_idx: int) -> List[Tuple[str, str]]:
+    """(class, direction) of every redox-active ligand unit on the metal, one entry per unit.
 
     A unit is a set of donor atoms bound to the metal that one of
     :data:`REDOX_ACTIVE_LIGANDS` matches; matches sharing a donor atom are one
     unit (terpy, the four N of a porphyrin), so a molecule with two separate
     chelating units (a bridged bis-phenanthroline) gives two entries (user
     decision 29.12.2026: count per redox-active unit).  An unbound or
-    monodentate fragment does not count.
+    monodentate fragment does not count.  The direction is
+    :data:`REDOX_DIRECTION` of the unit's class, read from the drawn level
+    where it says "level".
     """
     from rdkit import Chem
     metal_idx = int(metal_idx)
@@ -320,7 +373,7 @@ def redox_active_ligands(mol, metal_idx: int) -> List[str]:
             a = parent[a]
         return a
 
-    named: List[Tuple[int, str, Tuple[int, ...]]] = []
+    named: List[Tuple[int, str, Tuple[int, ...], str]] = []
     for rank, (name, query, donors) in enumerate(_redox_patterns()):
         for match in ligands.GetSubstructMatches(query, uniquify=True, useChirality=False):
             atoms = tuple(match[i] for i in donors)
@@ -328,17 +381,29 @@ def redox_active_ligands(mol, metal_idx: int) -> List[str]:
                 continue
             for a in atoms[1:]:
                 parent[_root(a)] = _root(atoms[0])
-            named.append((rank, name, atoms))
-    units: Dict[int, Tuple[int, str, int]] = {}    # root -> (best rank, its name, lowest donor index)
-    for rank, name, atoms in named:
+            direction = REDOX_DIRECTION[name]
+            if direction == "level":
+                direction = _drawn_level_direction(ligands, query, match, donors)
+            named.append((rank, name, atoms, direction))
+    # root -> [best rank, its name, lowest donor index, directions of the best class]
+    units: Dict[int, List[Any]] = {}
+    for rank, name, atoms, direction in named:
         root = _root(atoms[0])
-        known = units.get(root)
-        if known is None:
-            units[root] = (rank, name, min(atoms))
-        else:
-            best = (rank, name) if rank < known[0] else known[:2]
-            units[root] = (best[0], best[1], min(known[2], min(atoms)))
-    return [name for _rank, name, _first in sorted(units.values(), key=lambda u: u[2])]
+        unit = units.setdefault(root, [rank, name, min(atoms), set()])
+        if rank < unit[0]:
+            unit[0], unit[1], unit[3] = rank, name, set()
+        unit[2] = min(unit[2], min(atoms))
+        if rank == unit[0]:
+            unit[3].add(direction)
+    out = []
+    for _rank, name, _first, directions in sorted(units.values(), key=lambda u: u[2]):
+        out.append((name, directions.pop() if len(directions) == 1 else "both"))
+    return out
+
+
+def redox_active_ligands(mol, metal_idx: int) -> List[str]:
+    """The class of every redox-active ligand unit on the metal, one entry per unit (:func:`redox_active_units`)."""
+    return [name for name, _direction in redox_active_units(mol, metal_idx)]
 
 
 def redox_ligand_summary(names: List[str]) -> str:
@@ -360,11 +425,23 @@ def redox_ligand_summary(names: List[str]) -> str:
 # set conservatively one step higher than the late-3d pattern, where Ru(IV),
 # Os(IV/V), Ir(IV), Pt(IV) and Pd(IV) complexes without such a donor are
 # common; Ti, V, Nb, Ta, Mo, W, Tc and Re are not gated (d0/d1 halides,
-# alkyls and hydrides).  For Ni, Cu, Rh, Pd, Pt, Ag and Au the plausibility
-# window (PLAUSIBLE_OXIDATION_STATES) already stops lower; the rows say the rule.
+# alkyls and hydrides).  The gate decides before the plausibility window
+# (PLAUSIBLE_OXIDATION_STATES): with a hard donor a state above the window is
+# accepted (review C1, 29.12.2026), without one it falls back with this reason.
 HIGH_OXIDATION_STATE_NEEDS_HARD_DONOR: Dict[str, int] = {
     "Cr": 5, "Mn": 5, "Fe": 4, "Co": 4, "Ni": 4, "Cu": 4,
     "Ru": 6, "Os": 6, "Rh": 5, "Ir": 5, "Pd": 5, "Pt": 5, "Ag": 4, "Au": 4,
+}
+
+# The highest oxidation state each gated metal is known to reach in isolated
+# compounds (Riedel and Kaupp 2009, above): the hard-donor gate opens the
+# plausibility window up to here and no further, so a radical-oxygen drawing
+# read as Fe(VII) stays implausible while ferrate(VI), [NiF6]2-, [PtF6]- and
+# [AuF6]- are read.  Never above the group number; gas-phase-only species
+# (IrO4+, FeO4) are left out.
+HIGHEST_OXIDATION_STATE: Dict[str, int] = {
+    "Cr": 6, "Mn": 7, "Fe": 6, "Co": 5, "Ni": 4, "Cu": 4,
+    "Ru": 8, "Os": 8, "Rh": 6, "Ir": 6, "Pd": 4, "Pt": 6, "Ag": 3, "Au": 5,
 }
 
 
@@ -470,15 +547,18 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
                                    "complexes keep the fixed sequence", metal=metal, n_metals=len(names))
     group = _OX_GROUP[metal]
     try:
-        ligands: Optional[List[str]] = redox_active_ligands(mol, metals_idx[0]) if sanitised else None
+        units = redox_active_units(mol, metals_idx[0]) if sanitised else None
     except Exception:  # noqa: BLE001 - unknown, as without a SMILES
-        ligands = None
+        units = None
+    ligands: Optional[List[str]] = None if units is None else [name for name, _d in units]
+    directions: Optional[List[str]] = None if units is None else [d for _n, d in units]
     if stated is not None:
         d = group - stated
         if not 0 <= d <= 10:
             return _no("override_invalid", f"{metal}({_ROMAN[stated]}) gives d{d}", metal=metal, n_metals=1)
         return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": stated, "d": d,
-                "source": OXIDATION_STATE_KEY, "redox_ligands": ligands}
+                "source": OXIDATION_STATE_KEY, "redox_ligands": ligands,
+                "redox_directions": directions}
     if not sanitised:
         return _no("smiles_unsanitisable", "RDKit could not sanitise the SMILES, so its bond cut is not "
                                              f"trusted; set {OXIDATION_STATE_KEY}", metal=metal, n_metals=1)
@@ -503,18 +583,28 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
     if not 0 <= os_ <= 8 or not 0 <= d <= 10:
         return _no("os_out_of_range", f"{metal} at oxidation state {os_:+d} is impossible",
                    metal=metal, n_metals=1)
-    if not plausible_oxidation_state(metal, os_):
-        return _no("implausible", f"{metal}({_ROMAN[os_]}) d{d} read from the {smiles_source} lies outside "
-                                  f"the plausible window; set {OXIDATION_STATE_KEY} if it is meant",
-                   metal=metal, n_metals=1, os=os_, d=d)
-    if not high_oxidation_state_supported(mol, metals_idx[0], os_):
+    # The hard-donor gate comes first (user decision 29.12.2026, review C1): a
+    # high state of a gated metal needs an oxo/imido/nitrido/fluoride donor,
+    # and with one it is accepted above the plausibility window too ([NiF6]2-,
+    # [PtF6]-, [AuF6]-, Fe(V) nitrido, ferrate(VI)), up to the highest state the
+    # metal is known to reach (HIGHEST_OXIDATION_STATE), never above the group
+    # number.
+    gated = os_ >= HIGH_OXIDATION_STATE_NEEDS_HARD_DONOR.get(metal, 99)
+    if gated and not high_oxidation_state_supported(mol, metals_idx[0], os_):
         return _no("high_os_without_hard_donor",
                    f"oxidation state {_ROMAN[os_]} of {metal} read from the SMILES without an "
                    "oxo/imido/nitrido/fluoride donor; likely a closed-shell drawing of radical ligands; "
                    f"fixed sequence used (set {OXIDATION_STATE_KEY} if it is meant)",
-                   metal=metal, n_metals=1, os=os_, d=d, charge_shift=shift, redox_ligands=ligands)
+                   metal=metal, n_metals=1, os=os_, d=d, charge_shift=shift, redox_ligands=ligands,
+                   redox_directions=directions)
+    window_ok = plausible_oxidation_state(metal, os_) or (gated and os_ <= HIGHEST_OXIDATION_STATE.get(metal, -1))
+    if not window_ok:
+        return _no("implausible", f"{metal}({_ROMAN[os_]}) d{d} read from the {smiles_source} lies outside "
+                                  f"the plausible window; set {OXIDATION_STATE_KEY} if it is meant",
+                   metal=metal, n_metals=1, os=os_, d=d)
     return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": os_, "d": d,
-            "source": smiles_source, "charge_shift": shift, "redox_ligands": ligands}
+            "source": smiles_source, "charge_shift": shift, "redox_ligands": ligands,
+            "redox_directions": directions}
 
 
 def _control_charge(config: Dict[str, Any]) -> Optional[int]:
@@ -690,10 +780,15 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
         electrons_even = str(parity_hint).lower().startswith("even")
     shift = charge_shift(info)
     n_parent, initial = initial_ligand_radicals(config, info)
+    # The unit directions (redox_directions, review C5) are recorded but not
+    # applied: limiting the hidden radicals to them cost three archived winners
+    # (Mn phthalocyanine m = 6 twice, a bis-diimine Fe(III) BrokenSym 5,2;
+    # archive run of 29.12.2026), so it waits for the user's decision.
     result = dcount_candidates(d_parent=int(info["d"]), delta=int(delta) + shift, metal=str(info["metal"]),
                                n_metals=int(info.get("n_metals", 1)), electrons_even=electrons_even,
                                ligand_radical_pairs=True, ligand_radical_triples=True,
-                               parent_ligand_radical=n_parent > 0, parent_ligand_radicals=n_parent)
+                               parent_ligand_radical=n_parent > 0, parent_ligand_radicals=n_parent,
+                               redox_ligand_radicals=redox_ligand_radicals(info))
     if result.sequence is None:
         return None, result.reason
     initial_note = initial if int(delta) + shift == 0 else ""
@@ -746,6 +841,19 @@ def initial_ligand_radicals(config: Dict[str, Any], info: Dict[str, Any]) -> Tup
     return n, f"initial: {len(ligands)} redox-active ligand {word} ({summary}) -> {_WHAT[n]}"
 
 
+def redox_ligand_radicals(info: Dict[str, Any]) -> int:
+    """Most hidden ligand radicals a redox step is offered: min(units, 3), 0 when the ligands were not read.
+
+    The same cap as the parent under auto (review C2, user decision
+    29.12.2026), applied to the metal-centred d count of the step; the
+    electrons the step itself moves are offered on the metal and on the
+    ligands as before, whatever the ligands.  OCCUPIER_initial_bs touches the
+    parent only.
+    """
+    units = info.get("redox_ligands")
+    return min(len(units), 3) if units else 0
+
+
 def charge_shift(info: Dict[str, Any]) -> int:
     """CONTROL charge minus the SMILES charge recorded for the parent (0 when stated or not recorded)."""
     try:
@@ -754,19 +862,27 @@ def charge_shift(info: Dict[str, Any]) -> int:
         return 0
 
 
+def _run_key(config: Dict[str, Any]) -> str:
+    """The run a log line belongs to: the recorded run root, else DELFIN_OCC_ROOT, else this folder."""
+    info = config.get(_CONFIG_KEY)
+    if isinstance(info, dict) and info.get("root"):
+        return str(info["root"])
+    return os.environ.get("DELFIN_OCC_ROOT") or str(Path.cwd())
+
+
 def dcount_bundle(config: Dict[str, Any], delta: int, fixed_bundle: Dict[str, Any],
                   parity_hint: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], str]:
     """The fixed bundle with the d-count sequence in place of its parity's list, or (None, reason)."""
     sequence, note = dcount_resolution(config, delta, parity_hint)
     if sequence is None:
-        key = (delta, note)
+        key = (_run_key(config), delta, note)
         if key not in _NOTED:
             _NOTED.add(key)
             logger.warning("OCCUPIER sequence source dcount, charge %+d: fixed sequence (%s)", delta, note)
         return None, note
     initial = next((part for part in note.split("; ") if part.startswith("initial: ")), "")
-    if initial and (delta, initial) not in _NOTED:
-        _NOTED.add((delta, initial))
+    if initial and (_run_key(config), delta, initial) not in _NOTED:
+        _NOTED.add((_run_key(config), delta, initial))
         logger.info("OCCUPIER sequence source dcount: %s", initial)
     if parity_hint:
         seq_key = "even_seq" if str(parity_hint).lower().startswith("even") else "odd_seq"

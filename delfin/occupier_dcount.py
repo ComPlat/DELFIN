@@ -50,7 +50,10 @@ Chemistry (ligand-field picture, one metal):
   as Cr(0) (BrokenSym 3,3).  The caller decides how many
   (delfin/occupier_dcount_source.py, initial_ligand_radicals: by default
   one per redox-active ligand unit on the metal, at most three, none without
-  one; the expert key OCCUPIER_initial_bs=yes|no overrides).
+  one; the expert key OCCUPIER_initial_bs=yes|no overrides).  A redox step
+  gets the same hidden radicals on its metal-centred d count
+  (``redox_ligand_radicals``, min(units, 3); review C2, 29.12.2026):
+  [Cr(bpy)3]2+ drawn as Cr(II) reaches Cr(III)(bpy*-)2 at red1 (BrokenSym 3,2).
 * ``from`` (which earlier candidate's geometry, and wavefunction when
   ``pass_wavefunction=yes``, seeds this one): the lowest plain multiplicity
   starts from the input structure (0), every higher plain multiplicity from
@@ -74,7 +77,8 @@ Where the parent d count comes from: ``delfin/occupier_dcount_source.py``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from itertools import combinations, product
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 _ROW_OF_METAL: Dict[str, str] = {}
 for _row, _symbols in (
@@ -131,7 +135,11 @@ def is_dcount_sequence(sequence) -> bool:
 # value read from a SMILES (textbook ranges, kept generous; the rare extremes --
 # Fe(V/VI), Co(V), Ni(IV)+ in a ligand field, Pt(VI), Au(V) -- are left out on
 # purpose).  Outside the window the reading is more likely an error of the bond
-# cut than the chemistry: the archive held Fe(VII) and Fe(VI) readings.  An
+# cut than the chemistry: the archive held Fe(VII) and Fe(VI) readings.  For
+# the metals of HIGH_OXIDATION_STATE_NEEDS_HARD_DONOR (occupier_dcount_source)
+# that gate decides first: with an oxo, imido, nitrido or fluoride donor such a
+# state is accepted above the window ([NiF6]2-, ferrate(VI)), without one it
+# falls back with that reason (user decision 29.12.2026).  An
 # explicit metal_oxidation_state is the user's statement and is not
 # filtered.
 PLAUSIBLE_OXIDATION_STATES: Dict[str, Tuple[int, int]] = {
@@ -197,6 +205,25 @@ class DcountCandidates:
     notes: List[str] = field(default_factory=list)
 
 
+_TRANSFER_SIGNS = {"anion": (1,), "cation": (-1,), "both": (1, -1)}
+
+
+def hidden_radical_transfers(radicals: int, directions: Optional[Sequence[str]] = None) -> Set[int]:
+    """The net electron transfers q to the ligands that ``radicals`` hidden ligand radicals can carry.
+
+    Each radical sits on its own unit; a radical anion counts +1, a radical
+    cation -1.  ``directions`` (one per unit: "anion", "cation", "both")
+    limits the choice; None allows every q from -radicals to +radicals in
+    steps of two.  Fewer units than radicals: no q.
+    """
+    r = int(radicals)
+    if directions is None:
+        return set(range(-r, r + 1, 2))
+    signs = [_TRANSFER_SIGNS.get(str(d), (1, -1)) for d in directions]
+    return {sum(pick) for chosen in combinations(range(len(signs)), r)
+            for pick in product(*(signs[i] for i in chosen))}
+
+
 def _sign(value: int) -> int:
     return (value > 0) - (value < 0)
 
@@ -213,6 +240,8 @@ def dcount_candidates(
     ligand_radical_triples: bool = True,
     parent_ligand_radical: bool = True,
     parent_ligand_radicals: int = 1,
+    redox_ligand_radicals: int = 0,
+    ligand_unit_directions: Optional[Sequence[str]] = None,
 ) -> DcountCandidates:
     """Spin candidates of the species ``delta`` electrons away from the parent.
 
@@ -251,6 +280,14 @@ def dcount_candidates(
         on d(n+-3) and d(n+-1), with the pair and triple rules of the redox
         loop (user decision 29.12.2026, for redox-active ligands; the caller
         decides the number).
+    redox_ligand_radicals: at a redox step (delta != 0), at most this many
+        ligand radicals hidden by the drawing, applied to the metal-centred d
+        count of the step with the same rules (0..3; default 0, the caller
+        gives min(units, 3); review C2, user decision 29.12.2026).
+    ligand_unit_directions: one entry per redox-active ligand unit, "anion"
+        (takes an electron only), "cation" (gives one only) or "both"; limits
+        the hidden radicals of the parent and the redox steps to what the units
+        can do (review C5).  None (default): no limit.
     """
     if n_metals != 1:
         return DcountCandidates(None, f"{n_metals} metal centres: multinuclear complexes use the fixed sequence")
@@ -315,28 +352,38 @@ def dcount_candidates(
                 triple = (max(two_s_m, 3), min(two_s_m, 3)) if two_s_m > 0 else (2, 1)
                 broken.setdefault(triple, []).append(f"ligand-triple-bs:d{d_m}:m{m_m}{tag}")
 
+    # Ligand radicals the drawing hides (closed-shell drawing of radical
+    # ligands): formal d^n, physically r ligand radicals, of which q more are
+    # radical anions than radical cations, so the metal is d^(n-q), |q| <= r,
+    # q = r mod 2 (r = 1: d^(n+-1); r = 2: d^(n+-2) and d^n with one radical
+    # anion and one radical cation, Fe(III)(ISQ)2 drawn Fe(III)(AP)(IBQ);
+    # r = 3: d^(n+-3) and d^(n+-1)), with the pair and triple rules of the redox
+    # loop.  The parent applies it to its d^n (parent_ligand_radicals); a redox
+    # step applies it to its metal-centred d count (redox_ligand_radicals,
+    # review C2: [Cr(bpy)3]2+ drawn Cr(II) reaches Cr(III)(bpy*-)2 at red1, BS 3,2,
+    # and Cr(III)(bpy*-)3 at red2, BS 3,3).  ligand_unit_directions limits q to
+    # what the units can do (review C5): an "anion" unit only takes an electron,
+    # a "cation" unit only gives one, "both" either; None: every q.
     n_parent = max(0, min(3, int(parent_ligand_radicals))) if parent_ligand_radical else 0
-    for r in range(1, n_parent + 1) if k == 0 else ():
-        # formal d^n, physically r ligand radicals: q of them more anion- than
-        # cation-radicals take q electrons from the metal, d^(n-q), |q| <= r,
-        # q = r mod 2 (r = 1: d^(n+-1); r = 2: d^(n+-2) and d^n with one radical
-        # anion and one radical cation, Fe(III)(ISQ)2 drawn Fe(III)(AP)(IBQ);
-        # r = 3: d^(n+-3) and d^(n+-1)), with the pair and triple rules of the redox loop
+    n_hidden, stem, d_formal = (n_parent, "parent", d0) if k == 0 else \
+        (max(0, min(3, int(redox_ligand_radicals))), "redox", d0 - s * k)
+    for r in range(1, n_hidden + 1):
         kind = {1: "radical", 2: "pair", 3: "triple"}[r]
-        for d_m in sorted({d0 - q for q in range(-r, r + 1, 2)}, reverse=True):
+        for d_m in sorted({d_formal - q for q in hidden_radical_transfers(r, ligand_unit_directions)},
+                          reverse=True):
             if d_m < 0 or d_m > 10:
                 continue
             for m_m in _ladder(d_m):
                 tag = _hs_label(d_m, m_m)
                 two_s_m = m_m - 1
-                plain.setdefault(m_m + r, []).append(f"parent-ligand-{kind}-ferro:d{d_m}:m{m_m}{tag}")
+                plain.setdefault(m_m + r, []).append(f"{stem}-ligand-{kind}-ferro:d{d_m}:m{m_m}{tag}")
                 if two_s_m > 0:
                     pair = (max(two_s_m, r), min(two_s_m, r))
                 elif r >= 2:
                     pair = (1, 1) if r == 2 else (2, 1)   # ligand-only open shell on a closed-shell metal
                 else:
                     continue
-                broken.setdefault(pair, []).append(f"parent-ligand-{kind}-bs:d{d_m}:m{m_m}{tag}")
+                broken.setdefault(pair, []).append(f"{stem}-ligand-{kind}-bs:d{d_m}:m{m_m}{tag}")
 
     if not plain:
         return DcountCandidates(None, f"no spin state for d{d0} at charge delta {delta:+d}: fixed sequence", notes=notes)

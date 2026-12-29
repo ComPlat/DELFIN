@@ -137,6 +137,8 @@ def test_a_stated_high_oxidation_state_is_not_gated():
     assert (info["status"], info["d"]) == ("ok", 2)
 
 
-def test_neutral_iron_tris_catecholate_still_falls_back_as_implausible():
+def test_neutral_iron_tris_catecholate_still_falls_back():
+    # Fe(VI) d2 read from three catecholates: since the review of 29.12 (C1, gate first) it falls
+    # back through the hard-donor gate, before the plausibility window
     info = parent_from_smiles("[Fe]123(Oc4ccccc4O1)(Oc4ccccc4O2)Oc1ccccc1O3", 0)
-    assert info["status"] == "implausible"
+    assert info["status"] == "high_os_without_hard_donor"
