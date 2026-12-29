@@ -147,9 +147,20 @@ def pins(root: Path) -> dict:
     import subprocess
 
     def date(rev: str) -> int:
-        out = subprocess.run(["git", "-C", str(root), "show", "-s", "--format=%ct", rev],
-                             capture_output=True, text=True).stdout.strip()
-        return int(out) if out else 0
+        """HEAD or pin commit date as unix seconds.
+
+        A pin whose date cannot be read is a measurement failure, never
+        age 0: 0 would report the pin as brand new (same rule as
+        coverage.py's git show -- a failed read raises with the reason).
+        """
+        res = subprocess.run(["git", "-C", str(root), "show", "-s", "--format=%ct", rev],
+                             capture_output=True, text=True)
+        out = res.stdout.strip()
+        if res.returncode != 0 or not out.isdigit():
+            raise RuntimeError(
+                "pin age unreadable for %s: git exited %d, stderr: %s"
+                % (rev, res.returncode, (res.stderr or "").strip()[-300:]))
+        return int(out)
 
     head = date("HEAD")
     shas: dict[str, int] = {}
