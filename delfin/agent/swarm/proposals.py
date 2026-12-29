@@ -116,14 +116,27 @@ def collect(run_names: list[str] | None = None, days: int = 3) -> list[dict]:
                 out.append(_unreadable(run, tid, str(exc)[:200]))
                 continue
             if not raw.strip():
-                out.append({"run": run, "id": tid, "kind": EMPTY, "empty": True})
+                out.append({"run": run, "id": tid, "kind": EMPTY,
+                            "empty": True})
                 continue
-            for r in _rows(raw, run=run, tid=tid):
+            rows = _rows(raw, run=run, tid=tid)
+            if not rows:
+                # A file that parses to zero rows (an empty list, the
+                # shape rule P calls fine): one row, so the health counts
+                # it instead of silently reading nobody wrote.
+                out.append({"run": run, "id": tid, "kind": EMPTY,
+                            "empty": True})
+                continue
+            for r in rows:
                 row = {"run": run, "id": tid,
                        "model": str((a.get("task") or {}).get("model") or "")}
                 row.update(r)
                 kind = str(row.get("kind") or "")
-                if kind not in KINDS:
+                # ``unreadable`` and ``empty_list`` are the file's own
+                # outcome, not a proposal kind: they pass through untyped
+                # rows untouched, and only a real proposal's kind is
+                # normalized into the three rule P names.
+                if kind not in KINDS and kind not in (UNREADABLE, EMPTY):
                     row["kind_raw"] = kind
                     row["kind"] = "idea"
                 out.append(row)
