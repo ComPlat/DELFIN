@@ -10,6 +10,7 @@ website pins a revision the repository does not hold.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -94,7 +95,9 @@ def test_a_pin_whose_commit_git_cannot_read_fails_with_a_named_reason(tmp_path):
 
 
 def test_control_a_pin_to_a_commit_the_repository_holds_still_scores(tmp_path):
-    # Green control on base and branch: a real revision gets its age.
+    # Green on base AND branch (both score a readable pin; branch reports 0
+    # days because HEAD is the pinned commit itself). It asserts the exact
+    # W3_pins value so it also kills a mutant on the missing-path guard.
     tree = _tree(tmp_path / "repo", "PLACEHOLDER")
     _git(tree, "init", "-q")
     _git(tree, "add", "-A")
@@ -105,3 +108,27 @@ def test_control_a_pin_to_a_commit_the_repository_holds_still_scores(tmp_path):
         "</body></html>\n", encoding="utf-8")
     res = _deterministic(tree)
     assert res.returncode == 0, res.stdout + res.stderr
+    w3 = json.loads(res.stdout)["W3_pins"]
+    assert w3["pins"][head] == 0, w3
+
+
+def test_a_pinned_path_missing_from_the_tree_is_reported(tmp_path):
+    # Green on base AND branch: a readable pin to a path that is not in the
+    # tree is reported in pinned_paths_missing_on_this_tree. It pins that
+    # field against the guard at links.py:175 -- negating that guard empties
+    # the list, which this test fails.
+    tree = _tree(tmp_path / "repo", "PLACEHOLDER")
+    _git(tree, "init", "-q")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "one")
+    head = _git(tree, "rev-parse", "HEAD")
+    (tree / "website" / "index.html").write_text(
+        f'<html><body><a href="https://github.com/ComPlat/DELFIN/blob/{head}/docs/ABSENT.md">src</a>'
+        "</body></html>\n", encoding="utf-8")
+    res = _deterministic(tree)
+    assert res.returncode == 0, res.stdout + res.stderr
+    w3 = json.loads(res.stdout)["W3_pins"]
+    missing = w3["pinned_paths_missing_on_this_tree"]
+    assert len(missing) == 1, missing
+    assert "docs/ABSENT.md" in missing[0], missing
+    assert head[:9] in missing[0], missing
