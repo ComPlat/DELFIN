@@ -120,6 +120,12 @@ def test_d_acetic_acid_gets_a_reference(tmp_path):
     ref = mod._reference_orders(sym, bonds, atoms)
     # the carboxyl reference holds the C=O double (original-index keys)
     assert ref.get(frozenset((0, 1))) == 2, ref
+    # the reference is a heavy-atom answer: no pair carries a H endpoint.
+    # H strokes are not drawn -- a reference keyed onto H-bearing pairs is
+    # the pre-fix state where the bare sweep leaked H valence.
+    h_atoms = {i for i, s in enumerate(sym) if s == "H"}
+    leaked = [k for k in ref if any(x in h_atoms for x in k)]
+    assert not leaked, "H endpoints leaked into the reference: %r" % (leaked,)
     # and it runs through the tool's own main(argv)
     assert mod.main(["--calc-root", str(tmp_path), "--only", "acetic"]) == 0
 
