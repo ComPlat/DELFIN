@@ -29,11 +29,16 @@ class NMRShielding:
     element: str
     isotropic_ppm: float
     anisotropy_ppm: float
+    # The TMS reference this shielding was parsed with. Frozen into the record
+    # so a later parse with another reference cannot change a shift that was
+    # already handed to a caller; None falls back to the module default.
+    tms_ref: Optional[float] = None
 
     @property
     def chemical_shift(self) -> float:
-        """delta = sigma_ref - sigma_calc  (using module-level TMS ref)."""
-        return TMS_SHIELDING_1H - self.isotropic_ppm
+        """delta = sigma_ref - sigma_calc  (using this record's TMS ref)."""
+        ref = TMS_SHIELDING_1H if self.tms_ref is None else self.tms_ref
+        return ref - self.isotropic_ppm
 
 
 @dataclass
@@ -53,6 +58,7 @@ class NMRResult:
     shieldings: List[NMRShielding] = field(default_factory=list)
     j_couplings: Dict[Tuple[int, int], float] = field(default_factory=dict)
     source_file: Optional[str] = None
+    tms_ref: Optional[float] = None
 
     @property
     def h_shieldings(self) -> List[NMRShielding]:
@@ -105,15 +111,14 @@ def parse_nmr_orca(output_file: Path, tms_ref: float = TMS_SHIELDING_1H) -> NMRR
     -------
     NMRResult
     """
-    global TMS_SHIELDING_1H
-    TMS_SHIELDING_1H = tms_ref
-
     text = Path(output_file).read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
 
-    result = NMRResult(source_file=str(output_file))
+    result = NMRResult(source_file=str(output_file), tms_ref=tms_ref)
     result.atoms = _parse_coordinates(lines)
-    result.shieldings = _parse_shielding_summary(lines, len(result.atoms))
+    result.shieldings = _parse_shielding_summary(
+        lines, len(result.atoms), tms_ref=tms_ref
+    )
     result.j_couplings = _parse_j_coupling_summary(lines)
 
     logger.info(
@@ -168,7 +173,9 @@ _SHIELDING_RE = re.compile(
 )
 
 
-def _parse_shielding_summary(lines: List[str], num_atoms: int) -> List[NMRShielding]:
+def _parse_shielding_summary(
+    lines: List[str], num_atoms: int, tms_ref: float = TMS_SHIELDING_1H
+) -> List[NMRShielding]:
     """Parse the CHEMICAL SHIELDING SUMMARY table."""
     shieldings: List[NMRShielding] = []
     in_summary = False
@@ -187,6 +194,7 @@ def _parse_shielding_summary(lines: List[str], num_atoms: int) -> List[NMRShield
                     element=m.group(2),
                     isotropic_ppm=float(m.group(3)),
                     anisotropy_ppm=float(m.group(4)),
+                    tms_ref=tms_ref,
                 ))
             elif shieldings and line.strip() == "":
                 break  # end of table
