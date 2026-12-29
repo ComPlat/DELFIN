@@ -32,6 +32,7 @@ answers for the reason a real branch answers.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 
 import pytest
@@ -245,3 +246,113 @@ def _added_via(worktree, broken_git, monkeypatch):
     """Call the judge with ``land.git`` swapped for ``broken_git``."""
     monkeypatch.setattr(land_mod, "git", broken_git)
     return land_mod._added_or_nested_refusal(worktree, "HEAD~1")
+
+
+def test_read_calibration_missing_file_returns_empty_dict(worktree, monkeypatch):
+    """Mutant kill for land.py:3248 (negate_condition).
+
+    ``_read_calibration`` answers ``{}`` when no calibration file exists.
+    Negating ``cal.is_file()`` makes the missing-file branch dead and the
+    read fall through to ``json.loads`` on a path that is not there --
+    ``FileNotFoundError`` for every first-time caller -- so the mutant
+    flips exactly this answer and this test fails with it.
+    """
+    temp_root = worktree
+    monkeypatch.setattr(land_mod, "_review_calibration_path",
+                        lambda: temp_root / "review_calibration.json")
+    assert land_mod._read_calibration() == {}
+
+
+def test_base_that_cannot_resolve_is_refused_not_carried(worktree, tmp_path, monkeypatch):
+    """Mutant kill for land.py:4227 (negate_condition).
+
+    ``land()`` refuses a base whose sha comes back empty: ``resolved`` is
+    the ``_resolved_base`` answer, ``base_sha`` is its ``sha``, and ``if
+    not base_sha`` appends the ``refused`` record and continues -- a base
+    that never resolves is never carried into ``check``, ``squash_message``
+    or the review diff. Negating the guard makes that refusal branch dead
+    and ``base = base_sha`` carries the empty string instead.
+
+    The product's own ``land()`` is driven (ROOT patched to the temp root,
+    a state.json naming the worktree and an unresolvable base), so the
+    mutated line is the line that runs: under the mutant no ``refused``
+    record is appended and this test fails there. Red on the base: the
+    guard does not exist on origin/main's ``land()``, so a base that
+    never resolves is carried, not refused.
+    """
+    run = "r1"
+    runs_root = worktree / "runs"
+    run_dir = runs_root / run
+    run_dir.mkdir(parents=True)
+    state = {"repo": str(worktree),
+             "agents": {"t1": {"worktree": str(worktree),
+                               "branch": "main",
+                               "task": {"id": "t1",
+                                        "base": "origin/main"}}}}
+    (run_dir / "state.json").write_text(json.dumps(state))
+    monkeypatch.setattr(land_mod, "ROOT", runs_root)
+    monkeypatch.setattr(land_mod, "_resolved_base",
+                        lambda wt, base, *, run="", repo=None:
+                        {"ok": False, "sha": "", "why": "no such base"})
+    results = land_mod.land([run], dry_run=True, log=lambda msg: None)
+    refused = [r for r in results if r.get("outcome") == "refused"]
+    assert refused, (
+        f"a base that never resolveed was carried, not refused: "
+        f"{results}")
+    assert "not usable" in refused[0]["why"], refused[0]["why"]
+
+
+def test_base_info_exclude_rules_are_judged(worktree, monkeypatch):
+    """Mutant kill for land_base.py:442 (negate_condition).
+
+    The base's ``.git/info/exclude`` is part of the base's ignore rules:
+    the extracted judge copies it into the base tree. Negating
+    ``excludes.exists()`` drops the copy, so a rule that lives ONLY in
+    ``info/exclude`` stops biting -- the mutant answers clean for a path
+    the base's exclude refuses, and this test fails with it.
+
+    The rule lives ONLY in ``info/exclude``: the fixture empties the
+    base's ``.gitignore`` first, so no other rule names the path and the
+    exclude copy is the one thing the refusal can come from. Under the
+    mutant the copy is skipped and the judge answers clean.
+    """
+    (worktree / ".gitignore").write_text("")
+    _git("add", ".gitignore", cwd=worktree)
+    _git("commit", "-qm", "empty the ignore rules", cwd=worktree)
+    exclude = worktree / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("bundle-copies\n")
+    (worktree / "bundle-copies").mkdir()
+    (worktree / "bundle-copies" / "blob.bin").write_text("x")
+    _git("add", "-f", "bundle-copies/blob.bin", cwd=worktree)
+    _git("commit", "-qm", "carry the copies", cwd=worktree)
+    said = land_mod._added_or_nested_refusal(worktree, "HEAD~1")
+    assert said, ("a path the base's info/exclude ignores answered clean -- "
+                  "the base's exclude rules were not judged")
+    assert "bundle-copies/blob.bin" in said, said
+
+
+def test_ls_tree_failure_fails_closed_not_partial(worktree, monkeypatch):
+    """Mutant kill for land_base.py:512 (drop_raise).
+
+    ``_links`` raises when ``git ls-tree`` fails; dropping the raise
+    returns a partial gitlink set, and the nested-repository check then
+    answers from an unread tree -- fail open. ``land.git`` is made to
+    fail ``ls-tree`` (the worktree is real, so the judge is the real
+    component): the refusal must say the answer is NOT known, and under
+    the mutant it is a clean answer instead.
+    """
+    _smuggled_branch(worktree)
+    real_git = land_mod.git
+
+    def broken_git(args, *rest, **kw):
+        if args and args[0] == "ls-tree":
+            return subprocess.CompletedProcess(
+                list(args), 128, "",
+                "git ls-tree failed (broken for the mutant test)")
+        return real_git(args, *rest, **kw)
+
+    said = _added_via(worktree, broken_git, monkeypatch)
+    assert said, ("a ls-tree that cannot read answered clean -- the nested-"
+                  "repository check judged an unread tree")
+    assert "NOT known" in said, said
