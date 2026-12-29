@@ -69,6 +69,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+# Moved to calc_policy_parity (size ratchet); re-imported, so the names stay here.
+from delfin.agent.calc_policy_parity import (  # noqa: F401 - re-exported
+    _delfin_job_geometry, _smiles_of_geometry_text, delfin_parity_notes,
+    geometry_text_is_smiles)
+
 LOGIN_LOCAL_CORES = 2
 LOGIN_LOCAL_SECONDS = 1800
 MAX_QUEUED_JOBS = 4
@@ -1302,25 +1307,6 @@ def geometry_text_symbols(text: str) -> Optional[list]:
     return _xyz_symbols("\n".join(lines))
 
 
-def geometry_text_is_smiles(text: str) -> bool:
-    """Whether DELFIN's geometry text is a SMILES, by the build's own detector.
-
-    utils._smiles_the_build_reads, the rule of the run start and of
-    pipeline.normalize_input_file: a SMILES, possibly with a name after it
-    ("CCO ethanol") or on a line below. Its hydrogens are RDKit's, which can
-    differ from the structure the SMILES converter builds next to a metal
-    (spin_parity.smiles_count_is_exact).
-    """
-    return _smiles_of_geometry_text(text) is not None
-
-
-def _smiles_of_geometry_text(text: str) -> Optional[str]:
-    """The SMILES the build reads from DELFIN's geometry text (its first token), or None."""
-    from delfin.utils import _smiles_the_build_reads
-
-    return _smiles_the_build_reads(text or "")
-
-
 def check_delfin_control(text: str, base_dir: Path,
                          geometry_text: Optional[str] = None, *,
                          recalc: bool = False) -> tuple:
@@ -1406,36 +1392,6 @@ def check_delfin_control(text: str, base_dir: Path,
         return 0, None, (f"CONTROL.txt: {n} electrons at charge {charge} "
                          f"cannot have multiplicity {mult}")
     return (_int(cfg.get("PAL")) or 1), _int(cfg.get("maxcore")), ""
-
-
-def _delfin_job_geometry(cfg: dict, base_dir: Path) -> tuple:
-    """(geometry text, problem) of a DELFIN job without a Submit geometry:
-    the CONTROL's SMILES, else its input_file under ``base_dir``."""
-    smiles = str(cfg.get("SMILES") or "").strip()
-    if smiles:
-        return smiles, ""
-    name = str(cfg.get("input_file") or "input.txt").strip()
-    try:
-        return _resolve(Path(base_dir), name).read_text(
-            encoding="utf-8", errors="replace"), ""
-    except OSError:
-        return None, f"CONTROL.txt: input_file {name} does not exist"
-
-
-def delfin_parity_notes(text: str, base_dir: Path,
-                        geometry_text: Optional[str] = None) -> list:
-    """The non-blocking multiplicity notes on a DELFIN job (config.get_multiplicity_hints).
-
-    A misfit counted on a SMILES with a metal, or in a key the run does not
-    read: the job is admitted, and the verdict carries the note.
-    """
-    try:
-        from delfin.config import get_multiplicity_hints, parse_control_text
-        if geometry_text is None:
-            geometry_text, _problem = _delfin_job_geometry(parse_control_text(text), base_dir)
-        return get_multiplicity_hints(text, geometry_text)
-    except Exception:  # noqa: BLE001 - a note never blocks the verdict
-        return []
 
 
 def check_delfin_folder(folder: Path, *, recalc: bool = False) -> tuple:

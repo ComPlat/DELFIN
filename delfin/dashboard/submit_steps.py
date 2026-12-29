@@ -213,6 +213,20 @@ def hints_for_the_check_line(control_text: str, geometry_text=None) -> list:
             for hint in hints]
 
 
+def start_structure_reader(batch_is_the_input, coords_widget):
+    """The Submit tab's reader of the one structure the jobs start from.
+
+    The function returned gives the input box's text, None for a batch (or an
+    empty box): check_line_parts and validation_report hand it to the
+    validator, which checks the multiplicities set against its electrons.
+    """
+    def _start_structure():
+        if batch_is_the_input():
+            return None
+        return coords_widget.value.strip() or None
+    return _start_structure
+
+
 def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
                      field_text: str, step2_method: str, geometry_text=None):
     """What the line under the CONTROL says about *control_text*, the text

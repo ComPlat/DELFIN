@@ -1197,13 +1197,6 @@ def create_tab(ctx):
             return batch_has_smiles_entries()
         return _input_is_a_smiles(coords_widget.value.strip())
 
-    def _geometry_now():
-        """The one structure the jobs start from (None for a batch): the
-        validator checks the multiplicities set against its electrons."""
-        if _batch_is_the_input():
-            return None
-        return coords_widget.value.strip() or None
-
     def _print_validation(control_text, *, input_is_smiles, ok_line=True):
         """VALIDATE's report (submit_steps.validation_report); True when nothing blocks."""
         lines, nothing_blocks = _submit_steps.validation_report(
@@ -1479,6 +1472,7 @@ def create_tab(ctx):
             coords_widget.value),
         watch=(coords_widget, smiles_batch_widget, _editor.submit_input_mode,
                *compute_choice.buttons.values()))
+    _geometry_now = _submit_steps.start_structure_reader(_batch_is_the_input, coords_widget)
 
     def _suggest_name(change=None):
         if _batch_is_the_input():
@@ -1529,9 +1523,8 @@ def create_tab(ctx):
             try:  # the text SUBMIT checks, so the line never says otherwise
                 smiles, text = _jobs_get_a_smiles(), _control_for_the_jobs()
                 errors, notes = _submit_steps.check_line_parts(
-                    calculation_widget.value, text, input_is_smiles=smiles,
-                    field_text=control_widget.value, step2_method=build_method.value,
-                    geometry_text=_geometry_now())
+                    calculation_widget.value, text, input_is_smiles=smiles, geometry_text=_geometry_now(),
+                    field_text=control_widget.value, step2_method=build_method.value)
             except Exception as exc:  # noqa: BLE001 - the line says so, never a crash
                 errors, notes = [f'The check could not run: {exc}'], []
             _schedule_ui_update(_show_control_check, check_id, errors, notes)
