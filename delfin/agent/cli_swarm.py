@@ -72,6 +72,23 @@ def _add_measure_parsers(wsub) -> None:
     w.add_argument("--since", type=float, default=None, metavar="EPOCH",
                    help="Count only ledger lines stamped at or after this time")
     w.add_argument("--json", action="store_true", help="Print the report as JSON")
+    p = wsub.add_parser(
+        "proposals",
+        help="What the members proposed, merged and counted, plus pipeline health",
+        description="delfin/agent/swarm/proposals.py: every member's "
+                    "scratch/proposals.json read through the wave state (never a "
+                    "recursive scan), identical (file, line, what) rows merged with "
+                    "their count and members, then the per-run health number the "
+                    "operator watches: members started, briefs that carried the "
+                    "PROPOSALS duty (rule P), files written, unreadable, empty. "
+                    "Read-only toward every member.")
+    p.add_argument("runs", nargs="*", metavar="RUN",
+                   help="Limit the population to these runs (default: every run "
+                        "whose members started in the last --days days)")
+    p.add_argument("--days", type=int, default=3, metavar="N",
+                   help="The window for un-named runs: a run whose members all "
+                        "started more than N days ago is left out (default 3)")
+    p.add_argument("--json", action="store_true", help="Print the report as JSON")
 
 
 def _add_recall_parser(wsub) -> None:
@@ -838,6 +855,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "proposals":
+        from .swarm import proposals
+        return proposals.main([*args.runs, "--days", str(args.days),
+                               *(["--json"] if args.json else [])])
     elif verb == "measure":
         from .swarm import measurement
         return measurement.main([*(args.runs or []),
