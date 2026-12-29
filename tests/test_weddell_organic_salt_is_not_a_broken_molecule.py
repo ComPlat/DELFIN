@@ -143,15 +143,36 @@ def test_j1_ion_pair_is_not_broken_when_the_switch_is_on():
 
 
 def test_j1_the_finding_is_there_with_the_switch_off_and_on_origin_main():
-    """The same frame, switch off: the base finding survives (and so on origin/main)."""
+    """The switch must not be a no-op: OFF keeps the base finding, ON removes it.
+
+    Red on origin/main because `smiles_fragments` does not exist there as a keyword
+    (TypeError), which is the reason this package names: the pair cannot be spared
+    without a way to tell the rule how many fragments the SMILES declares.  On this
+    branch the OFF half is the base's reading and the ON half is the exemption, and
+    the two must differ -- a switch that changed nothing would pass a same-value
+    comparison and prove nothing.
+    """
     from delfin.weddell.detectors import find_geometry_faults as G
 
     atoms = _salt_frame(ANILINIUM_TOSYLATE)
+    frags = _smiles_large_fragments(ANILINIUM_TOSYLATE)
+
     os.environ.pop("WEDDELL2_ORGANIC_SALT", None)
-    r = G.analyze_frame(atoms)
-    reasons = [e for e in r["examples"] if e.get("mode") == "organic_split"]
-    assert r["fragmented"] is True
-    assert reasons and reasons[0]["n_large_fragments"] == 2
+    off = G.analyze_frame(atoms)
+
+    os.environ["WEDDELL2_ORGANIC_SALT"] = "1"
+    try:
+        on = G.analyze_frame(atoms, smiles_fragments=frags)
+    finally:
+        os.environ.pop("WEDDELL2_ORGANIC_SALT", None)
+
+    off_reasons = [e for e in off["examples"] if e.get("mode") == "organic_split"]
+    on_reasons = [e for e in on["examples"] if e.get("mode") == "organic_split"]
+    assert off["fragmented"] is True, "switch off must be the base's reading"
+    assert off_reasons and off_reasons[0]["n_large_fragments"] == 2
+    assert on["fragmented"] is False, "switch on with a two-fragment SMILES must exempt"
+    assert on_reasons == []
+    assert off != on, "the switch must change the reading; an equal pair proves nothing"
 
 
 def test_j0_the_defect_itself_the_ion_pair_is_called_broken_on_the_base():
@@ -263,21 +284,36 @@ def _readings_md5(analyze) -> str:
 
 
 def test_j5_switch_off_is_byte_identical_on_the_repo_fixtures():
-    """The switch, off vs on with no SMILES, must not change ANY reading.
+    """The switch, off vs on, must not change ANY reading on the repo's fixtures.
 
-    This runs on origin/main too (it is the control the byte identity is shown
-    with): there both readings are trivially the base's, and here they must stay so.
+    Three readings are compared, and the third is the one that can fail: a fixture
+    whose SMILES is handed through with the switch on.  Without it the ON side never
+    reaches the new branch -- `smiles_fragments` stays None and the base rule runs
+    whatever the switch says -- so the test would compare the base against itself.
+    These COD fixtures are single-fragment structures, so all three readings must be
+    byte-identical; a salt among them would legitimately differ, which is why the
+    population is stated here rather than assumed.
+
+    Red on origin/main on the keyword: `analyze_frame` there takes no
+    `smiles_fragments`, so the third reading raises TypeError.
     """
     from delfin.weddell.detectors import find_geometry_faults as G
+
+    salt_frags = _smiles_large_fragments(ANILINIUM_TOSYLATE)
 
     os.environ.pop("WEDDELL2_ORGANIC_SALT", None)
     off = _readings_md5(lambda a: G.analyze_frame(a))
     os.environ["WEDDELL2_ORGANIC_SALT"] = "1"
     try:
         on_no_smiles = _readings_md5(lambda a: G.analyze_frame(a))
+        on_with_smiles = _readings_md5(
+            lambda a: G.analyze_frame(a, smiles_fragments=salt_frags))
     finally:
         os.environ.pop("WEDDELL2_ORGANIC_SALT", None)
     assert off == on_no_smiles, "with no SMILES the switch may not change any reading"
+    assert off == on_with_smiles, (
+        "the fixtures are single-fragment, so handing the rule a two-fragment "
+        "count with the switch on must still leave every reading the base's")
 
 
 # ===============================================================================
@@ -374,10 +410,16 @@ def _stretched_biphenyl(target: float):
 def test_m3_intact_single_component_is_never_split():
     """Ported from arm wf-organic-salt-a1 (its M3 killer).
 
-    The base rule `elif n_large >= 2` — a mutant lowering it to `>= 1` would
-    call a two-component frame with only ONE large component fragmented
-    (biphenyl plus water: the biphenyl counts as large, the water does not).
-    Both switch positions: no organic_split, the frame is not fragmented.
+    This one is GREEN ON THE BASE on purpose and is not a change-proving test: the
+    base rule `elif n_large >= 2` already leaves a two-component frame with only ONE
+    large component unsplit (biphenyl plus water: 14 heavy counts as large, the water
+    does not, so n_large is 1).  It is a NEVER-WORSE guard on that rule, and it earns
+    its place as a MUTANT KILLER: lowering the threshold to `>= 1` makes the frame
+    fragmented and fails this test in both switch positions (measured on this branch:
+    the mutant reports n_large_fragments 1, heavy_sizes [14, 1]).
+
+    So on origin/main it passes because the base already behaves so -- which is
+    exactly why it is listed here with that reason rather than claimed as red.
     """
     from delfin.weddell.detectors import find_geometry_faults as G
 
