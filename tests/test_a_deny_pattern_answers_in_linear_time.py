@@ -499,8 +499,10 @@ def test_the_shipped_pattern_is_not_the_catastrophic_one():
     Compared as the compiled text, so the failure says which entry and which
     class, instead of a ratio that a fast machine might not reach.
     """
+    # Selected by its leading fetch word: the single-stage entries also
+    # name both words, inside the gap that stops at the next fetch word.
     fetch_and_run = [p for p in _DEFAULT_BASH_DENY_PATTERNS
-                     if "(?:curl|wget)" in p]
+                     if p.startswith(r"\b(?:curl|wget)\b")]
     assert len(fetch_and_run) == 1, fetch_and_run
     pattern = fetch_and_run[0]
     assert "[^;&|]" in pattern, (
@@ -522,7 +524,8 @@ def test_the_rewrite_does_not_change_what_the_pattern_matches():
     catch either.
     """
     repaired = re.compile(
-        [p for p in _DEFAULT_BASH_DENY_PATTERNS if "(?:curl|wget)" in p][0],
+        [p for p in _DEFAULT_BASH_DENY_PATTERNS
+         if p.startswith(r"\b(?:curl|wget)\b")][0],
         re.IGNORECASE)
     strings = C.suite_strings()
     assert len(strings) > 5000, len(strings)
