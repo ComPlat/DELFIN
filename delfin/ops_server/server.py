@@ -1984,7 +1984,8 @@ def _eln(name: str, arguments: dict) -> str:
 
 
 def tool_eln_find(collection: str = "", element: str = "samples",
-                  query: str = "", max_pages: int = 20, smiles: str = "",
+                  query: str = "", page: int = 1, per_page: int = 0,
+                  max_pages: int = 0, smiles: str = "",
                   inchikey: str = "") -> str:
     """Chemotion ELN read: your collections, one collection's elements, or a STRUCTURE.
 
@@ -1994,6 +1995,15 @@ def tool_eln_find(collection: str = "", element: str = "samples",
     search needs. ``query`` is a JSON OBJECT as a string (the search body
     the server takes).
 
+    A plain search answers ONE PAGE, and the answer carries the server's
+    census of the whole search beside it: ``total``, ``page``, ``pages``,
+    ``per_page``, and ``next_page`` naming the call that returns the rest.
+    ``page`` asks for a later page; ``per_page`` (0 = the default 15) asks
+    for a different page size, clamped to the server's own maximum. To read
+    the WHOLE collection in one answer instead -- the "which of these has
+    no analysis" question -- pass ``max_pages``; the answer then carries
+    every row and says so, at the cost of a tool result the engine may cut.
+
     ``smiles`` or ``inchikey`` asks a different question -- "is this
     MOLECULE in the notebook, whatever it was called" -- and is answered by
     the structure the samples carry, not by their names: the SMILES is
@@ -2001,7 +2011,12 @@ def tool_eln_find(collection: str = "", element: str = "samples",
     counts as a match only when its own molecule carries that exact key.
     Give one of the two, never both. Nothing is written.
     """
-    args: dict = {"element": element or "samples", "max_pages": max_pages}
+    args: dict = {"element": element or "samples", "page": page,
+                  "per_page": per_page}
+    if max_pages:
+        # 0 (the default) means "one page"; a number means "read the whole
+        # collection, up to this many pages".
+        args["max_pages"] = max_pages
     if collection:
         args["collection"] = collection
     if query:

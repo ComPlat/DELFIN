@@ -426,19 +426,89 @@ def _find(args: dict, transport=None) -> dict:
     # keeps it; see test_a_selection_the_caller_gave_is_kept).
     if not body.get("selection"):
         body["selection"] = dict(eln_api.DEFAULT_SELECTION)
-    rows = client.search_all(element, body, max_pages=int(
-        args.get("max_pages") or 20))
-    out["rows"] = _condense(element, rows)
+    # ONE page, and the server's census of the WHOLE search beside it.
+    # Handing back every row is what produced a 14892-char answer for sixty
+    # samples, which the engine cut in the middle at its tool-result cap --
+    # the model then read a table with rows missing and no way to ask for
+    # them (measured on the untouched tree, scratch/probe_big.py). A
+    # question that wants the WHOLE collection ("which of these has no
+    # analysis") still gets it: pass ``max_pages``, which pages through the
+    # collection with search_all and reports the census of every page it
+    # read.
+    if args.get("max_pages") is not None:
+        rows = client.search_all(element, body, max_pages=int(
+            args.get("max_pages") or 20))
+        out["rows"] = _condense(element, rows)
+        out["count"] = len(out["rows"])
+        out["total"] = len(rows)
+        out["pages"] = 1
+        out["population"] = _population(element, out, out["count"], None)
+        if not rows:
+            out["note"] = ("no row matched. The search body the server got was "
+                           f"{body!r}; an empty answer can also mean the element "
+                           "is not visible to this account")
+        return out
+    page = _as_positive(args.get("page"), 1)
+    per_page = _as_positive(args.get("per_page"), eln_api.READ_PER_PAGE)
+    got = client.search_page(element, body, page=page, per_page=per_page)
+    out["rows"] = _condense(element, got.rows)
     out["count"] = len(out["rows"])
-    out["population"] = (
-        f"{len(out['rows'])} {element} the server returned for this search"
-        + (f" in collection {out['collection']['label']!r}"
-           if out.get("collection") else ""))
-    if not rows:
+    out["page"] = got.page
+    out["per_page"] = got.per_page
+    # The server states the population of the WHOLE search; a page that
+    # repeats its own length here is the wrong answer to "how many are
+    # there", so the total is reported from the server and never inferred
+    # from the page (an inferred total would say 15 of 15).
+    total = got.total if got.total is not None else len(out["rows"])
+    out["total"] = total
+    pages = (got.total_pages if got.total_pages is not None
+             else -(-total // max(1, got.per_page)))
+    out["pages"] = max(1, pages)
+    out["population"] = _population(element, out, total, got.total)
+    if out["page"] < out["pages"]:
+        out["next_page"] = out["page"] + 1
+        out.setdefault("note", "this answer is ONE page; the rest is the "
+                               "next_page call")
+    if not got.rows:
         out["note"] = ("no row matched. The search body the server got was "
                        f"{body!r}; an empty answer can also mean the element "
                        "is not visible to this account")
+        if out["page"] > 1:
+            out["note"] = (f"page {out['page']} of {out['pages']} is empty "
+                           f"({total} row(s) in the whole search)")
     return out
+
+
+def _population(element: str, out: dict, total: int,
+                server_total: Optional[int]) -> str:
+    """How many rows exist, and which of them this answer carries.
+
+    A page's own length is not the population of the search. The chemist's
+    question "how many samples are in All" is answered by the total, and
+    the page is named beside it so nobody quotes 15 as 60. ``server_total``
+    is None when the census is not the server's own (the ``max_pages`` path
+    read every page, so its count IS the population).
+    """
+    where = (f" in collection {out['collection']['label']!r}"
+             if out.get("collection") else "")
+    if out["count"] == total:
+        return f"{total} {element} the server returned for this search{where}"
+    return (f"{total} {element} in all{where}; this answer is page "
+            f"{out['page']} of {out['pages']}, rows {out['count']}")
+
+
+def _as_positive(value, default: int) -> int:
+    """A paging argument as a positive int, or ``default``.
+
+    A model sends JSON, but a caller may send "2" or 2.0; a paging argument
+    that cannot be read as a positive whole number is not guessed at
+    silently -- the default page is what the caller gets.
+    """
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return max(1, int(default))
+    return number if number >= 1 else max(1, int(default))
 
 
 def _collections(client) -> dict:

@@ -115,6 +115,18 @@ DEFAULT_TIMEOUT_S = 30.0
 #: The largest page the server will serve (``max_per_page: 100``).
 MAX_PER_PAGE = 100
 
+#: How many rows ONE read asks for, sized against the agent's tool-result
+#: budget rather than against the server's maximum. The engine cuts a tool
+#: result at ``tool_result_cap_kb`` (5 KB for a model whose profile sets no
+#: larger cap, ``api_client._resolve_tool_result_cap``) and keeps only head
+#: and tail, so a page that does not fit is a page the model cannot read
+#: whole. Measured over the condensed rows of
+#: :func:`delfin.lab.eln_tools._condense`: 20 samples are 4175 chars, 20
+#: reactions 5590 -- the reaction row is the wider of the two, so 15 is the
+#: largest size that fits 5 KB for BOTH elements. A caller that needs more
+#: rows asks for the next page.
+READ_PER_PAGE = 15
+
 #: The ``selection`` a search sends when the caller gave none: every element
 #: of the type in the collection. The search route requires the key
 #: (``search_api.rb``: ``requires :selection, type: Hash``); without it a
@@ -637,6 +649,30 @@ class Client:
                 break
             page += 1
         return rows
+
+    def search_page(self, element: str, query: dict, *, page: int = 1,
+                    per_page: int = READ_PER_PAGE) -> Page:
+        """ONE page of a search, with the answer's own census.
+
+        :meth:`search_all` answers "which of these has no analysis" over the
+        WHOLE collection, which is the right answer to that question and the
+        wrong one to "what is in here": a collection of sixty handed back
+        whole is a tool result the engine truncates, so the model reads a
+        table with its middle cut out and cannot ask for the rest. This is
+        the same read one page at a time, built on the same :meth:`search`
+        and the same body builder, and it reports what the server said about
+        the whole search -- ``total``, ``total_pages``, and the ``per_page``
+        this page was asked for -- so a caller can state the population and
+        name the page that has the rest.
+
+        ``per_page`` is clamped to the server's own maximum: asking for more
+        than :data:`MAX_PER_PAGE` is answered with 100 rows whatever the
+        body says, and a caller that believed its own number would report a
+        page count the server does not have.
+        """
+        per_page = max(1, min(int(per_page), MAX_PER_PAGE))
+        page = max(1, int(page))
+        return self.search(element, query, per_page=per_page, page=page)
 
     def element(self, element: str, element_id: Any) -> dict:
         """One element by id, from the search endpoint (a VERIFIED route).
