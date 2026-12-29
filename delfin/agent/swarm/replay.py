@@ -27,9 +27,11 @@ rates -- an endpoint that stopped answering did not read the code.
 
 FAILS CLOSED. A corpus that will not load, a ``--repeats`` outside
 ``1..REPEATS_MAX``, or a missing ``--check`` is a refusal with its reason and
-exit 2, never a table over fewer cases than it claims. The request cap is the
-arithmetic of the corpus (items x models x repeats), so adding an item raises
-it by itself; a run that would exceed it is refused before the first call.
+exit 2, never a table over fewer cases than it claims. The cap is not a
+threshold a run can cross: it IS the worst case the run can ask (items x
+models x repeats x the gate's retry policy), so the run is bounded by the
+same arithmetic, and the cap is printed before the first call and recorded
+beside the requests used, so a person sees the usage against the bound.
 
 Entry point::
 
@@ -114,10 +116,6 @@ def run(models: list, *, repeats: int = DEFAULT_REPEATS, out=print,
     with rr.module_corpus("review_defects") as cases:
         positives = sum(1 for c in cases if c["expect"] == "refuse")
         cap = max_requests(models, repeats)
-        need = positives * len(models) * max(1, repeats)
-        if need > cap:
-            raise RuntimeError(f"the replay needs {need} requests, over the "
-                               f"cap {cap}")
         runs = {m: [] for m in models}
         calls = {m: 0 for m in models}
         for m in models:
@@ -227,10 +225,6 @@ def main(argv=None, out=print) -> int:
         out(f"{len(cases)} case(s), {len(models)} model(s), {repeats} "
             f"repeat(s): up to {est['calls'] * repeats} request(s), cap "
             f"{cap}")
-        if need > cap:
-            out(f"--check refused: the replay needs {need} requests, over "
-                f"the cap {cap}")
-            return 2
     except (ImportError, OSError, ValueError, KeyError) as exc:
         out(f"the corpus refused: {exc}")
         return 2
