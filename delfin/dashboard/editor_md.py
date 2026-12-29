@@ -117,6 +117,10 @@ def guarded(engine: Callable[[np.ndarray], Any]) -> Callable[[np.ndarray], Any]:
 #: How long a Stop waits for an engine call already running, s; a call
 #: still running then is abandoned (a step takes milliseconds).
 ABANDON_AFTER_S = 1.0
+#: A call still running this long after a Stop has hung, even if it then
+#: answers before it is abandoned: that Stop keeps the frame and nothing
+#: relaxes it afterwards (a step takes milliseconds).
+STALL_AFTER_S = 0.25
 
 
 class EngineAbandoned(RuntimeError):
@@ -140,7 +144,11 @@ class Watched:
                  on_free: Optional[Callable[[], None]] = None):
         self.engine, self.stopping, self.on_free = engine, stopping, on_free
         self.jobs: 'queue.Queue' = queue.Queue()
-        self.abandoned = False
+        self.abandoned = self.stalled = False
+        # The worker's answer and the caller's abandoning it are decided
+        # under one lock: an answer that lands as the call is abandoned
+        # either is used or is followed by on_free, never neither.
+        self.lock = threading.Lock()
         self.worker = threading.Thread(target=self._work, daemon=True,
                                        name='MD engine')
         self.worker.start()
@@ -156,7 +164,9 @@ class Watched:
             except BaseException as oops:               # noqa: BLE001
                 slot['error'] = oops
             done.set()
-            if self.abandoned:
+            with self.lock:
+                gone = self.abandoned
+            if gone:
                 if self.on_free is not None:
                     self.on_free()
                 return
@@ -171,9 +181,13 @@ class Watched:
         while not done.wait(0.05):
             if self.stopping():
                 asked = asked or time.monotonic()
-                if time.monotonic() - asked >= ABANDON_AFTER_S:
-                    self.abandoned = True
-                    raise EngineAbandoned('the calculation did not finish')
+                waited = time.monotonic() - asked
+                self.stalled = self.stalled or waited >= STALL_AFTER_S
+                if waited >= ABANDON_AFTER_S:
+                    with self.lock:
+                        self.abandoned = not done.is_set()
+                    if self.abandoned:
+                        raise EngineAbandoned('the calculation did not finish')
         if 'error' in slot:
             raise slot['error']
         return slot['got']
@@ -631,6 +645,7 @@ class MDPanel:
         run = self.session
         failed = getattr(self, 'failure', None)
         watched = getattr(self, 'watched', None)
+        stalled = bool(watched is not None and watched.stalled)
         if watched is not None and watched.hung():
             # The abandoned call holds the engine until it returns: nothing
             # else may compute on this structure meanwhile (_engine_free).
@@ -660,11 +675,20 @@ class MDPanel:
                             'and its answer is dropped.'
                             if state.get('imdhung_run') else ''))
                 self.after_stop = None
+            elif stalled:
+                # The call hung past the Stop and answered before it was
+                # abandoned: the frame shown is kept as it is, unrelaxed.
+                h['say']('MD stopped: the calculation was slow to finish; '
+                         'the last frame shown is kept.',
+                         f'At {got["ps"]:.3f} ps an engine call was still '
+                         f'running {STALL_AFTER_S:g} s after Stop. The box '
+                         'holds the last frame drawn, not relaxed. Undo '
+                         'takes the run back.')
             else:
                 h['say'](f'Stopped after {got["ps"]:.2f} ps at T_kin '
                          f'{got["T"]:.0f} K; the box holds that snapshot, '
                          'not a minimum. Undo takes the run back.')
-            if self.after_stop is None and failed is None:
+            if self.after_stop is None and failed is None and not stalled:
                 h['settle']()
         elif undone:
             h['say']('MD stopped: the structure it ran on was taken back.')
