@@ -1315,7 +1315,15 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
             member_files.write_bytes(wt, f"scratch/{p.name}", p.read_bytes())
     for ref in collected_refs(run, task, load_state(run)):
         orun, _, otid = ref.partition("/")
-        _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
+        src = run_dir(orun) / otid
+        # An arm whose scratch is missing had its report and proposals
+        # unreachable (2026-12-29 triage: v5-routing-picks) -- the copy
+        # below silently skips it, so the launch records the gap as an
+        # event the proposals verb counts. No marker file: the event log
+        # is the record, and a resume re-copies.
+        if not member_files.list_files(src, "scratch") and not member_files.list_dirs(src, "scratch"):
+            record(run, "arm_scratch_missing", tid, ref=ref)
+        _copy_in(src, wt, f"scratch/arms/{otid}")
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",
                DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
