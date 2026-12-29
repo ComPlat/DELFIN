@@ -64,7 +64,78 @@ def prepare(cfg: dict, run: str, tid: str, env: dict) -> Path | None:
         return None
     for name in ("TMPDIR", "TMP", "TEMP"):
         env[name] = str(path)
+    # pytest keeps the last three basetemps of every run by default; one
+    # member runs the suite many times, so its folder grew to GBs of old
+    # test trees. Keep only the latest, unless the member's own options say.
+    opts = str(env.get("PYTEST_ADDOPTS") or "")
+    if "tmp_path_retention" not in opts:
+        env["PYTEST_ADDOPTS"] = (opts + " -o tmp_path_retention_count=1").strip()
     return path
+
+
+def fill_pct(cfg: dict) -> float | None:
+    """How full the file system that holds the members' folders is, in
+    percent of what it can hold (a dataset's quota counts as its size), or
+    None when it cannot be read."""
+    path = root(cfg)
+    for p in (path, *path.parents):
+        if p.is_dir():
+            try:
+                st = os.statvfs(p)
+            except OSError:
+                return None
+            if not st.f_blocks:
+                return None
+            return 100.0 * (st.f_blocks - st.f_bavail) / st.f_blocks
+    return None
+
+
+def check_fill(members: list[dict], cfg: dict, now: float | None = None,
+               pct: float | None = None) -> dict:
+    """Pause members while the temp file system as a whole is too full.
+
+    At ``member_tmp_fill_stop_pct`` every live member is paused; at
+    ``member_tmp_fill_pause_pct`` the members with the largest folders are
+    paused, largest first, until the fill without them is under
+    ``member_tmp_fill_resume_pct``. Under the resume level every member
+    paused for it is thawed. Nothing is deleted under a running member."""
+    from . import host_headroom, wave
+    pct = fill_pct(cfg) if pct is None else pct
+    did = {"pct": None if pct is None else round(pct, 1), "paused": [], "thawed": []}
+    stop = float(cfg.get("member_tmp_fill_stop_pct") or 0.0)
+    pause = float(cfg.get("member_tmp_fill_pause_pct") or 0.0)
+    resume = float(cfg.get("member_tmp_fill_resume_pct") or 0.0)
+    if pct is None:
+        return did
+    if resume and pct < resume:
+        for run, tid, _a in host_headroom._frozen("tmp_fill"):
+            if host_headroom.thaw_member(run, tid, f"the temp file system is {pct:.0f} % full", now):
+                did["thawed"].append(f"{run}/{tid}")
+        return did
+    if stop and pct >= stop:
+        pick = list(members)
+    elif pause and pct >= pause:
+        try:
+            st = os.statvfs(root(cfg))
+            total = float(st.f_blocks * st.f_frsize)
+        except OSError:
+            total = 0.0
+        sized = sorted(((size_bytes(folder(cfg, m["run"], m["id"])), m) for m in members),
+                       key=lambda x: -x[0])
+        pick, cur = [], pct
+        for used, m in sized:
+            if cur < (resume or pause) or not used or not total:
+                break
+            pick.append(m)
+            cur -= 100.0 * used / total
+    else:
+        return did
+    for m in pick:
+        why = f"the members' temp file system is {pct:.0f} % full"
+        if host_headroom.freeze_member(m["run"], m["id"], "tmp_fill", why, cfg, now):
+            wave.record(m["run"], "tmp_fill", m["id"], pct=round(pct, 1))
+            did["paused"].append(f"{m['run']}/{m['id']}")
+    return did
 
 
 def size_bytes(path: Path) -> int:
@@ -195,8 +266,8 @@ def check_sizes(members: list[dict], cfg: dict, now: float | None = None) -> dic
 def tick(members: list[dict], cfg: dict, now: float | None = None) -> dict:
     """The size check; the sweep runs in ``wave._sweep_real_runs``, which
     every tick and every start call first."""
-    return {"sizes": check_sizes(members, cfg, now)}
+    return {"sizes": check_sizes(members, cfg, now), "fill": check_fill(members, cfg, now)}
 
 
-__all__ = ["check_sizes", "folder", "prepare", "root", "size_bytes", "sweep",
+__all__ = ["check_fill", "check_sizes", "fill_pct", "folder", "prepare", "root", "size_bytes", "sweep",
            "sweep_quietly", "tick"]
