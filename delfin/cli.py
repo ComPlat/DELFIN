@@ -2520,8 +2520,15 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
         elif method_token == "classic":
-            electron_result = calculate_total_electrons_txt(str(control_file_path))
-            if electron_result is not None:
+            # The report states the multiplicity classic's DFT steps ran with
+            # (run_classic_phase records it), not a start spin that shaped only
+            # the geometry before DFT.
+            ran_with = pipeline_ctx.extra.get('ground_multiplicity')
+            electron_result = (None if ran_with is not None
+                               else calculate_total_electrons_txt(str(control_file_path)))
+            if ran_with is not None:
+                pipeline_ctx.multiplicity = int(ran_with)
+            elif electron_result is not None:
                 try:
                     total_electrons_txt, mult_guess = electron_result
                     total_electrons_txt = int(total_electrons_txt)

@@ -262,9 +262,10 @@ def test_the_keys_each_method_reads_for_certain():
                  "reorganisation_energy": "lambda_p"}) == start
     assert read({"method": "manually", "oxidation_steps": "1, 3",
                  "reduction_steps": ["2"]}) == start | {
-        "multiplicity_0", "multiplicity_ox1", "BrokenSym_ox1",
+        "multiplicity_0", "BrokenSym_0", "multiplicity_ox1", "BrokenSym_ox1",
         "multiplicity_ox3", "BrokenSym_ox3", "multiplicity_red2", "BrokenSym_red2"}
-    assert read({"method": "manually", "oxidation_steps": ""}) == start | {"multiplicity_0"}
+    assert read({"method": "manually", "oxidation_steps": ""}) == start | {
+        "multiplicity_0", "BrokenSym_0"}
 
 
 def test_the_manual_alias_is_read_like_manually():
@@ -387,13 +388,15 @@ def test_the_co2_module_may_read_its_key_after_an_occupier_run():
     assert [w for w in warnings if "the CO2 module reads it when it finds no OCCUPIER.txt" in w]
 
 
-def test_manually_runs_its_initial_job_without_brokensym_0():
+def test_manually_reads_brokensym_0_of_its_initial_job():
+    """The manual initial job and its lambda neutral single point run with
+    BrokenSym_0 (fix/brokensym-newjob-leak-2812), so a pair of the wrong
+    parity is refused like the pair of a switched-on step."""
     from delfin.common.spin_parity import redox_parity_findings
 
-    errors, warnings = redox_parity_findings(
+    errors, _warnings = redox_parity_findings(
         {"charge": 0, "method": "manually", "BrokenSym_0": "1,0"}, 26)
-    assert errors == []
-    assert [w for w in warnings if "runs without BrokenSym_0" in w], warnings
+    assert [e for e in errors if e.startswith("BrokenSym_0=1,0 is impossible")], errors
 
 
 def test_a_manual_control_with_an_unread_key_validates_on_coordinates():

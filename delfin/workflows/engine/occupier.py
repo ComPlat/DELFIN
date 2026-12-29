@@ -25,6 +25,7 @@ from delfin.common.spin_parity import parity_default_multiplicity
 from delfin.occupier_flat_extraction import _cwd_lock
 from delfin.xyz_io import read_xyz_and_create_input3
 from delfin.workflows.engine.classic import (
+    DERIVED_MULTIPLICITY_KEYS,
     WorkflowJob,
     _WorkflowManager,
     _parse_int,
@@ -581,9 +582,13 @@ def build_occupier_jobs(
             keys = [f"multiplicity_ox{step}"] if step else []
         else:
             keys = [f"multiplicity_red{step}"] if step else []
+        # cli.py fills every empty slot with the run's starting multiplicity
+        # and lists it (DERIVED_MULTIPLICITY_KEYS); such a value is no
+        # statement of the CONTROL, so the parity-aligned default applies.
+        filled = set(config.get(DERIVED_MULTIPLICITY_KEYS) or ())
         for key in keys:
             value = config.get(key)
-            if value is None:
+            if value is None or key in filled:
                 continue
             try:
                 return int(str(value).strip())

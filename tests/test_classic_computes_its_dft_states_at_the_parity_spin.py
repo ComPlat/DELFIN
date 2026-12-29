@@ -110,7 +110,7 @@ def test_classic_computes_the_parity_spin_with_a_start_spin(tmp_path, monkeypatc
         config, pre_dft, kwargs = _classic_phase(tmp_path, monkeypatch, 5, 5)
     assert pre_dft == {"XTB": 5, "GOAT": 5, "CREST": 5, "SOLVATOR": 5}, pre_dft
     assert kwargs["ground_multiplicity"] == 1
-    assert [r for r in caplog.records if "classic computes its DFT states with M=1" in
+    assert [r for r in caplog.records if "computes the DFT steps at M=1/2 (here M=1)" in
             r.getMessage() and "multiplicity_global_opt=5" in r.getMessage()], caplog.text
     assert _xyz_line(_initial_input(tmp_path, monkeypatch, config, kwargs)).split()[2:4] == \
         [str(CHARGE), "1"]
@@ -123,7 +123,7 @@ def test_classic_without_a_start_spin_writes_initial_as_before(tmp_path, monkeyp
         config, pre_dft, kwargs = _classic_phase(tmp_path, monkeypatch, None, 1)
     assert pre_dft == {"XTB": 1, "GOAT": 1, "CREST": 1, "SOLVATOR": 1}, pre_dft
     assert kwargs["ground_multiplicity"] == 1
-    assert not [r for r in caplog.records if "classic computes its DFT states" in r.getMessage()]
+    assert not [r for r in caplog.records if "computes the DFT steps at M=1/2" in r.getMessage()]
     written = _initial_input(tmp_path, monkeypatch, config, kwargs)
     reference_dir = tmp_path / "reference"
     reference_dir.mkdir()
@@ -138,4 +138,4 @@ def test_a_start_spin_that_is_the_parity_spin_says_nothing(tmp_path, monkeypatch
     with caplog.at_level(logging.WARNING):
         _config_, _pre, kwargs = _classic_phase(tmp_path, monkeypatch, 1, 1)
     assert kwargs["ground_multiplicity"] == 1
-    assert not [r for r in caplog.records if "classic computes its DFT states" in r.getMessage()]
+    assert not [r for r in caplog.records if "computes the DFT steps at M=1/2" in r.getMessage()]

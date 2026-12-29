@@ -821,18 +821,32 @@ def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = Non
     A set multiplicity that misfits an electron count taken from a SMILES
     with a metal, or misfits for a key the run does not read; the BrokenSym_*
     notes (a clash in a key the run does not read, the high-spin spelling,
-    site order); with ``recalc``, an empty manual slot of a folder that
-    already ran. The run is not refused for any of them, but the person
+    site order); with method=classic, the one note on a set
+    multiplicity_global_opt / multiplicity_0 its DFT steps do not compute
+    (spin_parity.classic_start_spin_note); with ``recalc``, an empty manual
+    slot of a folder that already ran. The run is not refused for any of them, but the person
     sees them before SUBMIT.
     """
     try:
-        from delfin.common.spin_parity import recalc_empty_slot_notes, redox_broken_sym_findings
+        from delfin.common.spin_parity import (classic_start_spin_note, recalc_empty_slot_notes,
+                                               redox_broken_sym_findings, redox_parity_findings)
 
         _load_template_defaults()
         config = _parse_control_file("<in-memory>", keep_steps_literal=True, content=control_text)
         hints: List[str] = []
         if not _is_placeholder_value(config.get("charge")):
-            hints.extend(_redox_parity_findings_of_text(config, geometry_text)[1])
+            neutral, exact, converts = _neutral_electrons_of_structure(config, geometry_text)
+            errors, warnings = redox_parity_findings(config, neutral, count_is_exact=exact,
+                                                     converts_smiles=converts)
+            hints.extend(warnings)
+            # classic: one note on a set spin its DFT steps do not compute;
+            # a key a parity message names already is left to that message.
+            named = {text.split("=", 1)[0] for text in errors + warnings}
+            note = classic_start_spin_note(config, neutral, count_is_exact=exact,
+                                           skip_keys=named,
+                                           converts_smiles=converts if neutral else None)
+            if note:
+                hints.append(note)
         hints.extend(redox_broken_sym_findings(config)[1])
         if recalc:
             hints.extend(recalc_empty_slot_notes(config))

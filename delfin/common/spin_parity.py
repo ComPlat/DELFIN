@@ -4,7 +4,8 @@ One home for the parity law the CONTROL checks, the manual redox jobs and
 the OCCUPIER sequence check share:
 
 * N electrons with multiplicity M = 2S+1 need N - (M-1) paired electrons, so
-  M is odd exactly when N is even (and M >= 1).
+  M is odd exactly when N is even, M >= 1, and M - 1 <= N (no more
+  unpaired electrons than electrons).
 * ``BrokenSym NA,NB`` converges the high-spin state with NA+NB unpaired
   electrons and flips it to the broken-symmetry state of multiplicity
   |NA-NB|+1 (ORCA 6.1.1 manual, 5.27): NA+NB must have the parity of N,
@@ -50,15 +51,26 @@ def parity_default_multiplicity(electrons: int) -> int:
 
 
 def multiplicity_fits_electrons(multiplicity: int, electrons: int) -> bool:
-    """Whether ``electrons`` can have ``multiplicity`` (M >= 1, M odd <=> N even)."""
-    return multiplicity >= 1 and (multiplicity % 2 == 1) == (electrons % 2 == 0)
+    """Whether ``electrons`` can have ``multiplicity``: M >= 1, M odd <=> N even, M - 1 <= N.
+
+    M - 1 = 2S unpaired electrons cannot outnumber the N electrons there are
+    (H2, N = 2, reaches at most the triplet).
+    """
+    return (multiplicity >= 1 and multiplicity - 1 <= electrons
+            and (multiplicity % 2 == 1) == (electrons % 2 == 0))
 
 
 def multiplicity_neighbours(multiplicity: int, electrons: int) -> List[int]:
-    """The allowed multiplicities next to a misfit one: M-1 (when >= 1) and M+1."""
+    """The allowed multiplicities next to a misfit one: M-1 (when >= 1) and M+1.
+
+    Above the highest one (M - 1 > N) they are the two highest, N - 1 and
+    N + 1 (N - 1 only when >= 1); with no electron at all only M = 1.
+    """
     if multiplicity < 1:
         low = parity_default_multiplicity(electrons)
         return [low, low + 2]
+    if multiplicity - 1 > electrons:
+        return [m for m in (electrons - 1, electrons + 1) if m >= 1]
     return [m for m in (multiplicity - 1, multiplicity + 1) if m >= 1]
 
 
@@ -123,6 +135,12 @@ def multiplicity_parity_error(key: str, multiplicity: int, charge: int,
     allowed = " or ".join(str(m) for m in multiplicity_neighbours(multiplicity, electrons))
     if multiplicity < 1:
         why = "is not a multiplicity (2S+1 is at least 1)"
+    elif electrons < 0:
+        return (f"{key}={multiplicity} is impossible: charge {charge:+d} removes more "
+                f"electrons than the structure has ({electrons}). Check charge")
+    elif multiplicity - 1 > electrons:
+        why = (f"is impossible: charge {charge:+d} leaves {electrons} electrons, so at most "
+               f"{electrons} can be unpaired and the multiplicity is at most {electrons + 1}")
     else:
         why = (f"is impossible: charge {charge:+d} leaves {electrons} electrons "
                f"({_parity_word(electrons)}), which cannot have multiplicity {multiplicity}")
@@ -377,6 +395,79 @@ def recalc_empty_slot_notes(config: Mapping[str, Any]) -> List[str]:
             for error in manual_empty_slot_errors(config)]
 
 
+_MULTIPLET_NAMES = {1: "singlet", 2: "doublet", 3: "triplet", 4: "quartet", 5: "quintet",
+                    6: "sextet", 7: "septet", 8: "octet"}
+
+
+def classic_start_spin_note(config: Mapping[str, Any], neutral_electrons: Optional[int] = None,
+                            *, count_is_exact: bool = True,
+                            skip_keys: Any = (),
+                            converts_smiles: Optional[bool] = None) -> Optional[str]:
+    """The one note for method=classic on a set spin that its DFT steps do not compute, or None.
+
+    User decision 28.12.2026: classic computes every DFT state (initial, ox,
+    red) at the lowest spin its electron parity allows, M=1 for an even and
+    M=2 for an odd count; a set multiplicity_global_opt only shapes the
+    geometry before DFT (structure build, xTB, GOAT, CREST, solvator), and a
+    triplet or other high-spin ground state belongs to method=manually or
+    OCCUPIER. One note names every such key the CONTROL sets:
+    multiplicity_global_opt, and multiplicity_0, which classic's DFT steps
+    do not read (a structure build from a SMILES does when
+    multiplicity_global_opt is empty; read for the ESD S0 job it is left
+    out). With ``neutral_electrons`` (an exact count) a value equal to the
+    computed M says nothing, and a value of the wrong parity is left to its
+    parity message; without a count only a value above 2 is named, since it
+    is never the lowest spin. ``skip_keys``: keys another message names
+    already. ``converts_smiles``: whether the run builds its structure from
+    a SMILES (None: not known, the note says when a build reads it).
+    """
+    if _parity_method_of(config) != "classic":
+        return None
+    charge = _whole_number(config.get("charge"))
+    electrons = None
+    if (count_is_exact and charge is not None and neutral_electrons is not None
+            and int(neutral_electrons) > 0):
+        electrons = int(neutral_electrons) - charge
+    computed = parity_default_multiplicity(electrons) if electrons is not None else None
+    start_set = _whole_number(config.get("multiplicity_global_opt")) is not None
+    read_for_esd = "multiplicity_0" in redox_keys_the_run_reads(config)
+    parts: List[str] = []
+    spins: List[int] = []
+    for key in ("multiplicity_global_opt", "multiplicity_0"):
+        value = _whole_number(config.get(key))
+        if value is None or value < 1 or key in skip_keys:
+            continue
+        if key == "multiplicity_0" and read_for_esd:
+            continue
+        if computed is not None and (value == computed
+                                     or not multiplicity_fits_electrons(value, electrons)):
+            continue
+        if computed is None and value <= 2:
+            continue
+        if key == "multiplicity_global_opt":
+            parts.append(f"multiplicity_global_opt={value} only shapes the pre-DFT geometry "
+                         f"(structure build, xTB, GOAT, CREST, solvator)")
+        else:
+            if start_set or converts_smiles is False:
+                parts.append(f"multiplicity_0={value} is not read by classic")
+            elif converts_smiles:
+                parts.append(f"multiplicity_0={value} only shapes the structure built from "
+                             f"the SMILES")
+            else:
+                parts.append(f"multiplicity_0={value} is not read by classic's DFT steps "
+                             f"(a structure build from a SMILES reads it)")
+        spins.append(value)
+    if not parts:
+        return None
+    here = (f"here M={computed}" if computed is not None
+            else "M=1 for an even, M=2 for an odd electron count")
+    names = " or ".join(_MULTIPLET_NAMES.get(m, f"multiplicity-{m}")
+                        for m in dict.fromkeys(spins))
+    said = ", and ".join(parts)
+    return (f"method=classic computes the DFT steps at M=1/2 ({here}), so {said}. "
+            f"For a {names} ground state use method=manually or OCCUPIER")
+
+
 def redox_parity_errors(config: Mapping[str, Any],
                         neutral_electrons: Optional[int]) -> List[str]:
     """The errors of redox_parity_findings on an exact count, for the keys the run reads."""
@@ -505,9 +596,10 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
       state JSON and no OCCUPIER.txt without the OCCUPIER phase,
       co2/chain_setup.py); a set co2_multiplicity (1 or more) replaces that
       multiplicity, so it is read instead, with every method.
-    * method=manually: multiplicity_0 (its initial job runs without
-      BrokenSym_0) and the keys of every
-      oxidation or reduction step that is switched on.
+    * method=manually: multiplicity_0 and BrokenSym_0 (its initial job and
+      the neutral single point of the reorganisation energy run in the
+      state they set) and the keys of every oxidation or reduction step
+      that is switched on.
     * method=classic: its DFT states run at the lowest parity spin (1 or 2;
       multiplicity_global_opt shapes only the geometry before DFT);
       multiplicity_0 only for the ESD S0 IP/EA job
@@ -530,9 +622,8 @@ def redox_keys_the_run_reads(config: Mapping[str, Any], *,
         keys.add("multiplicity_0")
     if method == "manually":
         for mult_key, bs_key, delta in REDOX_STATE_KEYS:
-            if delta == 0:
-                keys.add(mult_key)  # the initial job runs without BrokenSym_0
-            elif _parity_steps_on_for(config, delta):
+            # The state at the CONTROL's charge always runs (the initial job).
+            if _parity_steps_on_for(config, delta):
                 keys.update((mult_key, bs_key))
     elif method == "classic":
         if (_parity_flag_on(config.get("ESD_modul"))
@@ -617,9 +708,7 @@ def _not_read_note(config: Mapping[str, Any], key: str, converts_smiles: bool = 
                        f"no OCCUPIER.txt")
     if key.startswith("BrokenSym_") and not _parity_flag_on(config.get("IMAG")):
         may.append("IMAG (IMAG=yes, --imag) reads it with any method")
-    if method == "manually" and key == "BrokenSym_0":
-        why = "the initial job of method=manually runs without BrokenSym_0"
-    elif method == "manually":
+    if method == "manually":
         why = "its step is not switched on"
     elif method == "classic":
         why = ("method=classic computes its DFT states with the lowest parity spin (1 or 2) "
@@ -654,6 +743,7 @@ def _split_by_keys_read(config: Mapping[str, Any], errors: List[str], warnings: 
 __all__ = [
     "REDOX_STATE_KEYS",
     "broken_symmetry_misfits",
+    "classic_start_spin_note",
     "manual_empty_slot_errors",
     "mark_this_run_a_recalc",
     "recalc_empty_slot_notes",

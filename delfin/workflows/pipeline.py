@@ -657,15 +657,18 @@ def _classic_dft_multiplicity(ctx: PipelineContext) -> int:
     DFT (structure build, xTB pre-optimisation, GOAT, CREST, solvator);
     ctx.multiplicity keeps it for those. Without a start spin this is
     ctx.multiplicity as before (the parity guess of the run start). High
-    spin: method=OCCUPIER or manually.
+    spin: method=OCCUPIER or manually. The run says so once, with the note
+    the Submit check gives (spin_parity.classic_start_spin_note), on the
+    keys the CONTROL itself sets (not the slots cli.py filled).
     """
+    from delfin.common.spin_parity import classic_start_spin_note, parity_default_multiplicity
+    from delfin.workflows.engine.classic import DERIVED_MULTIPLICITY_KEYS
+
     raw = ctx.config.get('multiplicity_global_opt')
     try:
         start = int(raw) if raw not in (None, "") else None
     except (TypeError, ValueError):
         start = None
-    if start is None or start <= 0:
-        return ctx.multiplicity
     try:
         neutral = int(ctx.total_electrons_txt)
         charge = int(ctx.charge)
@@ -673,16 +676,14 @@ def _classic_dft_multiplicity(ctx: PipelineContext) -> int:
         return ctx.multiplicity
     if neutral <= 0:
         return ctx.multiplicity
-    electrons = neutral - charge
-    parity = 1 if electrons % 2 == 0 else 2
-    if start != parity:
-        logger.warning(
-            "[classic] classic computes its DFT states with M=%d (the lowest spin of %d "
-            "electrons); the start spin multiplicity_global_opt=%d was used for the "
-            "pre-optimisation only (structure build, xTB, GOAT, CREST, solvator). For "
-            "another spin state use method=OCCUPIER or method=manually.",
-            parity, electrons, start)
-    return parity
+    filled = set(ctx.config.get(DERIVED_MULTIPLICITY_KEYS) or ())
+    as_written = {key: value for key, value in ctx.config.items() if key not in filled}
+    note = classic_start_spin_note(as_written, neutral)
+    if note:
+        logger.warning("[classic] %s", note)
+    if start is None or start <= 0:
+        return ctx.multiplicity
+    return parity_default_multiplicity(neutral - charge)
 
 
 def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
