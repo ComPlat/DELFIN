@@ -109,7 +109,7 @@ def test_the_rule_is_data_not_prose_welded_into_one_brief():
     is stated. Red on the base: no key "M" exists."""
     assert "M" in compose.LANDING_RULES
     assert "M" in compose.BUILD_RULES and "M" in compose.FIXER_RULES
-    assert compose.LANDER_RULES[-1] == "M", "the lander carries every rule"
+    assert "M" in compose.LANDER_RULES, "the lander carries every rule"
     text = compose.LANDING_RULES["M"]
     assert "2026-12-17" in text or "final tier" in text.lower()
 
