@@ -221,6 +221,224 @@ def test_a_small_collection_still_names_its_population(eln):
     ids = [row.get("id") for row in answer["rows"]]
     assert sorted(ids) == [2000, 2001, 2002, 2003, 2004], (
         f"the small collection's rows are not its own: {ids}")
+    assert answer["population"].startswith(
+        "5 samples the server returned for this search"), (
+        f"population must name the WHOLE search when the page is the whole "
+        f"collection; got {answer['population']!r}")
     assert "Synthesis 2026" in answer["population"], (
         "the population string lost the collection it searched")
     assert len(json.dumps(answer)) < LEGACY_CAP
+
+
+# --- Mutant kills for the paging bundle's decisive lines (proof round 1) ---
+# Each test below kills a specific mutant the land check measured; the
+# assertion names the exact value or branch the mutation flips.
+
+
+def test_max_pages_reads_the_whole_collection_and_says_nothing_of_empty(
+        eln):
+    """``max_pages`` reads every page; with rows, no empty-note appears.
+
+    MUTANT KILL (eln_tools.py:446 negate_condition and eln_tools.py:472
+    negate_condition, false-positive direction): negating ``if not rows``
+    writes "no row matched" into an answer that HAS rows, and drops it
+    when empty. This test asserts the exact branch both ways.
+    """
+    from delfin.lab import eln_tools
+
+    fake = FakeELN()
+    collection_id = _big_collection(fake)
+    fake.calls.clear()
+
+    answer = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(collection_id), "element": "samples",
+                     "max_pages": 2, "_transport": fake.send},
+        None))
+
+    assert answer["count"] == N_SAMPLES, (
+        f"max_pages=2 reads the whole collection (60 rows fit one page at "
+        f"the server max); got count={answer.get('count')}")
+    assert "no row matched" not in (answer.get("note") or ""), (
+        "an answer with 60 rows must not carry the empty-note")
+    assert answer["total"] == N_SAMPLES, (
+        f"the max_pages answer must report the search's census, got "
+        f"total={answer.get('total')}")
+
+
+def test_max_pages_on_an_empty_search_says_no_row_matched(eln):
+    """An empty ``max_pages`` read carries the empty-note verbatim.
+
+    MUTANT KILL (eln_tools.py:446 negate_condition): the negated guard
+    writes no note on the empty answer; this test fails on it.
+    """
+    from delfin.lab import eln_tools
+
+    fake = FakeELN()
+    collection_id = fake.own[0]["id"]
+    fake.samples = []
+
+    answer = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(collection_id), "element": "samples",
+                     "max_pages": 2, "_transport": fake.send},
+        None))
+
+    assert "no row matched" in (answer.get("note") or ""), (
+        "an empty max_pages read must carry the empty-note; got "
+        f"note={answer.get('note')!r}")
+
+
+def test_the_last_page_does_not_name_a_next_page(eln):
+    """On the last page ``next_page`` is absent, not one past the end.
+
+    MUTANT KILL (eln_tools.py:468 swap_operator): ``page < pages`` swapped
+    to ``<=`` writes ``next_page`` on the last page, naming a page the
+    server does not have. The shipped test kills ``>`` and ``==`` (page 1
+    must carry ``next_page == 2``); this one kills ``<=``.
+    """
+    from delfin.lab import eln_tools
+
+    fake = FakeELN()
+    collection_id = _big_collection(fake)
+    fake.calls.clear()
+
+    answer = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(collection_id), "element": "samples",
+                     "page": 4, "_transport": fake.send},
+        None))
+
+    assert answer["page"] == 4 and answer["pages"] == 4, (
+        f"60 rows at 15 a page give 4 pages; got page={answer.get('page')} "
+        f"of {answer.get('pages')}")
+    assert "next_page" not in answer, (
+        "page 4 of 4 is the last page; a next_page here names a page the "
+        f"server does not have (got {answer.get('next_page')})")
+
+
+def test_an_empty_search_says_no_row_matched(eln):
+    """A paged search with no rows carries the empty-note; page 1 too.
+
+    MUTANT KILL (eln_tools.py:472 negate_condition): the negated guard
+    drops the note on the empty answer. The second assert kills the
+    ``swap_operator`` of eln_tools.py:476 towards ``>=``/``<=``: an EMPTY
+    page 1 must not carry the empty-PAGE note ("is empty"), which belongs
+    to pages above the first only.
+    """
+    from delfin.lab import eln_tools
+
+    fake = FakeELN()
+    collection_id = fake.own[0]["id"]
+    fake.samples = []
+
+    answer = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(collection_id), "element": "samples",
+                     "_transport": fake.send},
+        None))
+
+    assert "no row matched" in (answer.get("note") or ""), (
+        "an empty paged search must carry the empty-note")
+    assert "is empty" not in (answer.get("note") or ""), (
+        "page 1 empty is 'no row matched', not an empty PAGE above the "
+        f"first; got note={answer.get('note')!r}")
+
+
+def test_an_empty_page_above_the_first_says_so(eln):
+    """A page above the last, empty, names itself as empty.
+
+    MUTANT KILL (eln_tools.py:476 negate_condition and swap_operator):
+    ``if out["page"] > 1`` negated or swapped writes no empty-page note on
+    page 4 of a 5-row collection; the assertion demands it verbatim.
+    """
+    from delfin.lab import eln_tools
+
+    fake = FakeELN()
+    collection_id = fake.own[0]["id"]
+    fake.samples = []
+    for i in range(5):
+        fake.samples.append(
+            fake._sample(2100 + i, f"few-{i}", collection_id, []))
+
+    answer = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(collection_id), "element": "samples",
+                     "page": 4, "per_page": 2, "_transport": fake.send},
+        None))
+
+    assert answer.get("rows") == [], (
+        f"page 4 of a 5-row collection at 2 a page is empty; got "
+        f"{len(answer.get('rows') or [])} rows")
+    assert "is empty" in (answer.get("note") or ""), (
+        "an empty page above the first must say so; got "
+        f"note={answer.get('note')!r}")
+    assert "page 4" in (answer.get("note") or ""), (
+        "the empty-page note must name the page it named; got "
+        f"note={answer.get('note')!r}")
+
+
+def test_the_population_string_names_the_whole_when_the_page_is_whole(
+        eln):
+    """``count == total`` answers with the WHOLE-search sentence.
+
+    MUTANT KILL (eln_tools.py:494 negate_condition): negating the branch
+    makes a whole-collection answer claim it is "page 1 of 1" instead. The
+    exact branch string is asserted, and the big collection asserts the
+    other branch, so the flip fails in either direction.
+    """
+    from delfin.lab import eln_tools
+
+    fake = FakeELN()
+    collection_id = _big_collection(fake)
+    fake.calls.clear()
+
+    paged = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(collection_id), "element": "samples",
+                     "_transport": fake.send},
+        None))
+    assert "this answer is page" in paged.get("population", ""), (
+        "a page of 15 of 60 must answer with the page sentence; got "
+        f"{paged.get('population')!r}")
+
+    small_fake = FakeELN()
+    small_id = small_fake.own[0]["id"]
+    small_fake.samples = [
+        small_fake._sample(2000 + i, f"pop-{i}", small_id, [])
+        for i in range(5)]
+    whole = json.loads(eln_tools.execute(
+        "eln_find", {"collection": str(small_id), "element": "samples",
+                     "_transport": small_fake.send},
+        None))
+    assert whole["population"].startswith(
+        "5 samples the server returned for this search"), (
+        f"the whole collection must answer with the whole-search sentence; "
+        f"got {whole.get('population')!r}")
+
+
+def test_the_dispatch_forwards_max_pages(monkeypatch):
+    """``tool_eln_find`` forwards ``max_pages`` into the lab dispatch.
+
+    MUTANT KILL (ops_server/server.py:2016 negate_condition): negating
+    ``if max_pages:`` drops the key (or writes it only when falsy), and a
+    caller asking for the whole collection silently gets ONE page. This is
+    the product's tool dispatch -- the entry point a model calls.
+    """
+    from delfin.ops_server import server
+
+    seen = {}
+
+    def fake_dispatch(name, args):
+        seen[name] = args
+        return "ok"
+
+    monkeypatch.setattr(server, "_eln", fake_dispatch)
+
+    # The mutant flips ``if max_pages:`` to ``if not max_pages:`` — the
+    # explicit ask (2) is dropped, and the default (0, "one page") writes
+    # the key instead. Both directions are asserted: the explicit ask
+    # forwards, the default does not.
+    server.tool_eln_find(element="samples", max_pages=2)
+    assert seen["eln_find"].get("max_pages") == 2, (
+        "the dispatch must forward max_pages=2; got "
+        f"{seen['eln_find']!r}")
+
+    server.tool_eln_find(element="samples")
+    assert "max_pages" not in seen["eln_find"], (
+        "without max_pages the dispatch must not set the key (0 = one "
+        f"page); got {seen['eln_find']!r}")
