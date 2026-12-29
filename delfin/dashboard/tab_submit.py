@@ -18,7 +18,6 @@ from IPython import get_ipython
 from IPython.display import clear_output
 
 from delfin.config import (
-    parse_control_text,
     set_control_value,
 )
 # Import .input_processing on first use: see submit_form._input_processing.
@@ -739,25 +738,6 @@ def create_tab(ctx):
             new_index = 0
         preview_smiles_at_index(new_index)
 
-    def resolve_co2_submit_mode(control_content: str):
-        """Return (mode, species_delta) derived from optional CONTROL CO2 keys."""
-        try:
-            parsed = parse_control_text(control_content, keep_steps_literal=True)
-        except Exception:
-            return 'delfin', None
-
-        raw_flag = parsed.get('co2_coordination', 'off')
-        flag = str(raw_flag).strip().lower()
-        if flag not in {'on', 'yes', 'true', '1'}:
-            return 'delfin', None
-
-        raw_delta = parsed.get('co2_species_delta', 0)
-        try:
-            delta = int(raw_delta)
-        except Exception:
-            delta = 0
-        return 'delfin-co2-chain', delta
-
     def _submit_batch(control_content_base, pal, maxcore, time_limit, *, what=''):
         """Every entry of the batch list as a job of its own (output_area).
 
@@ -853,7 +833,7 @@ def create_tab(ctx):
                     encoding='utf-8',
                 )
 
-                mode, co2_delta = resolve_co2_submit_mode(control_content)
+                mode, co2_delta = _submit_steps.resolve_co2_submit_mode(control_content)
                 result = ctx.backend.submit_delfin(
                     job_dir=job_dir, job_name=safe_job_name, mode=mode,
                     time_limit=time_limit, pal=entry_pal, maxcore=entry_maxcore,
@@ -1353,7 +1333,7 @@ def create_tab(ctx):
             _keep_the_drawing(job_dir, submit_smiles or (
                 input_content.strip() if input_type == 'smiles' else ''))
 
-            mode, co2_delta = resolve_co2_submit_mode(control_content)
+            mode, co2_delta = _submit_steps.resolve_co2_submit_mode(control_content)
             result = ctx.backend.submit_delfin(
                 job_dir=job_dir, job_name=safe_job_name, mode=mode,
                 time_limit=time_limit, pal=pal, maxcore=maxcore,

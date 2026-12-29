@@ -332,3 +332,28 @@ def tools_with_a_structure(coords: widgets.Textarea, *tools: widgets.Widget):
     coords.observe(refresh, names="value")
     refresh()
     return refresh
+
+
+def resolve_co2_submit_mode(control_content: str):
+    """Return (mode, species_delta) derived from optional CONTROL CO2 keys.
+
+    Moved unchanged from tab_submit.create_tab (module-size ratchet).
+    """
+    from delfin.config import parse_control_text
+
+    try:
+        parsed = parse_control_text(control_content, keep_steps_literal=True)
+    except Exception:
+        return 'delfin', None
+
+    raw_flag = parsed.get('co2_coordination', 'off')
+    flag = str(raw_flag).strip().lower()
+    if flag not in {'on', 'yes', 'true', '1'}:
+        return 'delfin', None
+
+    raw_delta = parsed.get('co2_species_delta', 0)
+    try:
+        delta = int(raw_delta)
+    except Exception:
+        delta = 0
+    return 'delfin-co2-chain', delta
