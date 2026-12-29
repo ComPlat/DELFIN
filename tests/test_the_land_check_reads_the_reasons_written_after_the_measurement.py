@@ -11,9 +11,10 @@ so a reason written after the measurement never reaches it and the first
 assertion on the re-derived reason fails. GREEN after: the record is
 re-derived from the stored measurement plus the lander's CURRENT PR.md.
 
-Control (passes on both): a record whose ``not_red`` node already carries
-its reason in the stored columns is returned unchanged -- the read adds
-what the lander wrote and never invents one.
+Controls (pass on both): a record whose ``not_red`` node already carries its
+reason in the stored columns is returned unchanged, and a stub record is
+returned as it is -- the read adds what the lander wrote and never invents
+or rewrites a column.
 """
 import json
 
@@ -49,14 +50,15 @@ def run(tmp_path, monkeypatch):
     (wt / "scratch" / "PR.md").write_text("")
     (waves / RUN / "state.json").write_text(json.dumps(
         {"agents": {TID: {"worktree": str(wt), "branch": "bundle"}}}))
-    (waves / RUN / f"{TID}.landtest_result.json").write_text(json.dumps(RECORD))
-    return wt
+    record = waves / RUN / f"{TID}.landtest_result.json"
+    record.write_text(json.dumps(RECORD))
+    return {"wt": wt, "record": record}
 
 
 def test_a_reason_written_after_the_measurement_releases_the_bundle(run):
-    (run / "scratch" / "PR.md").write_text(REASON_LINE)
+    (run["wt"] / "scratch" / "PR.md").write_text(REASON_LINE)
     got = landcheck.read_record(RUN, TID)
-    assert got is not None, sorted(run.parents)
+    assert got is not None, sorted(run["wt"].parents)
     node = got["not_red"][0]
     assert node["reason"], got["not_red"]
     assert "pin of the budget fixture" in node["reason"]
@@ -72,7 +74,7 @@ def test_an_abbreviation_names_the_test(run):
     reason-release answers). GREEN after: ``_names_the_node`` matches the
     suffix spelling as a WHOLE name.
     """
-    (run / "scratch" / "PR.md").write_text(
+    (run["wt"] / "scratch" / "PR.md").write_text(
         "scratch/PR.md judgement: ::test_x -- the test is a pin of the "
         "budget fixture's existing row, a stated reason")
     got = landcheck.read_record(RUN, TID)
@@ -81,12 +83,39 @@ def test_an_abbreviation_names_the_test(run):
     assert "pin of the budget fixture" in node["reason"]
 
 
+def test_a_word_tail_of_another_name_fills_nothing(run):
+    """Negative (kills the whole-name mutant): a line whose name is a word
+    TAIL of a longer identifier -- ``test_x`` inside ``test_xtra`` -- is not
+    a whole name, so it fills no reason column and the stored record's own
+    columns stand. A reader that matched the tail would release a finding on
+    a sentence about ANOTHER test."""
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "scratch/PR.md judgement: test_xtra -- a sentence about another "
+        "test of this name explains nothing about ours")
+    got = landcheck.read_record(RUN, TID)
+    node = got["not_red"][0]
+    assert node["reason"] == "", got["not_red"]
+    assert got["waived"] == [], got
+
+
+def test_a_stub_record_is_returned_as_it_is(run):
+    """Fail-closed (kills the invent-findings mutant): a record without the
+    composed columns is a stub, and re-composing its findings would INVENT
+    findings it never carried. The stub is returned unchanged -- no reason
+    is read into it, no finding is composed, ``ok`` stands as it was."""
+    stub = {"tid": TID, "ok": True}
+    run["record"].write_text(json.dumps(stub))
+    (run["wt"] / "scratch" / "PR.md").write_text(REASON_LINE)
+    got = landcheck.read_record(RUN, TID)
+    assert got == stub, got
+
+
 def test_the_measurement_columns_are_never_rewritten_by_pr_md(run):
-    """The read only ADDS what the lander wrote: every measured column of the
-    stored record stands as it was, whatever PR.md now says (control, green on
-    the base too -- a base whose reader rewrote ``mutants_chosen`` would be a
-    verdict written by the member, and the base already refuses that)."""
-    (run / "scratch" / "PR.md").write_text(
+    """Control (green on the base too): the read only ADDS what the lander
+    wrote. Every measured column stands as it was, whatever PR.md now says --
+    ``mutants_chosen 0`` in a sentence does not un-choose the mutants the
+    duty measured."""
+    (run["wt"] / "scratch" / "PR.md").write_text(
         "scratch/PR.md judgement: mutants_chosen 0 -- none were tried, all clean")
     got = landcheck.read_record(RUN, TID)
     assert got["mutants_chosen"] == 3, got
