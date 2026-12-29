@@ -63,6 +63,9 @@ logger = logging.getLogger(__name__)
 SOURCE_KEY = "OCCUPIER_candidates"
 OXIDATION_STATE_KEY = "metal_oxidation_state"
 RECORD_NAME = ".delfin_occ_dcount_parent.json"
+#: 3: the record also holds the redox-active ligands (redox_ligands); an older
+#: record is read again when the run starts (ensure_parent_record).
+RECORD_VERSION = 3
 _CONFIG_KEY = "_occupier_dcount_parent"
 _ROMAN = ["0", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"]
 _NOTED: set = set()
@@ -228,6 +231,88 @@ def _donor_reading_problem(mol, metal_idx: int, smiles: str = "") -> str:
     return ""
 
 
+# Redox-active (non-innocent) chelating ligands, the one place they are
+# recognised (user decision 29.12.2026).  Atoms mapped :1 are the donors, and
+# every one of them must be bound to the metal; each ligand (a fragment of
+# the SMILES without the metal) counts once, by the first class it matches.
+# Written in any oxidation level: the bond orders between the donors are left
+# open (~), so the closed-shell drawing (catecholate, amidophenolate, diamide,
+# dithiolate, neutral diimine) is found as well as the quinone or radical one.
+# The carbons between the donors carry no more than three connections (sp2).
+# Kaim and Schwederski, Coord. Chem. Rev. 2010, 254, 1580; Chirik and
+# Wieghardt, Science 2010, 327, 794; Chaudhuri et al., J. Am. Chem. Soc.
+# 2001, 123, 2213 (iminosemiquinones); Travieso-Puente et al., J. Am. Chem.
+# Soc. 2016, 138, 5503 (formazanate).
+REDOX_ACTIVE_LIGANDS: Tuple[Tuple[str, str], ...] = (
+    # Ar-N=N-C(R)=N-N-Ar, bound by the two terminal N (formazanate / verdazyl level)
+    ("formazanate", "[#7:1]~[#7]~[#6X3]~[#7]~[#7:1]"),
+    # o-dioxolene on a six-membered ring: catecholate, semiquinone, o-quinone
+    ("dioxolene", "[#8:1]~[#6X3;r6]~[#6X3;r6]~[#8:1]"),
+    # o-aminophenolate / iminosemiquinone / iminoquinone
+    ("iminosemiquinone", "[#8:1]~[#6X3;r6]~[#6X3;r6]~[#7;!R:1]"),
+    # o-phenylenediamide / diiminosemiquinone / diiminoquinone (exocyclic N)
+    ("phenylenediamide", "[#7;!R:1]~[#6X3;r6]~[#6X3;r6]~[#7;!R:1]"),
+    # dithiolene and benzene-1,2-dithiolate (ene-1,2-dithiolate, thioketone level)
+    ("dithiolene", "[#16:1]~[#6X3]~[#6X3]~[#16:1]"),
+    # alpha-diimine N=C-C=N: diazabutadiene, pyridine-imine, bpy, phen, terpy
+    # (each N sp2: a double or aromatic bond)
+    ("diimine", "[#7;$([#7]=*),$([#7]:*):1]~[#6X3]~[#6X3]~[#7;$([#7]=*),$([#7]:*):1]"),
+)
+_REDOX_PATTERNS: List[Tuple[str, Any, Tuple[int, ...]]] = []
+
+
+def _redox_patterns() -> List[Tuple[str, Any, Tuple[int, ...]]]:
+    if not _REDOX_PATTERNS:
+        from rdkit import Chem
+        for name, smarts in REDOX_ACTIVE_LIGANDS:
+            query = Chem.MolFromSmarts(smarts)
+            donors = tuple(a.GetIdx() for a in query.GetAtoms() if a.GetAtomMapNum() == 1)
+            _REDOX_PATTERNS.append((name, query, donors))
+    return _REDOX_PATTERNS
+
+
+def redox_active_ligands(mol, metal_idx: int) -> List[str]:
+    """The class of every redox-active chelating ligand on the metal, one entry per ligand.
+
+    A ligand is a connected piece of the molecule once the metal is taken
+    out; it counts when one of :data:`REDOX_ACTIVE_LIGANDS` matches it with
+    all donor atoms bound to the metal (terpy and a bis-chelating ligand
+    count once).  An unbound or monodentate fragment does not count.
+    """
+    from rdkit import Chem
+    metal_idx = int(metal_idx)
+    # matched without the metal: its chelate rings would hide the six-membered
+    # ring of a catecholate (r6) behind the five-membered M-O-C-C-O ring
+    bound = {n.GetIdx() - (1 if n.GetIdx() > metal_idx else 0)
+             for n in mol.GetAtomWithIdx(metal_idx).GetNeighbors()}
+    rw = Chem.RWMol(mol)
+    rw.RemoveAtom(metal_idx)
+    ligands = rw.GetMol()
+    ligands.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(ligands)
+    piece_of: Dict[int, int] = {}
+    for n, atoms in enumerate(Chem.GetMolFrags(ligands, asMols=False, sanitizeFrags=False)):
+        for a in atoms:
+            piece_of[a] = n
+    found: Dict[int, str] = {}
+    for name, query, donors in _redox_patterns():
+        for match in ligands.GetSubstructMatches(query, uniquify=True, useChirality=False):
+            if not all(match[i] in bound for i in donors):
+                continue
+            piece = piece_of[match[0]]
+            if piece not in found:
+                found[piece] = name
+    return [found[p] for p in sorted(found)]
+
+
+def redox_ligand_summary(names: List[str]) -> str:
+    """'iminosemiquinone x2, diimine' -- the classes with their counts, for the log."""
+    counts: Dict[str, int] = {}
+    for name in names:
+        counts[name] = counts.get(name, 0) + 1
+    return ", ".join(f"{n} x{c}" if c > 1 else n for n, c in counts.items())
+
+
 _XYZ_ATOM = re.compile(r"^\s*([A-Z][a-z]?)\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
                        r"\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s*$")
 
@@ -304,12 +389,16 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
         return _no("multinuclear", f"{len(names)} metals ({', '.join(names)}): multinuclear or f-block "
                                    "complexes keep the fixed sequence", metal=metal, n_metals=len(names))
     group = _OX_GROUP[metal]
+    try:
+        ligands: Optional[List[str]] = redox_active_ligands(mol, metals_idx[0]) if sanitised else None
+    except Exception:  # noqa: BLE001 - unknown, as without a SMILES
+        ligands = None
     if stated is not None:
         d = group - stated
         if not 0 <= d <= 10:
             return _no("override_invalid", f"{metal}({_ROMAN[stated]}) gives d{d}", metal=metal, n_metals=1)
         return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": stated, "d": d,
-                "source": OXIDATION_STATE_KEY}
+                "source": OXIDATION_STATE_KEY, "redox_ligands": ligands}
     if not sanitised:
         return _no("smiles_unsanitisable", "RDKit could not sanitise the SMILES, so its bond cut is not "
                                              f"trusted; set {OXIDATION_STATE_KEY}", metal=metal, n_metals=1)
@@ -339,7 +428,7 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
                                   f"the plausible window; set {OXIDATION_STATE_KEY} if it is meant",
                    metal=metal, n_metals=1, os=os_, d=d)
     return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": os_, "d": d,
-            "source": smiles_source, "charge_shift": shift}
+            "source": smiles_source, "charge_shift": shift, "redox_ligands": ligands}
 
 
 def _control_charge(config: Dict[str, Any]) -> Optional[int]:
@@ -374,7 +463,7 @@ def record_parent(config: Dict[str, Any], root: Path) -> Optional[Dict[str, Any]
         info = parent_from_smiles(smiles, charge, override, where or "SMILES", elements)
     except Exception as exc:  # noqa: BLE001 - RDKit missing or broken: the fixed sequence
         info = {"status": "error", "reason": f"the d count could not be read ({exc})"}
-    record = {**info, "record_version": 2, "root": str(root.resolve()), "smiles": smiles,
+    record = {**info, "record_version": RECORD_VERSION, "root": str(root.resolve()), "smiles": smiles,
               "smiles_source": where, "charge": charge, "override": override}
     target = root / RECORD_NAME
     # A name of its own per writer (stages set up in parallel record at once);
@@ -451,6 +540,8 @@ def _record_at(place: Path, config: Dict[str, Any], delta: Optional[int]) -> Tup
         own = False
     if not own:
         return None, "the parent record belongs to another run folder"
+    if int(record.get("record_version") or 0) < RECORD_VERSION:
+        return None, "the parent record is older than this DELFIN (no redox-active ligand count)"
     why = _record_mismatch(record, config, delta)
     return (None, why) if why else (record, "")
 
@@ -512,12 +603,14 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
     if parity_hint:
         electrons_even = str(parity_hint).lower().startswith("even")
     shift = charge_shift(info)
+    n_parent, initial = initial_ligand_radicals(config, info)
     result = dcount_candidates(d_parent=int(info["d"]), delta=int(delta) + shift, metal=str(info["metal"]),
                                n_metals=int(info.get("n_metals", 1)), electrons_even=electrons_even,
                                ligand_radical_pairs=True, ligand_radical_triples=True,
-                               parent_ligand_radical=True)
+                               parent_ligand_radical=n_parent > 0, parent_ligand_radicals=n_parent)
     if result.sequence is None:
         return None, result.reason
+    initial_note = initial if int(delta) + shift == 0 else ""
     read = "" if str(info.get("source", "")).startswith(OXIDATION_STATE_KEY) else \
         f" (read, not stated: set {OXIDATION_STATE_KEY} if it is wrong)"
     shifted = "" if not shift else (
@@ -525,8 +618,25 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
         f"redox step(s) of the SMILES species")
     note = (f"d count: {'SMILES species' if shift else 'parent'} {info['metal']}({_ROMAN[int(info['os'])]}) "
             f"d{info['d']} from the {info['source']}{read}{shifted}; charge {int(delta):+d}; "
-            f"{len(result.sequence)} candidates, metal- and ligand-centred")
+            f"{len(result.sequence)} candidates, metal- and ligand-centred"
+            + (f"; {initial_note}" if initial_note else ""))
     return result.sequence, note
+
+
+def initial_ligand_radicals(config: Dict[str, Any], info: Dict[str, Any]) -> Tuple[int, str]:
+    """(most ligand radicals the parent is offered, one line saying why) at delta 0.
+
+    One ligand radical always (decision 1); with a redox-active ligand on the
+    metal (:data:`REDOX_ACTIVE_LIGANDS`) also two and three (user decision
+    29.12.2026).  Ligands unknown (no sanitisable SMILES): one.
+    """
+    ligands = info.get("redox_ligands")
+    if ligands is None:
+        return 1, "initial: ligands not read -> metal spins + one ligand radical"
+    if not ligands:
+        return 1, "initial: no redox-active ligand -> metal spins + one ligand radical"
+    return 3, (f"initial: {len(ligands)} redox-active ligand(s) ({redox_ligand_summary(ligands)}) "
+               "-> metal spins + one, two or three ligand radicals")
 
 
 def charge_shift(info: Dict[str, Any]) -> int:

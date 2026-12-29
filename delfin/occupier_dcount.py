@@ -42,7 +42,13 @@ Chemistry (ligand-field picture, one metal):
   (S = 5/2 ferro, BrokenSym 4,1), or Ni(II) d8 as Ni(III) d7 low spin with a
   ligand radical anion (open-shell singlet BrokenSym 1,1).  Measured on the
   archive (independent review 27.12.2026): 21 of the 29 archived winners the
-  plain ladder missed are recovered, at +14 % candidates.
+  plain ladder missed are recovered, at +14 % candidates.  With
+  ``parent_ligand_radicals`` = 2 or 3 the parent also gets two or three
+  ligand radicals (d(n+-2) and d(n) with two; d(n+-3) and d(n+-1) with
+  three), for a complex whose redox-active ligands are drawn closed-shell:
+  Fe(III)(ISQ)2Cl drawn as Fe(I)(IBQ)2Cl (BrokenSym 5,2), [Cr(bpy)3]0 drawn
+  as Cr(0) (BrokenSym 3,3).  The caller decides how many
+  (delfin/occupier_dcount_source.py, REDOX_ACTIVE_LIGANDS).
 * ``from`` (which earlier candidate's geometry, and wavefunction when
   ``pass_wavefunction=yes``, seeds this one): the lowest plain multiplicity
   starts from the input structure (0), every higher plain multiplicity from
@@ -204,6 +210,7 @@ def dcount_candidates(
     ligand_radical_pairs: bool = True,
     ligand_radical_triples: bool = True,
     parent_ligand_radical: bool = True,
+    parent_ligand_radicals: int = 1,
 ) -> DcountCandidates:
     """Spin candidates of the species ``delta`` electrons away from the parent.
 
@@ -235,6 +242,13 @@ def dcount_candidates(
     parent_ligand_radical: at delta 0 also offer d(n+1) and d(n-1) with one
         ligand radical (ferro m = 2 S_M + 2, antiferro BrokenSym 2S_M,1).  On
         by default (user decision 29.12.2026).
+    parent_ligand_radicals: with ``parent_ligand_radical``, at most this many
+        ligand radicals at delta 0 (0..3).  1 (default) is decision 1; 2 adds
+        two ligand radicals on d(n+-2) and on d(n) (one radical anion, one
+        radical cation: Fe(III)(ISQ)2 drawn as Fe(III)(AP)(IBQ)), 3 also three
+        on d(n+-3) and d(n+-1), with the pair and triple rules of the redox
+        loop (user decision 29.12.2026, for redox-active ligands; the caller
+        decides the number).
     """
     if n_metals != 1:
         return DcountCandidates(None, f"{n_metals} metal centres: multinuclear complexes use the fixed sequence")
@@ -299,17 +313,28 @@ def dcount_candidates(
                 triple = (max(two_s_m, 3), min(two_s_m, 3)) if two_s_m > 0 else (2, 1)
                 broken.setdefault(triple, []).append(f"ligand-triple-bs:d{d_m}:m{m_m}{tag}")
 
-    if parent_ligand_radical and k == 0:
-        # formal d^n, physical d^(n+1) + ligand radical cation or d^(n-1) + ligand radical anion
-        for d_m in (d0 + 1, d0 - 1):
+    n_parent = max(0, min(3, int(parent_ligand_radicals))) if parent_ligand_radical else 0
+    for r in range(1, n_parent + 1) if k == 0 else ():
+        # formal d^n, physically r ligand radicals: q of them more anion- than
+        # cation-radicals take q electrons from the metal, d^(n-q), |q| <= r,
+        # q = r mod 2 (r = 1: d^(n+-1); r = 2: d^(n+-2) and d^n with one radical
+        # anion and one radical cation, Fe(III)(ISQ)2 drawn Fe(III)(AP)(IBQ);
+        # r = 3: d^(n+-3) and d^(n+-1)), with the pair and triple rules of the redox loop
+        kind = {1: "radical", 2: "pair", 3: "triple"}[r]
+        for d_m in sorted({d0 - q for q in range(-r, r + 1, 2)}, reverse=True):
             if d_m < 0 or d_m > 10:
                 continue
             for m_m in _ladder(d_m):
                 tag = _hs_label(d_m, m_m)
                 two_s_m = m_m - 1
-                plain.setdefault(m_m + 1, []).append(f"parent-ligand-radical-ferro:d{d_m}:m{m_m}{tag}")
+                plain.setdefault(m_m + r, []).append(f"parent-ligand-{kind}-ferro:d{d_m}:m{m_m}{tag}")
                 if two_s_m > 0:
-                    broken.setdefault((two_s_m, 1), []).append(f"parent-ligand-radical-bs:d{d_m}:m{m_m}{tag}")
+                    pair = (max(two_s_m, r), min(two_s_m, r))
+                elif r >= 2:
+                    pair = (1, 1) if r == 2 else (2, 1)   # ligand-only open shell on a closed-shell metal
+                else:
+                    continue
+                broken.setdefault(pair, []).append(f"parent-ligand-{kind}-bs:d{d_m}:m{m_m}{tag}")
 
     if not plain:
         return DcountCandidates(None, f"no spin state for d{d0} at charge delta {delta:+d}: fixed sequence", notes=notes)
