@@ -1003,8 +1003,10 @@ def tool_list_ssh_transfer_jobs(limit: int = 8) -> str:
     """List queued/running/finished SSH transfer jobs (read-only).
 
     Returns up to ``limit`` most-recently-updated entries. The actual
-    ``run_transfer_job`` step is dashboard-only — drive it via
-    ACTION: /calc options ssh-transfer.
+    ``run_transfer_job`` step is dashboard-only: the transfer is started
+    from the calc folder's (Options) menu — ``run_calc_option`` drives it —
+    or read the job's folder in the dashboard with ``ACTION: /calc info
+    <folder>``.
 
     Args:
         limit: max entries (default 8, most recent first).
