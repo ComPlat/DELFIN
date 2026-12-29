@@ -382,6 +382,12 @@ def configure_parser(
     w.add_argument("--reason", required=True)
     w = wsub.add_parser("friction", help="What the members ran into, counted")
     w.add_argument("runs", nargs="*")
+    w = wsub.add_parser("proposals", help="What the members proposed, merged and "
+                                          "counted per run (rule P's scratch/"
+                                          "proposals.json)")
+    w.add_argument("runs", nargs="*")
+    w.add_argument("--days", type=int, default=3)
+    w.add_argument("--json", action="store_true")
     wsub.add_parser(
         "capacity",
         help="Per model: live, cap, refused share, give-ups, last decision",
@@ -838,6 +844,11 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "proposals":
+        from .swarm import proposals
+        return proposals.main([*(args.runs or []),
+                               *(["--days", str(args.days)] if args.days != 3 else []),
+                               *(["--json"] if args.json else [])])
     elif verb == "measure":
         from .swarm import measurement
         return measurement.main([*(args.runs or []),
