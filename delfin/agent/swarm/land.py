@@ -4289,6 +4289,23 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                     done("refused", "scratch/PR.md is not a regular file reached through "
                                     "no link; the lander does not follow it")
                 continue
+            # A stage of the land line (zz-land, zz-fix) is opened only as
+            # the run's cut: the LAST stage, once every stage has finished
+            # (landline.cut). Measured 2026-12-29: 4 of 7 jammed runs had
+            # their PR cut from zz-land before zz-fix ran, and shipped
+            # without their own review fixes. Seen again next pass.
+            from . import landline
+            if tid in landline.STAGES:
+                c = landline.cut(run)
+                why = c["why"] or (
+                    "" if c["stage"] == tid else
+                    f"the run lands from {c['stage']}, which carries {tid}")
+                if why:
+                    log(f"{run}/{tid}: blocked -- {why}")
+                    results.append({"run": run, "id": tid, "outcome": "skipped",
+                                    "why": why})
+                    _record(run, "land_blocked", tid, why=why[:300])
+                    continue
             # A member still running can change its tree under the lander
             # (swap a link in between a check and a use); its branch is
             # landed once it has ended. Nothing is written into its tree.

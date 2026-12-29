@@ -25,9 +25,25 @@ The tools:
   members' to write). Fails closed: a git that cannot answer says False.
 * :func:`park_final` -- a resume moves a finalled member's mark aside.
 
+* :func:`cut` -- the head a run's pull request may be cut from, or why not
+  yet: every stage of the line the run HAS must have finished first.
+
+Measured on 2026-12-29 (final-tier triage of 7 jammed runs): in 4 of them
+(v5-script-hygiene, r-dedup-headless-engine-factory, r-split-cli-leaves,
+b5-trajectory-export-data) the pull request was cut from ``zz-land`` when
+``zz-land.final`` appeared -- before ``zz-fix`` (composed to start after the
+reviewers, i.e. hours later) had begun. The fixer's commits stayed on
+``wave/<run>/zz-fix``; each PR shipped without its own review fixes, failed
+final review and sat in the jam. :func:`cut` refuses while any stage of the
+line is unfinished (a resumed stage's parked ``.final`` counts as
+unfinished, so a fixer resumed after the cut blocks the next cut until it
+finishes again, and the next cut carries its new commits).
+
 This module is the ONE place that names the run's landing head. The land
-test gate and the final hold (``stages.py``) ask it; the land verb
-(``land.py``) and the ``land-test`` CLI (``cli_swarm.py``) do not yet.
+test gate and the final hold (``stages.py``) ask :func:`landing`; the land
+verb (``land.py``) and ``python -m delfin.agent.swarm.landline RUN`` (the
+operator's PR cut) ask :func:`cut`. The ``land-test`` CLI (``cli_swarm.py``)
+does not yet.
 """
 
 from __future__ import annotations
@@ -94,6 +110,18 @@ def line_stages(run: str, *, d=None) -> list[str]:
     """
     from . import wave
     d = Path(d) if d is not None else wave.run_dir(run)
+    return [s for s in line_ids(run, d=d) if _final_exists(Path(d), s)]
+
+
+def line_ids(run: str, *, d=None) -> list[str]:
+    """The stages of the land line the run HAS (finished or not), in order.
+
+    Read from the launched members (``state.json``) and the composed task
+    list (``tasks.json``): a ``zz-fix`` that has not started yet is in the
+    task list only, and it is exactly the stage a cut must wait for.
+    """
+    from . import wave
+    d = Path(d) if d is not None else wave.run_dir(run)
     try:
         agents = wave.load_state(run).get("agents") or {}
         ids = {str((a.get("task") or {}).get("id") or tid)
@@ -106,7 +134,7 @@ def line_stages(run: str, *, d=None) -> list[str]:
             ids.add(str(t.get("id") or ""))
     except (OSError, ValueError):
         pass
-    return [s for s in STAGES if s in ids and _final_exists(Path(d), s)]
+    return [s for s in STAGES if s in ids]
 
 
 def _sibling_worktree(run: str, stage: str) -> "Path | None":
@@ -187,6 +215,90 @@ def landing(wt, *, run: str = "", tid: str = "", d=None) -> tuple[Path, str, str
     return (Path(wt), head, "", "")
 
 
+def cut(run: str, *, d=None) -> dict:
+    """What the run's pull request may be cut from: ``{"stage", "branch",
+    "worktree", "head", "why"}``.
+
+    ``why`` is empty when the cut may happen; then ``stage`` is the LAST
+    stage of the run's land line and ``head`` its commit, checked to contain
+    every earlier stage's head (:func:`landing`). Otherwise ``why`` names
+    what blocks it and ``head`` is empty:
+
+    * a stage of the line the run has (``state.json`` or ``tasks.json``) has
+      no ``.final`` -- not started, running, or resumed after its final
+      (its mark parked by :func:`park_final`). Cutting then is the measured
+      2026-12-29 defect: the stage's commits never reach the PR;
+    * the line diverged (the last stage misses an earlier one's head) --
+      nothing is merged here: the conflict is a person's or a rework's.
+
+    A run with no land line yields ``stage`` "" and an empty ``why``: there
+    is nothing of the line to wait for.
+    """
+    out = {"stage": "", "branch": "", "worktree": "", "head": "", "why": ""}
+    from . import wave
+    d = Path(d) if d is not None else wave.run_dir(run)
+    ids = line_ids(run, d=d)
+    if not ids:
+        return out
+    last = ids[-1]
+    out["stage"] = last
+    for s in ids:
+        if _final_exists(d, s):
+            continue
+        parked = any(d.glob(f"{s}.final.pre-resume-*"))
+        out["why"] = (
+            f"{s} of {run} has not finished"
+            + (" (resumed after its final; the mark is parked)" if parked else "")
+            + f": the pull request is cut from {last} once every stage of "
+            "the land line has finished, so no stage's commits are left "
+            "behind")
+        return out
+    wt = _sibling_worktree(run, last)
+    if wt is None:
+        out["why"] = f"{last} has no member record in the run's state"
+        return out
+    cand, head, _stage, why = landing(wt, run=run, tid=last, d=d)
+    if why or not head:
+        out["why"] = why or f"{last} has no readable HEAD"
+        return out
+    try:
+        branch = str(((wave.load_state(run).get("agents") or {})
+                      .get(last) or {}).get("branch") or "")
+    except Exception:
+        branch = ""
+    out.update(branch=branch, worktree=str(cand), head=head)
+    return out
+
+
+def main(argv=None) -> int:
+    """``python -m delfin.agent.swarm.landline RUN``: the run's cut, as JSON.
+
+    Exit 0 when the PR may be cut (``head`` is what to cut from), 3 when it
+    is blocked (``why``; a ``land_blocked`` event is written to the run's
+    log), 2 on a usage error. The operator's PR script asks this instead of
+    keying on ``zz-land.final`` and cutting from ``wave/<run>/zz-land``.
+    """
+    import json
+    import sys
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 1:
+        print("usage: python -m delfin.agent.swarm.landline RUN", file=sys.stderr)
+        return 2
+    run = args[0]
+    try:
+        got = cut(run)
+    except Exception as exc:
+        got = {"stage": "", "branch": "", "worktree": "", "head": "",
+               "why": f"the cut could not be read ({type(exc).__name__})"}
+    print(json.dumps(got))
+    if got["why"]:
+        from . import land
+        land._record(run, "land_blocked", got["stage"] or "zz-land",
+                     why=got["why"][:300])
+        return 3
+    return 0
+
+
 def park_final(run: str, tid: str, *, d=None) -> str:
     """Rename ``<tid>.final`` out of the way so the tick sees the member again.
 
@@ -221,3 +333,7 @@ def park_final(run: str, tid: str, *, d=None) -> str:
             f"({exc}); the tick would skip the member, so the resume is "
             "refused rather than half-applied") from exc
     return parked.name
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
