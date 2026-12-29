@@ -71,28 +71,10 @@ def adapt_geometry_faults(syms, P, smiles=None):
     ligand vs counter-ion) + isolated-atom verdict.  Calibrated vs 197 CCDC."""
     try:
         from delfin.weddell.detectors import find_geometry_faults as _m
-        # WEDDELL2_ORGANIC_SALT (default off): hand over the heavy-atom counts of
-        # the dot-separated SMILES fragments, so an ion pair (two large
-        # components by SMILES) is not called a broken molecule.  The reader is
-        # the eye's own dot-split + RDKit parse (charge_balance_extended,
-        # find_energy_realism.py) — never a second SMILES parser.  A fragment
-        # that does not parse leaves smiles_fragments None: the base rule
-        # stands rather than guessing an expected count.
-        smiles_fragments = None
-        if smiles and _m.organic_salt_on():
-            try:
-                from rdkit import Chem
-                sizes = []
-                for frag_smi in smiles.split("."):
-                    fm = Chem.MolFromSmiles(frag_smi, sanitize=False)
-                    if fm is None:
-                        sizes = None
-                        break
-                    sizes.append(fm.GetNumHeavyAtoms())
-                smiles_fragments = sizes
-            except Exception:
-                smiles_fragments = None
-        r = _m.analyze_frame(_atoms_T(syms, P), smiles_fragments=smiles_fragments)
+        r = _m.analyze_frame(
+            _atoms_T(syms, P),
+            smiles_fragments=(_m.smiles_fragment_sizes(smiles)
+                              if _m.organic_salt_on() else None))
         out = []
         lbl = lambda i: f"{syms[i]}{i}"
         for e in r.get("examples", []):

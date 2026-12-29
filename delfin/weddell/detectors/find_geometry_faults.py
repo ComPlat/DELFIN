@@ -208,24 +208,6 @@ LARGE_FRAG_HEAVY = 6        # a fragment is "ligand-sized" if it has >= 6 heavy
 NEAR_CONTACT_FACTOR = 1.55  # metal-free frag this close to a metal = slipped-off
 ALL_ORGANIC_SPLIT_HEAVY = 6  # all-organic: >=2 fragments each >= this -> split
 
-
-def organic_salt_on() -> bool:
-    """The WEDDELL2_ORGANIC_SALT switch, read at call time (one process can
-    judge with and without it; same pattern as falsealarm2.fa2_on).  Off by
-    default: with the switch off every verdict is today's, bit for bit."""
-    return os.environ.get("WEDDELL2_ORGANIC_SALT", "0").strip() == "1"
-
-
-def smiles_large_fragment_count(smiles_fragments) -> int:
-    """Number of LARGE fragments of the SMILES (>= ALL_ORGANIC_SPLIT_HEAVY heavy
-    atoms) — the same size band the frame's own components are judged in.
-    smiles_fragments carries the heavy-atom counts of the dot-separated SMILES
-    fragments (the caller reads them with find_energy_realism's dot-split +
-    RDKit parse, shared with the eye — never a second parser)."""
-    if not smiles_fragments:
-        return 0
-    return sum(1 for c in smiles_fragments if c >= ALL_ORGANIC_SPLIT_HEAVY)
-
 # Isolated atom (context-aware): a lone counter-ion / solvent atom (a single
 # Cl-/I-/Na+, a water O) at true ionic / vdW separation is NOT a defect.  An
 # atom is only "isolated" (a defect) when it should be bonded but slipped just
@@ -361,17 +343,50 @@ def _components(n: int, adj: List[List[int]]) -> List[List[int]]:
 # Per-frame analysis
 # -----------------------------------------------------------------------------
 
+def organic_salt_on() -> bool:
+    """The WEDDELL2_ORGANIC_SALT switch, read at call time.
+
+    An ION PAIR (tosylate, besylate, picrate, tetraphenylborate ...) is two
+    components by its SMILES, so the all-organic split rule must count the
+    fragments the SMILES declares before it calls a metal-free structure broken.
+    Default OFF: with it off every reading is the base's.
+    """
+    return os.environ.get("WEDDELL2_ORGANIC_SALT", "0").strip() == "1"
+
+
+def smiles_fragment_sizes(smiles):
+    """Heavy-atom count of each dot-separated fragment of the SMILES, or None.
+
+    REUSES the eye's own SMILES heavy-graph reader
+    (delfin.weddell.tools.eye_integrity.smiles_bond_graph, the same reader
+    find_inter_ligand_clash.smiles_anchored_adjacency uses) instead of parsing a
+    second time: the fragments are the connected components of its bond list,
+    counted with this module's own _components.  None whenever no SMILES is known,
+    RDKit is absent or the parse fails -- the caller then keeps today's rule.
+    """
+    if not smiles:
+        return None
+    try:
+        from delfin.weddell.tools.eye_integrity import smiles_bond_graph
+    except Exception:
+        return None
+    hs, bonds = smiles_bond_graph(smiles)
+    if not hs or bonds is None:
+        return None
+    adj = [[] for _ in range(len(hs))]
+    for a, b, _is_metal in bonds:
+        adj[a].append(b)
+        adj[b].append(a)
+    comps = _components(len(hs), adj)
+    return [len(c) for c in comps]
+
+
 def analyze_frame(atoms: List[Tuple[str, float, float, float]],
                   smiles_fragments: Optional[List[int]] = None) -> Dict:
     """Analyse one frame.  Returns counts + an examples list.
 
     All three break checks and the collision check share a single O(N^2)
     distance pass over the upper triangle, so the cost is one pass per frame.
-
-    smiles_fragments: the heavy-atom counts of the dot-separated fragments of
-    the SMILES, or None when no SMILES is known (the caller reads them behind
-    WEDDELL2_ORGANIC_SALT).  With None, or with the switch off, every verdict
-    is unchanged bit for bit.
     """
     n = len(atoms)
     syms = [a[0] for a in atoms]
@@ -701,21 +716,18 @@ def analyze_frame(atoms: List[Tuple[str, float, float, float]],
             # All-organic: split iff >= 2 fragments are each "large".
             n_large = sum(1 for cid in range(len(comps))
                           if comp_heavy[cid] >= ALL_ORGANIC_SPLIT_HEAVY)
-            # WEDDELL2_ORGANIC_SALT (default off): an ion pair (anilinium
-            # tosylate, tetraphenylborate) has two large FRAME components by
-            # its SMILES — a salt is not a broken molecule.  When the caller
-            # hands over the SMILES fragment sizes, the frame counts as split
-            # only when it has MORE large components than the SMILES itself
-            # has large fragments.  With smiles_fragments None (no SMILES) or
-            # with the switch off, today's rule stands unchanged.
             if organic_salt_on() and smiles_fragments is not None:
-                n_large_smiles = smiles_large_fragment_count(smiles_fragments)
-                if n_large > n_large_smiles:
+                # WEDDELL2_ORGANIC_SALT: an ION PAIR is two large components BY ITS
+                # SMILES, so it is broken only when the frame has MORE large
+                # components than the SMILES declares (one ion torn in half).
+                n_expected = sum(1 for k in smiles_fragments
+                                 if k >= ALL_ORGANIC_SPLIT_HEAVY)
+                if n_large > n_expected:
                     fragmented = True
                     frag_reason = {
                         "kind": "fragmented", "mode": "organic_split",
                         "n_large_fragments": n_large,
-                        "n_large_fragments_expected": n_large_smiles,
+                        "n_large_fragments_expected": n_expected,
                         "heavy_sizes": heavy_comp_sizes[:6],
                     }
             elif n_large >= 2:
