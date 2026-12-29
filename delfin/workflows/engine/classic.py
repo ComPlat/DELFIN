@@ -2641,6 +2641,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                             main_basisset=main_basis,
                             metal_basisset=metal_basis,
                             mode='lambda_p',
+                            # the neutral SP is in the state of initial.out (four-point scheme)
+                            neutral_broken_sym=ground_broken_sym,
                         )
 
                 if not run_orca_with_intelligent_recovery(ox_inputs[idx], ox_outputs[idx], isolate=True,
@@ -2739,6 +2741,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                             main_basisset=main_basis,
                             metal_basisset=metal_basis,
                             mode='lambda_m',
+                            # the neutral SP is in the state of initial.out (four-point scheme)
+                            neutral_broken_sym=ground_broken_sym,
                         )
 
                 if not run_orca_with_intelligent_recovery(red_inputs[idx], red_outputs[idx], isolate=True,
