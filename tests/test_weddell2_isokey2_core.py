@@ -162,8 +162,12 @@ def test_switch_off_nothing_reads_the_module(monkeypatch):
     # The frame query (a bench instrument that nothing of the package reads) imports the key lazily
     # and only with the switch on; test_weddell2_frame_query_isomer.py proves the off path never does.
     # The query lives in delfin/weddell/pick.py; bench/frame_query.py keeps the bench names by import.
-    allowed = {root / "weddell" / "pick.py", root / "weddell" / "bench" / "frame_query.py"}
+    allowed = {root / "weddell" / "bench" / "frame_query.py", root / "weddell" / "pick.py"}
     assert [p for p in users if p not in allowed] == []
+    # the registry must match reality: the product module exists and IS the
+    # second user of the lazy read (red on origin/main, where pick.py is absent)
+    assert (root / "weddell" / "pick.py").is_file()
+    assert root / "weddell" / "pick.py" in users
 
 
 def test_switch_on_installs_the_identity_and_none_restores(monkeypatch):
