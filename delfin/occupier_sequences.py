@@ -191,6 +191,15 @@ def resolve_sequences_for_delta(config: Dict[str, Any], delta: int,
         return derived
     if fixed_error is not None:
         raise fixed_error  # no d-count list either: fail as the fixed mode does
+    if not any(bundle.get(key) for key in ("even_seq", "odd_seq")):
+        # A d-count CONTROL needs no ladder of its own: when the d count falls
+        # back and the CONTROL holds none, the built-in ladder of the CONTROL
+        # template stands (never an empty sequence).
+        from .config import _load_template_defaults
+        builtin = {**config, "_occupier_sequence_blocks":
+                   _load_template_defaults().get("_occupier_sequence_blocks") or []}
+        builtin.pop("_occupier_sequence_cache", None)
+        bundle = _resolve_fixed_sequences_for_delta(builtin, delta, parity_hint)
     return bundle
 
 

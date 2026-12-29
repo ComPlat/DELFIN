@@ -298,9 +298,11 @@ REDOX_ACTIVE_LIGANDS: Tuple[Tuple[str, str], ...] = (
 # an acceptor only takes electrons (radical anions), a donor only gives them
 # (radical cations), "both" does either.  The alpha-diimines and N-heteroaryl
 # diimines are pi acceptors, bpy -> bpy*- (Scarborough et al., Inorg. Chem.
-# 2011, 50, 12446; Chirik and Wieghardt 2010); porphyrin and phthalocyanine
-# are taken as acceptors as decided (ring reductions: Roemelt et al. 2017;
-# Lever 1999).  Corroles are non-innocent as the oxidised corrole*2- on a
+# 2011, 50, 12446; Chirik and Wieghardt 2010).  Porphyrins and phthalocyanines
+# go both ways: ring reductions (Roemelt et al. 2017; Lever 1999) and the
+# porphyrin pi radical cation of P450 compound I, Fe(IV)=O(por*+) (Rittle and
+# Green, Science 2010, 330, 933), and Pc ring oxidations (Lever 1999).
+# Corroles are non-innocent as the oxidised corrole*2- on a
 # M(III) centre (Ghosh, Chem. Rev. 2017, 117, 3798): donors.  Formazanate
 # (Gilroy and Otten, Chem. Soc. Rev. 2020, 49, 85) and dithiolene (Eisenberg
 # and Gray, Inorg. Chem. 2011, 50, 9741) go both ways.  The dioxolene,
@@ -310,8 +312,11 @@ REDOX_ACTIVE_LIGANDS: Tuple[Tuple[str, str], ...] = (
 # amidophenolate or diamide gives an electron (radical cation), a quinone,
 # iminoquinone or diiminoquinone takes one (radical anion), so Fe(I)(IBQ)2Cl
 # still reaches Fe(III)(ISQ)2Cl.  "level": read from the donor-carbon bonds.
+# A diimine is never a radical cation, so a bis-diimine complex gets no
+# anion-plus-cation pair on the same d^n (one archived BrokenSym 5,2 winner
+# of a bridged bis-diimine Fe(III) is given up for that, user decision 29.12.2026).
 REDOX_DIRECTION: Dict[str, str] = {
-    "diimine": "anion", "azolylpyridine": "anion", "porphyrin": "anion", "phthalocyanine": "anion",
+    "diimine": "anion", "azolylpyridine": "anion", "porphyrin": "both", "phthalocyanine": "both",
     "corrole": "cation", "formazanate": "both", "dithiolene": "both",
     "dioxolene": "level", "iminosemiquinone": "level", "phenylenediamide": "level",
 }
@@ -780,15 +785,21 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
         electrons_even = str(parity_hint).lower().startswith("even")
     shift = charge_shift(info)
     n_parent, initial = initial_ligand_radicals(config, info)
-    # The unit directions (redox_directions, review C5) are recorded but not
-    # applied: limiting the hidden radicals to them cost three archived winners
-    # (Mn phthalocyanine m = 6 twice, a bis-diimine Fe(III) BrokenSym 5,2;
-    # archive run of 29.12.2026), so it waits for the user's decision.
+    # The hidden radicals follow the units' directions (review C5,
+    # REDOX_DIRECTION); OCCUPIER_initial_bs=yes lifts the limit at the parent.
+    units = info.get("redox_ligands")
+    directions = info.get("redox_directions")
+    if directions is not None and (units is None or len(directions) != len(units)):
+        directions = None
+    from delfin.common.control_validator import _as_occupier_initial_bs
+    if int(delta) + shift == 0 and _as_occupier_initial_bs(config.get(INITIAL_BS_KEY)) == "yes":
+        directions = None
     result = dcount_candidates(d_parent=int(info["d"]), delta=int(delta) + shift, metal=str(info["metal"]),
                                n_metals=int(info.get("n_metals", 1)), electrons_even=electrons_even,
                                ligand_radical_pairs=True, ligand_radical_triples=True,
                                parent_ligand_radical=n_parent > 0, parent_ligand_radicals=n_parent,
-                               redox_ligand_radicals=redox_ligand_radicals(info))
+                               redox_ligand_radicals=redox_ligand_radicals(info),
+                               ligand_unit_directions=directions)
     if result.sequence is None:
         return None, result.reason
     initial_note = initial if int(delta) + shift == 0 else ""
@@ -894,6 +905,15 @@ def dcount_bundle(config: Dict[str, Any], delta: int, fixed_bundle: Dict[str, An
     return bundle, note
 
 
+def _builtin_ladder(config: Dict[str, Any]) -> bool:
+    """Whether the fixed list is the CONTROL template's ladder (the CONTROL wrote none of its own)."""
+    blocks = config.get("_occupier_sequence_blocks")
+    if not blocks:
+        return True
+    from delfin.config import _load_template_defaults
+    return blocks == _load_template_defaults().get("_occupier_sequence_blocks")
+
+
 def sequence_note(config: Dict[str, Any], delta: int, sequence, is_even: Optional[bool]) -> str:
     """The OCCUPIER.txt line naming the sequence source; "" outside dcount mode."""
     if not dcount_mode(config):
@@ -902,7 +922,8 @@ def sequence_note(config: Dict[str, Any], delta: int, sequence, is_even: Optiona
     found, text = dcount_resolution(config, delta, parity)
     if is_dcount_sequence(sequence) and found is not None:
         return f"Sequence source: {text}"
-    return f"Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: {text})"
+    ladder = "; built-in ladder of the CONTROL template" if _builtin_ladder(config) else ""
+    return f"Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: {text}{ladder})"
 
 
 # --------------------------------------------------------------- smart recalc

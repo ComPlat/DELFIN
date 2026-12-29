@@ -101,25 +101,37 @@ def test_nickel_azolylpyridine_gets_the_antiferro_ligand_radical():
     assert (1, "1,1") in _pairs(seq)
 
 
-def test_bridged_bis_phenanthroline_iron_three_gets_bs52_under_auto():
-    # Fe(III) d5 high spin with two antiferro-coupled phen radicals; before, one unit capped it at one radical
+def test_bridged_bis_phenanthroline_iron_three_gets_its_diimine_radical_anion_pair():
+    # two units count twice: the pair of phen radical anions on Fe d3 (BS 3,2).  BS 5,2 on d5 would
+    # need a phen radical cation, which a diimine is not (review C5, user decision 29.12.2026:
+    # acceptor only; the one archived BS 5,2 winner of this kind is given up)
     info, seq, note = _initial(FE3_BRIDGED_BIS_PHEN)
     assert (info["metal"], info["d"]) == ("Fe", 5)
-    assert (4, "5,2") in _pairs(seq)
+    assert (2, "3,2") in _pairs(seq) and (4, "5,2") not in _pairs(seq)
     assert "2 redox-active ligand units (diimine x2)" in note
 
 
-def _same_dn_pair(d, seq_n):
-    origins = dcount_candidates(d_parent=d, delta=0, metal="Fe", parent_ligand_radicals=seq_n).origins
+# Fe(III) with one amidophenolate (gives an electron) and one iminobenzoquinone (takes one)
+FE_AP_IBQ_CL = ("Cl[Fe-2]12(Oc3ccccc3N1c1ccccc1)[O+]=C1C=CC=CC1=[N+]2c1ccccc1", 0)
+
+
+def _same_dn_pair(d, seq_n, directions=None):
+    origins = dcount_candidates(d_parent=d, delta=0, metal="Fe", parent_ligand_radicals=seq_n,
+                                ligand_unit_directions=directions).origins
     return any(f"parent-ligand-pair-bs:d{d}:" in o or f"parent-ligand-pair-ferro:d{d}:" in o
                for row in origins for o in row)
 
 
-def test_the_same_dn_ligand_to_ligand_pair_needs_two_units_under_auto():
-    # two units in one molecule: auto offers the radical-anion + radical-cation pair on d5 (red before)
-    info, seq, _note = _initial(FE3_BRIDGED_BIS_PHEN)
-    assert seq == dcount_candidates(d_parent=5, delta=0, metal="Fe", parent_ligand_radicals=2).sequence
-    assert _same_dn_pair(5, 2)
+def test_the_same_dn_ligand_to_ligand_pair_needs_two_units_that_can_carry_it():
+    # Fe(III)(AP)(IBQ)Cl: the AP gives, the IBQ takes an electron, so the pair on d5 is offered
+    info, seq, _note = _initial(FE_AP_IBQ_CL)
+    assert info["d"] == 5 and info["redox_directions"] == ["cation", "anion"]
+    assert seq == dcount_candidates(d_parent=5, delta=0, metal="Fe", parent_ligand_radicals=2,
+                                    ligand_unit_directions=["cation", "anion"]).sequence
+    assert (4, "5,2") in _pairs(seq) and _same_dn_pair(5, 2, ["cation", "anion"])
+    # two diimines cannot: no same-d^n pair
+    assert not _same_dn_pair(5, 2, ["anion", "anion"])
+
 
 
 def test_one_unit_gets_no_ligand_to_ligand_pair_under_auto_but_under_yes():

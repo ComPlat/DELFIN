@@ -143,7 +143,9 @@ def test_occupier_txt_names_the_source_only_in_dcount_mode():
     fallback = sequence_note({"OCCUPIER_candidates": "dcount",
                               "_occupier_dcount_parent": {"status": "no_smiles", "reason": "no SMILES"}},
                              1, [{"index": 1, "m": 1, "BS": ""}], True)
-    assert fallback == "Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: no SMILES)"
+    # no ladder in this config: the built-in one stood in, and the note says so (29.12.2026)
+    assert fallback == ("Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: no SMILES; "
+                        "built-in ladder of the CONTROL template)")
     assert sequence_note({}, 1, seq, True) == ""
 
 

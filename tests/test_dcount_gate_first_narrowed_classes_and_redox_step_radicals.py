@@ -223,3 +223,52 @@ def test_a_fallback_line_is_logged_once_per_run_not_once_per_process(caplog):
         dcount_bundle(config, 0, {})
     lines = [r for r in caplog.records if "fixed sequence" in r.getMessage()]
     assert len(lines) == 2
+
+
+# ----------------------------------------------------------------- C5
+
+FE_IBQ2_CL = ("Cl[Fe-4]12([O+]=C3C=CC=CC3=[N+]1c1ccccc1)[O+]=C1C=CC=CC1=[N+]2c1ccccc1", 0)
+FE_CAT_CL2 = ("[Cl][Fe-]1([Cl])Oc2ccccc2O1", 0)                                  # Fe(III) catecholate
+FE_PORPHINE = ("C1=CC2=[N+]3C1=Cc1ccc4[n]1[Fe-2]31[n]3c(ccc3=CC3=[N+]1C(=C4)C=C3)=C2", 0)
+FE_CORROLE = ("C1=CC2=[N+]3C1=Cc1ccc4[n]1[Fe-]31[n]3c(ccc32)C=c2ccc([n]21)=C4", 0)
+
+
+@pytest.mark.parametrize("case, expected", [
+    (FE_IBQ2_CL, ["anion", "anion"]),                  # drawn at the quinone level: takes an electron
+    (FE_CAT_CL2, ["cation"]),                          # drawn as catecholate: gives one
+    (BPY3.format(M="Ru-4"), ["anion"] * 3),            # diimines: acceptors only
+    (FE_PORPHINE, ["both"]),                           # porphyrin: both ways (compound I)
+    (FE_CORROLE, ["cation"]),                          # corrole: donor (corrole*2-)
+])
+def test_each_unit_records_which_way_its_radical_goes(case, expected):
+    # red before: no unit directions
+    smiles, charge = case if isinstance(case, tuple) else (case, 2)
+    assert parent_from_smiles(smiles, charge).get("redox_directions") == expected
+
+
+def test_three_diimines_get_no_radical_cation_states_at_the_start():
+    # [Ru(bpy)3]2+: d5, d4 and d3 with one, two and three bpy*- stay; the d7, d6, d8 and d5/d7/d9
+    # branches that need a bpy radical cation go (m 9 and BS 5,3 with them): 10 candidates, not 12
+    smiles = BPY3.format(M="Ru-4")
+    _info, pairs, seq = _list(smiles, 2, 0)
+    assert len(seq) == 10 and (9, "") not in pairs and (3, "5,3") not in pairs
+    assert (7, "") in pairs and (1, "3,3") in pairs                       # d3 with three bpy*-
+    _info, yes_pairs, yes_seq = _list(smiles, 2, 0, "yes")
+    assert len(yes_seq) == 12 and (9, "") in yes_pairs                     # yes lifts the limit
+
+
+def test_iron_bis_iminobenzoquinone_still_reaches_bs52():
+    # pin of decision E with C5: the quinone-level drawing takes the two electrons
+    info, pairs, _seq = _list(*FE_IBQ2_CL, 0)
+    assert info["d"] == 7 and (4, "5,2") in pairs
+
+
+@pytest.mark.parametrize("radicals, directions, expected", [
+    (1, None, {-1, 1}), (2, None, {-2, 0, 2}), (3, None, {-3, -1, 1, 3}),
+    (2, ["anion", "anion"], {2}), (2, ["cation", "anion"], {0}), (1, ["both"], {-1, 1}),
+    (3, ["anion", "anion"], set()),                    # fewer units than radicals
+])
+def test_the_net_transfers_follow_the_unit_directions(radicals, directions, expected):
+    # red before: no such function
+    from delfin import occupier_dcount
+    assert occupier_dcount.hidden_radical_transfers(radicals, directions) == expected
