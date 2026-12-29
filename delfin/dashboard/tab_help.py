@@ -173,7 +173,7 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
             ("Multi-run CONTROL (RUNS)",
              "One CONTROL file drives many systems; unattended mode runs without "
              "interaction. See docs/unattended_mode.md.",
-             "RUNS"),
+             "—"),
             ("QMMM region splitting",
              "A ``$`` separator line splits QM and MM regions; preserved for "
              "follow-up jobs. No CONTROL key needed.",
