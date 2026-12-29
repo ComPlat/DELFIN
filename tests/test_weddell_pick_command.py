@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -352,3 +353,217 @@ def test_J9_weddell_judge_stdout_is_md5_identical_after_the_change(tmp_path):
     else:
         again = judge_stdout_digest(str(REPO), env)
         assert digest == again, f"judge stdout is not deterministic: {digest} vs {again}"
+
+
+# ---------------------------------------------------------------- M-series: kill the surviving mutants
+# The land duty mutates the changed lines of delfin/weddell/pick.py,
+# delfin/cli_weddell_pick.py and delfin/weddell/bench/frame_query.py one
+# operator at a time; a mutant survives when no test fails on it.  Each test
+# below asserts the exact value or branch its mutant flips, so every mutant of
+# the changed lines must make one of these tests fail.  Each one imports
+# delfin.weddell.pick (or the bench module's names), so on the base (origin/main,
+# where neither module exists as product code) the test is red for the reason it
+# names: ModuleNotFoundError: No module named 'delfin.weddell.pick'.
+
+
+def test_M_isomer_levels_are_the_four_documented_levels():
+    import delfin.weddell.pick as pk
+    # pick.py line 74: the tuple element "strict" (and the whole tuple).
+    assert pk.ISOMER_LEVELS == ("strict", "mirror", "coord", "coord_mirror")
+
+
+def test_M_all_operators_allow_all_six_comparison_operators():
+    import delfin.weddell.pick as pk
+    # pick.py line 80: the _ALL tuple.  A mutant that drops or changes one
+    # operator makes parse_where reject that operator for an int field.
+    assert set(pk._ALL) == {"=", "!=", "<", "<=", ">", ">="}
+    for op in ("=", "!=", "<", "<=", ">", ">="):
+        term = pk.parse_where(f"n_hard{op}3")[0]
+        assert term["op"] == op, op
+
+
+def test_M_window_fields_reject_the_equality_operators():
+    import delfin.weddell.pick as pk
+    # pick.py line 81: the _WINDOW tuple.  A mutant that adds "=" or "<=" here
+    # makes parse_where accept F=1.3, which the product must refuse.
+    assert set(pk._WINDOW) == {"<", "<=", ">", ">="}
+    for op in ("<", "<=", ">", ">="):
+        assert pk.parse_where(f"F{op}1.3")[0]["op"] == op
+    for op in ("=", "!="):
+        with pytest.raises(ValueError, match="F cannot be compared with"):
+            pk.parse_where(f"F{op}1.3")
+
+
+def test_M_same_fields_accept_only_equality_operators():
+    import delfin.weddell.pick as pk
+    # pick.py line 82: the _SAME tuple.  A mutant that adds "<" here makes
+    # parse_where accept M<Pt, which the product must refuse.
+    assert set(pk._SAME) == {"=", "!="}
+    assert pk.parse_where("M=Pt")[0]["op"] == "="
+    assert pk.parse_where("M!=Pt")[0]["op"] == "!="
+    with pytest.raises(ValueError, match="M cannot be compared with"):
+        pk.parse_where("M<Pt")
+
+
+def test_M_verdict_and_fine_field_groups_are_the_exact_documented_sets():
+    import delfin.weddell.pick as pk
+    # pick.py lines 94-95: the two field-group tuples.  A mutant that drops a
+    # member changes which fields trigger the judge / the fine table.
+    assert set(pk._VERDICT_FIELDS) == {"n_hard", "clean", "hard"}
+    assert set(pk._FINE_FIELDS) == {"F", "F_met", "F_lig", "Z", "max_s"}
+    # the groups drive the judge trigger: a verdict field starts the judge even
+    # when judge is None (the mutant that empties _VERDICT_FIELDS skips it)
+    frames = [(["Pt", "N", "N", "N", "N"], np.zeros((5, 3)))]
+    called = []
+    real = pk.judge_frames
+
+    def fake_judge(frames_arg, smiles=None, config="best"):
+        called.append(frames_arg)
+        return [{"n_hard": 0, "n_findings": 0} for _ in frames_arg]
+
+    pk.judge_frames = fake_judge
+    try:
+        pk.pick(frames, ["clean"], None, judge=None, sort="input")
+        assert len(called) == 1, "clean must trigger the judge when judge is None"
+    finally:
+        pk.judge_frames = real
+
+
+def _ferrocene(tilt=0.0):
+    """Fe between two eta-5 C5H5 faces, built from numbers (the bench query's fixture)."""
+    syms, pts = ["Fe"], [np.zeros(3)]
+    for sign in (1.0, -1.0):
+        for k in range(5):
+            a = 2.0 * math.pi * k / 5.0 + (0.0 if sign > 0 else math.pi / 5.0)
+            syms.append("C")
+            pts.append(np.array([1.21 * math.cos(a), 1.21 * math.sin(a), sign * 1.65]))
+            syms.append("H")
+            pts.append(np.array([2.29 * math.cos(a), 2.29 * math.sin(a), sign * (1.65 + tilt)]))
+    return syms, np.array(pts)
+
+
+def test_M_a_centre_without_claimed_ring_atoms_has_no_hapto_faces():
+    import delfin.weddell.pick as pk
+    # pick.py line 112 (`if not left: return []`): the empty-face guard.  The
+    # ideal square-planar Pt(N)4 frame claims no ring carbons, so _fq_faces
+    # returns [] at this guard.  The mutant `if not left: return []` -> `if
+    # False: ...` would walk the empty adjacency dict and KeyError instead.
+    rec = pk.describe(["Pt", "N", "N", "N", "N"],
+                      np.array([[0, 0, 0], [2.0, 0, 0], [-2.0, 0, 0], [0, 2.0, 0], [0, -2.0, 0]], float),
+                      None, judge=False, fine=False)
+    assert rec["centers"][0]["hapto"] == []
+
+
+def test_M_the_eta_faces_are_grouped_by_the_distance_graph():
+    import delfin.weddell.pick as pk
+    # pick.py lines 114 (the rx_graph call), 121 (`while left`), 123 (`for b in
+    # adj[stack.pop()]`), 125 (`if b in left`): the face-grouping walk.  A
+    # mutant on any of these changes the face sizes of ferrocene's two eta-5
+    # faces; asserting the exact sorted sizes [5, 5] kills them.
+    rec = pk.describe(*_ferrocene(), None, judge=False, fine=False)
+    centre = rec["centers"][0]
+    assert centre["hapto"] == [5, 5]
+    assert centre["CN"] == 2
+
+
+def test_M_describe_reads_the_judge_only_when_asked_and_handles_errors():
+    import delfin.weddell.pick as pk
+    import delfin.common.weddell_judge as wj
+    # pick.py lines 180 (`if reading is None and judge`) and 184 (`if
+    # reading.get("error") or not isinstance(n_hard, int)`).  The mutants:
+    # skipping the judge (180), never checking the error (184).
+    syms, pts = _frame(11)
+    rec = pk.describe(list(syms), np.array(pts), None, judge=False, fine=False)
+    assert rec["n_hard"] is None and rec["clean"] is None     # the no-judge branch
+    real = wj.judge_xyz
+    calls = []
+
+    def fake_judge(text, smiles=None, mode="full", frames="all", config="best"):
+        calls.append(text)
+        return {"frames": [{"index": 0, "n_hard": 0, "n_findings": 0}]}
+
+    wj.judge_xyz = fake_judge
+    try:
+        rec = pk.describe(list(syms), np.array(pts), None, judge=True, fine=False)
+        assert len(calls) == 1, "judge=True must judge exactly once"
+        assert rec["n_hard"] == 0 and rec["clean"] is True and rec["n_findings"] == 0
+    finally:
+        wj.judge_xyz = real
+    # line 184: `if reading.get("error") or not isinstance(n_hard, int)`.
+    # The mutant `or` -> `and` differs in exactly two inputs: (a) a reading
+    # WITH an error AND an integer n_hard -- the original forces n_hard to
+    # None, the mutant keeps the integer; (b) a reading WITHOUT an error but
+    # with a non-integer n_hard -- the original forces None, the mutant keeps
+    # the value.  Both are fed through describe's documented `reading`
+    # parameter (the same shape judge_frames returns).
+    rec = pk.describe(list(syms), np.array(pts), None,
+                      reading={"error": "boom", "n_hard": 2, "n_findings": 5},
+                      judge=False, fine=False)
+    assert rec["n_hard"] is None and rec["clean"] is None, "an errored reading must force n_hard None"
+    rec = pk.describe(list(syms), np.array(pts), None,
+                      reading={"n_hard": "garbage", "n_findings": 3},
+                      judge=False, fine=False)
+    assert rec["n_hard"] is None and rec["clean"] is None, "a non-int n_hard must force None"
+
+
+def test_M_the_bench_module_exports_the_product_names_in_all():
+    # frame_query.py line 25: the __all__ tuple.  The mutant drops or renames
+    # one name; the product command and the bench CLI import exactly these.
+    from delfin.weddell.bench import frame_query as fq
+    assert set(fq.__all__) == {"FACE_CC_MAX", "FIELDS", "ISOMER_LEVELS", "ISOKEY2_OFF",
+                               "NOT_JUDGED", "NO_CENTRE", "Frame", "describe", "describe_frame",
+                               "format_record", "isomer_groups", "isokey2_on", "judge_frames",
+                               "main", "parse_where", "pick"}
+    for name in fq.__all__:
+        assert hasattr(fq, name), name
+
+
+def test_M_a_missing_xyz_file_exits_2_without_a_traceback(tmp_path, capsys):
+    # cli_weddell_pick.py line 62: `raise ValueError(...) from None`.  The
+    # mutant `drop_raise` (a bare `raise`) re-raises the OSError instead of
+    # converting it, so cli.main -- which catches only ValueError -- lets the
+    # OSError escape as a traceback and the test ERRORS (a kill).  Two cases:
+    # a missing file (FileNotFoundError) and an unreadable one
+    # (PermissionError, forced with chmod 000; measured to raise in this cage).
+    from delfin import cli
+    missing = tmp_path / "nowhere.xyz"
+    rc = cli.main(["weddell", "pick", str(missing), "--where", "CN=4", "--no-judge"])
+    err = capsys.readouterr().err
+    assert rc == 2, err
+    assert "no such file" in err and "Traceback" not in err
+    unreadable = tmp_path / "locked.xyz"
+    unreadable.write_text("1\n\nN 0.0 0.0 0.0\n", encoding="utf-8")
+    unreadable.chmod(0o000)
+    try:
+        rc = cli.main(["weddell", "pick", str(unreadable), "--where", "CN=4", "--no-judge"])
+        err = capsys.readouterr().err
+        assert rc == 2, err
+        assert "cannot read" in err and "Traceback" not in err
+    finally:
+        unreadable.chmod(0o644)
+
+
+def test_M_a_line_longer_than_the_cap_is_a_usage_error_not_a_traceback(tmp_path, capsys):
+    # cli_weddell_pick.py lines 64-65: the long-line guard and its raise.
+    # The mutants: swap_operator `>` -> `<` (the guard fires on every SHORT
+    # line, so any ensemble read fails), drop_raise (the ValueError is never
+    # raised, so a long line is read and the pick runs on truncated data).
+    # Asserting exit 2 with the line named kills swap_operator; asserting
+    # _read_frames itself raises on a long file and NOT on a short one kills
+    # drop_raise.
+    from delfin import cli
+    from delfin.cli_weddell_pick import _read_frames, MAX_LINE_BYTES
+    long_line = "N " + "x" * (MAX_LINE_BYTES + 10)
+    path = tmp_path / "long.xyz"
+    path.write_text(f"1\ncomment\n{long_line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="longer than"):
+        _read_frames(path)
+    # the guard does NOT fire on a short line (kills swap_operator at the API
+    # level too: the mutant raises on every line)
+    short = tmp_path / "short.xyz"
+    short.write_text("1\ncomment\nN 0.0 0.0 0.0\n", encoding="utf-8")
+    assert len(_read_frames(short)) == 1
+    rc = cli.main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge"])
+    err = capsys.readouterr().err
+    assert rc == 2, err
+    assert "Traceback" not in err and "longer than" in err
