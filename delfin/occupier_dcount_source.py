@@ -28,7 +28,9 @@ log and in OCCUPIER.txt: no SMILES, several metals, a bond cut that cannot
 read the SMILES, a donor writing the cut would misread (a pyridine-type
 aromatic N or an N/P/As/O/S/Se donor with implicit hydrogens on a plain bond,
 a C donor with implicit hydrogens), an oxidation state outside the window of
-``PLAUSIBLE_OXIDATION_STATES``, an electron parity the d count cannot give.
+``PLAUSIBLE_OXIDATION_STATES``, a high oxidation state with no oxo, imido, nitrido or
+fluoride donor (``HIGH_OXIDATION_STATE_NEEDS_HARD_DONOR``), an electron parity the d
+count cannot give.
 
 Smart recalc: d-count candidates carry indices that name the configuration
 (``candidate_index``), so their files never shift and never meet the fixed
@@ -313,6 +315,50 @@ def redox_ligand_summary(names: List[str]) -> str:
     return ", ".join(f"{n} x{c}" if c > 1 else n for n, c in counts.items())
 
 
+# The lowest oxidation state read from a SMILES that needs a hard pi-donor on
+# the metal (user decision 29.12.2026, Fable finding 2).  High-valent late 3d
+# metals are stabilised by oxo, imido, nitrido or fluoride ligands (Riedel and
+# Kaupp, Coord. Chem. Rev. 2009, 253, 606, doi:10.1016/j.ccr.2008.07.014;
+# Winkler and Gray, Struct. Bond. 2011, 17, doi:10.1007/430_2011_55); without
+# one, a reading such as Mn(V) d2 is more likely a closed-shell drawing of
+# radical ligands, which the electron parity cannot catch (it moves the d
+# count by two).  A stated metal_oxidation_state is not gated.  The 4d/5d thresholds are
+# set conservatively one step higher than the late-3d pattern, where Ru(IV),
+# Os(IV/V), Ir(IV), Pt(IV) and Pd(IV) complexes without such a donor are
+# common; Ti, V, Nb, Ta, Mo, W, Tc and Re are not gated (d0/d1 halides,
+# alkyls and hydrides).  For Ni, Cu, Rh, Pd, Pt, Ag and Au the plausibility
+# window (PLAUSIBLE_OXIDATION_STATES) already stops lower; the rows say the rule.
+HIGH_OXIDATION_STATE_NEEDS_HARD_DONOR: Dict[str, int] = {
+    "Cr": 5, "Mn": 5, "Fe": 4, "Co": 4, "Ni": 4, "Cu": 4,
+    "Ru": 6, "Os": 6, "Rh": 5, "Ir": 5, "Pd": 5, "Pt": 5, "Ag": 4, "Au": 4,
+}
+
+
+def _hard_pi_donor(metal, bond) -> bool:
+    """Oxo (terminal O, no H), nitrido (terminal N, no H), imido (N double/triple to the metal), fluoride."""
+    from rdkit import Chem
+    donor = bond.GetOtherAtom(metal)
+    symbol = donor.GetSymbol()
+    terminal = donor.GetDegree() == 1 and donor.GetTotalNumHs() == 0
+    if symbol == "F":
+        return True
+    if symbol == "O":
+        return terminal
+    if symbol == "N":
+        return terminal or (bond.GetBondType() in (Chem.BondType.DOUBLE, Chem.BondType.TRIPLE)
+                            and donor.GetDegree() <= 2)
+    return False
+
+
+def high_oxidation_state_supported(mol, metal_idx: int, oxidation_state: int) -> bool:
+    """False when the oxidation state read is high (HIGH_OXIDATION_STATE_NEEDS_HARD_DONOR) with no hard pi-donor."""
+    metal = mol.GetAtomWithIdx(int(metal_idx))
+    threshold = HIGH_OXIDATION_STATE_NEEDS_HARD_DONOR.get(metal.GetSymbol())
+    if threshold is None or int(oxidation_state) < threshold:
+        return True
+    return any(_hard_pi_donor(metal, bond) for bond in metal.GetBonds())
+
+
 _XYZ_ATOM = re.compile(r"^\s*([A-Z][a-z]?)\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
                        r"\s+[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?\s*$")
 
@@ -427,6 +473,12 @@ def parent_from_smiles(smiles: str, charge: Optional[int], oxidation_state: Any 
         return _no("implausible", f"{metal}({_ROMAN[os_]}) d{d} read from the {smiles_source} lies outside "
                                   f"the plausible window; set {OXIDATION_STATE_KEY} if it is meant",
                    metal=metal, n_metals=1, os=os_, d=d)
+    if not high_oxidation_state_supported(mol, metals_idx[0], os_):
+        return _no("high_os_without_hard_donor",
+                   f"oxidation state {_ROMAN[os_]} of {metal} read from the SMILES without an "
+                   "oxo/imido/nitrido/fluoride donor; likely a closed-shell drawing of radical ligands; "
+                   f"fixed sequence used (set {OXIDATION_STATE_KEY} if it is meant)",
+                   metal=metal, n_metals=1, os=os_, d=d, charge_shift=shift, redox_ligands=ligands)
     return {"status": "ok", "reason": "", "metal": metal, "n_metals": 1, "os": os_, "d": d,
             "source": smiles_source, "charge_shift": shift, "redox_ligands": ligands}
 

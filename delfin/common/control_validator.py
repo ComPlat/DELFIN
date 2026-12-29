@@ -2275,7 +2275,8 @@ OCCUPIER_CANDIDATES_HELP = (
     "the metal-centred and the ligand-centred states (one, two or three ligand radicals, and at the "
     "start d(n+1) or d(n-1) with one ligand radical, with broken symmetry only between real spin "
     "centres). Without a SMILES (and without metal_oxidation_state), with "
-    "several metals or an implausible oxidation state dcount uses the fixed ladder and OCCUPIER.txt "
+    "several metals, an implausible oxidation state or a high one without an oxo, imido, nitrido or "
+    "fluoride donor (e.g. Mn(V), Fe(IV)) dcount uses the fixed ladder and OCCUPIER.txt "
     "says why. The older key OCCUPIER_method=auto|manually is still read; where both are set and "
     "disagree, OCCUPIER_candidates wins."
 )

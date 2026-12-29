@@ -94,3 +94,46 @@ def test_parent_pairs_and_triples_pass_the_orca_convention_check(d, radicals):
             na, nb = (int(x) for x in e["BS"].split(","))
             assert abs(na - nb) + 1 == e["m"] and na >= nb >= 1
             assert by_index[e["from"]]["m"] == na + nb + 1 and not by_index[e["from"]]["BS"]
+
+
+# F. a high oxidation state needs an oxo, imido, nitrido or fluoride donor ------
+
+MN_AP2_CL = "Cl[Mn]12(Oc3ccccc3N1c1ccccc1)Oc1ccccc1N2c1ccccc1"   # Mn(V) d2 as drawn: two amidophenolates
+
+
+@pytest.mark.parametrize("smiles, charge", [
+    (MN_AP2_CL, 0),                       # radical ligands drawn as dianions
+    ("Cl[Mn]123Oc4ccccc4C=[N+]1CC[N+]2=Cc1ccccc1O3", 2),
+    ("Cl[Fe](Cl)(Cl)Cl", 0),              # Fe(IV) without a hard donor
+    (CR_CAT3, 0),                         # Cr(VI) d0: Cr(III)(SQ)3 drawn closed-shell
+])
+def test_a_high_oxidation_state_without_a_hard_donor_falls_back(smiles, charge):
+    info = parent_from_smiles(smiles, charge)
+    assert info["status"] == "high_os_without_hard_donor", info
+    assert "without an oxo/imido/nitrido/fluoride donor; likely a closed-shell drawing of radical ligands; " \
+           "fixed sequence used" in info["reason"]
+    seq, note = dcount_resolution({"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": info,
+                                   "charge": charge}, 0, None)
+    assert seq is None and "oxo/imido/nitrido/fluoride" in note
+
+
+@pytest.mark.parametrize("smiles, charge, metal, os_", [
+    ("N#[Mn-3](C#N)(C#N)(C#N)(C#N)C#N", -3, "Mn", 5),                 # Mn(V) nitrido
+    ("O=[Cr-](Cl)(Cl)(Cl)Cl", -1, "Cr", 5),                           # Cr(V) oxo
+    ("O=[Fe-3]([NH3+])([NH3+])([NH3+])([NH3+])[NH3+]", 2, "Fe", 4),   # Fe(IV)=O
+    ("CC(C)N=[Mn](Cl)(Cl)Cl", 0, "Mn", 5),                            # Mn(V) imido
+    ("F[Mn-](F)(F)(F)(F)F", -1, "Mn", 5),                             # Mn(V) fluoride
+])
+def test_a_high_oxidation_state_with_a_hard_donor_stays(smiles, charge, metal, os_):
+    info = parent_from_smiles(smiles, charge)
+    assert (info["status"], info["metal"], info["os"]) == ("ok", metal, os_), info
+
+
+def test_a_stated_high_oxidation_state_is_not_gated():
+    info = parent_from_smiles(MN_AP2_CL, 0, "+5")
+    assert (info["status"], info["d"]) == ("ok", 2)
+
+
+def test_neutral_iron_tris_catecholate_still_falls_back_as_implausible():
+    info = parent_from_smiles("[Fe]123(Oc4ccccc4O1)(Oc4ccccc4O2)Oc1ccccc1O3", 0)
+    assert info["status"] == "implausible"
