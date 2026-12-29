@@ -47,14 +47,17 @@ from __future__ import annotations
 import sys
 import time
 
-from . import land, review_defects, review_recall
+from . import land, review_defects, review_recall, review_repeats
 
 #: The cap on repeats: a ceiling so a typo (``--repeats 300``) is refused
-#: instead of paid for. Same word and same shape as review_repeats.
-REPEATS_MAX = 20
+#: instead of paid for. NOT a second copy: review_repeats owns this bound and
+#: the refusal text, so the two live verbs cannot drift apart and quote
+#: different ceilings for the same flag.
+REPEATS_MAX = review_repeats.REPEATS_MAX
 #: Default repeats: three, so one queue hiccup is not a miss and one lucky
-#: answer is not a catch. Changing it changes the instrument.
-DEFAULT_REPEATS = 3
+#: answer is not a catch. Changing it changes the instrument. Bound to the
+#: same source for the same reason.
+DEFAULT_REPEATS = review_repeats.REPEATS_DEFAULT
 
 #: The brief a historical diff gets. There is no task brief in the history,
 #: so the case's own id is used under one fixed sentence -- identical on every

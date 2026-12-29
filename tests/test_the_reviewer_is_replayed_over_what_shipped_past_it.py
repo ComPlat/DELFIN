@@ -29,7 +29,22 @@ import pytest
 
 from delfin.agent import cli
 from delfin.agent.swarm import land as pr_bot
-from delfin.agent.swarm import replay
+
+try:
+    from delfin.agent.swarm import replay
+except ImportError:
+    # The base has no replay module. Binding one would let this file be
+    # collected there and pass with a stand-in, which measures nothing; the
+    # stand-in instead raises when a test touches the real component, so the
+    # file still COLLECTS on the base and every test fails for the reason it
+    # names (no replay verb to drive), not in pytest's collection step.
+    class _NoReplay:
+        def __getattr__(self, name):
+            raise AssertionError(
+                "delfin.agent.swarm.replay does not exist on this tree: the "
+                "replay verb this file drives is not there to be driven")
+
+    replay = _NoReplay()
 
 
 def _shipped_diff(name: str) -> str:
