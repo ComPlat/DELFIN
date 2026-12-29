@@ -258,3 +258,44 @@ def test_the_collector_reads_the_input_file_when_the_output_has_no_echo(tmp_path
     own = _main_job(tmp_path / "own" / "ox_step_1.inp", "%scf BrokenSym 1,1 end")
     _append_reorganisation(own, own="%scf BrokenSym 1,1 end")
     assert warn_unrequested_broken_symmetry(out, own) == []
+
+
+# ------------------------------------------- IP/EA ions of a many-spin BS parent
+
+@pytest.mark.parametrize("parent_broken_sym, warned", [
+    ("%scf BrokenSym 3,1 end", True),
+    ("%scf\n  BrokenSym 5,5\nend", True),
+    ("%scf BrokenSym 1,1 end", False),
+    ("", False),
+])
+def test_ip_ea_ions_of_a_parent_with_more_than_two_bs_spins_are_warned_about(
+        tmp_path, caplog, parent_broken_sym, warned):
+    """The IP/EA ions are plain M=2: right for BS 1,1, maybe not for NA+NB > 2."""
+    inp = _main_job(tmp_path / "initial.inp", parent_broken_sym)
+    with caplog.at_level(logging.WARNING, logger="delfin"):
+        _append_ip_ea(inp)
+    records = [r for r in caplog.records
+               if r.levelno == logging.WARNING and "IP/EA ions" in r.getMessage()]
+    assert len(records) == (1 if warned else 0), caplog.text
+    if warned:
+        message = records[0].getMessage()
+        assert "plain M=2 from a fresh guess" in message
+        assert "Planned" in message and "ox/red step 1" in message
+    # the warning changes nothing in the input: the ions are what a BS 1,1 parent gets
+    reference = _main_job(tmp_path / "reference" / "initial.inp",
+                          "%scf BrokenSym 1,1 end" if parent_broken_sym else "")
+    _append_ip_ea(reference)
+    assert (split_jobs(inp.read_text(encoding="utf-8"))[1:]
+            == split_jobs(reference.read_text(encoding="utf-8"))[1:])
+
+
+@pytest.mark.parametrize("text, sites", [
+    ("%scf BrokenSym 3,1 end\n", (3, 1)),
+    ("%scf\n  brokensym 5,5\nend\n", (5, 5)),
+    ("%scf BrokenSym 0,0 end\n", None),
+    ("# %scf BrokenSym 3,1 end\n", None),
+    ("%scf FlipSpin 1\n  FinalMs 0\nend\n", None),
+])
+def test_the_broken_symmetry_sites_of_a_job(text, sites):
+    from delfin.common.orca_input import broken_symmetry_sites
+    assert broken_symmetry_sites(text) == sites

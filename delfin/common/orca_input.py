@@ -43,6 +43,7 @@ __all__ = [
     "block_value", "set_block_values", "remove_block_values", "has_block",
     "setting_value", "set_setting", "remove_setting",
     "geometry_atoms", "with_coordinates", "apply_to_job", "job_requests_broken_symmetry",
+    "broken_symmetry_sites",
 ]
 
 #: Table 2.2 of the manual: '%' keywords with no closing 'end'.
@@ -698,6 +699,25 @@ _BROKEN_SYM = re.compile(r"\bBrokenSym\s*=?\s*(\d+)\s*,\s*(\d+)", re.IGNORECASE)
 _FLIP_SPIN = re.compile(r"\bFlipSpin\b", re.IGNORECASE)
 
 
+def _job_lines_without_comments(text: str) -> List[str]:
+    """The lines of *text* with their ``#`` comments cut off."""
+    return [line.split("#", 1)[0] for line in str(text or "").splitlines()]
+
+
+def broken_symmetry_sites(text: str) -> Optional[tuple]:
+    """``(NA, NB)`` of the first ``BrokenSym NA,NB`` with NA + NB > 0 in one ORCA job, else None.
+
+    ``BrokenSym 0,0`` (switched off) and comments do not count.  ``FlipSpin``
+    names no sites and gives None.  Pass one job (:func:`split_jobs`).
+    """
+    for code in _job_lines_without_comments(text):
+        for match in _BROKEN_SYM.finditer(code):
+            sites = (int(match.group(1)), int(match.group(2)))
+            if sum(sites) > 0:
+                return sites
+    return None
+
+
 def job_requests_broken_symmetry(text: str) -> bool:
     """True when one ORCA job asks for a broken-symmetry solution.
 
@@ -706,14 +726,9 @@ def job_requests_broken_symmetry(text: str) -> bool:
     Comments (``#`` to the end of the line) are ignored.  Pass one job
     (:func:`split_jobs`), not a whole ``$new_job`` file.
     """
-    for line in str(text or "").splitlines():
-        code = line.split("#", 1)[0]
-        for match in _BROKEN_SYM.finditer(code):
-            if int(match.group(1)) + int(match.group(2)) > 0:
-                return True
-        if _FLIP_SPIN.search(code):
-            return True
-    return False
+    if broken_symmetry_sites(text) is not None:
+        return True
+    return any(_FLIP_SPIN.search(code) for code in _job_lines_without_comments(text))
 
 
 # ------------------------------------------------------------ block variables

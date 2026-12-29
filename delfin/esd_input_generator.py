@@ -16,7 +16,7 @@ from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
-from delfin.common.orca_input import job_requests_broken_symmetry, split_jobs
+from delfin.common.orca_input import broken_symmetry_sites, job_requests_broken_symmetry, split_jobs
 from delfin.utils import def2_ecp_tag, resolve_level_of_theory
 
 logger = get_logger(__name__)
@@ -2533,6 +2533,36 @@ def appended_job_broken_sym_and_guess(inp_file: str, config: Dict[str, Any],
     return line, guess
 
 
+def warn_ip_ea_ions_of_a_many_spin_broken_symmetry_parent(inp_file: str) -> bool:
+    """Warn when the IP/EA ions appended to *inp_file* may not be its parent's ions.
+
+    The appended IP/EA jobs are written as plain doublets (M=2) from a fresh
+    guess.  For a ``BrokenSym 1,1`` parent that is the vertical ion: one
+    electron removed or added leaves one unpaired electron.  For a parent with
+    NA + NB > 2 (``BrokenSym 3,1``, ``5,5``, ...) the vertical ion of the
+    broken-symmetry state is itself broken-symmetry-like, and an M=2 SCF from
+    a fresh guess may converge to another state.  The input is not changed;
+    this logs one WARNING and returns True.  Read *inp_file* before the ions
+    are appended: its first job is the parent.
+    """
+    try:
+        text = Path(inp_file).read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        return False
+    jobs = split_jobs(text)
+    sites = broken_symmetry_sites(jobs[0]) if jobs else None
+    if sites is None or sum(sites) <= 2:
+        return False
+    logger.warning(
+        "%s: the parent job is broken symmetry BrokenSym %d,%d (NA+NB = %d > 2). The appended "
+        "IP/EA ions are computed as plain M=2 from a fresh guess and may not be the ion of the "
+        "parent's broken-symmetry state; check their <S**2> and spin populations. Planned: a "
+        "later restructure takes the IP/EA spin state from ox/red step 1.",
+        Path(inp_file).name, sites[0], sites[1], sum(sites),
+    )
+    return True
+
+
 def append_properties_of_interest_jobs(
     inp_file: str,
     xyz_file: str,
@@ -2616,9 +2646,11 @@ def append_properties_of_interest_jobs(
     # Build output blocks (same as main job)
     output_blocks = collect_output_blocks(config)
 
-    # The vertical ions are plain doublets: no broken symmetry of their own,
-    # but switched off, with their own guess, when the job before them was
-    # broken symmetry.
+    # The vertical ions are written as plain doublets: no broken symmetry of
+    # their own, but switched off, with their own guess, when the job before
+    # them was broken symmetry.  Right for a BrokenSym 1,1 parent; for one
+    # with NA+NB > 2 the vertical ion is itself broken-symmetry-like (warned).
+    warn_ip_ea_ions_of_a_many_spin_broken_symmetry_parent(inp_file)
     broken_sym_line, guess = appended_job_broken_sym_and_guess(inp_file, config)
 
     # Append to input file
