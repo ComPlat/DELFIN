@@ -107,6 +107,12 @@ def _add_recall_parser(wsub) -> None:
                    help="With --recorded: JSONL of run, models, first "
                         "(clean|defect); prints each builder model's first-pass "
                         "yield")
+    w.add_argument("--replay", nargs="*", metavar="MODEL", default=None,
+                   help="Replay the shipped defect corpus through the "
+                        "landing gate's own reviewer (review_diff under "
+                        "REVIEW_SYSTEM), repeats times; routes to "
+                        "delfin/agent/swarm/replay.py and needs --check, the "
+                        "same opt-in the other scorers require")
 
 
 def _add_usage_parser(sub) -> None:
@@ -678,6 +684,17 @@ def _cmd_wave(args: argparse.Namespace) -> int:
             return land.main(["--calibrate", *args.calibrate])
         return land.main([*args.runs, *(["--push"] if args.push else [])])
     if verb == "recall":
+        if args.replay is not None:
+            # --replay was asked for BY NAME: the gate's own reviewer is the
+            # instrument measured here, over the defect corpus. --check is
+            # FORWARDED, never judged here -- replay.main is the boundary
+            # both spellings pass through, and it enforces the opt-in.
+            from .swarm import replay
+            return replay.main(
+                [*(["--check"] if args.check else []),
+                 *args.replay,
+                 "--repeats", str(args.repeats if args.repeats is not None
+                                 else replay.DEFAULT_REPEATS)])
         if args.repeats is not None:
             # --repeats was asked for BY NAME, so the repeated measurement is
             # what runs; without the flag the verb stays exactly what it was,
