@@ -156,15 +156,23 @@ def pins(root: Path) -> dict:
                                f"failed: {(res.stderr or res.stdout).strip()[-300:]}")
         return int(res.stdout.strip())
 
+    # Collect the pins first: a tree with no pin has no age to measure and
+    # is not required to be a git repository (the deterministic verb's own
+    # control test drives it on plain trees). With a pin, both the pin's
+    # and HEAD's dates are read and either failure is an error.
+    found = [(page.name, sha, path)
+             for page in sorted((root / "website").glob("*.html"))
+             for sha, path in _PIN_RE.findall(page.read_text(encoding="utf-8"))]
+    if not found:
+        return {"pin_age_days": 0, "pins": {},
+                "pinned_paths_missing_on_this_tree": []}
     head = date("HEAD")
     shas: dict[str, int] = {}
     gone: list[str] = []
-    for page in sorted((root / "website").glob("*.html")):
-        for sha, path in _PIN_RE.findall(page.read_text(encoding="utf-8")):
-            if sha not in shas:
-                t = date(sha)
-                shas[sha] = round((head - t) / 86400) if t else -1
-            if path and not (root / path.rstrip("/")).exists():
-                gone.append(f"website/{page.name}: {path} (pinned at {sha[:9]})")
-    return {"pin_age_days": max(shas.values()) if shas else 0, "pins": shas,
+    for page_name, sha, path in found:
+        if sha not in shas:
+            shas[sha] = round((head - date(sha)) / 86400)
+        if path and not (root / path.rstrip("/")).exists():
+            gone.append(f"website/{page_name}: {path} (pinned at {sha[:9]})")
+    return {"pin_age_days": max(shas.values()), "pins": shas,
             "pinned_paths_missing_on_this_tree": sorted(set(gone))}
