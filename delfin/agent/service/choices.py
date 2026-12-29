@@ -145,7 +145,13 @@ def _served_models(client: Any) -> list[dict[str, str]]:
     entries = mc._fetch_openai_models(base, str(getattr(client, "_api_key", "") or "")) or []
     found: list[dict[str, str]] = []
     for entry in entries:
-        info = entry.get("info") if isinstance(entry.get("info"), dict) else {}
+        # Only a dict ``info``/``meta`` can carry ``id``/``description``; a
+        # non-dict (a string, a list) would raise AttributeError on ``.get``
+        # and take the whole picker down.  The same isinstance guard #1635
+        # added in model_capabilities._remember_served, applied here.
+        info = entry.get("info")
+        if not isinstance(info, dict):
+            info = {}
         model_id = str(info.get("id") or entry.get("id") or "")
         if not model_id or mc.nonchat_reason(model_id):
             continue

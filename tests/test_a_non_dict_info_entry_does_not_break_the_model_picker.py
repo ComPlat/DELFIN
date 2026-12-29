@@ -33,13 +33,15 @@ class _Engine:
 
 def test_a_non_dict_info_entry_survives_the_model_choice_list(monkeypatch):
     """A weird entry is skipped-or-fallback'd, never raises; a good entry
-    next to it is still offered."""
+    next to it is still offered.  A non-dict ``meta`` is guarded too: the
+    entry is still offered with a plain detail, never an AttributeError."""
     monkeypatch.setattr(
         MC, "_http_get_json",
         lambda url, timeout, api_key="": {"data": [
             {"id": "kit.broken-info", "info": "weird"},          # non-dict info
             {"id": "kit.good", "info": {"id": "kit.good-alias",
                                         "meta": {"description": "a model"}}},
+            {"id": "kit.broken-meta", "info": {"meta": "not-a-dict"}},
         ]},
     )
     # The picker's own cache must not leak between calls in one session.
@@ -51,6 +53,8 @@ def test_a_non_dict_info_entry_survives_the_model_choice_list(monkeypatch):
     values = [c["value"] for c in out["choices"]]
     assert "kit.good-alias" in values, values
     assert "kit.broken-info" in values, values   # entry["id"] fallback
+    # The non-dict ``meta`` entry is offered with its id, never raises.
+    assert "kit.broken-meta" in values, values
 
 
 def test_a_list_info_entry_never_makes_choices_raise(monkeypatch):
