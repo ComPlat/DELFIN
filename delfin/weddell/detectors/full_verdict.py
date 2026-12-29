@@ -71,7 +71,10 @@ def adapt_geometry_faults(syms, P, smiles=None):
     ligand vs counter-ion) + isolated-atom verdict.  Calibrated vs 197 CCDC."""
     try:
         from delfin.weddell.detectors import find_geometry_faults as _m
-        r = _m.analyze_frame(_atoms_T(syms, P))
+        r = _m.analyze_frame(
+            _atoms_T(syms, P),
+            smiles_fragments=(_m.smiles_fragment_sizes(smiles)
+                              if _m.organic_salt_on() else None))
         out = []
         lbl = lambda i: f"{syms[i]}{i}"
         for e in r.get("examples", []):
