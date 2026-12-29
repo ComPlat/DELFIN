@@ -215,8 +215,13 @@ def test_the_bench_module_is_not_wired_into_any_shipped_path():
     # Other bench modules may have their own switched readers (bench/explain is read by
     # common/weddell_judge.py behind WEDDELL2_EXPLAIN); this test names the modules of
     # this step, so it pins exactly what step A promises.
+    # The frame query is a PRODUCT command since wf-pick-cli: delfin/weddell/pick.py
+    # holds the implementation and delfin/cli_weddell_pick.py the command; both are
+    # named here.  No selection, SORT FRAMES or detector path reads any bench module.
     root = os.path.dirname(sup.HERE)
     step_a = ("fine_order", "frame_query", "isomer_key2", "crystal_decoys", "stereo_extra")
+    allowed = {os.path.join(root, "delfin", "weddell", "pick.py"),
+               os.path.join(root, "delfin", "cli_weddell_pick.py")}
     hits = []
     for base, _dirs, files in os.walk(os.path.join(root, "delfin")):
         if os.path.join("weddell", "bench") in base:
@@ -226,7 +231,9 @@ def test_the_bench_module_is_not_wired_into_any_shipped_path():
                 with open(os.path.join(base, f), encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
                 if any(name in text for name in step_a):
-                    hits.append(os.path.join(base, f))
+                    path = os.path.join(base, f)
+                    if path not in allowed:
+                        hits.append(path)
     assert hits == []
 
 
