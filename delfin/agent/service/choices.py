@@ -145,11 +145,15 @@ def _served_models(client: Any) -> list[dict[str, str]]:
     entries = mc._fetch_openai_models(base, str(getattr(client, "_api_key", "") or "")) or []
     found: list[dict[str, str]] = []
     for entry in entries:
-        info = entry.get("info") or {}
+        info = entry.get("info")
+        if not isinstance(info, dict):
+            continue
         model_id = str(info.get("id") or entry.get("id") or "")
         if not model_id or mc.nonchat_reason(model_id):
             continue
-        meta = info.get("meta") or {}
+        meta = info.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
         found.append({"value": model_id,
                       "detail": _model_detail(meta.get("description") or
                                               entry.get("description") or "")})
