@@ -330,14 +330,14 @@ def audit_calc(calc_dir):
     return findings
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--calc-root", action="append", default=[],
                     help="directory whose subdirs are calcs (repeatable)")
     ap.add_argument("--json", dest="json_out",
                     help="write findings as JSON to this path")
     ap.add_argument("--only", help="substring filter on calc names")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     # 87_* calcs are excluded everywhere per user rule (2026-11-21).
     if args.only and "87_" in args.only:
         args.only = None
