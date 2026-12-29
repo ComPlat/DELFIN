@@ -315,8 +315,50 @@ def load_crystal_table() -> Tuple[Optional[CrystalTable], str]:
 JudgeFn = Callable[[List["Candidate"], str], None]
 
 
+def deadline_cut_line(cut: Mapping[str, Any]) -> str:
+    """The one log line for a stage a time limit cut short, and what it reached.
+
+    It names the limit that actually stopped the work: a Molassembler shape's
+    time share, molSimplify's wall budget, else the stage's own limit."""
+    tool, stage, limit = cut.get("tool"), cut.get("stage"), cut.get("deadline_s")
+    if cut.get("share_deadline_s") is not None:
+        where = (f"{tool} ({stage}) stopped at its time share of up to "
+                 f"{cut['share_deadline_s']} s per shape combination ({limit} s build limit)")
+    elif cut.get("wall_budget_s") is not None:
+        where = (f"{tool} ({stage}) stopped at its wall budget of "
+                 f"{cut['wall_budget_s']} s ({limit} s build limit)")
+    else:
+        where = f"{tool} ({stage}) stopped at its {limit} s limit"
+    if cut.get("unit") == "isomers":
+        reached = (f"{cut.get('isomers_embedded_in_cut_shapes')} of "
+                   f"{cut.get('isomers_enumerated_in_cut_shapes')} isomers embedded in the "
+                   f"{cut.get('shape_combinations_cut')} of "
+                   f"{cut.get('shape_combinations_total')} shape combinations it cut")
+        if cut.get("shape_combinations_without_result"):
+            reached += (f" ({cut['shape_combinations_without_result']} of them stopped "
+                        "before any result, their isomers not counted)")
+    elif cut.get("unit") == "conformers":
+        reached = (f"{cut.get('conformers_optimised')} of "
+                   f"{cut.get('conformers_requested')} conformers optimised "
+                   f"({cut.get('conformers_embedded')} embedded)")
+    elif cut.get("unit") == "geometries":
+        reached = (f"{cut.get('geometries_built')} of {cut.get('geometries_total')} "
+                   f"geometries built ({cut.get('geometries_not_started')} not started, "
+                   f"{cut.get('geometries_stopped')} stopped)")
+    elif stage == "judge":
+        reached = (f"{cut.get('frames_judged')} of {cut.get('frames_total')} frames judged; "
+                   "a frame not judged is never dropped by the hard gate")
+    else:
+        reached = "how many frames it would have built is not known"
+    frames = cut.get("frames_returned")
+    return (f"DEADLINE CUT: {where}: {reached}"
+            + (f"; {frames} frame(s) returned" if frames is not None else "")
+            + ". The result is incomplete: an uncut run may pick another frame.")
+
+
 def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: str,
-                     workers: int = 4) -> List[str]:
+                     workers: int = 4,
+                     deadline_cuts: Optional[List[Dict[str, Any]]] = None) -> List[str]:
     """Fill ``candidate.judge`` with WEDDELL's full reading of every frame; the notes.
 
     ``n_hard``, ``gate_score``, ``realism_score``, ``n_findings`` and the types
@@ -331,7 +373,8 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
     found by that label, so a frame the xyz reader drops (malformed
     coordinates) is that candidate's error and never shifts the others. The
     wrapper's notes (how many frames were not judged, and why) come back for
-    the selection report.
+    the selection report. Frames its time limit left unjudged are a deadline
+    cut: one WARNING, and an entry appended to *deadline_cuts* when given.
     """
     from delfin.common.weddell_judge import judge_xyz
 
@@ -346,6 +389,12 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
     by_label = {str(f.get("label")): f for f in record.get("frames") or []}
     notes = [f"WEDDELL judge: {n}" for n in record.get("notes") or []
              if not str(n).startswith("no SMILES given")]
+    cut = record.get("deadline_cut")
+    if cut:
+        entry = {"stage": "judge", "tool": "weddell", **cut}
+        logger.warning("WEDDELL selection: %s", deadline_cut_line(entry))
+        if deadline_cuts is not None:
+            deadline_cuts.append(entry)
     unread = 0
     for label, cand in zip(labels, candidates):
         reading = by_label.get(label)
@@ -539,17 +588,27 @@ def _energy_request(settings: SelectionSettings, smiles: str, candidates: List[C
 def run_selection(candidates: List[Candidate], *, smiles: str, settings: SelectionSettings,
                   workdir: Path, versions: Optional[Mapping[str, Any]] = None,
                   weddell_config: str = "default", judge: Optional[JudgeFn] = None,
-                  notes: Sequence[str] = (), energy_context: Any = None) -> SelectionResult:
+                  notes: Sequence[str] = (),
+                  deadline_cuts: Optional[List[Dict[str, Any]]] = None,
+                  energy_context: Any = None) -> SelectionResult:
     """Judge, rank, gate and scope *candidates*; write SELECT/selection_report.json.
+
+    *deadline_cuts*: the stages a time limit already cut short (the builds);
+    a judge the time limit stopped on some frames is appended to it, and the
+    report carries ``deadline_truncated`` and the cuts only when there is one.
 
     *energy_context* (:class:`delfin.workflows.selection_energy.EnergyContext`)
     is the charge and the multiplicities the funnel ranks the frames at; it
-    is read only under SELECTION_ENERGY."""
+    is read only under SELECTION_ENERGY.
+    """
     workdir.mkdir(parents=True, exist_ok=True)
     report_notes = list(notes)
+    if deadline_cuts is None:
+        deadline_cuts = []
     if judge is None:
         report_notes.extend(judge_candidates(candidates, smiles, config_name=weddell_config,
-                                             workers=settings.judge_workers))
+                                             workers=settings.judge_workers,
+                                             deadline_cuts=deadline_cuts))
     else:
         judge(candidates, smiles)
     identity, identity_name = isomer_identity()
@@ -629,6 +688,10 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
         ],
         "selected": [c.index for c in selected],
     }
+    if deadline_cuts:
+        # Only a run a time limit cut carries these keys.
+        report["deadline_truncated"] = True
+        report["deadline_cuts"] = [dict(c) for c in deadline_cuts]
     if energy is not None:
         report["selection_energy"] = energy.record
     report_path = workdir / "selection_report.json"
