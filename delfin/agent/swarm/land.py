@@ -4242,7 +4242,8 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
     -- ``skipped`` for a member whose process is still running (its tree can
     change under the lander; nothing is written into it, it is seen again
-    next pass).
+    next pass), and for a land-line stage that is not the run's cut yet
+    (``landline.cut``; a ``land_blocked`` event says why).
 
     A dry run DOES write the generated members section into the member's
     ``scratch/PR.md``. That is deliberate and was previously silent: the
@@ -4289,13 +4290,15 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                     done("refused", "scratch/PR.md is not a regular file reached through "
                                     "no link; the lander does not follow it")
                 continue
-            # A stage of the land line (zz-land, zz-fix) is opened only as
-            # the run's cut: the LAST stage, once every stage has finished
-            # (landline.cut). Measured 2026-12-29: 4 of 7 jammed runs had
-            # their PR cut from zz-land before zz-fix ran, and shipped
-            # without their own review fixes. Seen again next pass.
+            # In a run whose land line has more than one stage (zz-land,
+            # then zz-fix), a stage is opened only as the run's cut: the LAST
+            # stage, once every stage has finished (landline.cut). Measured
+            # 2026-12-29: 4 of 7 jammed runs had their PR cut from zz-land
+            # before zz-fix ran, and shipped without their own review fixes.
+            # A run with zz-land alone is landed as before. Seen again next
+            # pass.
             from . import landline
-            if tid in landline.STAGES:
+            if tid in landline.STAGES and len(landline.line_ids(run)) > 1:
                 c = landline.cut(run)
                 why = c["why"] or (
                     "" if c["stage"] == tid else
