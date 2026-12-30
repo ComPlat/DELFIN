@@ -119,6 +119,12 @@ def _is_harness(text: Any) -> bool:
 _EXPERIENCE_SCAN_ROWS = 40
 _EXPERIENCE_SCAN_BYTES = 2_000_000
 
+#: Largest input text _latest_inp_text will hand to the experience
+#: parser. Advice needs only element counts and keywords, so honest
+#: inputs are far under this; a jumbo argument (an unclosed %block makes
+#: the parser's privacy scrub quadratic) is skipped, not parsed.
+_EXPERIENCE_INPUT_BYTES = 32_000
+
 
 def _latest_inp_text(engine: Any) -> str:
     """The ORCA input this conversation wrote last, or ''.
@@ -165,6 +171,8 @@ def _latest_inp_text(engine: Any) -> str:
             content = args.get("content") or args.get("new_string") or ""
             if not isinstance(content, str):
                 return ""
+            if len(content) > _EXPERIENCE_INPUT_BYTES:
+                return ""
             from delfin.orca_knowledge.experience import parse_input
             parsed = parse_input(content)
             if parsed["element_counts"] and parsed["simple_input_keywords"]:
@@ -182,7 +190,7 @@ def experience_context(engine: Any) -> str:
     has set ``orca.experience_records`` to a records .jsonl (what
     ``experience.main`` writes), the few most similar recorded runs --
     each with its outcome, failed runs labelled FAILED -- go into the
-    memory context, fenced as reference. No input written, no store
+    memory context, fenced as untrusted notes. No input written, no store
     configured, nothing similar: the empty string. A settings file that
     cannot be read costs nothing either: this never raises and never
     blocks the turn.

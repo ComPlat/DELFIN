@@ -650,11 +650,20 @@ def class_similarity(a: dict, b: dict) -> float:
 
 
 def outcome_label(record: dict) -> str:
-    """'succeeded' or 'FAILED' with ORCA's own signatures -- never euphemised."""
+    """'succeeded' or 'FAILED' with ORCA's own signatures -- never euphemised.
+
+    The joined signature string is capped through ``_clean``: signatures
+    come from ``extract``'s fixed patterns, but the store jsonl is user
+    data, so a hand-edited record's oversized signature cannot bloat the
+    prompt line. Real signatures are far under the cap, so every label
+    ``extract`` produces is reproduced byte-for-byte.
+    """
     if record.get("normal_termination") and not record.get("error_signatures"):
         return "succeeded"
     sigs = ", ".join((record.get("error_signatures") or [])[:3])
-    return f"FAILED ({sigs})" if sigs else "FAILED (no normal termination)"
+    if not sigs:
+        return "FAILED (no normal termination)"
+    return f"FAILED ({_clean(sigs)})"
 
 
 def read_record_store(path: str | os.PathLike,
@@ -703,8 +712,8 @@ def lookup(query_class: dict, records: list[dict], *,
     out = []
     for _, _, r, sim in scored[:limit]:
         out.append({
-            "run_hash": r.get("run_hash"),
-            "dir_hash": r.get("dir_hash"),
+            "run_hash": str(r.get("run_hash") or "")[:16],
+            "dir_hash": str(r.get("dir_hash") or "")[:16],
             "similarity": round(sim, 3),
             "outcome": outcome_label(r),
             "keywords": list(r.get("simple_input_keywords") or []),
@@ -726,7 +735,7 @@ def lookup_for_input(inp_text: str, records: list[dict], **kw) -> list[dict]:
     return lookup(query, records, **kw)
 
 
-_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u2028\u2029]")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x09\x0b\x0c\x0e-\x1f\x7f\u2028\u2029]")
 
 
 def _clean(text: str, cap: int = 160) -> str:
@@ -749,9 +758,16 @@ def advice_text(inp_text: str, records: list[dict]) -> str:
     for h in hits:
         kw = " ".join(_CONTROL_CHARS.sub("", str(k))[:40]
                       for k in h["keywords"][:12])
-        lines.append(
-            f"- {h['outcome']}; similarity {h['similarity']}; run {h['run_hash']}"
-            f" in dir {h['dir_hash']}: ! {_clean(kw)}")
+        # The WHOLE line is cleaned, not just the keywords: outcome_label
+        # carries ORCA's captured regex-group text and the hashes come from
+        # the store jsonl (user data) -- ESC/BEL/OSC bytes in a record must
+        # not ride into the prompt block. No new length cap: each part is
+        # already bounded (keywords at 40 chars each, 3 signatures), so the
+        # 160-char _clean cap would only truncate advice content.
+        line = (f"- {h['outcome']}; similarity {h['similarity']}; "
+                f"run {h['run_hash']} in dir {h['dir_hash']}: ! {kw}")
+        lines.append(_CONTROL_CHARS.sub("", line)
+                     .replace("\n", " ").replace("\r", " "))
     return "\n".join(lines)
 
 
