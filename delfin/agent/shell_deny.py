@@ -17,6 +17,30 @@ from __future__ import annotations
 
 __all__ = ["BASH_DENY_PATTERNS"]
 
+# The gap between a fetch word and the pipe that runs what it fetched, for
+# the fetch-and-run entries below: any character but the stage separators,
+# and NOT the start of another fetch word.
+#
+# The second condition is what makes those entries answer in linear time.
+# `re.search` retries an unanchored `\bcurl\b` at every occurrence of the
+# word, and with a plain `[^|;]*` each attempt read to the end of the
+# segment: `curl ` repeated with no pipe cost the square of its count
+# (measured 2026-12-29, best of three CPU readings: 3.7 s for the curl
+# entry alone on a 64 kB line, no answer within 6 s at 512 kB; with the
+# gap below: 2.1 ms and 18 ms). A gap that stops at the next fetch word
+# makes the attempts read disjoint spans, so the total is one pass.
+#
+# It refuses exactly what the plain gap refused. A match of the plain
+# pattern whose gap held another fetch word also matches from the LAST
+# fetch word in it, because that word is a start of the same pattern and
+# the rest of the match is its suffix. Measured over 11,768 inputs (the
+# attack corpus, every fetch-word string in the tests, and a product of
+# prefixes, fetch spellings and sinks): 0 refusals lost and 0 gained
+# against the plain gap, in both `per_command` modes.
+_FETCH_GAP = r"(?:(?!\b(?:curl|wget)\b)[^|;])*"
+# The same gap for the multi-stage entry, which also stops at `&`.
+_FETCH_STAGE = r"(?:(?!\b(?:curl|wget)\b)[^;&|])*"
+
 BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*[fF]|-[a-zA-Z]*[fF][a-zA-Z]*[rR])\b",
     # The same delete, spelled with the flags apart. The pattern above
@@ -129,15 +153,19 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\bchmod\b[^;|&]*\s0?777\b",
     r"\bchmod\b[^;|&]*\s[ugoa]*\+rwx\b",
     r":\s*\(\s*\)\s*\{",  # fork bomb
-    r"\bcurl\b[^|;]*\|\s*(?:sh|bash|zsh)",
-    r"\bwget\b[^|;]*\|\s*(?:sh|bash|zsh)",
+    r"\bcurl\b" + _FETCH_GAP + r"\|\s*(?:sh|bash|zsh)",
+    r"\bwget\b" + _FETCH_GAP + r"\|\s*(?:sh|bash|zsh)",
     # Fetch-and-run with anything in between. The two above require the
     # shell to be the IMMEDIATE next stage, so `curl u | tee /tmp/x | sh`
     # defeated them, and so did piping into an interpreter rather than a
     # shell. It is the install idiom, the payload is remote code the rest
     # of the stack never sees, and an arbitrary project folder is exactly
     # where a model reaches for it.
-    r"\b(?:curl|wget)\b[^;&|]*\|(?:[^;&|]*\|)*"
+    #
+    # The stage gap excludes the pipe, so a pipe run has one parse (the
+    # 2**n repair); it also stops at the next fetch word, so a run of fetch
+    # words is one pass (see _FETCH_GAP above).
+    r"\b(?:curl|wget)\b" + _FETCH_STAGE + r"\|(?:" + _FETCH_STAGE + r"\|)*"
     r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
     r"--break-system-packages\b",
     r"\bnpm\s+publish\b",
