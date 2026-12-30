@@ -57,7 +57,11 @@ def _home_placeholders() -> tuple:
     path = Path(__file__).resolve().parents[2] / "delfin" / "agent" / "output_guard.py"
     spec = importlib.util.spec_from_file_location("_home_placeholders", path)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.modules[spec.name] = mod       # its dataclasses look themselves up
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
     return tuple(mod.HOME_PLACEHOLDERS)
 
 
