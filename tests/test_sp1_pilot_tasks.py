@@ -75,7 +75,7 @@ _FACTS = {
         ("delfin/agent/explore_pilot.py", 225, "verify_citations"),
     ],
     "sp1_scoring_result": [
-        ("delfin/agent/benchmark.py", 2037, "score_outcome"),
+        ("delfin/agent/benchmark.py", 2039, "score_outcome"),
         ("delfin/agent/benchmark.py", 561, "BenchmarkResult"),
     ],
     "sp1_pilot_wiring": [
