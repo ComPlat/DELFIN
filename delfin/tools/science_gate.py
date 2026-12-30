@@ -28,6 +28,8 @@ __all__ = [
     "calc_description_to_spec",
     "science_gate",
     "format_finding",
+    "chain_strict",
+    "control_chain_findings",
 ]
 
 # ---------------------------------------------------------------------------
@@ -145,6 +147,95 @@ def _input_transition_metals(text: Optional[str]) -> Optional[List[str]]:
     return found if coordinates else smiles_transition_metals(str(text))
 
 
+_GRID_RE = None  # compiled lazily, like _squash's re import
+
+
+def _declared_grid(cfg: Mapping[str, Any], input_text: str = "") -> str:
+    """The integration-grid scheme this CONTROL's ORCA jobs run at.
+
+    CONTROL has no grid key. A DefGridN token reaches a run through a
+    keyword line: the geom_opt line ("OPT TIGHTSCF defgrid3" — shape
+    already in tests/test_orca_workflow_contracts.py) or, when the run's
+    input file states one, right there in the input text (``! ... DEFGRID3``).
+    Where neither states a scheme, ORCA's own default applies — DefGrid2
+    (shipped dictionary grid.defgrid2) — and the default is STATED, not
+    left blank: the chain rule compares only entries both steps state
+    concretely, so a blank here would make a mid-chain
+    ``keyword:<job>=DefGrid3`` override invisible again. The input text is
+    scanned BEFORE the default applies: the input file is where the run's
+    real base grid is set, and skipping it made the adapter name a grid
+    change (defgrid2 -> defgrid3) that the run never makes.
+    """
+    import re
+
+    global _GRID_RE
+    if _GRID_RE is None:
+        _GRID_RE = re.compile(r"\bdefgrid[123]\b", re.IGNORECASE)
+    for tok in _GRID_RE.findall(_text(cfg.get("geom_opt"))):
+        return tok.lower()
+    for tok in _GRID_RE.findall(input_text or ""):
+        return tok.lower()
+    return "defgrid2"
+
+
+def _override_level_kwargs(cfg: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Per-job level changes CONTROL's ``keyword:<job>=`` / ``additions:
+    <job>=`` entries declare, one dict per entry that names a level
+    parameter (functional, orbital basis, dispersion, grid, solvation).
+
+    The run applies these through delfin.orca's override merge (read from
+    the same CONTROL text by delfin.common.orca_overrides.parse_override_
+    text — reused, not re-parsed here); the chain rules cannot see a level
+    change until it appears as a step, so each entry becomes one
+    kwargs-delta here. A token that names no level family (Opt, RIJCOSX,
+    a %block line) contributes nothing: it changes no level.
+    """
+    from delfin.common.orca_input import keyword_family
+
+    fam_to_kw = {"functional": "method", "orbital basis": "basis",
+                 "dispersion": "dispersion", "integration grid": "grid",
+                 "implicit solvation": "solvent"}
+    out: List[Dict[str, Any]] = []
+    try:
+        cfg_keys = list(cfg)
+    except TypeError:
+        return out
+    for key in cfg_keys:
+        text = _text(key)
+        if ":" not in text:
+            continue
+        head, _, target = text.partition(":")
+        if head.strip().lower() not in ("keyword", "addition", "additions"):
+            continue
+        value = cfg.get(key)
+        tokens: List[str] = []
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                tokens.extend(str(item).split())
+        elif value is not None:
+            tokens = _text(value).split()
+        delta: Dict[str, Any] = {"_target": target.strip().lower()}
+        for tok in tokens:
+            fam = keyword_family(tok)
+            if fam in fam_to_kw:
+                mapped = fam_to_kw[fam]
+                if mapped == "solvent":
+                    # CPCM(water): the solvent name inside the token
+                    inner = tok.partition("(")[2].rstrip(")")
+                    delta["solvent"] = inner.lower()
+                else:
+                    delta[mapped] = tok.lower()
+        if len(delta) > 1:
+            out.append(delta)
+    # Pattern targets ("all", "S*", "*_ISC*") move EVERY matching job at
+    # once; the adapter models one base level for them, so treating a
+    # pattern as a mid-chain change would be a false positive. is_pattern
+    # is the run's own classifier — reused, not re-guessed.
+    from delfin.common.orca_overrides import is_pattern
+
+    return [d for d in out if not is_pattern(d["_target"])]
+
+
 def control_config_to_spec(config: Mapping[str, Any], *,
                            input_text: Optional[str] = None) -> Dict[str, Any]:
     """Adapt a parsed CONTROL configuration to a pipeline-spec-shaped dict.
@@ -224,6 +315,13 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         "dispersion": _text(cfg.get("disp_corr")),
         "solvent": _text(cfg.get("solvent")),
         "solvent_model": _text(cfg.get("implicit_solvation_model")),
+        # The integration grid the run actually applies: CONTROL has no
+        # grid key; a DefGridN token in the geom_opt line or in the run's
+        # input file replaces ORCA's default scheme, which is DefGrid2
+        # (dictionary grid.defgrid2, "defaults": "default since ORCA 5.0").
+        # Stating it makes a grid change by a keyword:<job> override
+        # comparable against it instead of invisible.
+        "grid": _declared_grid(cfg, input_text or ""),
     }
     if relativity:
         kwargs["relativity"] = relativity
@@ -264,6 +362,29 @@ def control_config_to_spec(config: Mapping[str, Any], *,
     elif method == "occupier":
         steps.append({"step": "occupier", "label": "CONTROL/OCCUPIER",
                       "kwargs": kwargs})
+    # A keyword:<job>= override that names a level parameter changes the
+    # level of THAT job only — a mid-chain change the chain rules must
+    # see. It is emitted after the base sequence (the jobs run later than
+    # the core opt+freq) as the orca_sp step: an SP at a different level
+    # after the optimisation is exactly the incomparable energy
+    # difference Rule 1 exists for. The base kwargs carry the change
+    # FORWARD afterwards: delfin.orca merges the override into every
+    # later job, so an ESD run does use the new level, and a solvent
+    # change rides the same copy Rule 8 reads.
+    for delta in _override_level_kwargs(cfg):
+        target = delta.pop("_target", "")
+        over_kwargs = dict(kwargs)
+        over_kwargs.update(delta)
+        steps.append({"step": "orca_sp",
+                      "label": f"CONTROL/keyword:{target}",
+                      "kwargs": over_kwargs})
+        # REBIND, never mutate in place: the orca_opt/occupier/control
+        # steps hold the dict kwargs was bound to, and mutating it would
+        # rewrite their level after the fact and erase the very finding
+        # this loop exists to surface. The rebinding only propagates the
+        # new level to the steps emitted BELOW (ESD), which is what the
+        # run does with a merged override.
+        kwargs = over_kwargs
     if _text(cfg.get("ESD_modul")).lower() == "yes":
         steps.append({"step": "esd", "label": "CONTROL/ESD", "kwargs": dict(kwargs)})
     if not steps:
@@ -404,6 +525,106 @@ def calc_description_to_spec(calc: Mapping[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # the gate
 # ---------------------------------------------------------------------------
+
+
+def chain_strict() -> bool:
+    """Did the person switch chain findings from warning to refusal?
+
+    The escape hatch is theirs alone: ``DELFIN_CHAIN_STRICT`` in the
+    environment, or ``chain_strict`` under ``agent`` in their own settings
+    file (the same reading ``api_client._session_budget_verdict_args``
+    uses for the budget). Any value outside the truthy words — including a
+    plain ``0`` — keeps the default warn: a switch that fired on its own
+    PRESENCE could not be turned off. FAIL-CLOSED NOTE: an unreadable
+    settings file yields warn, not a refusal — this switch only ever
+    tightens, so falling back to the default cannot pass anything the
+    person refused.
+    """
+    import os
+
+    raw = str(os.environ.get("DELFIN_CHAIN_STRICT", "")).strip().lower()
+    if not raw:
+        try:
+            from delfin import user_settings
+            raw = str(((user_settings.load_settings().get("agent") or {})
+                       .get("chain_strict") or "")).strip().lower()
+        except Exception:  # noqa: BLE001 - an unreadable setting is unset
+            raw = ""
+    return raw in ("1", "true", "yes", "on")
+
+
+def chain_verdict_lines(text: str, base_dir=None,
+                        geometry_text: Optional[str] = None) -> List[str]:
+    """The chain findings of a CONTROL text as submit-verdict lines.
+
+    The submit verdict is where a level/solvent/grid change in the middle
+    of the chain becomes visible to the person who submits (gap
+    c1-chain-findings-visible): the same findings
+    ``delfin.config._science_rule_problems`` logs at validation, named per
+    rule with the step and both values. ``base_dir`` and ``geometry_text``
+    are what ``calc_policy.check_delfin_control`` already resolved — the
+    Submit tab's geometry, else the CONTROL's ``input_file`` under
+    ``base_dir`` — because the integration grid the run applies is
+    declared in the input file too, and without it a base grid the input
+    states is invisible to the comparison (an override would be compared
+    against a guessed default: a grid change the run never makes).
+
+    [] when the gate could not run: every submit path that lands here has
+    ALREADY failed closed on the same gate one call earlier, so the
+    decoration never blocks on its own account.
+    """
+    try:
+        from delfin.config import parse_control_text
+        from pathlib import Path
+        input_text = ""
+        if geometry_text is not None:
+            input_text = geometry_text
+        elif base_dir is not None:
+            try:
+                input_file = str(
+                    parse_control_text(text).get("input_file")
+                    or "input.txt").strip()
+                input_text = Path(base_dir, input_file).read_text(
+                    encoding="utf-8", errors="replace")
+            except OSError:
+                input_text = ""
+        return list(control_chain_findings(parse_control_text(text),
+                                           input_text=input_text))
+    except Exception:  # noqa: BLE001 - verdict decoration never blocks
+        return []
+
+
+def control_chain_findings(config: Mapping[str, Any],
+                           input_text: str = "") -> List[str]:
+    """Verdict lines naming the CHAIN findings of a parsed CONTROL config.
+
+    One line per finding, in ``format_finding``'s shape (rule, level, the
+    step it fires on, and the values that changed), filtered to the rule
+    ids ``_science_rules/chain.py`` owns — that module's ``CHAIN_RULES``,
+    so this never keeps a second list that can drift.
+
+    ``input_text`` is the run's input file when the caller has read one
+    (the same resolution order ``check_delfin_control`` uses); the grid
+    the run applies is declared there too, and without it the adapter
+    would compare an override against a guessed default.
+
+    Where the gate itself could not run, this returns []: every submit
+    path that lands here has ALREADY failed closed on the same gate one
+    call earlier (``delfin.config._science_rule_problems`` through
+    ``validate_control_text`` inside ``check_delfin_control``), so a
+    second refusal here would mask that one's clearer message.
+    """
+    from delfin.tools._science_rules.chain import CHAIN_RULES
+
+    try:
+        gate = science_gate(control_config_to_spec(config or {},
+                                                  input_text=input_text))
+    except Exception:  # noqa: BLE001 - see the fail-closed note above
+        return []
+    if gate.get("gate_error"):
+        return []
+    return [format_finding(f) for f in gate.get("warnings") or []
+            if f.get("rule") in CHAIN_RULES]
 
 
 def format_finding(finding: Dict[str, Any]) -> str:

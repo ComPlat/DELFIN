@@ -65,7 +65,7 @@ import os
 import re
 import shlex
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -1377,6 +1377,24 @@ def check_delfin_folder(folder: Path) -> tuple:
     return check_delfin_control(text, Path(folder))
 
 
+def _chain_verdict_lines(text: str) -> list:
+    """The chain findings of a CONTROL text as verdict lines, [] if none.
+
+    The submit verdict is where a level/solvent/grid change in the middle
+    of the chain becomes visible to the person who submits: the same
+    findings ``delfin.config._science_rule_problems`` logs at validation
+    (which every route here has already passed), named per rule with the
+    step and both values. ``science_gate.control_chain_findings`` owns the
+    filtering; this only reads the CONTROL with DELFIN's own parser.
+    """
+    try:
+        from delfin.config import parse_control_text
+        from delfin.tools.science_gate import control_chain_findings
+        return list(control_chain_findings(parse_control_text(text)))
+    except Exception:  # noqa: BLE001 - verdict decoration never blocks
+        return []
+
+
 def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
                      base_dir: Path, name: str,
                      geometry_text: Optional[str] = None,
@@ -1395,14 +1413,41 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     cores, _mc, problem = check_delfin_control(text, base_dir, geometry_text)
     if problem:
         return Verdict(True, False, "", problem)
+    # The chain findings of THIS CONTROL, named in the verdict (gap
+    # c1-chain-findings-visible): a level/solvent/grid change in the
+    # middle of the chain is a warning the person sees here — by default
+    # the job still runs. The DELFIN_CHAIN_STRICT / agent.chain_strict
+    # switch (the person's own) promotes them to a refusal. The gate owns
+    # the whole decoration — findings, the input text resolution and the
+    # strip the finding values pass through — so this call site stays one
+    # line and the module budget test's ceiling is not raised.
+    from delfin.tools.science_gate import chain_verdict_lines
+    chain_lines = chain_verdict_lines(text, base_dir, geometry_text)
+    if chain_lines:
+        try:
+            from delfin.tools.science_gate import chain_strict
+            strict = chain_strict()
+        except Exception:  # noqa: BLE001 - default is warn, never a guess
+            strict = False
+        if strict:
+            return Verdict(True, False, "",
+                           "chain findings refuse this job "
+                           "(chain_strict is on): "
+                           + " | ".join(chain_lines))
     if pal_is_the_request and cores > int(pal):
         return Verdict(True, False, "", (
             f"{name} asks for {cores} cores and the job requests {pal} "
             "(PAL in CONTROL.txt)"))
     if pal_is_the_request:
         cores = int(pal)
-    return _judge_job_resources(name, cores, time_limit, kind, limits_of,
-                                jobs_now)
+    verdict = _judge_job_resources(name, cores, time_limit, kind, limits_of,
+                                   jobs_now)
+    if chain_lines and verdict.admit:
+        verdict = _dc_replace(
+            verdict,
+            summary=verdict.summary + " | " + " | ".join(chain_lines),
+            notes=list(verdict.notes) + list(chain_lines))
+    return verdict
 
 
 def judge_delfin_submission(folder: Path, pal: int, maxcore: int,

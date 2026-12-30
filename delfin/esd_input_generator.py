@@ -16,7 +16,7 @@ from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
-from delfin.utils import def2_ecp_tag, metal_basis_for_element, resolve_level_of_theory
+from delfin.utils import def2_ecp_tag, resolve_level_of_theory
 
 logger = get_logger(__name__)
 
@@ -523,10 +523,8 @@ def _format_basis_block_for_metals(
 
     lines = ["%basis"]
     for metal in unique_metals:
-        # a basis that exists for this metal (SARC from Rb on only)
-        basis = metal_basis_for_element(metal, metal_basisset, list(metals), config or {})
-        lines.append(f'  NewGTO {metal} "{basis}" end')
-        if def2_ecp_tag(metal, basis, list(metals), config or {}):
+        lines.append(f'  NewGTO {metal} "{metal_basisset}" end')
+        if def2_ecp_tag(metal, metal_basisset, list(metals), config or {}):
             lines.append(f'  NewECP {metal} "def2-ECP" end')
     lines.append("end")
 
@@ -2612,9 +2610,8 @@ def append_properties_of_interest_jobs(
             if metals and metal_basis:
                 f.write("\n%basis\n")
                 for metal in metals:
-                    basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
-                    f.write(f'  NewGTO {metal} "{basis}" end\n')
-                    if def2_ecp_tag(metal, basis, list(metals), config):
+                    f.write(f'  NewGTO {metal} "{metal_basis}" end\n')
+                    if def2_ecp_tag(metal, metal_basis, list(metals), config):
                         f.write(f'  NewECP {metal} "def2-ECP" end\n')
                 f.write("end\n")
 
@@ -2636,15 +2633,8 @@ def append_reorganisation_energy_jobs(
     main_basisset: str,
     metal_basisset: str,
     mode: str,
-    neutral_broken_sym: str = "",
 ) -> None:
-    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file.
-
-    The appended job is the neutral species at the charged geometry, so it
-    carries the neutral's spin state: ``neutral_multiplicity`` and, when the
-    neutral is a broken-symmetry solution, ``neutral_broken_sym`` (an
-    ``%scf BrokenSym a,b end`` line, as the main inputs carry it).
-    """
+    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file."""
     if not reorganisation_energy:
         return
 
@@ -2698,16 +2688,12 @@ def append_reorganisation_energy_jobs(
         handle.write(f"%pal nprocs {pal} end\n")
         handle.write(f"%maxcore {maxcore}\n")
         handle.write(f"%scf maxiter {maxiter} end\n")
-        broken_sym_line = str(neutral_broken_sym or "").strip()
-        if broken_sym_line:
-            handle.write(f"{broken_sym_line}\n")
 
         if metals and metal_basis:
             handle.write("\n%basis\n")
             for metal in metals:
-                basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
-                handle.write(f'  NewGTO {metal} "{basis}" end\n')
-                if def2_ecp_tag(metal, basis, list(metals), config):
+                handle.write(f'  NewGTO {metal} "{metal_basis}" end\n')
+                if def2_ecp_tag(metal, metal_basis, list(metals), config):
                     handle.write(f'  NewECP {metal} "def2-ECP" end\n')
             handle.write("end\n")
 

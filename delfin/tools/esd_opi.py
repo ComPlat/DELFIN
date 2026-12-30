@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from delfin.common.logging import get_logger
-from delfin.utils import def2_ecp_tag, metal_basis_for_element
+from delfin.utils import def2_ecp_tag
 
 logger = get_logger(__name__)
 
@@ -285,10 +285,8 @@ def _new_basis_block(opi, metals: Sequence[str],
     unique = sorted({str(m).strip().capitalize() for m in metals if str(m).strip()})
     blocks = []
     for el in unique:
-        # a basis that exists for this metal, as the classic block writer
-        basis = metal_basis_for_element(el, metal_basis, list(metals), dict(config or {}))
-        fields = {"newgto": opi["NewBasis"](element=el, basis=_kw(opi, basis))}
-        if def2_ecp_tag(el, basis, list(metals), dict(config or {})):
+        fields = {"newgto": opi["NewBasis"](element=el, basis=_kw(opi, metal_basis))}
+        if def2_ecp_tag(el, metal_basis, list(metals), dict(config or {})):
             fields["newecp"] = opi["NewBasis"](element=el, basis=_kw(opi, "def2-ECP"))
         blocks.append(opi["BlockBasis"](**fields))
     return blocks

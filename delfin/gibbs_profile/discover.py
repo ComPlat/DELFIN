@@ -47,10 +47,6 @@ from typing import Optional, Sequence
 from delfin.agent.energy_profile import (
     _ELECTRONIC_LINES, _FREE_LINES, _last, last_frequency_block,
 )
-from delfin.agent.run_evidence import (
-    XTB_ABNORMAL_END as _XTB_ABNORMAL_END,
-    XTB_NORMAL_END as _XTB_NORMAL_END,
-)
 from delfin.gibbs_profile.orca_text import (
     input_echo, level_of_theory, normal_mode,
 )
@@ -245,8 +241,8 @@ _XTB_OPT_FAILED = "FAILED TO CONVERGE GEOMETRY OPTIMIZATION"
 #: never prints, so every real xtb record was warned as cut off.
 #: Anchored to a whole line: "abnormal termination of xtb" contains the
 #: plain phrase as a substring and must never read as a normal end.
-#: The patterns live in delfin.agent.run_evidence (one place), imported
-#: above as _XTB_NORMAL_END / _XTB_ABNORMAL_END.
+_XTB_NORMAL_END = re.compile(r"^\s*normal termination of xtb\s*$", re.M)
+_XTB_ABNORMAL_END = re.compile(r"^\s*abnormal termination of xtb\s*$", re.M)
 
 #: xtb writes the (ab)normal-termination line to STDERR; an output saved
 #: as ``xtb mol.xyz > out`` holds only stdout, whose last block is

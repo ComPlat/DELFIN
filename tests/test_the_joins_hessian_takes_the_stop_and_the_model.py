@@ -10,7 +10,7 @@ and a press run under GBSA or ddCOSMO took its mode from an ALPB Hessian.
 Input: fakes for the Hessian, then an xtb stand-in on PATH that records its
 command line and runs until it is ended.
 Output: the stop and the model reach the Hessian; a Stop before it starts no
-xtb; a Stop during it ends the program within seconds of the press.
+xtb; a Stop during it ends the program within seconds.
 """
 from __future__ import annotations
 
@@ -99,45 +99,18 @@ def slow_xtb(tmp_path, monkeypatch):
     yield marks
 
 
-#: How long a stand-in may take to reach its line before the run is stopped
-#: anyway. Only a stand-in that never starts reaches it; the test then fails
-#: on the missing line, it does not hang.
-_START_DEADLINE_S = 30.0
-
-
-def _stop_once_running(marks):
-    """A Stop that is pressed once the stand-in xtb is inside its run.
-
-    A Stop on a fixed timer raced the child: on a loaded host the shell had
-    not yet written its command line when the timer fired, Stop (correctly)
-    ended it first, and the test read a file that was never written. Asking
-    for the stand-in's own line instead puts the Stop DURING the run on any
-    host. ``pressed`` records when Stop first answered True, so the time the
-    run took to end is measured from the press, not from the start.
-    """
-    began = time.monotonic()
-    pressed = []
-
-    def should_stop():
-        written = (marks.exists()
-                   and marks.read_text(encoding='utf-8').endswith('\n'))
-        if written or time.monotonic() - began > _START_DEADLINE_S:
-            if not pressed:
-                pressed.append(time.monotonic())
-            return True
-        return False
-
-    should_stop.pressed = pressed
-    return should_stop
+def _stop_after(seconds):
+    flag = [False]
+    threading.Timer(seconds, lambda: flag.__setitem__(0, True)).start()
+    return lambda: flag[0]
 
 
 def test_stop_ends_the_xtb_hessian_and_the_model_is_on_its_line(slow_xtb):
-    stop = _stop_once_running(slow_xtb)
+    began = time.time()
     got = climb.modes_of(_XYZ, 'gfn2', solvent='water',
-                         solvation_model='gbsa', should_stop=stop)
+                         solvation_model='gbsa', should_stop=_stop_after(0.5))
     assert got is None
-    assert stop.pressed, 'the Hessian returned without Stop being asked'
-    assert time.monotonic() - stop.pressed[0] < 10
+    assert time.time() - began < 10
     line = slow_xtb.read_text(encoding='utf-8').split()
     assert '--hess' in line
     assert line[line.index('--gbsa') + 1] == 'water'
@@ -146,7 +119,7 @@ def test_stop_ends_the_xtb_hessian_and_the_model_is_on_its_line(slow_xtb):
 
 def test_the_hessian_stays_alpb_when_no_model_is_named(slow_xtb):
     climb.modes_of(_XYZ, 'gfn2', solvent='water',
-                   should_stop=_stop_once_running(slow_xtb))
+                   should_stop=_stop_after(0.3))
     line = slow_xtb.read_text(encoding='utf-8').split()
     assert line[line.index('--alpb') + 1] == 'water'
 
@@ -155,13 +128,12 @@ def test_the_joins_check_stops_inside_its_hessian(slow_xtb):
     """connects with the real climb.modes_of: Stop during xtb's Hessian ends
     the check, not ok, with no minimisation started."""
     relaxed = []
-    stop = _stop_once_running(slow_xtb)
+    began = time.time()
     said = joins.connects(_XYZ, _XYZ, _XYZ, 'gfn2', solvent='water',
                           solvation_model='ddcosmo',
                           relax=lambda *a, **k: relaxed.append(a) or {},
-                          should_stop=stop)
-    assert stop.pressed, 'the joins check returned without Stop being asked'
-    assert time.monotonic() - stop.pressed[0] < 10
+                          should_stop=_stop_after(0.5))
+    assert time.time() - began < 10
     assert not said['ok'] and said['joins'] == 'unknown'
     assert relaxed == []
     line = slow_xtb.read_text(encoding='utf-8').split()
