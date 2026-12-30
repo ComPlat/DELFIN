@@ -427,3 +427,24 @@ def test_a_waiver_written_after_the_measurement_drops_its_finding(run):
     got = landcheck.read_record(RUN, TID)
     assert [w["anchor"] for w in got["waived"]] == ["scratch/proof.json"], got
     assert not any("ships its own evidence" in f for f in got["findings"]), got
+
+
+def test_a_record_whose_last_finding_is_waived_is_clean(run):
+    """``ok`` is derived AFTER the waivers, as ``landcheck.run`` derives it.
+
+    A record whose only blocking finding is a waivable one, waived with a
+    reason in the current PR.md, has no finding left and must read
+    ``ok: True``. Deriving ``ok`` before the waiver read left it False with
+    an empty ``findings`` list: a verdict that names nothing and still holds.
+    """
+    rec = dict(RECORD, tests={"tests/test_x.py::test_x": "pass"}, not_red=[],
+               added_tests=[], mutants_chosen=0,
+               merged={"ok": True}, evidence_files=[
+                   {"file": "scratch/proof.json", "detail": "the duty's own read"}])
+    run["record"].write_text(json.dumps(rec))
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "scratch/proof.json -- the probe input, not a result; nothing reads "
+        "it as a gate record")
+    got = landcheck.read_record(RUN, TID)
+    assert got["findings"] == [], got
+    assert got["ok"] is True, got

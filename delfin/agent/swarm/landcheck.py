@@ -538,9 +538,12 @@ def answered_after_measurement(result: dict, worktree) -> dict:
     out["not_red"] = nodes
     out["waived"] = []
     out["findings"] = blocking_findings(out)
-    out["ok"] = not out["findings"]
     if answered:
         waived(out, worktree)
+    # After the waivers, as ``run`` derives it: a record whose last finding
+    # was waived is clean (replayed on the real records: four waived records
+    # read ``ok: False`` with no finding left when this came first).
+    out["ok"] = not out["findings"]
     return out
 
 
