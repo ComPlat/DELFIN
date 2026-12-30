@@ -1,0 +1,409 @@
+"""Every pull request is checked for prior art and twin flags, on real revisions.
+
+The check (``delfin.agent.ci_prior_art``) answers two questions of a range of
+commits, the way the swarm land stage answers them of a bundle:
+
+* does a PUBLIC definition the range add resemble one main already has?
+  (``prior_art.candidates``, the same inverted-index search);
+* does the range add a read of a ``DELFIN_*``/``WEDDELL_*``/``LOOP_*`` flag
+  that is a twin of an existing one? (``env_flags.twin_of``).
+
+These tests drive the real component against FIXTURE repositories with real
+git revisions -- base commit, head commit, the range between -- because the
+check's whole input is "what changed between two revisions" and a fake that
+answers with a canned list proves the fake. Every case is red on the base for
+the reason it names: on ``origin/main`` neither ``delfin.agent.ci_prior_art``
+nor ``delfin.agent.env_flags`` exists, so every test here fails at the import
+of the missing module; the CONTROL test (a range that adds nothing resembling)
+passes on both once the module exists, because it asserts the clean answer,
+not the presence of the module.
+
+The five required cases, each with its failing input named in its docstring:
+
+1. a public twin FAILS (no explanation);
+2. an underscore homonym only INFORMS;
+3. an explained twin PASSES (named under ``## Prior art``);
+4. a new twin flag FAILS;
+5. a second reader of an existing flag INFORMS.
+
+Plus the allowlist's two rules and the fail-closed rule.
+"""
+from __future__ import annotations
+
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+#: The module under test is imported INSIDE the claim tests, never at module
+#: level: on ``origin/main`` it does not exist, and a module-level import
+#: would make every test -- including the control, whose job is to PASS on the
+#: base -- fail at collection. The control below uses only code that exists on
+#: the base (git itself), so it is green on both sides; the claims import here
+#: and are red on the base for the reason their docstrings name.
+CI = None
+
+
+def _ci():
+    global CI
+    if CI is None:
+        import delfin.agent.ci_prior_art as module
+        CI = module
+    return CI
+
+
+def _check_error():
+    return _ci().CheckError
+
+#: Two functions of one mechanism, different names and literals: exactly the
+#: copy the check exists to catch. Over ``prior_art._MIN_BODY_LINES`` so the
+#: seed is a real candidate and not a stub the floor would swallow.
+_TWIN_B = '''\
+def collect_report_rows(entries, limit):
+    """Walk the entries and keep the ones the limit allows."""
+    kept = []
+    total = 0
+    for entry in entries:
+        if entry is None:
+            continue
+        size = len(entry)
+        if size > limit:
+            continue
+        total += size
+        if total > 1000:
+            break
+        kept.append(entry)
+    labels = [str(item) for item in kept]
+    return kept, total, ",".join(labels)
+'''
+
+#: The same mechanism, the same body literals, a different public name: the
+#: name-similarity signal alone does not fire, the body does.
+_TWIN_C = '''\
+def gather_report_rows(records, limit):
+    """Walk the records and keep the ones the limit allows."""
+    kept = []
+    total = 0
+    for record in records:
+        if record is None:
+            continue
+        size = len(record)
+        if size > limit:
+            continue
+        total += size
+        if total > 1000:
+            break
+        kept.append(record)
+    labels = [str(item) for item in kept]
+    return kept, total, ",".join(labels)
+'''
+
+#: An underscore helper that shares its body with a private helper main has:
+#: the homonym case, which must only inform.
+_PRIVATE_HELPER = '''\
+def _normalise_entry_path(raw):
+    """Normalise one entry path the way the report walker does."""
+    cleaned = raw.strip().replace("\\\\ ", " ")
+    if not cleaned:
+        return "."
+    return cleaned.lower()
+'''
+
+_PRIVATE_MAIN = '''\
+def _normalise_entry_path(raw):
+    """Normalise one entry path the way the report walker does."""
+    cleaned = raw.strip().replace("\\\\ ", " ")
+    if not cleaned:
+        return "."
+    return cleaned.lower()
+'''
+
+
+def _git(root: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(root), *args],
+                       capture_output=True, text=True, check=True)
+    return r.stdout.strip()
+
+
+def _repo(tmp_path: Path, files: dict[str, str], message: str) -> Path:
+    """A git repository with *files* committed once; returns its root."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "test@example.invalid")
+    _git(root, "config", "user.name", "Test")
+    for rel, text in files.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(textwrap.dedent(text), encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", message)
+    return root
+
+
+def _commit(root: Path, files: dict[str, str], message: str) -> str:
+    """Commit *files* on top of whatever the repository holds; the new head."""
+    for rel, text in files.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(textwrap.dedent(text), encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", message)
+    return _git(root, "rev-parse", "HEAD")
+
+
+def _allow(root: Path, rows: dict[str, str] | None = None) -> None:
+    """Write the fixture's allowlist at the path the check reads."""
+    path = root / _ci().ALLOWLIST_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# fixture allowlist"]
+    for key, reason in (rows or {}).items():
+        lines.append(f"{key}\t{reason}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _check(root: Path, base: str, head: str, body: str = ""):
+    return _ci().check(root, f"{base}..{head}", body)
+
+
+# ---------------------------------------------------------------------------
+# The fixture repositories
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def twin_repo(tmp_path: Path):
+    """Base has the mechanism in one module; head adds a public twin."""
+    root = _repo(tmp_path, {
+        "delfin/alpha.py": _TWIN_B,
+        "delfin/quiet.py": '"""A module with no definitions of its own."""\n',
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/beta.py": _TWIN_C}, "add a twin")
+    return root, base, head
+
+
+@pytest.fixture()
+def homonym_repo(tmp_path: Path):
+    """Base has a private helper; head adds an underscore homonym elsewhere."""
+    root = _repo(tmp_path, {
+        "delfin/walker.py": _PRIVATE_MAIN,
+        "delfin/quiet.py": '"""A module with no definitions of its own."""\n',
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/other.py": _PRIVATE_HELPER}, "add a homonym")
+    return root, base, head
+
+
+@pytest.fixture()
+def flag_repo(tmp_path: Path):
+    """Base reads DELFIN_CACHE_TTL_SECONDS; head reads a twin and a new one.
+
+    The twin shares TWO rare parts with the existing flag (``cache``, ``ttl``)
+    -- ``DELFIN_CACHE_TTL_SECONDS`` and ``DELFIN_CACHE_TTL_MILLIS`` split to
+    ``{cache, ttl, seconds}`` and ``{cache, ttl, millis}``. A plural suffix
+    alone would share only one part and is NOT a twin (the module documents a
+    plural as a different word), so the fixture uses a two-part overlap. The
+    unrelated brand-new flag shares no part and must not fail.
+    """
+    root = _repo(tmp_path, {
+        "delfin/settings.py": textwrap.dedent('''\
+            import os
+
+            def cache_ttl_seconds():
+                return int(os.environ.get("DELFIN_CACHE_TTL_SECONDS", "10"))
+            '''),
+        "delfin/quiet.py": '"""A module with no definitions of its own."""\n',
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/more.py": textwrap.dedent('''\
+        import os
+
+        def cache_ttl_millis():
+            return int(os.environ.get("DELFIN_CACHE_TTL_MILLIS", "10"))
+
+        def unrelated_setting():
+            return os.getenv("DELFIN totally-new-unique-name", "x")
+        ''')}, "add flags")
+    return root, base, head
+
+
+# ---------------------------------------------------------------------------
+# The five required cases
+# ---------------------------------------------------------------------------
+
+def test_a_public_twin_fails(twin_repo):
+    """Case 1. Failing input: base holds ``collect_report_rows``; head adds
+    ``gather_report_rows`` with the same body literals. The range adds a
+    PUBLIC definition that resembles one main has, with no explanation: the
+    check must exit 1 and name both sides. On the base the module does not
+    exist, so this test is red there for that reason."""
+    root, base, head = twin_repo
+    code, lines = _check(root, base, head)
+    assert code == 1, f"a public twin passed the check: {lines}"
+    joined = "\n".join(lines)
+    assert "delfin/beta.py::gather_report_rows" in joined
+    assert "collect_report_rows" in joined
+
+
+def test_an_underscore_homonym_only_informs(homonym_repo):
+    """Case 2. Failing input: base holds ``_normalise_entry_path``; head adds
+    the same-named private helper in another module. A private homonym is a
+    note, never a failure: exit 0, and the note names both sides. Measured
+    2026-12-27/28, 4 of 4 such blocks in a local edit hook were false alarms."""
+    root, base, head = homonym_repo
+    code, lines = _check(root, base, head)
+    assert code == 0, f"an underscore homonym failed the check: {lines}"
+    joined = "\n".join(lines)
+    assert "private homonym" in joined
+    assert "_normalise_entry_path" in joined
+
+
+def test_an_explained_twin_passes(twin_repo):
+    """Case 3. Failing input: the same public twin as case 1, but the pull
+    request body names the existing definition under ``## Prior art``. The
+    same rule ``prior_art.unexplained`` applies to a bundle must let it
+    through: exit 0, with the match printed as explained."""
+    root, base, head = twin_repo
+    body = textwrap.dedent("""\
+        # A pull request
+
+        ## Prior art
+
+        ``collect_report_rows`` in delfin/alpha.py is the one this builds on;
+        the new name differs on purpose because the call site reads better.
+
+        ## Tests
+
+        see tests/test_x.py
+        """)
+    code, lines = _check(root, base, head, body)
+    assert code == 0, f"an explained twin still failed: {lines}"
+    assert any("explained" in line for line in lines), lines
+
+
+def test_a_new_twin_flag_fails(flag_repo):
+    """Case 4. Failing input: base reads ``DELFIN_CACHE_TTL_SECONDS``; head
+    reads ``DELFIN_CACHE_TTL_MILLIS`` -- two rare parts shared (cache, ttl).
+    A new flag no file read before that is a twin of an existing one must
+    fail: exit 1, naming both. The unrelated brand-new flag in the same
+    commit must NOT fail (it shares no rare parts)."""
+    root, base, head = flag_repo
+    code, lines = _check(root, base, head)
+    assert code == 1, f"a twin flag passed the check: {lines}"
+    joined = "\n".join(lines)
+    assert "DELFIN_CACHE_TTL_MILLIS" in joined
+    assert "DELFIN_CACHE_TTL_SECONDS" in joined
+    assert "totally-new-unique-name" not in joined
+
+
+def test_a_second_reader_of_an_existing_flag_informs(tmp_path: Path):
+    """Case 5. Failing input: base reads ``DELFIN_SHARED_SETTING`` in one
+    module; head adds a read of the SAME flag in another module. A second
+    reader of one setting is legal and must only inform: exit 0, with the
+    note naming the new module."""
+    root = _repo(tmp_path, {
+        "delfin/one.py": textwrap.dedent('''\
+            import os
+
+            def shared_value():
+                return os.environ.get("DELFIN_SHARED_SETTING", "a")
+            '''),
+        "delfin/quiet.py": '"""A module with no definitions of its own."""\n',
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/two.py": textwrap.dedent('''\
+        import os
+
+        def shared_value_elsewhere():
+            return os.environ.get("DELFIN_SHARED_SETTING", "a")
+        ''')}, "read the same flag again")
+    code, lines = _check(root, base, head)
+    assert code == 0, f"a second reader failed the check: {lines}"
+    joined = "\n".join(lines)
+    assert "second reader" in joined
+    assert "delfin/two.py" in joined
+
+
+# ---------------------------------------------------------------------------
+# The control and the fail-closed rules
+# ---------------------------------------------------------------------------
+
+def test_a_range_that_adds_nothing_resembling_is_clean(twin_repo):
+    """Control: a range whose only change is a docstring edit adds no
+    definition and reads no flag; the check answers clean (exit 0). Passes on
+    both sides of the change once the module exists -- it asserts the clean
+    answer, not the module's presence."""
+    root, base, _ = twin_repo
+    head = _commit(root, {"delfin/alpha.py": _TWIN_B + "\n# a comment\n"},
+                   "touch a comment")
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    assert any("no unexplained" in line for line in lines)
+
+
+def test_an_unparsable_file_refuses_instead_of_reporting_clean(tmp_path: Path):
+    """Fail closed: a head file that does not parse makes the check exit 2
+    and say why. A file the census cannot see would report its reads as new;
+    the honest answer is "could not run"."""
+    root = _repo(tmp_path, {
+        "delfin/alpha.py": "def alpha_one(x):\n    return x + 1\n",
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/broken.py": "def broken(:\n    pass\n"},
+                   "add a file that does not parse")
+    code, lines = _check(root, base, head)
+    assert code == 2, f"an unparsable file did not refuse: {lines}"
+    assert any("could not run" in line or "does not parse" in line
+               for line in lines)
+
+
+def test_a_bad_range_is_refused(tmp_path: Path):
+    """Fail closed: ``--range`` that is not A..B raises CheckError; the CLI
+    turns it into exit 2. Failing input: a range with no ``..``."""
+    root = _repo(tmp_path, {"delfin/alpha.py": "def alpha_one(x):\n    return x\n"},
+                 "base")
+    with pytest.raises(_check_error()):
+        _ci().check(root, "not-a-range", "")
+
+
+# ---------------------------------------------------------------------------
+# The allowlist's two rules
+# ---------------------------------------------------------------------------
+
+def test_an_allowed_twin_is_reported_not_failed(twin_repo):
+    """The allowlist door: a reviewed row naming the existing definition turns
+    the case-1 failure into a printed ALLOWED line and exit 0."""
+    root, base, head = twin_repo
+    _allow(root, {"collect_report_rows": "the second reader is the call site "
+                                         "the operator reviewed"})
+    code, lines = _check(root, base, head)
+    assert code == 0, f"an allowed twin still failed: {lines}"
+    assert any("ALLOWED" in line for line in lines), lines
+
+
+def test_an_allowlist_row_without_a_reason_is_a_failure(tmp_path: Path):
+    """A row with a name but no reason is itself a failure: an exemption with
+    no stated reason is not a review. Exit 1, naming the row."""
+    root = _repo(tmp_path, {"delfin/alpha.py": "def alpha_one(x):\n    return x\n"},
+                 "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/beta.py": "def beta_two(x):\n    return x\n"},
+                   "add")
+    path = root / _ci().ALLOWLIST_RELPATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("some_name\n", encoding="utf-8")   # no TAB, no reason
+    code, lines = _check(root, base, head)
+    assert code == 1, f"a reason-less allowlist row did not fail: {lines}"
+    assert any("allowlist" in line for line in lines), lines
+
+
+def test_a_stale_allowlist_row_is_reported(twin_repo):
+    """A row whose name the range does not produce is reported as stale, so
+    the exemption cannot silently cover a future finding. Exit stays 0 (the
+    row is a note), but the line says delete it."""
+    root, base, head = twin_repo
+    _allow(root, {"never_produced_name": "a row that matches nothing here"})
+    code, lines = _check(root, base, head)
+    joined = "\n".join(lines)
+    assert "stale" in joined and "never_produced_name" in joined

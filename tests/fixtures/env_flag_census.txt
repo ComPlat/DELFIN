@@ -1,0 +1,52 @@
+# Environment flags read in more than one module of delfin/, as the census
+# measured them.
+#
+# Written by delfin/agent/env_flags.py (``delfin-dev envflags --write``) and
+# ratcheted by tests/test_the_env_flag_census_freezes_its_number.py, in the
+# shape of the clone census (tests/fixtures/duplication_census.txt): the
+# number may only go DOWN. A flag one module reads is not a row; a flag that
+# grows a second module fails until the second reader is merged into the
+# first or the row is reviewed. A row whose flag fell back to one module
+# fails as stale -- without that direction the fixture would outlive its
+# findings.
+#
+# One TAB-separated row per flag:  flag<TAB>path|line  ...  (every reader).
+
+DELFIN_AGENT_LABEL	delfin/agent/context_guard.py:209|delfin/agent/run_manifest.py:445
+DELFIN_AGENT_SESSION	delfin/agent/trust_store.py:112|delfin/orca.py:406|delfin/remote/__init__.py:168
+DELFIN_CACHE_DIR	delfin/analysis_tools/geometry_classification_tools.py:49|delfin/tools/_cache.py:28
+DELFIN_CO2_RECALC	delfin/cli.py:1197|delfin/cli.py:1676|delfin/cli.py:1677|delfin/cli.py:1693|delfin/co2/CO2_Coordinator6.py:1342
+DELFIN_CSP_TOOLS_ROOT	delfin/csp_tools/__init__.py:16|delfin/runtime_setup.py:1518
+DELFIN_GLOBAL_LOG	delfin/cli.py:1960|delfin/cli.py:1961|delfin/cli.py:1969|delfin/occupier.py:763
+DELFIN_GXTB_BINARY	delfin/dashboard/gfn_optimize.py:457|delfin/dashboard/gxtb_engrad.py:109
+DELFIN_KEEP_SESSIONS	delfin/cli_voila.py:1675|delfin/dashboard/session.py:447
+DELFIN_LAB_DIR	delfin/lab/smoke.py:67|delfin/lab/store.py:48
+DELFIN_LAUNCH_CWD	delfin/cli_voila.py:1926|delfin/dashboard/agent_sessions.py:352|delfin/dashboard/tab_agent.py:9893
+DELFIN_MANTA2	delfin/cli_manta.py:505|delfin/smiles_converter.py:641
+DELFIN_MAXCORE	delfin/dashboard/local_runner.py:582|delfin/guppy_sampling.py:2812|delfin/workflows/pipeline.py:1690
+DELFIN_MAX_PROCESS_WORKERS	delfin/cluster_bench/manta_child.py:44|delfin/common/manta_settings.py:237
+DELFIN_MESSENGER_GATEWAY_PIDFILE	delfin/agent/service/bridge.py:236|delfin/messenger/__main__.py:195
+DELFIN_MESSENGER_LANG	delfin/messenger/lang.py:47|delfin/messenger/language.py:55
+DELFIN_MESSENGER_SOCKET	delfin/agent/service/bridge.py:253|delfin/messenger/activation.py:248|delfin/messenger/bridge_client.py:80
+DELFIN_MLP_TOOLS_ROOT	delfin/mlp_tools/__init__.py:36|delfin/runtime_setup.py:1527
+DELFIN_OCC_ROOT	delfin/occupier_auto.py:76|delfin/occupier_sequences.py:309
+DELFIN_ORCA_BASE	delfin/dashboard/local_runner.py:139|delfin/runtime_setup.py:1534
+DELFIN_ORCA_PROGRESS	delfin/dashboard/local_runner.py:134|delfin/orca.py:320
+DELFIN_PERSON	delfin/agent/remote_gate.py:122|delfin/agent/remote_gate.py:147|delfin/lab/store.py:81
+DELFIN_PROCESS_GUARD	delfin/agent/boundaries.py:507|delfin/agent/process_guard.py:71
+DELFIN_QM_ROOT	delfin/qm_runtime.py:176|delfin/runtime_setup.py:1506
+DELFIN_QM_TOOLS_ROOT	delfin/qm_runtime.py:176|delfin/runtime_setup.py:1507
+DELFIN_RECALC	delfin/cli.py:1632|delfin/cli.py:1838|delfin/esd_module.py:50|delfin/occupier.py:1375|delfin/occupier_flat_extraction.py:425|delfin/smart_recalc.py:71|delfin/stability_constant.py:1509|delfin/stability_constant.py:1687|delfin/workflows/engine/occupier.py:2545|delfin/xtb_crest.py:55
+DELFIN_RESUME_SESSION	delfin/cli_voila.py:1711|delfin/dashboard/agent_sessions.py:4257
+DELFIN_RUNTIME_DIR	delfin/agent/remote_gate.py:148|delfin/messenger/bridge_client.py:83
+DELFIN_SCRATCH	delfin/doctor.py:261|delfin/orca.py:412|delfin/orca.py:1325
+DELFIN_SCRATCH_STATE	delfin/agent/benchmark.py:3079|delfin/agent/service/eventlog.py:49|delfin/agent/state_paths.py:686
+DELFIN_SETTINGS_DEFAULTS	delfin/agent/install_env.py:77|delfin/agent/remote_gate.py:145|delfin/agent/sandbox.py:1159
+DELFIN_SLURM_PARTITIONS	delfin/dashboard/backend_slurm.py:262|delfin/slurm_submit.py:133
+DELFIN_SMART_RECALC	delfin/dashboard/local_runner.py:601|delfin/smart_recalc.py:78
+DELFIN_STATE	delfin/agent/longhorizon/handoff_replay.py:95|delfin/agent/longhorizon/handoff_replay.py:96|delfin/agent/longhorizon/handoff_replay.py:125|delfin/agent/state_paths.py:58
+DELFIN_SWARM_RUN	delfin/agent/api_client.py:6475|delfin/agent/api_client.py:6608|delfin/agent/api_client.py:31194|delfin/agent/bypass_scope.py:64|delfin/agent/security_posture.py:926
+DELFIN_UI_INLINE	delfin/cluster_bench/manta_child.py:43|delfin/dashboard/input_processing.py:26|delfin/dashboard/input_processing.py:84
+DELFIN_UI_ISOLATE_TIMEOUT	delfin/dashboard/input_processing.py:53|delfin/dashboard/input_processing.py:65|delfin/dashboard/input_processing.py:85|delfin/guppy_sampling.py:683
+DELFIN_VOILA_PORT	delfin/agent/process_guard.py:97|delfin/dashboard/tab_settings.py:3212
+DELFIN_VOILA_ROOT_DIR	delfin/cli_voila.py:515|delfin/dashboard/ketcher.py:98|delfin/dashboard/tab_calculations_browser.py:232|delfin/dashboard/tab_literature.py:123

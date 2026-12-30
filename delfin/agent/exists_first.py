@@ -317,5 +317,40 @@ def _rel(path: str, workspace: str) -> str:
     return path if rel.startswith("..") else rel
 
 
+def main(argv: list[str] | None = None) -> int:
+    """``python -m delfin.agent.exists_first --name <name> [--workspace DIR]``.
+
+    The builder's look-before-you-write step (the swarm builder brief runs it
+    before the first new def): the definitions already in the workspace that
+    ``similar`` would match, as ``name  path:line`` lines. Exit 0 always --
+    this INFORMS, it never gates; the land stage is the gate.
+    """
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog="python -m delfin.agent.exists_first",
+        description="Definitions in this workspace that a new name would "
+                    "resemble (the exists-first note, on demand).")
+    ap.add_argument("--name", required=True, help="the name about to be written")
+    ap.add_argument("--workspace", default=".",
+                    help="the repository to search (default: here)")
+    args = ap.parse_args(argv)
+    root = os.path.abspath(args.workspace)
+    index = build_index(root)
+    found = similar(args.name, os.path.join(root, "delfin", "_probe.py"), index)
+    if not found:
+        print(f"exists-first: nothing in the workspace resembles {args.name!r}")
+        return 0
+    for other, opath, line in found:
+        print(f"exists-first: {other} exists at {_rel(opath, root)}:{line}")
+    print("extend the one that exists unless the second is deliberate, and "
+          "then say why under '## Prior art'.")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())
+
+
 __all__ = ["CONVENTIONAL", "words", "judged", "build_index", "definition",
            "similar", "note", "enabled"]
