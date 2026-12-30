@@ -36,19 +36,18 @@ ways, 0.4 s against 190 s).
 from __future__ import annotations
 
 import ast
-import subprocess
 from pathlib import Path
 from typing import Callable
 
-from . import dup_census, env_flags
+from . import dup_census, env_flags, safe_git
 from .swarm import landcheck, prior_art as pa
 
 #: The reviewed allowlist, next to the CI script that runs this check.
 ALLOWLIST_RELPATH = ".github/ci/prior-art-allow.txt"
 
 #: Wall-clock bound on one git read of the checked repository. A repository
-#: that makes git hang must not hold a pull request; ``quality.GIT_TIMEOUT_S``
-#: is the land duty's same bound.
+#: that makes git hang must not hold a pull request; the land duty's reads
+#: carry the same bound in their own modules.
 GIT_TIMEOUT_S = 120
 
 
@@ -70,10 +69,13 @@ def changed_product_files(root: Path, base: str, head: str) -> list[str]:
     replay of a landed branch). A diff git refused raises instead of reading
     as "the range changes nothing": every selection built on it would be empty.
     """
-    r = subprocess.run(
-        ["git", "-C", str(root), "--no-pager", "--no-optional-locks",
-         "diff", "--name-only", "-z", f"{base}...{head}"],
-        capture_output=True, timeout=GIT_TIMEOUT_S)
+    # Through safe_git, like every other git read in delfin/: the repository
+    # this scans is one DELFIN does not control, and a plain subprocess would
+    # run whatever its configuration and attributes name. safe_git carries
+    # --no-optional-locks itself; text=False keeps the -z split on bytes.
+    r = safe_git.run(
+        ["diff", "--name-only", "-z", f"{base}...{head}"], root,
+        text=False, timeout=GIT_TIMEOUT_S)
     if r.returncode != 0:
         raise CheckError(f"git diff {base}...{head} failed: "
                          f"{r.stderr.decode(errors='replace')[-200:]!r}")

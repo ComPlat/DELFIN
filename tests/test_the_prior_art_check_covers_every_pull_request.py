@@ -367,6 +367,73 @@ def test_a_bad_range_is_refused(tmp_path: Path):
         _ci().check(root, "not-a-range", "")
 
 
+def test_a_git_refused_diff_refuses_instead_of_reporting_clean(tmp_path: Path):
+    """Fail closed at the git layer: a range whose head is a revision git
+    cannot read makes ``changed_product_files`` raise, and ``check()`` turns
+    that into exit 2 -- the check never reports "the range changes nothing"
+    when the diff it needs was refused. Failing input: a valid range whose
+    head names a revision that does not exist. Mutant-killing: dropping the
+    raise at ci_prior_art.py:78 would let the refusal read as an empty diff
+    and the check would exit 0 (clean) on a range it never examined."""
+    root = _repo(tmp_path, {"delfin/alpha.py": "def alpha_one(x):\n    return x\n"},
+                 "base")
+    base = _git(root, "rev-parse", "HEAD")
+    code, lines = _check(root, base, "no-such-revision-xyz")
+    assert code == 2, f"a git-refused diff did not refuse: {lines}"
+    assert any("could not run" in line or "failed" in line for line in lines), lines
+
+
+def test_an_explained_flag_passes(flag_repo):
+    """The flag path of the explanation rule, in both directions. A twin
+    flag NAMED under ``## Prior art`` in the pull request body is explained:
+    exit 0, with the match printed as explained. The SAME range with the
+    explanation REMOVED must fail: exit 1. Mutant-killing: negating the
+    ``flag not in explained`` gate at ci_prior_art.py:251 would pass the
+    unexplained twin and fail the explained one -- the inverse of this rule."""
+    root, base, head = flag_repo
+    body = textwrap.dedent("""\
+        # A pull request
+
+        ## Prior art
+
+        ``DELFIN_CACHE_TTL_MILLIS`` is a deliberate twin of the existing
+        ``DELFIN_CACHE_TTL_SECONDS`` in delfin/settings.py; the new name
+        differs on purpose because it reads better.
+
+        ## Tests
+
+        see tests/test_x.py
+        """)
+    code, lines = _check(root, base, head, body)
+    assert code == 0, f"an explained flag still failed: {lines}"
+    # The explained line must NAME THE NEW flag and its twin: a report that
+    # only says "explained" without naming what was explained cannot be
+    # reviewed. Mutant-killing: negating ``elif twin:`` at ci_prior_art.py:253
+    # drops this line entirely -- the twin stays unexplained in the report.
+    explained = [line for line in lines
+                 if line.startswith("explained") and "new flag" in line]
+    assert len(explained) == 1, f"expected exactly one explained line: {lines}"
+    assert "DELFIN_CACHE_TTL_MILLIS" in explained[0], lines
+    assert "DELFIN_CACHE_TTL_SECONDS" in explained[0], lines
+    code, lines = _check(root, base, head, "")
+    assert code == 1, f"an unexplained flag passed the check: {lines}"
+
+
+def test_the_module_publishes_its_whole_surface():
+    """``__all__`` is the module's published surface. Dropping an element
+    would make the name unavailable to ``from delfin.agent.ci_prior_art
+    import *`` while the module still defined it -- a silent gap between
+    what the module offers and what a star-import delivers. Failing input:
+    a name the module defines but no longer lists. Mutant-killing: removing
+    any element of ``__all__`` at ci_prior_art.py:336 fails this."""
+    module = _ci()
+    for name in ("check", "run", "load_allowlist", "CheckError",
+                 "changed_product_files", "env_flag_findings",
+                 "prior_art_findings", "ALLOWLIST_RELPATH"):
+        assert name in module.__all__, f"{name} missing from __all__"
+        assert hasattr(module, name), f"{name} in __all__ but not defined"
+
+
 # ---------------------------------------------------------------------------
 # The allowlist's two rules
 # ---------------------------------------------------------------------------
@@ -401,12 +468,23 @@ def test_an_allowlist_row_without_a_reason_is_a_failure(tmp_path: Path):
 def test_a_stale_allowlist_row_is_reported(twin_repo):
     """A row whose name the range does not produce is reported as stale, so
     the exemption cannot silently cover a future finding. Exit stays 0 (the
-    row is a note), but the line says delete it."""
+    row is a note), but the line says delete it.
+
+    The fixture's head ADDS a definition (``gather_report_rows``), so the
+    row is not stale only because ``produced`` collected that name: the
+    gate at ci_prior_art.py:177 (``if q not in was:``) decides it.
+    Mutant-killing: negating that gate leaves ``produced`` empty and the
+    row the range DOES produce is reported stale -- the opposite of the
+    rule."""
     root, base, head = twin_repo
-    _allow(root, {"never_produced_name": "a row that matches nothing here"})
+    _allow(root, {"never_produced_name": "a row that matches nothing here",
+                  "gather_report_rows": "the name the range adds"})
     code, lines = _check(root, base, head)
     joined = "\n".join(lines)
     assert "stale" in joined and "never_produced_name" in joined
+    stale_lines = [line for line in lines if "stale" in line]
+    assert all("gather_report_rows" not in line for line in stale_lines), \
+        f"a row the range produces was reported stale: {lines}"
 
 
 def test_flag_reads_counts_all_three_read_spellings():
