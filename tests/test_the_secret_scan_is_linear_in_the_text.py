@@ -13,9 +13,11 @@ spaces) and the write-outside-workspace rule (78 s for ``copycopy...``).
 Each is respelled to the same matches (a differential fuzz of 200,000
 inputs per pattern found no difference) in linear time.
 
-The URL scheme is now bounded to 32 characters, so each start scans a
-fixed width. Cost: a scheme of more than 32 letters with no ``.``/``-``/``+``
-in it (none is registered) is no longer read as a URL.
+The URL scheme is read once per run of scheme characters, from the run's
+start, and keeps no length bound: a bound of 32 characters (the first
+spelling of this fix) missed the password behind a longer run with no
+``.``/``-``/``+`` in it (``deadbeef...https://u:p@h``), which the base
+redacted.
 
 Also here: the ``~<name>/`` home rule skips the placeholder names
 ``pr_hygiene`` skips, read from ONE list (``output_guard.HOME_PLACEHOLDERS``).
@@ -46,7 +48,8 @@ def _run(pattern, text) -> float:
     return _best_of(lambda: sum(1 for _ in pattern.finditer(text)))
 
 
-@pytest.mark.parametrize("motif", ["a.", "a-", "a.-", "a+", "ab.", "a.a://"])
+@pytest.mark.parametrize("motif", ["a.", "a-", "a.-", "a+", "ab.", "a.a://",
+                                   "a", "1.", "a://u:", "a.a.a.a://x "])
 def test_the_url_password_rule_is_linear(motif):
     """RED on the base: 64 KB of ``a.`` took about 16 s there (quadratic;
     100 KB 40 s). Here 64 KB and 256 KB both finish in milliseconds, and
@@ -73,9 +76,12 @@ def test_a_whole_400_kb_tool_result_is_scrubbed_in_time():
     ("postgresql://svc:s3cretpass@db:5432/x", "s3cretpass"),
     ("svn+ssh://u:pa55word@host/repo", "pa55word"),
     ("git.remote-x://u:pa55word@host/repo", "pa55word"),
-    # A scheme of exactly 32 characters, the bound.
+    # A scheme of 32 characters, and of more: a bound on the scheme
+    # missed the password behind a long run with no separator in it.
     ("a" * 32 + "://u:pa55word@host", "pa55word"),
-    # A long dotted run before it: the scheme read from its last 32.
+    ("a" * 40 + "://u:pa55word@host", "pa55word"),
+    ("deadbeef" * 5 + "https://u:pa55word@host", "pa55word"),
+    # A long dotted run before it.
     ("x." * 50 + "https://u:pa55word@host", "pa55word"),
 ])
 def test_a_url_password_is_still_redacted(url, secret):

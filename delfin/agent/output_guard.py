@@ -129,10 +129,17 @@ _ASSIGNMENT = re.compile(
 # A password inside a URL (``scheme://user:password@host``) and a .netrc
 # line (``machine h login u password p``). Neither has a key name the
 # assignment rule anchors on; both were missed (security review 2026-09-16).
-# The scheme is bounded (RFC 3986 sets no limit; registered schemes are
-# far shorter than 32): unbounded, a long run of ``a.a.a.`` was rescanned
-# from every word start, 40 s for 100 KB of tool output.
-_URL_PASSWORD = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@]+:([^@\s/]{3,})@")
+# The scheme is read once per run of scheme characters, from where the run
+# starts: ``\b[a-z][a-z0-9+.\-]*://`` tried every word start inside a run
+# like ``a.a.a.`` and rescanned the rest of it (40 s for 100 KB of tool
+# output). Every start inside one run reaches the same ``://``, so the
+# password is the same; the lookahead only asks that the run holds a start
+# the old spelling took (a letter at a word boundary), and being a
+# lookahead it is not retried. The scheme has no length bound: a bound
+# missed the password behind a long run with no separator in it.
+_URL_PASSWORD = re.compile(
+    r"(?i)(?<![a-z0-9+.\-])(?=\b[a-z]|[a-z0-9+.\-]*?[+.\-][a-z])"
+    r"[a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@")
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
 
 # A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.
