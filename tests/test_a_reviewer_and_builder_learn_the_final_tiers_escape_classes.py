@@ -106,12 +106,24 @@ def test_the_build_rule_reaches_every_builder_and_lander_brief():
 
 def test_the_rule_is_data_not_prose_welded_into_one_brief():
     """M is a keyed rule the briefs pick a subset from, and its absence-cost
-    is stated. Red on the base: no key "M" exists."""
+    is stated. Red on the base: rule "P" (the PROPOSALS duty) does not exist
+    there -- the base's tuples carry G-M only -- so every assertion about P
+    below is the finding the base fails."""
     assert "M" in compose.LANDING_RULES
     assert "M" in compose.BUILD_RULES and "M" in compose.FIXER_RULES
-    assert compose.LANDER_RULES[-1] == "M", "the lander carries every rule"
+    assert "M" in compose.LANDER_RULES, "the lander carries every rule"
     text = compose.LANDING_RULES["M"]
     assert "2026-12-17" in text or "final tier" in text.lower()
+    # Rule P (the PROPOSALS duty, package e-proposals-pipeline) rides in the
+    # same data: dropping it from any role's tuple is the defect this suite
+    # exists to catch (the duty reached a brief only via operator-pasted
+    # text before it became data: 553 of 657 started members, measured
+    # 2026-12-29).
+    assert "P" in compose.BUILD_RULES, "the arms, integrator and reviewers carry P"
+    assert "P" in compose.FIXER_RULES, "the fixer is asked for proposals too"
+    assert "P" in compose.LANDER_RULES, "the lander carries every rule, P included"
+    assert "PROPOSALS DUTY" in compose.LANDING_RULES["P"]
+    assert "scratch/proposals.json" in compose.LANDING_RULES["P"]
 
 
 # -- the brief token budget, measured not assumed --------------------------------

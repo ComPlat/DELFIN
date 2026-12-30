@@ -124,7 +124,7 @@ def run_or_refuse(run: str) -> int | None:
 NEEDS_A_RUN = {
     "status", "stop", "review", "resume", "add", "priority", "watch",
     "land-test", "land-pcov", "land-check", "friction", "land",
-    "measure", "gaming",
+    "measure", "gaming", "proposals",
 }
 
 
