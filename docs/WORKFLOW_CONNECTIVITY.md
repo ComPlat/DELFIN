@@ -129,7 +129,7 @@ would miss it, which is how two of these were once reported as unused.
 | `OWN_TREE_PURE_WINDOW` | own name | `delfin/agent/scrub.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py` (+1 more) |
 | `OWN_progressive_from` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py`, `delfin/workflow_connectivity.py` |
 | `fob_equal_weights` | own name | `delfin/common/control_validator.py`, `delfin/occupier_flat_extraction.py`, `delfin/workflow_connectivity.py` |
-| `OCCUPIER_compare` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config_manager.py` (+2 more) |
+| `OCCUPIER_compare` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/config_manager.py` (+3 more) |
 | `occupier_selection` | own name | `delfin/common/control_validator.py`, `delfin/reporting/occupier_reports.py`, `delfin/reporting/occupier_selection.py`, `delfin/workflow_connectivity.py` |
 | `occupier_precision` | own name | `delfin/common/control_validator.py`, `delfin/reporting/occupier_reports.py`, `delfin/reporting/occupier_selection.py`, `delfin/workflow_connectivity.py` |
 | `occupier_epsilon` | own name | `delfin/common/control_validator.py`, `delfin/reporting/occupier_reports.py`, `delfin/reporting/occupier_selection.py`, `delfin/workflow_connectivity.py` |
