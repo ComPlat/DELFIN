@@ -56,9 +56,14 @@ _TEXT = 400
 
 
 def _clean(text) -> str:
-    """One member's text for the report: whitespace squeezed, capped. The
-    report reaches a terminal, so control characters never pass through."""
-    return re.sub(r"\s+", " ", str(text or ""))[:_TEXT].strip()
+    """One member's text for the report: control characters replaced,
+    whitespace squeezed, capped. The report reaches a terminal, so control
+    characters never pass through -- C0, DEL and C1 (ESC, BEL, CR, LF, the
+    CSI/OSC introducers) all become plain spaces, so a member cannot forge a
+    line or smuggle a clipboard escape into the operator's terminal (the
+    same shape protocol.py's terminal guard uses)."""
+    t = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(text or ""))
+    return re.sub(r"\s+", " ", t)[:_TEXT].strip()
 
 
 def _rows_of(doc, member: str) -> list[dict]:

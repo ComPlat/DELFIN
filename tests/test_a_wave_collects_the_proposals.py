@@ -431,6 +431,38 @@ def test_a_missing_arm_scratch_is_recorded_by_the_launch(tmp_path, monkeypatch):
 
 # -- the control: passes on the base and on the branch ----------------------
 
+def test_a_member_text_cannot_smuggle_a_terminal_escape(wave_run, capsys):
+    """A member's proposals.json text reaches the operator's terminal through
+    ``format_report``. A member could put ESC, BEL or a CR into a ``what``
+    field to forge a line or smuggle a clipboard escape (OSC 52). The report
+    must carry no control character. Red on the pre-fix bundle: ``_clean``
+    collapsed whitespace (so CR/LF went) but ESC (\\x1b) and BEL (\\x07) are
+    not whitespace and survived into the printed row."""
+    root, run = wave_run
+    state_path = root / run / "state.json"
+    state = json.loads(state_path.read_text())
+    # p1-a1's fixture writes a plain list; overwrite it with a control-laden one
+    evil = [{"kind": "defect", "file": "d/x.py", "line": 1,
+             "what": "before \x1b]52;c;PHI\x07 forged\r\nLINE two \x1b[31mred"}]
+    (root / run / "p1-a1" / "scratch" / "proposals.json").write_text(json.dumps(evil))
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    row = [r for r in rep["proposals"] if r["what"].startswith("before")]
+    assert len(row) == 1, rep["proposals"]
+    text = row[0]["what"]
+    for ch, name in [("\x1b", "ESC"), ("\x07", "BEL"), ("\r", "CR"),
+                     ("\n", "LF"), ("\x9b", "C1-CSI")]:
+        assert ch not in text, f"{name} survived into the report: {text!r}"
+    # and the human path (format_report) carries no control character either
+    # (format_report's own "\n" line separators are structure, not smuggling)
+    from delfin.agent.swarm import proposals
+    human = proposals.format_report(rep)
+    assert not any(ord(c) < 32 and c != "\n" for c in human), human
+
+
+# -- the control: passes on the base and on the branch ----------------------
+
 def test_control_friction_verb_still_lists_runs(wave_run, capsys):
     """The friction verb's parser shape is untouched: it answers JSON.
     Green on the base (the verb exists there) and on the branch, so the
