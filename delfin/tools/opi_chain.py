@@ -274,6 +274,44 @@ def collect_artifacts(work_dir: Path, base_name: str) -> dict:
     return artifacts
 
 
+#: The declared-port name -> the file ORCA writes for it.  ``qc_output`` is
+#: not here: the pipeline surfaces the step's ``output_file`` under that tag
+#: (delfin/tools/pipeline.py ``_result_artifacts``), so it is never collected
+#: from disk.
+_DECLARED_PORT_FILES = {
+    "gbw": ".gbw",
+    "hessian": ".hess",
+    "property_json": ".property.json",
+}
+
+
+def collect_declared_artifacts(work_dir: Path, base_name: str,
+                               produces) -> tuple[dict, tuple]:
+    """The artifacts a finished job left, against its contract's declared ports.
+
+    Every declared port whose file exists is in the dict (``hessian`` is
+    collected under the artifact key ``hess`` the wiring rule reads,
+    ``delfin/tools/_wiring.py``); every declared port whose file is missing
+    from *work_dir* is reported in the second element instead of being
+    silently absent.  Reuses :func:`collect_artifacts` for the file scan --
+    this is the same rule the SP adapter applies (orca_sp_opi.py's
+    property_json fill), lifted here so every chain adapter shares one
+    collector.  The chain result carries the missing ports as
+    ``OpiChainResult.missing_artifacts``; the step result reports them in
+    ``data['missing_artifacts']``.
+    """
+    found = collect_artifacts(work_dir, base_name)
+    artifacts: dict = dict(found)
+    declared = set(produces or ())
+    prop = work_dir / f"{base_name}.property.json"
+    if "property_json" in declared and prop.is_file():
+        artifacts["property_json"] = prop
+    missing = tuple(sorted(
+        port for port in declared
+        if port not in artifacts and port != "qc_output"))
+    return artifacts, missing
+
+
 def read_chain_output(
     work_dir: Path,
     base_name: str,
@@ -462,6 +500,22 @@ def step_result_from(
     data.update(extra)
     if res.error:
         data["error"] = res.error
+    # What the contract declares is what the step hands on: every declared
+    # port whose file the run left is an artifact (gbw -> moread wiring,
+    # hess -> imag_fix), and a declared port the run did not leave is
+    # REPORTED here, never silently absent.
+    artifacts = dict(res.artifacts)
+    adapter_produces = getattr(adapter, "produces", ()) or ()
+    if res.work_dir is not None and res.ok:
+        base_name = "calc"
+        out = Path(res.output_file) if res.output_file else None
+        if out is not None:
+            base_name = out.stem
+        declared, missing = collect_declared_artifacts(
+            Path(res.work_dir), base_name, adapter_produces)
+        artifacts = declared or artifacts
+        if missing:
+            data["missing_artifacts"] = list(missing)
     ok = res.ok and (not res.scf_converged or res.meaningful)
     error_kind = (ErrorKind.NONE if ok
                   else ErrorKind.CONVERGENCE if res.scf_converged is False
@@ -472,7 +526,7 @@ def step_result_from(
         work_dir=work_dir,
         elapsed_seconds=time.monotonic() - start,
         geometry=res.geometry_path,
-        artifacts=dict(res.artifacts),
+        artifacts=artifacts,
         data=data,
         output_file=res.output_file,
         error=res.error,
