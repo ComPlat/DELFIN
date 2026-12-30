@@ -473,3 +473,45 @@ def test_the_bubblewrap_cage_keeps_working_on_the_new_layout(waves):
                          capture_output=True, text=True, timeout=120)
     assert "mine" in _git(waves["repo"], "log", "--oneline", "-1", ag["a"]["branch"]), run.stderr
     assert _tip(waves, ag["b"]["branch"]) == sib
+
+
+# --- the deploy: members already running, a repository of many worktrees ----
+
+
+def test_a_member_running_before_the_harness_locked_worktrees_is_locked_not_held(waves):
+    """A member launched by a harness that did not lock worktrees yet has no
+    ``locked`` when the guard first sees it (no snapshot either): that is the
+    deploy, not a lifted lock. The lock is put on and nobody is held; once
+    seen, a lifted lock holds as before."""
+    _start("dp", ("a", "SLEEP=60"), ("b", "SLEEP=60"))
+    for t in ("a", "b"):
+        _git(waves["repo"], "worktree", "unlock", str(wave.run_dir("dp") / t))
+    (wave.run_dir("dp") / ref_guard._SNAPSHOT).unlink()
+    _tick()
+    assert not _held("dp", "a") and not _held("dp", "b")
+    assert not wave.stopped_by_a_person("dp", "a")
+    assert _kinds("dp").count("worktree_lock_put") == 2
+    for t in ("a", "b"):
+        admin = Path(_git(wave.run_dir("dp") / t, "rev-parse", "--absolute-git-dir"))
+        assert (admin / "locked").read_text().strip() == f"swarm member dp/{t}"
+    _git(waves["repo"], "worktree", "unlock", str(wave.run_dir("dp") / "a"))
+    _tick()
+    assert _held("dp", "a") and not _held("dp", "b")
+
+
+def test_the_registrations_are_read_once_per_check_not_once_per_member(waves, monkeypatch):
+    """The live repository holds ~1,600 worktree registrations: reading them
+    all for each member seen for the first time cost 19 s for 250 members on
+    the first tick (measured). One read per check."""
+    _start("pf", ("a", "SLEEP=60"), ("b", "SLEEP=60"), ("c", "SLEEP=60"))
+    (wave.run_dir("pf") / ref_guard._SNAPSHOT).unlink()
+    scans = []
+    real = Path.iterdir
+
+    def counted(self):
+        if self.name == "worktrees":
+            scans.append(self)
+        return real(self)
+    monkeypatch.setattr(Path, "iterdir", counted)
+    assert ref_guard.check_run("pf", live={"a", "b", "c"}, stop=False) == []
+    assert len(scans) == 1, scans

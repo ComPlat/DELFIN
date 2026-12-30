@@ -15,7 +15,9 @@ and on every tick, on both cages (one function, :func:`check_run`):
 
 * LOCK. A live member's (or one live at the last check) ``locked`` must hold
   the harness's reason ``swarm member <run>/<tid>``. Missing or changed, it
-  is written back and the member is held.
+  is written back and the member is held. A member this check has never
+  seen and whose worktree carries no lock was launched before the harness
+  locked worktrees (the deploy): it is locked, recorded, not held.
 * REFS. Every member ref of the run is compared with the harness's snapshot,
   taken when that member last wrote it legitimately. A ref that moved is the
   owner's own move when the owner's HEAD log -- in the owner's worktree git
@@ -83,20 +85,28 @@ def _tips(repo, run: str) -> dict:
             (ln.partition(" ") for ln in out.splitlines())}
 
 
-def _admin_of(common: Path, wt: str) -> str:
-    """The worktree git directory registered for ``wt``: the one whose
-    ``gitdir`` names ``<wt>/.git`` -- of several, the one named like ``wt``."""
-    want = os.path.realpath(os.path.join(wt, ".git"))
-    hits = []
+def _registrations(common: Path) -> dict:
+    """``{real path a registration's gitdir names: [its worktree git
+    directories]}``, one read of ``<common>/worktrees`` (the live repository
+    holds ~1,600: one read per member cost 19 s for 250 members, measured)."""
+    out: dict = {}
     try:
         for d in sorted((common / "worktrees").iterdir()):
             try:
-                if os.path.realpath((d / "gitdir").read_text().strip()) == want:
-                    hits.append(d)
+                out.setdefault(os.path.realpath((d / "gitdir").read_text().strip()),
+                               []).append(d)
             except OSError:
                 continue
     except OSError:
-        return ""
+        pass
+    return out
+
+
+def _admin_of(regs: dict, wt: str) -> str:
+    """The worktree git directory registered for ``wt`` in ``regs``
+    (:func:`_registrations`): the one whose ``gitdir`` names ``<wt>/.git``
+    -- of several, the one named like ``wt``."""
+    hits = regs.get(os.path.realpath(os.path.join(wt, ".git")), [])
     if len(hits) > 1:
         hits = [d for d in hits if d.name == Path(wt).name]
     return str(hits[0]) if len(hits) == 1 else ""
@@ -166,6 +176,13 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
         return []
     tips = _tips(repo, run)
     holds: list[dict] = []
+    regs: dict | None = None
+
+    def admin_of(wt: str) -> str:
+        nonlocal regs
+        if regs is None:
+            regs = _registrations(common)
+        return _admin_of(regs, wt)
     # Who could have written a ref since the last check: running now, or then.
     recent = set(live) | {t for t, v in snap.items() if isinstance(v, dict) and v.get("live")}
 
@@ -187,11 +204,11 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
         s = snap.get(tid) if isinstance(snap.get(tid), dict) else None
         first = s is None or s.get("ref") != branch
         if first:
-            s = {"ref": branch, "sha": tips.get(branch, ""), "admin": _admin_of(common, wt),
+            s = {"ref": branch, "sha": tips.get(branch, ""), "admin": admin_of(wt),
                  "live": False}
         was_live, s["live"] = bool(s.get("live")), tid in live
         if launching and tid == launching["id"]:
-            s["admin"] = _admin_of(common, wt)  # the harness just (re)made it
+            s["admin"] = admin_of(wt)  # the harness just (re)made it
         snap[tid] = s
         # LOCK: the member's own, while it runs (and at the first look after).
         if (s["live"] or was_live) and Path(wt).is_dir():
@@ -209,6 +226,12 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
                 from .wtlock import lock_member_worktree, unlock_member_worktree
                 unlock_member_worktree(Path(repo), Path(wt), wave._git)
                 lock_member_worktree(Path(repo), Path(wt), run, tid, wave._git)
+                if first and not have:
+                    # Never seen by this check, and never locked: a member a
+                    # harness without the lock launched (the deploy), not a
+                    # lifted lock. Locked now; held from the next look on.
+                    wave.record(run, "worktree_lock_put", tid)
+                    continue
                 hold(tid, f"{run}/{tid}: the harness lock on its worktree was "
                           f"{'changed' if have else 'removed'} from inside the cage; "
                           "put back")
