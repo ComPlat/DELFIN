@@ -151,23 +151,35 @@ def rare_flag_parts(name: str) -> frozenset[str]:
     return frozenset(w for w in words(core) if len(w) > 1)
 
 
-def twin_of(flag: str, known: Mapping[str, Iterable[str]]) -> str:
+#: A flag-name part is RARE when at most this many existing flags carry it.
+#: ``trace``, ``dir``, ``mode`` or ``timeout`` sit in many flags that do
+#: different jobs, so sharing them says nothing; a part only a few flags
+#: carry (``pucker``, ``ttl``) is what a second name for one setting keeps.
+RARE_FLAG_PARTS = 3
+
+
+def twin_of(flag: str, known: Mapping[str, Iterable]) -> str:
     """The existing flag *flag* most resembles, as a short clause, or "".
 
-    Two or more rare name parts shared with one existing flag: the name is
+    Two or more RARE name parts (:data:`RARE_FLAG_PARTS`, counted over the
+    existing flags in *known*) shared with one existing flag: the name is
     what a second reader of one setting under a second name most often
-    differs in. A single shared part (``_TRACE`` on two flags that do
-    different jobs) is not a twin. The clause names the existing flag AND the
-    shared parts, so a reviewer sees which setting the new one duplicates.
+    differs in. Common parts never count, and a single shared rare part is
+    not a twin. The clause names the existing flag AND the shared parts, so a
+    reviewer sees which setting the new one duplicates.
     """
     mine = rare_flag_parts(flag)
     if not mine:
         return ""
+    parts_of = {other: rare_flag_parts(other) for other in known if other != flag}
+    df: dict[str, int] = {}
+    for parts in parts_of.values():
+        for part in parts:
+            df[part] = df.get(part, 0) + 1
+    rare = {p for p in mine if df.get(p, 0) <= RARE_FLAG_PARTS}
     best, best_name, best_shared = "", "", 0
-    for other in sorted(known):
-        if other == flag:
-            continue
-        shared = mine & rare_flag_parts(other)
+    for other in sorted(parts_of):
+        shared = rare & parts_of[other]
         if len(shared) >= 2 and len(shared) > best_shared:
             best, best_name, best_shared = ", ".join(sorted(shared)), other, len(shared)
     return f"{best_name} (shares {best})" if best else ""
@@ -204,25 +216,32 @@ _HEADER = """\
 # fails as stale -- without that direction the fixture would outlive its
 # findings.
 #
-# One TAB-separated row per flag:  flag<TAB>path|line  ...  (every reader).
+# One TAB-separated row per flag:  flag<TAB>module|module ...  (every reader
+# module; lines are left out so an unrelated edit does not move a row).
 """
 
 
 def render(c: Mapping[str, list[tuple[str, int]]]) -> str:
-    """The fixture text for *c*, in a stable order (one row per flag)."""
+    """The fixture text for *c*, in a stable order (one row per flag).
+
+    A row names the MODULES that read the flag, not their lines: a line
+    number moves with every unrelated edit of the file, and a ratchet that
+    fails on that measures the editor, not a second reader.
+    """
     lines = [_HEADER]
     for flag, reads in multi_module(c).items():
-        lines.append(flag + "\t" + "|".join(f"{p}:{n}" for p, n in reads))
+        lines.append(flag + "\t" + "|".join(sorted({p for p, _ in reads})))
     return "\n".join(lines) + "\n"
 
 
-def parse(text: str) -> dict[str, list[tuple[str, int]]]:
-    """Read the fixture text back; a malformed row raises, never skips.
+def parse(text: str) -> dict[str, set[str]]:
+    """Read the fixture text back as ``{flag: {module, ...}}``; a malformed
+    row raises, never skips.
 
     Fail closed like :func:`dup_census.parse`: a row this cannot read is a
     census with a hole, and a ratchet measuring a hole reports clean.
     """
-    out: dict[str, list[tuple[str, int]]] = {}
+    out: dict[str, set[str]] = {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -235,19 +254,22 @@ def parse(text: str) -> dict[str, list[tuple[str, int]]]:
                               f"{flag!r}")
         if flag in out:
             raise CensusError(f"the same flag is recorded twice: {flag!r}")
-        reads: list[tuple[str, int]] = []
-        for chunk in readers.split("|"):
-            path, _, num = chunk.rpartition(":")
-            if not path or not num.isdigit():
-                raise CensusError(
-                    f"flag row {number} has a reader that is not path:line: "
-                    f"{chunk!r}")
-            reads.append((path, int(num)))
-        out[flag] = sorted(reads)
+        paths = {chunk for chunk in readers.split("|") if chunk}
+        if len(paths) < 2 or any(not c.endswith(".py") for c in paths):
+            raise CensusError(
+                f"flag row {number} does not name two or more .py modules: "
+                f"{readers!r}")
+        out[flag] = paths
     return out
 
 
-def load_fixture(path: Path | str) -> dict[str, list[tuple[str, int]]]:
+def modules_of(c: Mapping[str, list[tuple[str, int]]]) -> dict[str, set[str]]:
+    """``{flag: {module, ...}}`` of the multi-module flags of a census: the
+    shape :func:`parse` reads back, so the two compare directly."""
+    return {flag: {p for p, _ in reads} for flag, reads in multi_module(c).items()}
+
+
+def load_fixture(path: Path | str) -> dict[str, set[str]]:
     """Read the recorded fixture; absent or empty is an error (the ratchet
     compares against nothing otherwise and reports clean -- the same rule
     ``dup_census.load`` follows)."""
@@ -342,6 +364,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["FLAG_NAME", "FLAG_PREFIXES", "CensusError", "census", "flag_reads",
-           "load_fixture", "main", "multi_module", "parse", "rare_flag_parts",
+__all__ = ["FLAG_NAME", "FLAG_PREFIXES", "RARE_FLAG_PARTS", "CensusError", "census", "flag_reads",
+           "load_fixture", "main", "modules_of", "multi_module", "parse", "rare_flag_parts",
            "render", "twin_of"]

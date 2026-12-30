@@ -252,10 +252,13 @@ descriptions in one day claimed results nobody had run.""",
     "L": """SEARCH BEFORE YOU BUILD. Before you write a function or class, \
 search delfin/ for one that already does it: `git grep -n -i -E \
 '<two words of what it does>' -- delfin` and the git verbs, flags or file \
-names its body would use. Extend what exists; never write a second copy. In \
-scratch/PR.md, under `## Prior art`, name each existing definition you found \
-and say why it is reused or why not. The land stage compares every definition \
-you add with main's and holds a close match the section does not name. The \
+names its body would use; before the first new def run `python -m \
+delfin.agent.exists_first --name <name>`, and before a new DELFIN_*/WEDDELL_*/\
+LOOP_* flag `git grep -n <FLAG> -- delfin`. Extend what exists; never write a \
+second copy. In scratch/PR.md, under `## Prior art`, name each existing \
+definition and flag you found and say why it is reused or why not. The land \
+stage and every pull request's CI (.github/ci/prior_art_check.py) compare \
+what you add with main's and hold a close match the section does not name. The \
 commonest rework reason was a second, weaker copy: a cleanup that re-built \
 dashboard/branch_cleanup.py's delete without its undo log.""",
     # M: the six escape classes behind the 2026-12-17 deep reviews, which

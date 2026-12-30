@@ -385,7 +385,7 @@ def test_a_git_refused_diff_refuses_instead_of_reporting_clean(tmp_path: Path):
     that into exit 2 -- the check never reports "the range changes nothing"
     when the diff it needs was refused. Failing input: a valid range whose
     head names a revision that does not exist. Mutant-killing: dropping the
-    raise at ci_prior_art.py:78 would let the refusal read as an empty diff
+    raise would let the refusal read as an empty diff
     and the check would exit 0 (clean) on a range it never examined."""
     root = _repo(tmp_path, {"delfin/alpha.py": "def alpha_one(x):\n    return x\n"},
                  "base")
@@ -400,7 +400,7 @@ def test_an_explained_flag_passes(flag_repo):
     flag NAMED under ``## Prior art`` in the pull request body is explained:
     exit 0, with the match printed as explained. The SAME range with the
     explanation REMOVED must fail: exit 1. Mutant-killing: negating the
-    ``flag not in explained`` gate at ci_prior_art.py:251 would pass the
+    ``flag not in explained`` gate would pass the
     unexplained twin and fail the explained one -- the inverse of this rule."""
     root, base, head = flag_repo
     body = textwrap.dedent("""\
@@ -420,7 +420,7 @@ def test_an_explained_flag_passes(flag_repo):
     assert code == 0, f"an explained flag still failed: {lines}"
     # The explained line must NAME THE NEW flag and its twin: a report that
     # only says "explained" without naming what was explained cannot be
-    # reviewed. Mutant-killing: negating ``elif twin:`` at ci_prior_art.py:253
+    # reviewed. Mutant-killing: negating the explained branch
     # drops this line entirely -- the twin stays unexplained in the report.
     explained = [line for line in lines
                  if line.startswith("explained") and "new flag" in line]
@@ -437,7 +437,7 @@ def test_the_module_publishes_its_whole_surface():
     import *`` while the module still defined it -- a silent gap between
     what the module offers and what a star-import delivers. Failing input:
     a name the module defines but no longer lists. Mutant-killing: removing
-    any element of ``__all__`` at ci_prior_art.py:336 fails this."""
+    any element of ``__all__`` fails this."""
     module = _ci()
     for name in ("check", "run", "load_allowlist", "CheckError",
                  "changed_product_files", "env_flag_findings",
@@ -478,16 +478,10 @@ def test_an_allowlist_row_without_a_reason_is_a_failure(tmp_path: Path):
 
 
 def test_a_stale_allowlist_row_is_reported(twin_repo):
-    """A row whose name the range does not produce is reported as stale, so
-    the exemption cannot silently cover a future finding. Exit stays 0 (the
-    row is a note), but the line says delete it.
-
-    The fixture's head ADDS a definition (``gather_report_rows``), so the
-    row is not stale only because ``produced`` collected that name: the
-    gate at ci_prior_art.py:177 (``if q not in was:``) decides it.
-    Mutant-killing: negating that gate leaves ``produced`` empty and the
-    row the range DOES produce is reported stale -- the opposite of the
-    rule."""
+    """A row whose name is not in the head tree is reported as stale, so the
+    exemption cannot silently cover a future finding; a row whose name the
+    range ADDS is in the head tree and is not stale. Exit stays 0 (the row is
+    a note), but the line says delete it."""
     root, base, head = twin_repo
     _allow(root, {"never_produced_name": "a row that matches nothing here",
                   "gather_report_rows": "the name the range adds"})
@@ -602,38 +596,17 @@ def _comment_only_repo(tmp_path: Path):
 
 
 def test_a_comment_only_edit_produces_nothing(tmp_path):
-    """A range that edits only a comment adds no definition.
+    """A range that edits only a comment adds no definition, so it reports
+    nothing at all -- not even a note.
 
-    Red on the base-for-the-reason-stated: before the fix, ``now``'s qualified
-    keys never matched ``was``'s bare names, so the unchanged definition was
-    counted as added and ``produced`` named it -- a FAIL for code the range
-    did not touch.
+    Red for the stated reason before the key fix: ``now``'s qualified keys
+    never matched ``was``'s bare names, so the unchanged definition was
+    counted as added and compared with its own copy in gamma.py -- a FAIL
+    for code the range did not touch.
     """
     root, base, head = _comment_only_repo(tmp_path)
-    failures, info, produced = _ci().prior_art_findings(
-        root, base, head, "", {})
-    assert produced == set(), (
-        "a comment-only edit must produce no definition: "
-        f"got {sorted(produced)}")
-    assert failures == [], (
-        "a comment-only edit must fail nothing: the definition is main's, "
-        f"not the range's: {failures}")
-
-
-def test_a_stale_allowlist_row_in_a_changed_file_fires(tmp_path):
-    """An allowlist row for a definition the range does NOT add is stale.
-
-    ``produced`` collects only what the range adds; a row whose definition
-    merely sits in a changed file must be reported stale, else the exemption
-    survives the report that exists to surface it.
-    """
-    root, base, head = _comment_only_repo(tmp_path)
-    allowed = {"collect_report_rows": "reason for the fixture"}
-    failures, info, produced = _ci().prior_art_findings(
-        root, base, head, "", allowed)
-    assert "collect_report_rows" not in produced, (
-        "the row's definition was not added by this range, so it is not "
-        f"produced: produced was {sorted(produced)}")
+    failures, info = _ci().prior_art_findings(root, base, head, "", {})
+    assert failures == [] and info == [], (failures, info)
 
 
 # ---------------------------------------------------------------------------
@@ -731,3 +704,209 @@ def test_a_flag_mention_of_a_longer_name_does_not_explain_it(tmp_path):
         f"{lines}")
     joined = "\n".join(lines)
     assert "DELFIN_CACHE_TTL" in joined and "FAIL" in joined, lines
+
+
+# ---------------------------------------------------------------------------
+# The rest of the selection rules, each pinned by the input that breaks it
+# ---------------------------------------------------------------------------
+
+def test_a_twin_under_a_test_directory_is_not_checked(tmp_path: Path):
+    """Test code is not product code: a twin the range adds under a ``tests``
+    directory inside ``delfin/`` is not a finding. Failing input: dropping
+    the test-directory exclusion of ``changed_product_files``."""
+    root = _repo(tmp_path, {"delfin/alpha.py": _TWIN_B}, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/tests/helpers.py": _TWIN_C}, "test helper")
+    assert _ci().changed_product_files(root, base, head) == []
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+
+
+def test_a_moved_definition_is_not_prior_art(tmp_path: Path):
+    """A definition the range moves (deleted at its old place, added at the
+    new one) is not a second copy. Failing input: not passing the removed
+    definitions to ``prior_art.candidates`` as ``moved``."""
+    root = _repo(tmp_path, {"delfin/alpha.py": _TWIN_B,
+                            "delfin/quiet.py": '"""q."""\n'}, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    (root / "delfin" / "alpha.py").unlink()
+    head = _commit(root, {"delfin/beta.py": _TWIN_C}, "move it")
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    assert not any("resembles" in line for line in lines), lines
+
+
+def _flag_base(tmp_path: Path, flags: list[str]) -> Path:
+    body = "import os\n\n" + "".join(
+        f"V{i} = os.environ.get({f!r})\n" for i, f in enumerate(flags))
+    return _repo(tmp_path, {"delfin/settings.py": body}, "base")
+
+
+def _add_flag(root: Path, flag: str) -> str:
+    return _commit(root, {"delfin/more.py":
+                          f"import os\n\nX = os.environ.get({flag!r})\n"},
+                   "add a flag")
+
+
+def test_one_shared_rare_part_is_not_a_twin(tmp_path: Path):
+    """``DELFIN_CACHE_LIMIT`` shares only ``cache`` with
+    ``DELFIN_CACHE_TTL_SECONDS``: one part is not a second name for one
+    setting. Failing input: the twin threshold lowered from two parts to one."""
+    root = _flag_base(tmp_path, ["DELFIN_CACHE_TTL_SECONDS"])
+    base = _git(root, "rev-parse", "HEAD")
+    head = _add_flag(root, "DELFIN_CACHE_LIMIT")
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+
+
+def test_common_name_parts_do_not_make_a_twin(tmp_path: Path):
+    """``dir`` and ``root`` sit in many flags that do different jobs; a new
+    flag sharing only such common parts is not a twin. Failing input: every
+    shared part counted, rare or not."""
+    common = [f"DELFIN_{w}_DIR_ROOT" for w in ("ALPHA", "BETA", "GAMMA", "DELTA")]
+    root = _flag_base(tmp_path, common)
+    base = _git(root, "rev-parse", "HEAD")
+    head = _add_flag(root, "DELFIN_OMEGA_DIR_ROOT")
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    from delfin.agent import env_flags
+    assert env_flags.twin_of("DELFIN_OMEGA_DIR_ROOT",
+                             {f: [] for f in common}) == ""
+    # CONTROL: the same overlap on RARE parts is a twin.
+    assert env_flags.twin_of("DELFIN_OMEGA_DIR_ROOT",
+                             {"DELFIN_ALPHA_DIR_ROOT": []}).startswith(
+        "DELFIN_ALPHA_DIR_ROOT")
+
+
+def test_an_allowed_twin_flag_is_reported_not_failed(flag_repo):
+    """The allowlist door for a flag: a reviewed row naming the new flag
+    turns its failure into an ALLOWED line. Failing input: the flag side
+    ignoring the allowlist."""
+    root, base, head = flag_repo
+    _allow(root, {"DELFIN_CACHE_TTL_MILLIS": "a different unit, reviewed"})
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    assert any(line.startswith("ALLOWED new flag DELFIN_CACHE_TTL_MILLIS")
+               for line in lines), lines
+
+
+def test_the_repository_allowlist_reads_clean():
+    """The reviewed list the CI step reads parses: every row has a reason."""
+    root = Path(__file__).resolve().parents[1]
+    assert (root / _ci().ALLOWLIST_RELPATH).is_file()
+    assert isinstance(_ci().load_allowlist(root), dict)
+
+
+def _script(root: Path, rev_range: str, body: str):
+    import os
+    import sys
+    script = Path(__file__).resolve().parents[1] / ".github" / "ci" / "prior_art_check.py"
+    env = {**os.environ, "PR_BODY": body}
+    return subprocess.run([sys.executable, str(script), "--range", rev_range,
+                           "--root", str(root)], capture_output=True,
+                          text=True, env=env, timeout=120)
+
+
+def test_the_ci_script_fails_a_twin_and_passes_it_explained(twin_repo):
+    """The CI step's own command line: the twin fails with its FAIL line, the
+    same range passes once the description names the existing definition,
+    and the description is read from ``PR_BODY`` (never the command line)."""
+    root, base, head = twin_repo
+    _allow(root)
+    bad = _script(root, f"{base}..{head}", "")
+    assert bad.returncode == 1, bad.stdout + bad.stderr
+    assert "FAIL: " in bad.stdout and "collect_report_rows" in bad.stdout
+    ok = _script(root, f"{base}..{head}",
+                 "## Prior art\n- collect_report_rows: deliberate copy.\n")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "prior-art check:" in ok.stdout and " s" in ok.stdout.splitlines()[-1]
+
+
+def test_the_ci_script_refuses_a_bad_range(twin_repo):
+    root, _, _ = twin_repo
+    r = _script(root, "not-a-range", "")
+    assert r.returncode == 2, r.stdout + r.stderr
+
+
+def test_the_ci_step_runs_the_script_on_every_pull_request():
+    """The step is wired into the lint job with the description in the
+    environment and the merge ref's first parent as the base."""
+    root = Path(__file__).resolve().parents[1]
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    lint = ci[ci.index("\n  lint:"):]
+    lint = lint[:lint.index("\n  coverage-shard:")]
+    assert 'python .github/ci/prior_art_check.py --range "HEAD^1..HEAD"' in lint
+    assert "PR_BODY: ${{ github.event.pull_request.body }}" in lint
+    assert "fetch-depth: 2" in lint
+
+
+def test_the_build_rules_name_the_look_first_step():
+    """Builders see the same question before they write: the swarm build
+    rules (``compose`` rule L, the prior-art rule every builder brief carries)
+    name the exists-first command, the flag grep and the CI check."""
+    from delfin.agent.swarm import compose
+    text = compose._rules_text(compose.BUILD_RULES, land_ref="r/zz-land",
+                               base="origin/main")
+    assert "python -m delfin.agent.exists_first --name <name>" in text
+    assert "git grep -n <FLAG> -- delfin" in text
+    assert ".github/ci/prior_art_check.py" in text
+
+
+def test_exists_first_names_a_near_identical_definition(tmp_path, capsys):
+    """The builder's command reports an existing definition whose name is the
+    same words in another order, and stays quiet for an unrelated name.
+    Failing input: the command printing nothing (it compared a body that
+    does not exist yet)."""
+    from delfin.agent import exists_first
+    root = _repo(tmp_path, {"delfin/store.py":
+                            "def write_text_atomic(path, text):\n"
+                            "    return path, text\n"}, "base")
+    assert exists_first.main(["--name", "atomic_write_text",
+                              "--workspace", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "write_text_atomic exists at delfin/store.py:1" in out, out
+    assert exists_first.main(["--name", "render_summary_table",
+                              "--workspace", str(root)]) == 0
+    assert "nothing in the workspace resembles" in capsys.readouterr().out
+
+
+def test_the_envflags_verb_reports_the_census(tmp_path, capsys):
+    """``delfin-dev envflags`` reaches ``env_flags.main``: the summary names
+    the multi-module flag of the tree it is pointed at."""
+    from delfin import dev_cli
+    root = _repo(tmp_path, {
+        "delfin/__init__.py": "",
+        "delfin/a.py": 'import os\nX = os.environ.get("DELFIN_SHARED_KNOB")\n',
+        "delfin/b.py": 'import os\nY = os.getenv("DELFIN_SHARED_KNOB")\n',
+    }, "base")
+    assert dev_cli.main(["envflags", "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "multi    1 flags read in more than one module" in out, out
+    assert "DELFIN_SHARED_KNOB: delfin/a.py:2, delfin/b.py:2" in out, out
+
+
+def test_the_parallel_parse_gives_the_serial_answer(twin_repo, monkeypatch):
+    """A whole tree is parsed by a bounded pool; its report is the serial
+    one, and a file that does not parse in a worker still refuses (exit 2)."""
+    root, base, head = twin_repo
+    serial = _check(root, base, head)
+    monkeypatch.setattr(_ci(), "PARALLEL_FROM", 1)
+    monkeypatch.setattr(_ci(), "PARSE_WORKERS", 2)
+    monkeypatch.setattr(_ci().os, "cpu_count", lambda: 2)
+    assert _check(root, base, head) == serial
+    broken = _commit(root, {"delfin/broken.py": "def oops(:\n"}, "broken")
+    code, lines = _check(root, base, broken)
+    assert code == 2 and "does not parse" in "\n".join(lines), lines
+
+
+def test_a_sibling_in_the_same_module_only_informs(tmp_path: Path):
+    """The question is whether ANOTHER module already has the mechanism: a
+    twin the range adds next to its sibling in the same file is a note.
+    Failing input: same-module matches treated like cross-module ones."""
+    root = _repo(tmp_path, {"delfin/alpha.py": _TWIN_B}, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/alpha.py": _TWIN_B + "\n\n" + _TWIN_C},
+                   "a sibling")
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    assert any("in the same module" in line for line in lines), lines

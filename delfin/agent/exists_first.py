@@ -317,13 +317,28 @@ def _rel(path: str, workspace: str) -> str:
     return path if rel.startswith("..") else rel
 
 
-def main(argv: list[str] | None = None) -> int:
-    """``python -m delfin.agent.exists_first --name <name> [--workspace DIR]``.
+def named_like(name: str, index: Iterable[tuple[str, str, int]],
+               limit: int = 8) -> list[tuple[str, str, int]]:
+    """Definitions whose name is near-identical to *name* -- the name half of
+    :func:`similar`, for the moment BEFORE the body exists (there is nothing
+    yet to compare a signature or a body with)."""
+    if not judged(name):
+        return []
+    out = [(other, opath, line) for other, opath, line in index
+           if judged(other) and _same_name(name, other)]
+    return out[:limit]
 
-    The builder's look-before-you-write step (the swarm builder brief runs it
-    before the first new def): the definitions already in the workspace that
-    ``similar`` would match, as ``name  path:line`` lines. Exit 0 always --
-    this INFORMS, it never gates; the land stage is the gate.
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m delfin.agent.exists_first --name <name> [--file F] [--workspace DIR]``.
+
+    The builder's look-before-you-write step (the swarm build rules run it
+    before the first new def): the definitions already in the workspace
+    whose name is near-identical, as ``name  path:line`` lines. With
+    ``--file`` (the file the new definition is drafted in) only those that
+    also agree in signature or body, as the engine's per-turn note asks
+    (:func:`similar`). Exit 0 always -- this INFORMS, it never gates; the
+    land stage and the pull request's CI check are the gates.
     """
     import argparse
     ap = argparse.ArgumentParser(
@@ -331,12 +346,16 @@ def main(argv: list[str] | None = None) -> int:
         description="Definitions in this workspace that a new name would "
                     "resemble (the exists-first note, on demand).")
     ap.add_argument("--name", required=True, help="the name about to be written")
+    ap.add_argument("--file", default="",
+                    help="the file the definition is drafted in: compare its "
+                         "signature and body too")
     ap.add_argument("--workspace", default=".",
                     help="the repository to search (default: here)")
     args = ap.parse_args(argv)
     root = os.path.abspath(args.workspace)
     index = build_index(root)
-    found = similar(args.name, os.path.join(root, "delfin", "_probe.py"), index)
+    found = (similar(args.name, os.path.abspath(args.file), index) if args.file
+             else named_like(args.name, index))
     if not found:
         print(f"exists-first: nothing in the workspace resembles {args.name!r}")
         return 0
@@ -353,4 +372,4 @@ if __name__ == "__main__":
 
 
 __all__ = ["CONVENTIONAL", "words", "judged", "build_index", "definition",
-           "similar", "note", "enabled"]
+           "similar", "named_like", "note", "enabled", "main"]
