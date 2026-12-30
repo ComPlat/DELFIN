@@ -249,6 +249,22 @@ def test_an_overflow_compacts_the_turn_and_sends_the_round_again(client):
                if getattr(e, "type", "") == "text_delta")
 
 
+def test_the_retried_round_still_names_the_pending_jobs(client, monkeypatch):
+    """The overflow cut writes a summary like the between-rounds cut does, so
+    the jobs still running ride on it: the retried request carries the note
+    (the model must not forget a job the cut summarised away)."""
+    note = "\u2699 STILL PENDING: job 4711 (watched, not ended)"
+    monkeypatch.setattr(type(client), "_pending_jobs_note", lambda self: note)
+    events, sent = _drive(client, [
+        _call("f0.txt", "c0"), _call("f1.txt", "c1"), _call("f2.txt", "c2"),
+        _CtxErr(_OVERFLOW), _answer("all read.")])
+    assert "the round is sent again" in _notices(events)
+    assert not any(note in str(m.get("content") or "") for m in sent[3])
+    assert any(str(m.get("content") or "").startswith("[Conversation summary")
+               and note in str(m.get("content") or "") for m in sent[4]), \
+        [str(m.get("content") or "")[:60] for m in sent[4]]
+
+
 def _calls(n, first=0):
     return [_call(f"f{i % 6}.txt", f"c{i}") for i in range(first, first + n)]
 
@@ -522,3 +538,28 @@ def test_any_other_error_ending_is_held_as_before(waves, run, brief):
     assert next(r for r in did if r["id"] == "m1")["did"] == \
         "held as undelivered", did
     assert not (wave.run_dir(run) / "m1.engine_stop_resumed").exists()
+
+
+def test_a_resume_that_never_reached_the_member_is_asked_again(tmp_path,
+                                                               monkeypatch):
+    """The marker is the 'already resumed once' fact: a resume the wait timed
+    out on did not happen, so the marker goes and the next pass asks again;
+    a queued resume keeps it (the queue launches it, the next ending holds)."""
+    from delfin.agent.swarm import final_guard, wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: tmp_path)
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    res = {"error": "max_context: the request exceeded the window"}
+    marker = tmp_path / f"m1.{final_guard.ENGINE_STOP_RESUMED}"
+
+    def timeout(*a, **k):
+        raise wave.WaitTimeout("no room")
+
+    monkeypatch.setattr(wave, "resume", timeout)
+    with pytest.raises(wave.WaitTimeout):
+        final_guard.engine_stop_resume("r", "m1", res)
+    assert not marker.exists()
+    monkeypatch.setattr(wave, "resume",
+                        lambda *a, **k: {"resumed": False, "why": "queued"})
+    got = final_guard.engine_stop_resume("r", "m1", res)
+    assert got["did"] == "engine stop resume queued" and marker.exists()
+    assert final_guard.engine_stop_resume("r", "m1", res) is None
