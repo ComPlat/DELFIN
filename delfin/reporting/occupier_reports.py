@@ -176,11 +176,17 @@ def _sequence_source_note(config, sequence, is_even) -> str:
 
     Written in the stage folder (the report runs there), so the parent record
     is found beside or above it.  Outside dcount mode "" and the report is
-    byte-identical to before.
+    byte-identical to before, unless OCCUPIER_candidates held an unknown value
+    that ran as auto: then the line says so (review N4).
     """
+    from ..common.control_validator import unknown_candidates_note
     from ..occupier_dcount_source import attach_parent_record, dcount_mode, sequence_note
     if not dcount_mode(config):
-        return ""
+        try:
+            return unknown_candidates_note(config)
+        except Exception as exc:  # noqa: BLE001 - a note must never stop the report
+            logger.debug("OCCUPIER unknown-value note failed: %s", exc)
+            return ""
     try:
         cfg = dict(config)
         attach_parent_record(cfg, Path.cwd())

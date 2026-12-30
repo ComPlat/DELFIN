@@ -495,11 +495,12 @@ def _strip_infos_and_esd_sections(text: str) -> str:
 def _control_text_runs_auto(text: str) -> bool:
     """Whether a CONTROL text runs the auto workflow (its sequence blocks are generated, not the user's).
 
-    With OCCUPIER_candidates set, resolve_occupier_candidates decides (auto and
-    dcount generate, custom keeps the user's blocks for every step) -- the same answer every
-    other reader gets.  Without it the historical text check stands unchanged
-    (a literal OCCUPIER_method=auto line), so older CONTROL files strip exactly
-    what they always did.
+    Whenever the text names OCCUPIER_candidates, resolve_occupier_candidates
+    decides (auto and dcount generate, custom keeps the user's blocks for every
+    step) -- the same answer every other reader gets, also for an empty value
+    and a choice list (review N3).  Without it the historical text check
+    stands unchanged (a literal OCCUPIER_method=auto line), so older CONTROL
+    files strip exactly what they always did.
     """
     legacy = "OCCUPIER_method=auto" in text
     if "OCCUPIER_candidates" not in text:
@@ -509,10 +510,7 @@ def _control_text_runs_auto(text: str) -> bool:
         parsed = parse_control_text(text)
     except Exception:  # noqa: BLE001 - unreadable text: the historical answer
         return legacy
-    value = str(parsed.get("OCCUPIER_candidates") or "").strip()
-    if value.startswith("[") and value.endswith("]") and "OCCUPIER_method" not in parsed:
-        return True   # NEW_TEMPLATE's untouched choice list of the four modes: auto
-    if not value or (value.startswith("[") and value.endswith("]")):
+    if "OCCUPIER_candidates" not in parsed:   # named only in a comment or the INFOS text
         return legacy
     from delfin.common.control_validator import resolve_occupier_candidates
     return resolve_occupier_candidates(parsed) != "custom"

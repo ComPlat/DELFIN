@@ -2300,7 +2300,9 @@ OCCUPIER_CANDIDATES_HELP = (
     "OCCUPIER.txt, without a SMILES (and without metal_oxidation_state), with several metals, an "
     "implausible oxidation state or a high one without an oxo, imido, nitrido or fluoride donor. "
     "The older key OCCUPIER_method=auto|manually (manually = custom) is still read; where both are set and disagree, "
-    "OCCUPIER_candidates wins. An unknown value warns and runs as auto."
+    "OCCUPIER_candidates wins. A bracket with one mode ([dcount]) is that mode; a list of several "
+    "runs as auto (with a warning unless it is the template's four). An unknown value warns, says so "
+    "in OCCUPIER.txt and runs as auto."
 )
 METAL_OXIDATION_STATE_HELP = (
     "With OCCUPIER_candidates=dcount or dcount_all: the oxidation state of the metal in the starting structure "
@@ -2341,6 +2343,59 @@ def _as_occupier_initial_bs(value: Any) -> str:
 #: oxidation and reduction from the preceding step's winner, dcount_all takes
 #: the full d-count list at every step.
 DCOUNT_CANDIDATES = ("dcount", "dcount_all")
+#: The four modes the template's choice list offers, in its order.
+TEMPLATE_CANDIDATE_CHOICES = ("auto", "custom", *DCOUNT_CANDIDATES)
+#: Where validation keeps an unknown OCCUPIER_candidates value that runs as
+#: auto, so OCCUPIER.txt can name it (review N4).
+UNKNOWN_CANDIDATES_KEY = "_occupier_candidates_unknown"
+
+
+def unknown_candidates_note(config) -> str:
+    """The OCCUPIER.txt line for an unknown OCCUPIER_candidates value that ran as auto, else ""."""
+    written = str((config or {}).get(UNKNOWN_CANDIDATES_KEY) or "").strip()
+    if not written:
+        return ""
+    return (f"Sequence source: OCCUPIER_candidates={written} is not auto, custom, dcount or dcount_all; "
+            f"ran as {resolve_occupier_candidates(config)} (see the log for a did-you-mean)")
+
+
+def _choice_list_options(text: str):
+    """The modes a bracket [a|b|...] names, or None when one is not a mode (or none is named)."""
+    options = [t.strip() for t in str(text).strip()[1:-1].lower().split("|") if t.strip()]
+    if options and all(o in {"auto", "custom", "manually", *DCOUNT_CANDIDATES} for o in options):
+        return options
+    return None
+
+
+def occupier_candidates_choice_list(value: Any) -> bool:
+    """Whether a written OCCUPIER_candidates is a choice list (two or more modes, or no mode), so not set.
+
+    The template's untouched [auto|custom|dcount|dcount_all] and any other
+    list of two or more modes are not a choice; a bracket with exactly one
+    mode is (review I2).  An empty value is not set either.
+    """
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return True
+    if not (text.startswith("[") and text.endswith("]")):
+        return False
+    options = _choice_list_options(text)
+    return options is None or len(options) != 1
+
+
+def _note_choice_list(value: Any) -> None:
+    """Warn once when a bracket is not the template's four modes (a narrowed list, or no mode in it)."""
+    text = str(value).strip()
+    options = _choice_list_options(text)
+    if options is not None and set(options) == set(TEMPLATE_CANDIDATE_CHOICES) and len(options) == 4:
+        return
+    if text.lower() in _CANDIDATES_WARNED:
+        return
+    _CANDIDATES_WARNED.add(text.lower())
+    what = "a list of several modes, not one" if options is not None else "not a list of the four modes"
+    logger.warning("OCCUPIER_candidates=%s is %s; running as the untouched choice list (auto, or what "
+                   "OCCUPIER_method says). Write one of auto, custom, dcount, dcount_all to choose.",
+                   value, what)
 
 
 def _occupier_candidates_token(value: Any) -> str:
@@ -2351,13 +2406,19 @@ def _occupier_candidates_token(value: Any) -> str:
     method=[classic|manually|OCCUPIER] value).
 
     The template's untouched choice list ([auto|custom|dcount|dcount_all],
-    NEW_TEMPLATE since 30.12.2026) is auto, read without a warning.
+    NEW_TEMPLATE since 30.12.2026) is auto, read without a warning; so is any
+    list of two or more modes (with a warning, :func:`_note_choice_list`).  A
+    bracket with exactly one mode is that mode ([dcount] is dcount: a user who
+    picks by deleting the other options, review I2).
     """
     text = str(value or "auto").strip().lower() or "auto"
     if text.startswith("[") and text.endswith("]"):
-        options = [t.strip() for t in text[1:-1].split("|") if t.strip()]
-        if options and all(o in {"auto", "custom", "manually", *DCOUNT_CANDIDATES} for o in options):
+        options = _choice_list_options(text)
+        if options is None:
+            return ""
+        if len(options) >= 2:
             return "auto"
+        text = options[0]
     if text in {"custom", "manually"}:
         return "custom"
     if text in {"auto", *DCOUNT_CANDIDATES}:
@@ -2407,7 +2468,9 @@ def resolve_occupier_candidates(config) -> str:
     except ValueError:
         method = ""
     explicit = str(config.get("OCCUPIER_candidates", "") or "").strip()
-    if not explicit or _unset_control_value(explicit):   # an untouched choice list: not set
+    if occupier_candidates_choice_list(explicit):   # empty, or a choice list (review I2): not set
+        if explicit:
+            _note_choice_list(explicit)
         return _from_method(method)
     resolved = _occupier_candidates_token(explicit)
     if not resolved:
@@ -3213,7 +3276,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Older name of OCCUPIER_candidates, still read: auto, or manually (OCCUPIER_candidates=custom: the CONTROL ladder for every step). OCCUPIER_candidates wins where both are set."),
     FieldSpec("OCCUPIER_candidates", _as_occupier_candidates, default="auto",
              help=OCCUPIER_CANDIDATES_HELP,
-             allowed="one of: auto, custom, dcount, dcount_all (empty or the untouched choice list = auto, or what OCCUPIER_method says; manually = custom)"),
+             allowed="one of: auto, custom, dcount, dcount_all (empty or a choice list of several modes = auto, or what OCCUPIER_method says; a bracket with one mode = that mode; manually = custom)"),
     FieldSpec("metal_oxidation_state", _as_metal_oxidation_state, default="",
              help=METAL_OXIDATION_STATE_HELP,
              allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
@@ -4122,7 +4185,11 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     # read_control_file / OCCUPIER_parser must not put "auto" back over it.
     candidates = resolve_occupier_candidates(config)
     derived: dict[str, Any] = {}
-    if not _unset_control_value(config.get("OCCUPIER_candidates")):
+    written = config.get("OCCUPIER_candidates")
+    if not occupier_candidates_choice_list(written) and not _occupier_candidates_token(written):
+        # an unknown value runs as auto; OCCUPIER.txt says so as well as the log (review N4)
+        validated[UNKNOWN_CANDIDATES_KEY] = str(written).strip()
+    if not occupier_candidates_choice_list(written):
         validated["OCCUPIER_candidates"] = candidates
         method = "manually" if candidates == "custom" else "auto"
         validated["OCCUPIER_method"] = method
