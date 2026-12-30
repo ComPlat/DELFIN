@@ -1154,6 +1154,65 @@ def _model_and_provider(own: dict, agent_cfg: dict) -> tuple[str, str]:
             str(own.get("provider", "") or agent_cfg.get("provider", "") or ""))
 
 
+def _settings_or_empty(settings: dict | None) -> dict:
+    """The user settings, or ``{}`` when they are missing or unreadable.
+
+    A background helper must never die on a broken settings file — but it
+    must also never invent one: unreadable means empty, which means the
+    safe defaults (read-only engines, default permission modes)."""
+    if settings is None:
+        try:
+            from delfin.user_settings import load_settings
+            settings = load_settings()
+        except Exception:
+            settings = {}
+    return settings or {}
+
+
+def headless_engine(root, *, settings: dict | None, section_cfg: dict,
+                    permission_mode: str, resolve_root: bool = False):
+    """THE headless-engine construction: every background engine goes here.
+
+    Input: ``root`` the workspace the engine is rooted at; ``settings``
+    the user settings, or ``None`` to load them (an unreadable settings
+    file is ``{}``, never a crash); ``section_cfg`` the dict the
+    model/provider/backend come from — the helper's own section through
+    :func:`_model_and_provider`, or the agent section verbatim for a
+    helper without one; ``permission_mode`` the mode the engine starts
+    in — a DELIBERATE choice per call site, and the reason this function
+    exists in one place: the watcher and the monitor pass ``"plan"`` (a
+    headless analysis must never mutate), the scheduler passes its own
+    :func:`~delfin.agent.scheduler_daemon.scheduled_permission_mode`;
+    ``resolve_root`` expanduser + resolve the root first (the scheduler's
+    workspace comes from a persisted entry; the other callers hand in an
+    already-resolved path and must keep it verbatim).
+
+    Output: a constructed ``AgentEngine`` in mode ``solo``. The credential
+    follows the provider named for the model — a provider without a key
+    of its own receives none (``_resolve_provider_and_key``). Nothing else
+    happens after construction: a caller with a start-time side effect
+    (the scheduler's isolation posture) applies it at its own call site.
+    """
+    from delfin.agent.engine import AgentEngine
+    settings = _settings_or_empty(settings)
+    agent_cfg = settings.get("agent") or {}
+    model, provider_hint = _model_and_provider(section_cfg, agent_cfg)
+    provider, api_key = _resolve_provider_and_key(model, provider_hint)
+    repo_dir = Path(root or ".")
+    if resolve_root:
+        repo_dir = repo_dir.expanduser().resolve()
+    return AgentEngine(
+        repo_dir=repo_dir,
+        backend=(str(section_cfg.get("backend", "") or "")
+                 or str(agent_cfg.get("backend", "api") or "api")),
+        provider=provider,
+        api_key=api_key,
+        model=model,
+        mode="solo",
+        permission_mode=permission_mode,
+    )
+
+
 def _default_engine_factory(folder: str, settings: dict | None = None):
     """Headless read-only engine rooted at the calc folder.
 
@@ -1161,26 +1220,9 @@ def _default_engine_factory(folder: str, settings: dict | None = None):
     (Settings tab: pick a dedicated — e.g. cheap — model for monitoring),
     else from the general agent defaults.
     """
-    from delfin.agent.engine import AgentEngine
-    if settings is None:
-        try:
-            from delfin.user_settings import load_settings
-            settings = load_settings()
-        except Exception:
-            settings = {}
-    agent_cfg = (settings or {}).get("agent") or {}
-    mon = monitor_settings(settings)
-    model, provider_hint = _model_and_provider(mon, agent_cfg)
-    provider, api_key = _resolve_provider_and_key(model, provider_hint)
-    return AgentEngine(
-        repo_dir=Path(folder or "."),
-        backend=mon["backend"] or str(agent_cfg.get("backend", "api") or "api"),
-        provider=provider,
-        api_key=api_key,
-        model=model,
-        mode="solo",
-        permission_mode="plan",   # read-only — headless must never mutate
-    )
+    return headless_engine(folder, settings=settings,
+                           section_cfg=monitor_settings(settings),
+                           permission_mode="plan")
 
 
 def diagnose_finding(
