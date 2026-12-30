@@ -79,7 +79,7 @@ from .office_parts.formats import (  # noqa: F401 -- re-exported
     ODS_SUFFIXES,
     ODT_SUFFIXES,
     DOCUMENT_SUFFIXES,
-    _CONVERSION_ROUTES,
+    _CONVERSION_ROUTES, OFFICE_INSTALL_COMMAND,
     _BACKENDS,
     OfficeError,
     _pymupdf,

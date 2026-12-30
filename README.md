@@ -48,7 +48,7 @@ Domain legend: 🧪 organic · 🧲 metal complex · 🔬 both / general · 🧱
 | **Hyperpolarizability** | 🔬 both | Static and frequency-dependent β tensors for NLO materials (organic and organometallic) |
 | **Structure Generation** | 🔬 both | SMILES→3D for organics (RDKit/Open Babel) AND metal complexes (MANTA, DELFIN's own deterministic coordination constructor; Architector; stepwise ORCA/xTB `%DOCKER` assembly) |
 | **Conformer Sampling** | 🔬 both | MANTA multi-start sampling with energy ranking, CREST conformer search, XTB-GOAT global optimization |
-| **ML Potentials** | 🔬 both | 8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation |
+| **ML Potentials** | 🔬 both | <!-- claim:readme.ml-potentials-table -->8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation<!-- /claim --> |
 | **Crystal Structure Generation** | 🧱 solid state | Genarris integration for random organic crystal generation with configurable space groups (generation, not lattice-energy ranking) |
 | **Fukui Indices** | 🔬 both | Atomic Fukui indices from three ORCA single points (N, N±1) at fixed geometry, with density and Fukui difference cubes |
 | **Imaginary-Mode Elimination** | 🔬 both | Iterative saddle escape: displaced single points on both sides of the imaginary mode, re-optimisation and frequency per round. ESD rates are refused on a structure still at a saddle |
@@ -168,6 +168,19 @@ building and reports need the chemistry stack: `delfin-complat[chem]` for
 the stack, `delfin-complat[full]` for stack + agent + documents (the set
 the bare install used to resolve), as above.
 
+| Extra | What it adds |
+|---|---|
+| `[agent]` | model clients (anthropic, openai), YAML, and the document readers for .xlsx, .docx and .pdf (openpyxl, python-docx, pypdf, reportlab) |
+| `[office]` | the same readers plus formula results in the spreadsheet view (formulas, with schedula; EUPL-1.1+) and reading .ods/.odt (odfpy; GPL in part) |
+| `[docs]` | the MCP servers (mcp, pypdf) |
+| `[chem]` | the chemistry stack: RDKit, Open Babel, ASE, the dashboard |
+| `[full]` | `[chem]` + `[agent]` + `[docs]` + `[office]` |
+
+formulas, schedula and odfpy are deliberately not in `[agent]`, so an agent
+install carries no EUPL or GPL code (`THIRD_PARTY_NOTICES.md` section 3).
+Without them a spreadsheet cell shows its formula and an .ods/.odt is
+refused, each with `pip install "delfin-complat[office]"`.
+
 **Development install (from source):**
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
@@ -266,7 +279,7 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the six kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination, with PAL / MaxCore / time limit above `VALIDATE CONTROL` and `SUBMIT JOB`) |
+| **Submit Job** | <!-- claim:readme.submit-run-kinds -->Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the seven kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening, thermodynamics (stability constant) or CO2 coordination, with PAL / MaxCore / time limit above `SUBMIT JOB`; the CONTROL is checked while you type)<!-- /claim --> |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -343,7 +356,7 @@ A Born-Haber-type thermodynamic cycle for one coordination complex per run:
 - **Efficient sub-workflows**: duplicate ligands are computed once; ligand, solvent and metal-solvent jobs run in parallel
 - **Output**: OPT+FREQ free energies for complex, solvated metal, ligand(s) and solvent, combined into ΔG and log K
 
-The CONTROL keys are `stability_constant`, `stability_constant_mode` and `stability_reaction` (the older spellings `thermodynamics*` are still read).
+The CONTROL keys are `stability_constant`, `stability_constant_mode` and `stability_reaction` (the older spellings `thermodynamics*` are still read). In reaction mode the spin of each species is yours to choose inside its braces, e.g. `{[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}` (`m=` by hand, `occ=yes` by OCCUPIER, `bs=NA,NB` broken symmetry); without options a metal species gets OCCUPIER and any other is a singlet.
 
 ### Excited-state dynamics (ESD)
 
@@ -697,7 +710,7 @@ Built-in commands cover the session (`/help`, `/status`, `/cost`, `/context`, `/
 /submit, /cancel — job management (with confirmation)
 ```
 
-Beyond those, a markdown file in `~/.delfin/commands/` or, once the directory is trusted, `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. 72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
+Beyond those, a markdown file in `~/.delfin/commands/` or, once the directory is trusted, `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. <!-- claim:readme.skills-shipped -->73 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.<!-- /claim -->
 
 ### Memory and sessions
 

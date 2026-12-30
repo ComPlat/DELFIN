@@ -13,6 +13,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 
 _REPO = Path(__file__).resolve().parents[1]
 
@@ -56,5 +58,6 @@ def test_an_agent_child_process_is_refused(tmp_path):
     assert _run(tmp_path, marker=True).startswith("REFUSED")
 
 
+@pytest.mark.person_side
 def test_control_the_persons_process_opens_the_dialog(tmp_path):
     assert _run(tmp_path, marker=False).startswith("OPENED True")

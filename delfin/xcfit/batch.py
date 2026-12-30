@@ -70,6 +70,29 @@ def run_batch(requests, output_dir, *, cores, memory_mb, max_parallel=4):
         item["index"] = index
         item["path"] = output / f"request-{index:03d}.json"
         write_report(item["path"], item["request"])
+    progress = output / "progress"
+    progress.mkdir()
+    sequence = 0
+
+    def record_progress(event, item=None):
+        nonlocal sequence
+        record = {"schema_version": 1, "sequence": sequence, "event": event}
+        if item is None:
+            record["trials"] = [
+                {"trial_id": row["trial_id"], "index": row["index"]}
+                for row in items
+            ]
+        else:
+            record.update(trial_id=item["trial_id"], index=item["index"])
+            if event == "started":
+                record.update(
+                    cpu_ids=item["cpu_ids"], memory_mb=item["memory_mb"],
+                    gpu_device=item["gpu"],
+                )
+        write_report(progress / f"{sequence:06d}.json", record)
+        sequence += 1
+
+    record_progress("queued")
     pending, running, results = list(items), {}, {}
     with ThreadPoolExecutor(max_workers=max_parallel) as pool:
         while pending or running:
@@ -93,6 +116,7 @@ def run_batch(requests, output_dir, *, cores, memory_mb, max_parallel=4):
                     : item["cores"]
                 ]
                 used_ids.update(item["cpu_ids"])
+                record_progress("started", item)
                 future = pool.submit(
                     run_application,
                     "xc_development_trial",
@@ -134,6 +158,7 @@ def run_batch(requests, output_dir, *, cores, memory_mb, max_parallel=4):
                     }
                 results[item["index"]] = record
                 write_report(output / f"result-{item['index']:03d}.json", record)
+                record_progress("succeeded" if record["ok"] else "failed", item)
     report = {
         "schema_version": 1,
         "status": "complete" if all(r["ok"] for r in results.values()) else "failed",

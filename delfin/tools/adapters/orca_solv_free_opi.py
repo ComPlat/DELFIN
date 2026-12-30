@@ -62,10 +62,6 @@ _EH_TO_KJ = HARTREE_TO_KJ_MOL
 # Faraday constant in kJ/(V mol) (DELFIN's redox convention).
 _F_KJ_PER_V_MOL = 96.4853321233100184
 
-# Charge on the proton handled by the isodesmic pKa cycle (it cancels in the
-# difference, so no explicit proton term is needed -- delfin.pka).
-_REFERENCE_ACID_PKA = 4.756  # experimental pKa of acetic acid (delfin.pka)
-
 
 @dataclass
 class SolvFreeResult:
@@ -73,9 +69,10 @@ class SolvFreeResult:
 
     ``dg_solv_*`` are the solvation free energy at the shared geometry
     (``energy_solv_Eh - energy_gas_Eh``).  ``reference_electrode`` names the
-    electrode against which any ``e0_*`` is reported.  A leg that did not
-    finish normally keeps every numeric field ``None`` and ``meaningful``
-    False.
+    electrode an E0 for this species would have to be reported against (the
+    module's ``e0_ox``/``e0_red`` helpers take it once the caller supplies
+    both redox partners).  A leg that did not finish normally keeps every
+    numeric field ``None`` and ``meaningful`` False.
     """
 
     ok: bool
@@ -95,10 +92,10 @@ class SolvFreeResult:
     solvent_model: str = ""
     solvent: str = ""
     # (value_V, name) vs. the stated reference electrode, e.g. (4.345, "SHE").
+    # Naming the electrode is what this verb can honestly report: an E0 needs
+    # the free energies of two redox partners (delfin.cli_calculations) and
+    # this step computes one species at one charge, so it carries no E0.
     reference_electrode: Optional[Tuple[float, str]] = None
-    # Cycle results (surface with the reference named, never a bare number).
-    e0_ox_V: Optional[float] = None
-    e0_red_V: Optional[float] = None
 
     gas_out: Optional[Path] = None
     solv_out: Optional[Path] = None
@@ -550,8 +547,13 @@ class OrcaSolvFreeOpiAdapter(StepAdapter):
     """Gas + solvated single points for a solvation free energy, on OPI.
 
     Mirrors ``OrcaSpOpiAdapter`` but drives two legs that share one geometry
-    and method, and reports ``dG_solv`` (Eh and kJ/mol) plus, via the cycle
-    helpers, an ``E0`` and ``pKa`` each with the reference named.  A refusal
+    and method, and reports ``dG_solv`` (Eh and kJ/mol) with the reference
+    electrode the solvent implies named alongside it.  It reports no ``E0``:
+    a redox potential needs the free energies of two redox partners
+    (``delfin.cli_calculations.calculate_redox_potentials``), and this step
+    computes one species at one charge — its ``e0_ox``/``e0_red`` helpers
+    serve callers that do have both legs, and the live isodesmic pKa cycle
+    stays re-exported from ``delfin.pka``.  A refusal
     (unknown solvent/model, ALPB, wrong spin, missing geometry, mixed levels)
     stops the step with the reason.
     """
@@ -607,9 +609,8 @@ class OrcaSolvFreeOpiAdapter(StepAdapter):
             work_dir=work_dir,
             timeout=kwargs.get("timeout"),
         )
-        # The reference is always named with any E0/pKa the data supports.
-        e0_ox = res.e0_ox_V
-        e0_red = res.e0_red_V
+        # The reference electrode is always named; an E0 needs both redox
+        # partners, which this single-species verb does not have.
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if res.ok else StepStatus.FAILED,
@@ -625,8 +626,6 @@ class OrcaSolvFreeOpiAdapter(StepAdapter):
                 "solvent_model": res.solvent_model,
                 "solvent": res.solvent,
                 "reference_electrode": res.reference_electrode,
-                "e0_ox_V": e0_ox,
-                "e0_red_V": e0_red,
                 "findings": list(res.findings),
                 "failure_lines": list(res.failure_lines),
             },

@@ -248,6 +248,7 @@ SECURITY_RELEVANT_MODULES: tuple[str, ...] = (
     "delfin/agent/api_client.py", "delfin/agent/shell_sandbox.py",  # the self-modification guard, keys; the cage's argv
     "delfin/agent/scrub.py",                # child env and tool-result redaction
     "delfin/agent/watcher_floor.py",        # the watcher with no verdict
+    "delfin/agent/local_tools/write_notes.py",  # the bash IO2 gate verdict
     "delfin/agent/web_tools.py",            # egress, the untrusted text path
     "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",  # the cage's arguments and env; its forwarder's spread search
     "delfin/agent/swarm/member_files.py",   # the walk that refuses links
@@ -929,6 +930,21 @@ def _operator_span(data: bytes, cmp_node) -> tuple[int, int]:
     return left_end, right_start
 
 
+def _main_guard(node) -> bool:
+    """Whether ``node`` is ``if __name__ == "__main__":``, in either operand
+    order: an entry point, not a decision a bundle's tests observe. Negated,
+    it runs ``main()`` with pytest's argv at import, argparse exits, and the
+    mutant ends collection with no verdict, so the proof can never stand."""
+    t = getattr(node, "test", None)
+    if not (isinstance(node, ast.If) and isinstance(t, ast.Compare)
+            and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq)):
+        return False
+    pair = (t.left, t.comparators[0])
+    return any(isinstance(a, ast.Name) and a.id == "__name__"
+               and isinstance(b, ast.Constant) and b.value == "__main__"
+               for a, b in (pair, pair[::-1]))
+
+
 _SWAP_SPELLING = {"Lt": (b"<", b"<="), "LtE": (b"<=", b"<"),
                   "Gt": (b">", b">="), "GtE": (b">=", b">")}
 
@@ -947,6 +963,7 @@ def mutants(wt, base: str, rev: str = "HEAD") -> list[dict]:
     tuple or list literal with two or more constant elements -- the
     ``SKIP_DIRS``/``MIN_LINE`` shape, of which two of eleven hand-made mutants
     survived PR #1016's tests).
+    The ``if __name__ == "__main__":`` block yields none (:func:`_main_guard`).
 
     ``blocking`` is True for a mutation in a module of
     :data:`SECURITY_RELEVANT_MODULES`: a test that does not notice a changed
@@ -960,7 +977,12 @@ def mutants(wt, base: str, rev: str = "HEAD") -> list[dict]:
             tree = ast.parse(data.decode("utf-8", "replace"))
         except (RuntimeError, SyntaxError, ValueError):
             continue
-        once = added.get(path) or set()
+        # The main block runs only as a program, never on a test's import: its
+        # guard and body yield no mutant (a negated guard crashes collection,
+        # a dropped ``raise SystemExit(main())`` can only survive).
+        entry = {n for g in ast.walk(tree) if _main_guard(g)
+                 for n in range(g.lineno, (g.end_lineno or g.lineno) + 1)}
+        once = (added.get(path) or set()) - entry
         blocking = _security_relevant(path)
         for node in ast.walk(tree):
             if not (getattr(node, "lineno", None) in once):
@@ -1273,22 +1295,16 @@ def removed_invariants(wt, base: str, rev: str = "HEAD") -> list[str]:
     that lacks a suite -- and silently drops one the bundle removes. So the
     base's listing is what the harness compares against: a suite main HAS and
     the branch does not is a removal, and a removal is a person's decision.
+
+    The deleted paths come from :func:`changed_paths`, so a diff git refused
+    RAISES (its caller in ``run`` records the class as NOT MEASURED) instead
+    of reading as "the bundle removes no invariant".
     """
     from . import land
-    try:
-        got = _git(["diff", "--name-status", f"{base}...{rev}"], wt).stdout.splitlines()
-    except Exception:
-        return []
-    out = []
-    for line in got:
-        parts = line.split("\t")
-        if len(parts) < 2 or not parts[0].startswith("D"):
-            continue
-        path = parts[-1].strip()
+    return sorted(
+        path for path in changed_paths(wt, base, rev, diff_filter="D")
         if path in land.INVARIANT_SUITES or (
-                path.startswith("tests/test_every_") and path.endswith(".py")):
-            out.append(path)
-    return sorted(out)
+            path.startswith("tests/test_every_") and path.endswith(".py")))
 
 
 # ---------------------------------------------------------------------------
@@ -2043,9 +2059,19 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         # by ``blocking_findings`` from ``prior_art_error`` below.
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     from . import proof_steps           # the steps a builder's proof shares
+    from .run_admission import AdmissionTimeout, admitted_test_run, note_infra_wait
     try:
-        _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
-                 caged_pytest=caged_pytest, run=run)
+        # The caged runs (merged tree, added tests on main, the mutation
+        # proof) start under the host-wide admission. Its wait is the host's
+        # load, never this bundle's: it moves ``started`` so the budget the
+        # measurement reads (``left``) is untouched, and it is reported apart.
+        with admitted_test_run("land self-check") as waited:
+            started += waited
+            result["admission_wait_s"] = round(waited, 1)
+            _measure(wt, base_sha, result, timeout=timeout, cap=cap,
+                     started=started, caged_pytest=caged_pytest, run=run)
+    except AdmissionTimeout as exc:     # nothing ran: no record, no verdict
+        return note_infra_wait(run, tid, result, exc)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``

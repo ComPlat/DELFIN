@@ -23,7 +23,7 @@ nothing to do with the comparison. The design one: a comparator that
 takes its references as an argument works with ANY reference set, and a
 comparator that embeds one works with exactly that one.
 
-FOUR VERDICTS, NEVER TWO:
+FIVE VERDICTS, NEVER TWO:
 
     agrees        the computed value is within the reference's own
                   stated tolerance
@@ -37,6 +37,15 @@ FOUR VERDICTS, NEVER TWO:
                   it picked. Reported rather than counted as agreement,
                   because assigning a state by proximity is how a
                   benchmark scores luck
+    refused       the reference row asks for a quantity this oracle
+                  does not compute (see ``_COMPUTED_QUANTITIES``). The
+                  row is NOT compared against whatever else the folder
+                  happens to hold: a Gibbs energy checked against an
+                  excitation energy is not a failing comparison, it is
+                  a question that was never asked, and reporting the
+                  coincidence as agreement (or the mismatch as
+                  disagreement) would put the oracle's authority behind
+                  a number it never looked at.
 
 That last verdict is the honest part. Matching a computed transition to
 a published one is the hard half of this comparison: state ordering
@@ -51,6 +60,7 @@ own threshold. One place for one answer.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -62,6 +72,16 @@ AGREES = "agrees"
 DIFFERS = "differs"
 NOT_MEASURED = "not_measured"
 AMBIGUOUS = "ambiguous"
+REFUSED = "refused"
+
+#: The quantities ``_computed`` can produce a value for. A reference row
+#: names the quantity it compares; a row naming anything else is
+#: REFUSED before any folder is read (see the module docstring). This
+#: set is the oracle's own claim about what it can check, and
+#: ``compare`` enforces it -- a growing extractor grows this list in the
+#: same change that teaches ``_computed`` the new quantity, so the two
+#: cannot disagree about what is comparable.
+_COMPUTED_QUANTITIES = frozenset({"vertical_excitation_ev"})
 
 #: How a computed transition is matched to a reference one. Declared per
 #: reference and carried into the verdict, because the choice changes
@@ -130,7 +150,8 @@ class Report:
         """
         if not self.verdicts:
             return None
-        measured = len(self.verdicts) - len(self.of(NOT_MEASURED))
+        measured = (len(self.verdicts) - len(self.of(NOT_MEASURED))
+                    - len(self.of(REFUSED)))
         return measured / len(self.verdicts)
 
     def mean_absolute_deviation(self) -> Optional[float]:
@@ -150,7 +171,7 @@ class Report:
             "coverage": self.coverage(),
             "mean_absolute_deviation_ev": self.mean_absolute_deviation(),
             "counts": {v: len(self.of(v)) for v in
-                       (AGREES, DIFFERS, NOT_MEASURED, AMBIGUOUS)},
+                       (AGREES, DIFFERS, NOT_MEASURED, AMBIGUOUS, REFUSED)},
             "verdicts": [vars(v) for v in self.verdicts],
             "notes": list(self.notes),
         }
@@ -254,6 +275,22 @@ def _computed(folder: Path, ref: Reference,
     return float(value), f"transition {ref.index} of the table", []
 
 
+def _refusal(ref: Reference) -> Verdict:
+    """The verdict for a row naming a quantity ``_computed`` cannot
+    produce. Built in one place because ``compare`` refuses before the
+    folder lookup AND on the workspace-not-here path, where the refusal
+    is still the truer answer: the row asked a question this oracle
+    cannot ask, regardless of what is on disk."""
+    return Verdict(
+        key=ref.key, quantity=ref.quantity, verdict=REFUSED,
+        reference=ref.value, tolerance=ref.tolerance,
+        source=ref.source,
+        why=(f"refused-unknown-quantity: this oracle computes only "
+             f"{', '.join(sorted(_COMPUTED_QUANTITIES))}; it will not "
+             f"compare a {ref.quantity!r} reference against a different "
+             "quantity the folder happens to hold"))
+
+
 def compare(workspace: Any, references: list[Reference]) -> Report:
     """Judge a run's folders against the references. Never raises.
 
@@ -268,14 +305,29 @@ def compare(workspace: Any, references: list[Reference]) -> Report:
     if not root.is_dir():
         report.notes.append(f"the workspace is not here ({root})")
         for ref in references:
-            report.verdicts.append(Verdict(
-                key=ref.key, quantity=ref.quantity, verdict=NOT_MEASURED,
-                reference=ref.value, tolerance=ref.tolerance,
-                match=ref.match, source=ref.source,
-                why="the workspace is not here"))
+            # A row this oracle could not have compared anyway is
+            # reported as the refusal it is, not as a missing folder:
+            # two reasons would be true, and the one about the question
+            # outlives the one about the disk.
+            report.verdicts.append(
+                _refusal(ref) if ref.quantity not in _COMPUTED_QUANTITIES
+                else Verdict(
+                    key=ref.key, quantity=ref.quantity, verdict=NOT_MEASURED,
+                    reference=ref.value, tolerance=ref.tolerance,
+                    match=ref.match, source=ref.source,
+                    why="the workspace is not here"))
         return report
 
     for ref in references:
+        # THE QUANTITY GATE RUNS BEFORE THE FOLDER IS READ. A row
+        # asking for a quantity `_computed` does not produce must not
+        # be answered with whatever else the output holds: an
+        # excitation energy sitting within 0.1 of a gibbs_kcal value
+        # would print AGREES, and that agreement would be about
+        # nothing. Refusing names the mistake; comparing hides it.
+        if ref.quantity not in _COMPUTED_QUANTITIES:
+            report.verdicts.append(_refusal(ref))
+            continue
         folder = root / ref.key
         if not folder.is_dir():
             matches = sorted(p for p in root.rglob(ref.key) if p.is_dir())
@@ -343,9 +395,96 @@ def compare_file(workspace: Any, reference_file: Any) -> Report:
     return report
 
 
+def _unreadable_row() -> dict:
+    return {"key": "(unreadable oracle report)", "verdict": DIFFERS,
+            "why": ("the output named a disagreement the reader could not "
+                    "parse; re-run the oracle before trusting this "
+                    "workspace")}
+
+
+def differs_findings(text: Any, cap: int = 400_000) -> list[dict]:
+    """The DIFFERS rows carried in an oracle report's own output.
+
+    A session that ran ``delfin-agent oracle`` sees the disagreement in
+    the tool result and can quote or ignore it. This turns that result
+    back into rows -- the JSON of ``--json`` first (a
+    ``raw_decode`` from the first brace, so a trailing ``exit code 1``
+    line after the object is normal), then the rendered lines -- so the
+    turn-end caveat path can name each disagreement with its reference
+    source whether or not the person's command asked for JSON. Input is
+    a command's stdout, treated as hostile text: capped.
+
+    FAIL CLOSED, and the reader owns that judgement, not the caller: a
+    report that mentions a disagreement but cannot be read (truncated
+    mid-object, mangled) returns one UNREADABLE marker row, because
+    silence here would read as "no disagreement" -- and the word
+    ``differs`` sits in a clean JSON report's counts too, so no caller
+    can tell the two apart from this text. A fully parsed report with
+    no differs verdict is a clean empty list: what it says. ``differs``
+    rows only; every other verdict stays in the report the person read.
+    """
+    body = str(text or "")[:cap]
+    if DIFFERS not in body:
+        return []
+    rows: list[dict] = []
+    start = body.find("{")
+    if start >= 0:
+        try:
+            data, _end = json.JSONDecoder().raw_decode(body, start)
+        except Exception:                                   # noqa: BLE001
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("verdicts"), list):
+            for v in data["verdicts"]:
+                if isinstance(v, dict) and v.get("verdict") == DIFFERS:
+                    rows.append(dict(v))
+            return rows[:20]
+        # A brace opened but no report came out of it: it may be a
+        # rendered line holding a brace in a citation. Fall through to
+        # the line reader; only a line reader that finds nothing gets
+        # to declare the report unreadable.
+    # Rendered form: a differs block is the verdict line plus its
+    # indented detail lines, up to the next verdict line.
+    cur: Optional[dict] = None
+    for line in body.splitlines():
+        m = re.match(r"^  differs\s+(\S+)(?: \((.*?)\))?\s*$", line)
+        if m:
+            if cur:
+                rows.append(cur)
+            cur = {"key": m.group(1), "quantity": m.group(2) or "",
+                   "verdict": DIFFERS}
+            continue
+        if cur is None:
+            continue
+        if re.match(r"^  \S", line):
+            rows.append(cur)
+            cur = None
+            continue
+        m = re.search(r"reference (\S+) computed (\S+) deviation (\S+) "
+                      r"tolerance (\S+)", line)
+        if m:
+            for name, raw in zip(("reference", "computed", "deviation",
+                                  "tolerance"), m.groups()):
+                try:
+                    cur[name] = float(raw)
+                except ValueError:
+                    pass
+            continue
+        if "source:" in line:
+            cur["source"] = line.split("source:", 1)[1].strip()
+    if cur:
+        rows.append(cur)
+    if rows:
+        return rows[:20]
+    # The word appears but no verdict line does: rendered reports spell
+    # the clean summary "0 differ", so a bare mention that will not
+    # parse is the truncated case again. Refuse to answer "clean".
+    return [_unreadable_row()]
+
+
 def render(report: Report) -> str:
     """One line per reference, what disagrees or is missing first."""
-    order = {DIFFERS: 0, AMBIGUOUS: 1, NOT_MEASURED: 2, AGREES: 3}
+    order = {DIFFERS: 0, REFUSED: 1, AMBIGUOUS: 2, NOT_MEASURED: 3,
+             AGREES: 4}
     lines = [f"workspace: {report.workspace}"]
     for v in sorted(report.verdicts,
                     key=lambda v: (order.get(v.verdict, 4), v.key)):
@@ -370,7 +509,8 @@ def render(report: Report) -> str:
         f"  mean absolute deviation "
         f"{'n/a' if mad is None else f'{mad:.4g} eV'}"
         f"  ({len(report.of(AGREES))} agree, {len(report.of(DIFFERS))} "
-        f"differ, {len(report.of(NOT_MEASURED))} not measured)")
+        f"differ, {len(report.of(NOT_MEASURED))} not measured, "
+        f"{len(report.of(REFUSED))} refused)")
     for note in report.notes:
         lines.append(f"note: {note}")
     return "\n".join(lines)

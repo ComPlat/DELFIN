@@ -81,8 +81,11 @@ def test_a_single_cpu_is_still_worth_saying(monkeypatch):
 
 def test_the_block_is_part_of_the_steering(monkeypatch):
     import pathlib
-    src = (pathlib.Path(__file__).resolve().parents[1] / "delfin" / "agent"
-           / "engine.py").read_text(encoding="utf-8")
+    # The engine is engine.py plus the parts it inherits (engine_parts/).
+    engine_py = (pathlib.Path(__file__).resolve().parents[1] / "delfin"
+                 / "agent" / "engine.py")
+    src = "\n".join(p.read_text(encoding="utf-8") for p in (
+        engine_py, *sorted((engine_py.parent / "engine_parts").glob("*.py"))))
     i = src.index("def _steering_blocks(")
     j = src.index("def _drain_turn_steering(")
     assert "_build_machine_grant_block" in src[i:j], (

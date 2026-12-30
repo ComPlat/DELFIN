@@ -446,3 +446,32 @@ def test_solver_exception_preserves_iteration_history(monkeypatch):
         engine.solve(None, Candidate("pbe", "libxc"), Settings(), Timings())
     assert error.value.diagnostics["attempts"][0]["history"][0]["e_tot"] == -1
     assert "ArithmeticError" in error.value.diagnostics["attempts"][0]["error"]
+
+
+def test_batch_progress_is_visible_before_execution_and_preserves_failures(tmp_path, monkeypatch):
+    from delfin.xcfit.batch import run_batch
+
+    output = tmp_path / 'batch'
+
+    def application(name, **kwargs):
+        events = [read_json(p) for p in sorted((output / 'progress').glob('*.json'))]
+        assert events[0]['event'] == 'queued'
+        assert len(events[0]['trials']) == 2
+        assert events[-1]['event'] == 'started'
+        assert events[-1]['cpu_ids'] == kwargs['cpu_ids']
+        assert not (output / 'batch.json').exists()
+        if read_json(kwargs['request'])['proposal_id'] == '1':
+            raise RuntimeError('engine unavailable')
+        return SimpleNamespace(ok=True, outputs={}, error=None)
+
+    monkeypatch.setattr('delfin.tools.platform.run_application', application)
+    monkeypatch.setattr(os, 'sched_getaffinity', lambda pid: {0})
+    report = run_batch(_requests(tmp_path, count=2), output,
+                       cores=1, memory_mb=200, max_parallel=1)
+    events = [read_json(p) for p in sorted((output / 'progress').glob('*.json'))]
+    assert [r['event'] for r in events] == ['queued', 'started', 'succeeded', 'started', 'failed']
+    assert [r['sequence'] for r in events] == list(range(5))
+    assert events[2]['trial_id'] == report['results'][0]['trial_id']
+    assert events[4]['trial_id'] == report['results'][1]['trial_id']
+    assert report['status'] == 'failed'
+    assert read_json(output / 'result-001.json')['error'] == 'engine unavailable'

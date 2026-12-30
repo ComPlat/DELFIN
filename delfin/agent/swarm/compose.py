@@ -136,6 +136,13 @@ the cost of ignoring it is written next to it.
     naming the models that wrote the commits. No model, provider or site
     name anywhere else in that text.
 
+21. THE TOOLS ON YOUR PATH ARE ALL THE TOOLS THERE ARE. The operator's
+    toolchains (node, npm, cargo, go, and bun where this host has it) are
+    first on your PATH. If `command -v bun` prints nothing, this cage has
+    no bun: do not look for it in the home directory or anywhere else --
+    24,213 such looks were refused, none found one. Say in PR.md which
+    check you could not run.
+
 WHAT IS NOT SCORED: the number of things you change. One change with a
 before/after measurement beats five without.
 """
@@ -364,11 +371,16 @@ report what happened, command and output.
 
 
 def _family(model: str) -> str:
-    try:
-        from .land import model_family
-        return model_family(model)
-    except Exception:
-        return ""
+    """The table family of ``model``, unchecked, for refusing only.
+
+    Compose uses a family solely to REFUSE a reviewer of the lander's own
+    family, never to allow one, so an alias keeps its table family here even
+    when no endpoint has vouched for it: a lack of evidence must not let a
+    same-family pair through. The landing gate (``land.model_family``) checks
+    aliases because there a family is what admits a review.
+    """
+    from . import land
+    return land.MODEL_FAMILY.get((model or "").strip(), "")
 
 
 def _branch_of(ref: str) -> str:

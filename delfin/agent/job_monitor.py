@@ -185,6 +185,13 @@ def load_watched(path: Path | None = None) -> dict:
     ``{"jobs": {...}, ...}``; ``{"jobs": {}}`` for anything
     :func:`read_watch_file` refuses or a ``jobs`` that is no mapping.
 
+    A ``jobs`` value that is not itself a mapping is dropped: the file
+    sits in a model-writable workspace, and a string or number under a job
+    id used to reach ``_kind(j, e or {})`` in ``check_agent_jobs`` (and
+    ``info.get(...)`` in ``check_once``) as an ``AttributeError``, which
+    killed the daemon's poll and the turn start rather than reading as an
+    unknown job. A non-mapping value is no watch entry this module wrote.
+
     The empty view is the answer for every caller, the turn start
     included: it never blocks and never raises. No warning is emitted --
     the file sits in a model-writable workspace and is read on every
@@ -196,8 +203,11 @@ def load_watched(path: Path | None = None) -> dict:
     data = read_watch_file(path or _WATCHED_PATH)
     if data is None:
         return {"jobs": {}}
-    if not isinstance(data.get("jobs", {}), dict):
+    jobs = data.get("jobs", {})
+    if not isinstance(jobs, dict):
         data["jobs"] = {}
+    elif any(not isinstance(v, dict) for v in jobs.values()):
+        data["jobs"] = {k: v for k, v in jobs.items() if isinstance(v, dict)}
     return data
 
 
@@ -601,15 +611,28 @@ _CI_NO_RUN_AFTER_S = 30 * 60.0
 _CI_OK_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 
 
+# A runs listing carries every run's head commit and repository objects,
+# so it grows with long merge messages: 626,525 bytes for per_page=50 on
+# 2026-12-25, against the guarded stack's 1 MB page cap.
+_CI_REPLY_MAX_BYTES = 8 * 1024 * 1024
+
+
 def _default_fetch(url: str) -> Optional[dict]:
     """GET a GitHub API URL as JSON; None when it cannot be had.
 
-    A refusal comes back as GitHub's own error body, so the reason reaches
-    the user ("API rate limit exceeded"), with ``_retry_at`` (epoch seconds)
-    when GitHub says when the budget returns.
+    The GET itself is the public-API owner's (``source_apis.fetch_bytes``:
+    the guarded stack, its deny-list and redirect re-checks, its size cap)
+    — this function only adds GitHub's own semantics: the Accept header,
+    the optional bearer token, and a refusal body carried through so the
+    reason ("API rate limit exceeded") reaches the user, with
+    ``_retry_at`` (epoch seconds) when GitHub says when the budget
+    returns. The wait is the owner's default timeout — this call used to
+    hand ``urlopen`` a bare 15. The size cap is ``_CI_REPLY_MAX_BYTES``; a
+    larger reply says so ("reply too large") instead of "no answer".
     """
     import urllib.error
-    import urllib.request
+
+    from delfin.agent import source_apis
 
     headers = {"Accept": "application/vnd.github+json",
                "User-Agent": "delfin-agent"}
@@ -617,25 +640,31 @@ def _default_fetch(url: str) -> Optional[dict]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+        body = source_apis.fetch_bytes(url, headers=headers,
+                                       max_bytes=_CI_REPLY_MAX_BYTES)
+    except source_apis.ReplyTooLarge:
+        return {"message": "reply too large (over %d MB)"
+                % (_CI_REPLY_MAX_BYTES // (1024 * 1024))}
     except urllib.error.HTTPError as exc:
         try:
-            body = json.loads(exc.read().decode("utf-8", "replace"))
+            payload = json.loads(exc.read().decode("utf-8", "replace"))
         except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
-        body.setdefault("message", f"HTTP {exc.code}")
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        payload.setdefault("message", f"HTTP {exc.code}")
         reset = (exc.headers or {}).get("X-RateLimit-Reset")
         if (exc.code in (403, 429) and reset
                 and (exc.headers or {}).get("X-RateLimit-Remaining") == "0"):
             try:
-                body["_retry_at"] = float(reset)
+                payload["_retry_at"] = float(reset)
             except ValueError:
                 pass
-        return body
+        return payload
+    except Exception:
+        return None
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
     except Exception:
         return None
 
@@ -655,12 +684,15 @@ def query_ci_runs(
     import urllib.parse
 
     base = f"https://api.github.com/repos/{repo}/actions/runs"
+    # exclude_pull_requests drops each run's pull_requests array, which
+    # this check never reads, from the reply.
+    tail = "per_page=50&exclude_pull_requests=true"
     if len(sha) == 40:
-        url = f"{base}?head_sha={sha}&per_page=50"
+        url = f"{base}?head_sha={sha}&{tail}"
     elif branch:
-        url = f"{base}?branch={urllib.parse.quote(branch)}&per_page=50"
+        url = f"{base}?branch={urllib.parse.quote(branch)}&{tail}"
     else:
-        url = f"{base}?per_page=50"
+        url = f"{base}?{tail}"
     data = fetch(url)
     if not isinstance(data, dict) or "workflow_runs" not in data:
         detail = data.get("message", "") if isinstance(data, dict) else ""
@@ -1093,24 +1125,101 @@ def _resolve_provider_and_key(model: str, explicit_provider: str = "") -> tuple[
     via ``delfin.agent.credentials``) and the same provider→key-name
     mapping as ``tab_agent._ensure_engine`` — nothing new to configure
     for the monitor.  Provider is inferred from the model name when not
-    set explicitly (azure./kit. → kit, gpt-/o-series → openai,
-    opus/sonnet/haiku → claude; default kit = the lab default).
+    set explicitly (``pricing.infer_provider``; default kit = the lab
+    default).  A provider with no key of its own gets an empty key.
     """
     provider = (explicit_provider or "").strip()
-    m = (model or "").lower()
     if not provider:
-        if m.startswith(("azure.", "kit.")):
-            provider = "kit"
-        elif m.startswith(("gpt-", "o1", "o3", "o4")):
-            provider = "openai"
-        elif m in ("opus", "sonnet", "haiku") or m.startswith("claude"):
-            provider = "claude"
-        else:
-            provider = "kit"
-    key_name = _PROVIDER_KEY_NAMES.get(provider, "ANTHROPIC_API_KEY")
+        from delfin.agent.pricing import infer_provider
+        provider = infer_provider(model) or "kit"
+    # A provider without a key of its own (ollama, local servers) gets no
+    # key: another provider's credential must never reach its endpoint.
+    key_name = _PROVIDER_KEY_NAMES.get(provider.lower(), "")
+    if not key_name:
+        return provider, ""
     from delfin.agent.credential_read import read_credential
     api_key = read_credential(key_name, env_fallback=True)
     return provider, api_key
+
+
+def _model_and_provider(own: dict, agent_cfg: dict) -> tuple[str, str]:
+    """Model and provider of a headless helper: its own, else the agent's.
+
+    The agent's provider only goes with the agent's model: a model of the
+    helper's own names its provider through its own setting or its id.
+    """
+    if own.get("model"):
+        return str(own["model"]), str(own.get("provider", "") or "")
+    return (str(agent_cfg.get("model", "") or ""),
+            str(own.get("provider", "") or agent_cfg.get("provider", "") or ""))
+
+
+def _settings_or_empty(settings: dict | None) -> dict:
+    """The user settings, or ``{}`` when they are missing or unreadable.
+
+    A background helper must never die on a broken settings file — but it
+    must also never invent one: unreadable means empty, which means the
+    safe defaults (read-only engines, default permission modes)."""
+    if settings is None:
+        try:
+            from delfin.user_settings import load_settings
+            settings = load_settings()
+        except Exception:
+            settings = {}
+    return settings or {}
+
+
+def headless_engine(root, *, settings: dict | None, section_cfg: dict,
+                    permission_mode: str, resolve_root: bool = False):
+    """THE headless-engine construction: every background engine goes here.
+
+    Input: ``root`` the workspace the engine is rooted at; ``settings``
+    the user settings, or ``None`` to load them (an unreadable settings
+    file is ``{}``, never a crash); ``section_cfg`` the dict the
+    model/provider/backend come from — the helper's own section through
+    :func:`_model_and_provider`, or the agent section verbatim for a
+    helper without one; ``permission_mode`` the mode the engine starts
+    in — a DELIBERATE choice per call site, and the reason this function
+    exists in one place: the watcher and the monitor pass ``"plan"`` (a
+    headless analysis must never mutate), the scheduler passes its own
+    :func:`~delfin.agent.scheduler_daemon.scheduled_permission_mode`;
+    ``resolve_root`` expanduser + resolve the root first (the scheduler's
+    workspace comes from a persisted entry; the other callers hand in an
+    already-resolved path and must keep it verbatim).
+
+    Output: a constructed ``AgentEngine`` in mode ``solo``. The credential
+    follows the provider named for the model — a provider without a key
+    of its own receives none (``_resolve_provider_and_key``). Nothing else
+    happens after construction: a caller with a start-time side effect
+    (the scheduler's isolation posture) applies it at its own call site.
+    """
+    from delfin.agent.engine import AgentEngine
+    settings = _settings_or_empty(settings)
+    agent_cfg = settings.get("agent")
+    if not agent_cfg:
+        agent_cfg = {}
+    model, provider_hint = _model_and_provider(section_cfg, agent_cfg)
+    provider, api_key = _resolve_provider_and_key(model, provider_hint)
+    # ``Path(folder or ".")`` is the base idiom this keeper merged from the
+    # three factories: None-safe, so the fallback below is reachable. Path()
+    # raising on None before the guard would make the guard dead code.
+    repo_dir = Path(root) if root else Path(".")
+    if resolve_root:
+        repo_dir = repo_dir.expanduser().resolve()
+    backend = section_cfg.get("backend", "")
+    if not backend:
+        backend = agent_cfg.get("backend", "api")
+    if not backend:
+        backend = "api"
+    return AgentEngine(
+        repo_dir=repo_dir,
+        backend=str(backend),
+        provider=provider,
+        api_key=api_key,
+        model=model,
+        mode="solo",
+        permission_mode=permission_mode,
+    )
 
 
 def _default_engine_factory(folder: str, settings: dict | None = None):
@@ -1120,26 +1229,9 @@ def _default_engine_factory(folder: str, settings: dict | None = None):
     (Settings tab: pick a dedicated — e.g. cheap — model for monitoring),
     else from the general agent defaults.
     """
-    from delfin.agent.engine import AgentEngine
-    if settings is None:
-        try:
-            from delfin.user_settings import load_settings
-            settings = load_settings()
-        except Exception:
-            settings = {}
-    agent_cfg = (settings or {}).get("agent") or {}
-    mon = monitor_settings(settings)
-    model = mon["model"] or str(agent_cfg.get("model", "") or "")
-    provider, api_key = _resolve_provider_and_key(model, mon["provider"])
-    return AgentEngine(
-        repo_dir=Path(folder or "."),
-        backend=mon["backend"] or str(agent_cfg.get("backend", "api") or "api"),
-        provider=provider,
-        api_key=api_key,
-        model=model,
-        mode="solo",
-        permission_mode="plan",   # read-only — headless must never mutate
-    )
+    return headless_engine(folder, settings=settings,
+                           section_cfg=monitor_settings(settings),
+                           permission_mode="plan")
 
 
 def diagnose_finding(

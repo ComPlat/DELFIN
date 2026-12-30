@@ -251,3 +251,14 @@ Nichtendliche Reaktionsenergien oder Fehler sowie überlaufende gewichtete
 Metriken führen zu einem fehlgeschlagenen Versuch ohne Gesamtscore. Vorhandene
 Molekülergebnisse bleiben im Bericht erhalten; boolesche Werte werden nicht als
 Energien akzeptiert.
+
+### Fortschritt laufender Batches
+
+Jeder Batch veröffentlicht unter `progress/` fortlaufend nummerierte, atomar
+und exklusiv geschriebene JSON-Ereignisse. `queued` nennt alle Versuche in
+Request-Reihenfolge; `started` nennt Versuch, CPU-Affinität, RAM und GPU-Index;
+`succeeded` beziehungsweise `failed` erscheint erst nach dem zugehörigen
+`result-NNN.json`. Dadurch kann der Schwarm Fortschritt ohne Zugriff auf
+unfertige Ergebnisdateien beobachten. Ein `started` ohne Abschlussereignis
+ist bei einem Prozessabbruch **unbekannt**, kein Erfolg. Die Ereignisse
+sind Beobachtungsdaten, keine automatische Wiederaufnahme oder neue Queue.

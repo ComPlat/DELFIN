@@ -36,6 +36,7 @@ and the review endpoint are settings now.
     delfin-agent swarm wave land --calibrate [MODEL ...] (default: the KIT roster)
     delfin-agent swarm wave land --calibrate-pair [A B]  (default: every pair)
 """
+import contextlib
 import errno
 import json
 import os
@@ -1300,6 +1301,18 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             got[name] = "fail" if bad else "ok"
         return got
 
+    # One host-wide admission for both sides' runs (``run_admission``): the
+    # load light, then a test slot, held until both runs are done. The wait is
+    # the host's, so it is not counted in the phase's ``seconds``; a host that
+    # never admits the run ends it unrun, as an infra wait and not a result.
+    from .run_admission import AdmissionTimeout, admitted_test_run
+    admission = contextlib.ExitStack()
+    try:
+        started += admission.enter_context(admitted_test_run("land test duty"))
+    except AdmissionTimeout as exc:
+        return {"ok": False, "infra_wait": str(exc), "tests": tests,
+                "why": f"not run: {exc}", "seconds": 0.0,
+                "pre_existing": [], "own": [], "recorded": False}
     # Branch side: caged, report outside the tree, read back and removed.
     report_dir = tempfile.mkdtemp(prefix="delfin-land-duty-")
     branch_report = Path(report_dir) / "branch.xml"
@@ -1368,6 +1381,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             from .branch_cage import remove_tree
             remove_tree(base_tree)
     finally:
+        admission.close()
         from .branch_cage import remove_tree
         remove_tree(report_dir)
 
@@ -2653,32 +2667,15 @@ PATCH_COVERAGE_TIMEOUT = 3600
 #: of which the tail is the wave's shared delivery rules.
 MAX_REVIEW_BRIEF = 12_000
 
-#: Which family serves a model id. Independence has to be mechanical, so this
-#: is a lookup and not a guess: an id that is NOT here has an unknown family,
-#: and then every reviewer is refused, because a reviewer cannot be shown to
-#: differ from an author nobody can name.
-#: The blablador ids are server-side aliases; what each points at is recorded
-#: in delfin/agent/model_capabilities.py beside the measurement that ranked
-#: them (alias-code -> Qwen3.8-27B, alias-huge -> MiMo-V2.6-Pro,
-#: alias-fast -> GPT-OSS-120b, alias-large -> Qwen3.8-Flash).
-MODEL_FAMILY: dict[str, str] = {
-    "kit.glm-5.3-flash": "glm",
-    "kit.glm-5.3": "glm",
-    "kit.deepseek-v4-flash": "deepseek",
-    "kit.mistral-small-4-119b-a8b": "mistral",
-    "deepseek-v4.1-flash-at-hzdr": "deepseek",
-    "alias-code": "qwen",
-    "alias-large": "qwen",
-    "alias-qwen3.8-flash-next": "qwen",
-    "alias-huge": "mimo",
-    "alias-mimo-v2.6-pro": "mimo",
-    "alias-fast": "gpt-oss",
-    "alias-glm-5.3-flash": "glm",
-    "alias-kimi-k3-1m": "kimi",
-    "alias-muse-spark": "muse",
-    "alias-deepseek-v41-flash-booster": "deepseek",
-    "alias-mistral-large": "mistral",
-}
+#: Which family serves a model id. The ONE table lives in
+#: delfin/agent/model_families.py (moved 2026-12-24 so the classifier gate
+#: and this gate read the same mapping -- see that module's docstring for the
+#: measured alias collapse). This is a binding, not a copy: monkeypatching
+#: ``land.MODEL_FAMILY`` replaces only THIS module's name, which is what the
+#: review-gate tests rely on. Independence stays mechanical: an id NOT in the
+#: table has an unknown family, and then every reviewer is refused, because a
+#: reviewer cannot be shown to differ from an author nobody can name.
+from ..model_families import MODEL_FAMILY
 
 REVIEW_SYSTEM = """\
 You review one pull request written by another coding agent, independently.
@@ -2748,9 +2745,24 @@ def model_family(model: str) -> str:
 
     Input: a model id as the run state or the roster spells it. Output: a
     family tag. An empty return is not "no family": it is "unknown", and every
-    caller treats it as a refusal.
+    caller treats it as a refusal. An ``alias-*`` id is a server-side name its
+    operator may repoint, so its table family holds only while a provider
+    endpoint's fresh listing vouches for it (``model_families.checked_family``,
+    the classifier gate's rule); unchecked, it is unknown.
     """
-    return MODEL_FAMILY.get((model or "").strip(), "")
+    m = (model or "").strip()
+    fam = MODEL_FAMILY.get(m, "")
+    if not fam or not m.lower().startswith(("alias-", "alias.")):
+        return fam
+    from . import realrun, roster
+    from ..model_families import checked_family
+    # One listing per endpoint through the start gate's reader; the served
+    # cache behind it refetches when the hour of the check is over.
+    for provider in realrun.PROVIDER_KEYS:
+        url = roster.endpoint_for(provider)
+        if url and roster._listing(provider, {}) and checked_family(m, url):
+            return fam
+    return ""
 
 
 def kit_reviewer_models() -> tuple[str, ...]:
@@ -4230,7 +4242,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
     -- ``skipped`` for a member whose process is still running (its tree can
     change under the lander; nothing is written into it, it is seen again
-    next pass).
+    next pass), and for a land-line stage not yet its run's cut (landline).
 
     A dry run DOES write the generated members section into the member's
     ``scratch/PR.md``. That is deliberate and was previously silent: the
@@ -4276,6 +4288,9 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 if os.path.lexists(wt / "scratch" / "PR.md"):
                     done("refused", "scratch/PR.md is not a regular file reached through "
                                     "no link; the lander does not follow it")
+                continue
+            from . import landline  # a land-line stage lands only as its run's cut
+            if landline.blocks_landing(run, tid, results, log):
                 continue
             # A member still running can change its tree under the lander
             # (swap a link in between a check and a use); its branch is

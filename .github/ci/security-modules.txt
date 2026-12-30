@@ -19,6 +19,7 @@ delfin/agent/egress_proxy.py
 delfin/agent/isolation_posture.py
 delfin/agent/landlock_exec.py
 delfin/agent/launch_guard.py
+delfin/agent/local_tools/write_notes.py
 delfin/agent/managed_policy.py
 delfin/agent/mcp_isolation.py
 delfin/agent/output_guard.py

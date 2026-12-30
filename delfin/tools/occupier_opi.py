@@ -173,6 +173,11 @@ def normalise_inp(text: str) -> dict:
                     m = re.search(r'NewGTO\s+"([^"]+)"', s, re.IGNORECASE)
                     if m:
                         newgto = m.group(1)
+                        # an explicit ECP on the same line belongs to the
+                        # atom's basis: a writer that drops it differs
+                        e = re.search(r'NewECP\s+"([^"]+)"', s, re.IGNORECASE)
+                        if e:
+                            newgto += f" + NewECP {e.group(1)}"
                 coords.append((sym, (x, y, z), newgto))
             continue
         if s.startswith("*"):
@@ -440,12 +445,26 @@ def _qmmm_block(qmmm_range):
 # The '!' line — mirrored token assembly (occupier.py:508-540)
 # ---------------------------------------------------------------------------
 
+def _occupier_fob_level_of_theory(found_metals: Sequence[str], config: Mapping[str, Any]):
+    """(main, metal, relativity token, aux) of one FoB job, as run_OCCUPIER resolves them.
+
+    run_OCCUPIER asks resolve_level_of_theory for the bases and hands them to
+    the classic writer (occupier.py). Resolving from the raw main_basisset /
+    metal_basisset instead gave a 4d/5d/4f metal under ZORA def2 bases next
+    to the ZORA keyword, without its main_basisset_rel / metal_basisset_rel.
+    """
+    from delfin.utils import resolve_level_of_theory
+
+    return resolve_level_of_theory(list(found_metals), dict(config))
+
+
 def _bang_tokens(
     config: Mapping[str, Any],
     *,
     qmmm_range: Optional[Tuple[int, int]],
     broken_sym: str,
     pass_wavefunction: str,
+    n_atoms: Optional[int] = None,
 ) -> List[str]:
     """The '!' line tokens, in the classic writer's assembly order.
 
@@ -459,20 +478,19 @@ def _bang_tokens(
     """
     from delfin.common.solvation import build_solvation_keyword
     from delfin.common.control_validator import resolve_occupier_compare
-    from delfin.occupier import _is_composite_3c
-    from delfin.utils import resolve_level_of_theory
+    from delfin.occupier import _is_composite_3c, occupier_geometry_keywords
 
     found_metals = list(config.get("_found_metals") or [])
-    main_basis, _metal_basis, rel_token, aux_jk_token = resolve_level_of_theory(
-        found_metals, dict(config),
-        config.get("main_basisset"), config.get("metal_basisset"),
-    )
+    main_basis, _metal_basis, rel_token, aux_jk_token = _occupier_fob_level_of_theory(
+        found_metals, config)
     implicit = build_solvation_keyword(
         config.get("implicit_solvation_model"), config.get("solvent")
     )
     initial_guess = (str(config.get("initial_guess", "")).split() or [""])[0]
     freq_flag = "FREQ" if resolve_occupier_compare(dict(config)) == "G" else ""
     functional_str = str(config["functional"])
+    # geom_opt_OCCUPIER; for a single atom a single point (occupier.py)
+    geometry = occupier_geometry_keywords(config, n_atoms if n_atoms is not None else 0)
 
     tokens: List[str] = []
     if qmmm_range:
@@ -482,7 +500,7 @@ def _bang_tokens(
         tokens.append(functional_str)
         for extra in (
             implicit,
-            str(config.get("geom_opt_OCCUPIER", config.get("geom_opt", ""))),
+            geometry,
             str(config.get("ri_jkx", "")),
         ):
             if extra:
@@ -496,7 +514,7 @@ def _bang_tokens(
             str(config.get("ri_jkx", "")),
             aux_jk_token,
             implicit,
-            str(config.get("geom_opt_OCCUPIER", config.get("geom_opt", ""))),
+            geometry,
         ])
     if freq_flag:
         tokens.append(freq_flag)
@@ -553,9 +571,78 @@ def _metal_and_first_sphere(
     return newgto
 
 
+def _atom_appends(
+    atoms: Sequence[Tuple[str, Tuple[float, float, float]]],
+    newgto: Mapping[int, str],
+    found_metals: Sequence[str],
+    cfg: Mapping[str, Any],
+) -> List[Optional[str]]:
+    """What each atom line carries after its coordinates (None: nothing).
+
+    The classic loop's tag (occupier.py, utils.metal_basis_tag): NewGTO
+    with the explicit def2-ECP under the relativity=none switch. Apart from
+    OPI's classes, so it can be checked where OPI is not installed.
+    """
+    from delfin.utils import metal_basis_tag
+
+    appends: List[Optional[str]] = []
+    for idx, (el, _xyz) in enumerate(atoms):
+        append = None
+        basis = newgto.get(idx)
+        if basis:
+            append = metal_basis_tag(el, basis, list(found_metals), cfg)
+        appends.append(append)
+    return appends
+
+
 # ---------------------------------------------------------------------------
 # Core OPI write
 # ---------------------------------------------------------------------------
+
+def _fob_newgto_from_control(
+    atoms: Sequence[Tuple[str, Tuple[float, float, float]]],
+    found_metals: Sequence[str],
+    metal_basis: Optional[str],
+    cfg: Mapping[str, Any],
+) -> Dict[int, str]:
+    """Which atoms of one FoB job get the per-atom metal basis, read from CONTROL.
+
+    The classic writer's decision (occupier.py read_and_modify_file_OCCUPIER):
+    no per-atom basis under a 3c composite, the metals always, the first
+    sphere when CONTROL asks for it and the job carries no ZORA/X2C/DKH.
+    Pure, so it is tested without OPI.
+    """
+    # 3c composite carries its own basis: no per-atom NewGTO override
+    # (occupier.py:566-571, quoting ORCA 6.1.1 manual section 3.6.3)
+    from delfin.occupier import _is_composite_3c
+    if _is_composite_3c(str(cfg["functional"])):
+        metal_basis = None
+
+    enable_first = str(cfg.get(
+        "first_coordination_sphere_metal_basisset", "no")).lower() in (
+        "yes", "true", "1", "on")
+    # never on a light donor when the job carries ZORA/X2C/DKH (SARC),
+    # the rule of every classic writer (utils.first_sphere_takes_the_metal_basis)
+    from delfin.utils import first_sphere_takes_the_metal_basis
+    enable_first = enable_first and first_sphere_takes_the_metal_basis(list(found_metals), cfg)
+    sphere_scale_raw = str(cfg.get("first_coordination_sphere_scale", "")).strip()
+    if enable_first and sphere_scale_raw:
+        sphere_scale = float(sphere_scale_raw)
+        radii_all = None
+    elif enable_first:
+        from delfin.occupier import load_covalent_radii
+        radii_all = load_covalent_radii(
+            source=str(cfg.get("covalent_radii_source", "pyykko2009")))
+        sphere_scale = 1.20
+    else:
+        radii_all = None
+        sphere_scale = float(sphere_scale_raw or 1.20)
+
+    return _metal_and_first_sphere(
+        list(atoms), found_metals, metal_basis, enable_first,
+        sphere_scale, radii_all,
+    )
+
 
 def write_occupier_fob_opi_input(
     work_dir,
@@ -588,7 +675,6 @@ def write_occupier_fob_opi_input(
             "write_occupier_fob_opi_input needs either atoms= or xyz_path="
         )
     opi = _import_opi()
-    from delfin.utils import resolve_level_of_theory
 
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -615,43 +701,16 @@ def write_occupier_fob_opi_input(
     # ---- level of theory / solvation, the classic writer's own helpers -
     cfg = dict(config)
     cfg["_found_metals"] = list(found_metals)
-    main_basis, metal_basis, _rel, _aux = resolve_level_of_theory(
-        list(found_metals), cfg,
-        cfg.get("main_basisset"), cfg.get("metal_basisset"),
-    )
+    main_basis, metal_basis, _rel, _aux = _occupier_fob_level_of_theory(list(found_metals), cfg)
 
-    # 3c composite carries its own basis: no per-atom NewGTO override
-    # (occupier.py:566-571, quoting ORCA 6.1.1 manual section 3.6.3)
-    from delfin.occupier import _is_composite_3c
-    if _is_composite_3c(str(cfg["functional"])):
-        metal_basis = None
-
-    enable_first = str(cfg.get(
-        "first_coordination_sphere_metal_basisset", "no")).lower() in (
-        "yes", "true", "1", "on")
-    sphere_scale_raw = str(cfg.get("first_coordination_sphere_scale", "")).strip()
-    if enable_first and sphere_scale_raw:
-        sphere_scale = float(sphere_scale_raw)
-        radii_all = None
-    elif enable_first:
-        from delfin.occupier import load_covalent_radii
-        radii_all = load_covalent_radii(
-            source=str(cfg.get("covalent_radii_source", "pyykko2009")))
-        sphere_scale = 1.20
-    else:
-        radii_all = None
-        sphere_scale = float(sphere_scale_raw or 1.20)
-
-    newgto = _metal_and_first_sphere(
-        list(atoms), found_metals, metal_basis, enable_first,
-        sphere_scale, radii_all,
-    )
+    newgto = _fob_newgto_from_control(atoms, found_metals, metal_basis, cfg)
 
     tokens = _bang_tokens(
         cfg,
         qmmm_range=qmmm_range,
         broken_sym=broken_sym,
         pass_wavefunction=pass_wavefunction,
+        n_atoms=len(atoms),
     )
 
     # ---- assemble the OPI Input --------------------------------------
@@ -705,11 +764,8 @@ def write_occupier_fob_opi_input(
         )
 
     atoms_opi = []
-    for idx, (el, (x, y, z)) in enumerate(atoms):
-        append = None
-        basis = newgto.get(idx)
-        if basis:
-            append = f'NewGTO "{basis}" end'
+    appends = _atom_appends(atoms, newgto, found_metals, cfg)
+    for (el, (x, y, z)), append in zip(atoms, appends):
         atoms_opi.append(
             Atom(str(el).capitalize(),
                  coordinates=(round(float(x), 8), round(float(y), 8),

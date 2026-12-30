@@ -17,7 +17,7 @@ from delfin.common.paths import resolve_path
 from delfin.copy_helpers import copy_if_exists, read_occupier_file
 from delfin.workflows.scheduling.manager import get_global_manager
 from delfin.workflows.engine.scheduler import GlobalOrcaScheduler
-from delfin.workflows.engine.occupier import OccupierExecutionContext, run_occupier_orca_jobs
+from delfin.workflows.engine.occupier import OccupierExecutionContext, _parse_step_list, run_occupier_orca_jobs
 from delfin.workflows.engine.classic import execute_classic_workflows, execute_manually_workflows, normalize_parallel_token, WorkflowRunResult
 from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, run_crest_workflow
 from delfin.workflows import gpu_stage
@@ -172,6 +172,106 @@ def _occupier_results_fresh(control_path: Optional[Path], occ_dir: Path) -> bool
 # - _run_occ_workflows (replaced by inline scheduler calls with proper dependency handling)
 
 
+def occupier_stage_outcome(
+    *,
+    failed: Dict[str, str],
+    produced_energies: Dict[str, float],
+    folder_name: str,
+) -> Dict[str, object]:
+    """Classify an OCCUPIER stage's outcome from its FoB scheduler records.
+
+    ``failed`` maps job_id -> "ExceptionClass: message" exactly as the
+    scheduler's ``_mark_failed`` records them
+    (``_mark_failed`` in delfin/workflows/engine/classic.py); ``produced_energies`` maps
+    job_id -> parsed energy for the FoBs that finished.
+
+    A stage whose FoBs produced NO energy is a failed stage: the run must say
+    so and the CLI must exit non-zero (``run_occuper_phase`` returns False). A stage where
+    some FoBs failed but others produced energies stays a successful stage —
+    the choice of the best FoB is the spin selection and is not touched here.
+    """
+    return {
+        "failed": not produced_energies,
+        "failed_jobs": dict(failed),
+        "first_error": next(iter(failed.values()), None),
+    }
+
+
+def write_occupier_failure_line(
+    workspace: Path, folder_name: str, outcome: Dict[str, object]
+) -> None:
+    """Write the stage-failure line the run report carries (DELFIN.txt).
+
+    One line, naming the stage and the first error text, so the report of a
+    run whose ORCA jobs all failed no longer reads as a finished one.
+    """
+    first_error = outcome.get("first_error") or "ORCA execution error"
+    line = f"OCCUPIER stage {folder_name} failed: no FoB finished; first error: {first_error}"
+    logger.error(line)
+    target = Path(workspace) / "DELFIN.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+
+def _occupier_stage_folder(job_id: str) -> Optional[str]:
+    """The OCCUPIER folder a scheduler job id belongs to.
+
+    Job ids are ``{stage_prefix}_fob_{idx}`` (``_create_occupier_fob_jobs`` in delfin/occupier_flat_extraction.py),
+    e.g. ``initial_fob_1`` -> ``initial_OCCUPIER``, ``ox_step_2_fob_3``
+    -> ``ox_step_2_OCCUPIER``. Non-FoB ids (post-processing) and the best
+    selector job ``{prefix}_fob_best``
+    do not carry a stage failure: a selector raising is not a FoB that ran,
+    and naming it as a failed FoB would misreport the stage.
+    """
+    if "_fob_" not in job_id:
+        return None
+    if job_id.endswith("_fob_best"):
+        return None
+    prefix = job_id.split("_fob_", 1)[0]
+    if not prefix:
+        return None
+    return f"{prefix}_OCCUPIER"
+
+
+def _report_occuper_stage_failures(
+    manager: Any, ctx: PipelineContext, config: Dict[str, Any]
+) -> bool:
+    """Classify every failed FoB of a finished OCCUPIER scheduler run and
+    write the report line for it.
+
+    Returns True when at least one stage ended with NO FoB that produced an
+    energy — the caller marks the phase failed so the CLI exits non-zero
+    (``main`` in delfin/cli.py). A stage whose selector still chose a FoB is
+    left as it was: no line is written and the choice of the best FoB (the
+    spin selection) is not touched.
+
+    The energies a FoB produced live in the runtime cache the flat FoB
+    builder keeps per folder (``_occ_results_runtime``, keyed by folder name
+    — delfin/workflows/engine/occupier.py).
+    """
+    runtime_cache = config.setdefault("_occ_results_runtime", {})
+    stage_failures: Dict[str, Dict[str, str]] = {}
+    for job_id, reason in manager.failed_jobs.items():
+        stage_folder = _occupier_stage_folder(job_id)
+        if stage_folder:
+            stage_failures.setdefault(stage_folder, {})[job_id] = reason
+
+    stage_failed = False
+    workspace = ctx.control_file_path.parent
+    for stage_folder, failures in stage_failures.items():
+        produced_energies = runtime_cache.get(stage_folder) or {}
+        outcome = occupier_stage_outcome(
+            failed=failures,
+            produced_energies=produced_energies,
+            folder_name=stage_folder,
+        )
+        if outcome["failed"]:
+            stage_failed = True
+            write_occupier_failure_line(workspace, stage_folder, outcome)
+    return stage_failed
+
+
 def run_occuper_phase(ctx: PipelineContext) -> bool:
     """Execute OCCUPIER-specific preparation and post-processing."""
 
@@ -196,7 +296,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     metals_list = list(ctx.metals) if isinstance(ctx.metals, (list, tuple, set)) else ([ctx.metals] if ctx.metals else [])
 
@@ -274,6 +374,8 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
 
                     if manager.failed_jobs:
                         logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                        if _report_occuper_stage_failures(manager, ctx, config):
+                            ctx.extra["occuper_stage_failed"] = True
                 finally:
                     manager.shutdown()
 
@@ -309,6 +411,8 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
 
                     if manager.failed_jobs:
                         logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                        if _report_occuper_stage_failures(manager, ctx, config):
+                            ctx.extra["occuper_stage_failed"] = True
                 finally:
                     manager.shutdown()
 
@@ -357,15 +461,22 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                 config.get("calc_initial"),
             )
 
-        if config.get("oxidation_steps", "").strip() or config.get("reduction_steps", "").strip():
-            def _extract_steps(raw: str) -> List[int]:
-                if not raw:
-                    return []
-                return [int(token) for token in re.findall(r"\d+", str(raw)) if token.strip()]
+        # The parsed CONTROL holds the step lists as lists ([1], [1, 2]) or,
+        # unparsed, as text ("1,2"); one reader takes both.  ``str.strip()``
+        # on the parsed list raised AttributeError, so any redox step with
+        # XTB_SOLVATOR=yes ended the run before OCCUPIER started.
+        _extract_steps = _parse_step_list
 
+        # The initial OCCUPIER run (need_occ_workflows set above) does not
+        # depend on redox steps: with none requested it still runs, so the
+        # solvator below receives the multiplicity it selected.
+        has_redox_steps = bool(
+            _extract_steps(config.get("oxidation_steps"))
+            or _extract_steps(config.get("reduction_steps")))
+        if has_redox_steps:
             # Check if we need to run ox/red workflows
             if not need_occ_workflows:
-                for step in _extract_steps(config.get("oxidation_steps", "")):
+                for step in _extract_steps(config.get("oxidation_steps")):
                     if not _occupier_results_fresh(
                             ctx.control_file_path,
                             Path(f"ox_step_{step}_OCCUPIER")):
@@ -373,63 +484,65 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                         break
 
             if not need_occ_workflows:
-                for step in _extract_steps(config.get("reduction_steps", "")):
+                for step in _extract_steps(config.get("reduction_steps")):
                     if not _occupier_results_fresh(
                             ctx.control_file_path,
                             Path(f"red_step_{step}_OCCUPIER")):
                         need_occ_workflows = True
                         break
 
-            if need_occ_workflows:
-                logger.info("Running OCCUPIER workflows (initial + ox/red) prior to solvation")
+        if need_occ_workflows:
+            logger.info("Running OCCUPIER workflows (initial + ox/red) prior to solvation")
 
-                from delfin.workflows.engine.occupier import build_flat_occupier_fob_jobs
-                from delfin.workflows.engine.classic import _WorkflowManager
+            from delfin.workflows.engine.occupier import build_flat_occupier_fob_jobs
+            from delfin.workflows.engine.classic import _WorkflowManager
 
-                # Build ALL OCCUPIER FoBs as flat top-level jobs
-                # This avoids nested managers and deadlocks!
-                all_jobs = build_flat_occupier_fob_jobs(config)
+            # Build ALL OCCUPIER FoBs as flat top-level jobs
+            # This avoids nested managers and deadlocks!
+            all_jobs = build_flat_occupier_fob_jobs(config)
 
-                if all_jobs:
-                    manager = _WorkflowManager(config, label="occupier_all")
-                    try:
-                        # Check if sequential execution is requested
-                        parallel_mode = normalize_parallel_token(config.get('parallel_workflows', 'auto'))
-                        if parallel_mode == 'disable':
-                            logger.info("[occupier_all] parallel_workflows=no → enforcing sequential execution")
-                            manager.enforce_sequential_allocation()
-                            if manager.pool.max_concurrent_jobs != 1:
-                                manager.pool.max_concurrent_jobs = 1
-                                manager.max_jobs = 1
-                                manager._sync_parallel_flag()
+            if all_jobs:
+                manager = _WorkflowManager(config, label="occupier_all")
+                try:
+                    # Check if sequential execution is requested
+                    parallel_mode = normalize_parallel_token(config.get('parallel_workflows', 'auto'))
+                    if parallel_mode == 'disable':
+                        logger.info("[occupier_all] parallel_workflows=no → enforcing sequential execution")
+                        manager.enforce_sequential_allocation()
+                        if manager.pool.max_concurrent_jobs != 1:
+                            manager.pool.max_concurrent_jobs = 1
+                            manager.max_jobs = 1
+                            manager._sync_parallel_flag()
 
-                        for job in all_jobs:
-                            manager.add_job(job)
+                    for job in all_jobs:
+                        manager.add_job(job)
 
-                        manager.run()
+                    manager.run()
 
-                        if manager.failed_jobs:
-                            logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
-                    finally:
-                        manager.shutdown()
+                    if manager.failed_jobs:
+                        logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                        if _report_occuper_stage_failures(manager, ctx, config):
+                            ctx.extra["occuper_stage_failed"] = True
+                finally:
+                    manager.shutdown()
 
-                # Mark that we used combined execution
-                config['_used_combined_occupier'] = True
+            # Mark that we used combined execution
+            config['_used_combined_occupier'] = True
 
-                # Stamp the freshly produced results so the NEXT run can
-                # judge their freshness against its own control file.
-                _stamp_occupier_control(ctx.control_file_path,
-                                        Path("initial_OCCUPIER"))
-                for step in _extract_steps(config.get("oxidation_steps", "")):
-                    _stamp_occupier_control(
-                        ctx.control_file_path,
-                        Path(f"ox_step_{step}_OCCUPIER"))
-                for step in _extract_steps(config.get("reduction_steps", "")):
-                    _stamp_occupier_control(
-                        ctx.control_file_path,
-                        Path(f"red_step_{step}_OCCUPIER"))
-            else:
-                logger.info("Reusing existing OCCUPIER oxidation/reduction workflows")
+            # Stamp the freshly produced results so the NEXT run can
+            # judge their freshness against its own control file.
+            _stamp_occupier_control(ctx.control_file_path,
+                                    Path("initial_OCCUPIER"))
+            for step in _extract_steps(config.get("oxidation_steps")):
+                _stamp_occupier_control(
+                    ctx.control_file_path,
+                    Path(f"ox_step_{step}_OCCUPIER"))
+            for step in _extract_steps(config.get("reduction_steps")):
+                _stamp_occupier_control(
+                    ctx.control_file_path,
+                    Path(f"red_step_{step}_OCCUPIER"))
+        elif has_redox_steps:
+            logger.info("Reusing existing OCCUPIER oxidation/reduction workflows")
 
         multiplicity_0, broken_sym_0, _, gbw_initial = read_occupier_file(
             "initial_OCCUPIER", "OCCUPIER.txt", None, None, None, config
@@ -438,6 +551,17 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
         ctx.extra['broken_sym_0'] = broken_sym_0
         ctx.extra['ground_broken_sym'] = broken_sym_0
         ctx.extra['gbw_initial'] = gbw_initial
+
+        if multiplicity_0 is None:
+            # No multiplicity selected (the initial OCCUPIER stage failed or
+            # left no result): the solvator is not called with None (its ORCA
+            # input would read "*xyz 0 None"); the run stops and exits 1.
+            line = ("XTB_SOLVATOR skipped: initial_OCCUPIER/OCCUPIER.txt gives no selected "
+                    "multiplicity, so the solvator has no spin state to run with; the run stops here.")
+            logger.error(line)
+            with open(ctx.control_file_path.parent / "DELFIN.txt", "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+            return False
 
         preferred_parent_xyz = Path("input_initial_OCCUPIER.xyz")
         if not preferred_parent_xyz.exists():
@@ -525,6 +649,14 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
     elif used_combined:
         logger.info("[pipeline] Skipping separate post-processing (already done in combined mode)")
 
+    if ctx.extra.get("occuper_stage_failed"):
+        # A stage ended with NO FoB that produced an energy: the run does not
+        # have a result. Returning False reaches the CLI's non-zero exit
+        # (``main`` in delfin/cli.py) and skips the stages that need the OCCUPIER
+        # result; the failure line is already in DELFIN.txt.
+        logger.error("OCCUPIER stage failed: no FoB finished; skipping dependent stages")
+        return False
+
     return True
 
 
@@ -555,7 +687,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -709,7 +841,7 @@ def run_manual_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -2027,6 +2159,16 @@ START_INFO_KEYS = (
     "smiles",
 )
 
+#: Keys written after the schema only when the payload carries them: a result
+#: a time limit cut short says so (``deadline_truncated`` and what each cut
+#: stage reached); every other file is byte-identical to the schema alone.
+START_INFO_OPTIONAL_KEYS = (
+    "deadline_truncated",
+    "deadline_cuts",
+    # which built frame won a cut run (pool place, tool, emitted order, hash)
+    "winner_frame",
+)
+
 
 def write_start_info_json(start_path: Path, payload: Dict[str, Any]) -> Path:
     """Write ``start_info.json`` beside *start_path* and return its path.
@@ -2047,10 +2189,9 @@ def write_start_info_json(start_path: Path, payload: Dict[str, Any]) -> Path:
         raise ValueError(f"start_info.json is missing '{missing[0]}'")
 
     info_path = start_path.parent / "start_info.json"
-    info_path.write_text(
-        json.dumps({key: payload[key] for key in START_INFO_KEYS}, indent=2, default=str),
-        encoding="utf-8",
-    )
+    record = {key: payload[key] for key in START_INFO_KEYS}
+    record.update({key: payload[key] for key in START_INFO_OPTIONAL_KEYS if key in payload})
+    info_path.write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
     logger.info("Wrote %s (constructor %s, frame %s).", info_path.name,
                 payload["constructor"], payload["frame_label"])
     return info_path

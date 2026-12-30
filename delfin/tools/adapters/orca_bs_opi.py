@@ -272,11 +272,11 @@ def _lookup(enum_cls: type, keyword: str) -> Any:
     """The OPI SimpleKeyword enum member whose ORCA keyword is ``keyword``
     (case-blind), or the bare validated string when OPI has no member for it.
     """
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
 
     target = str(keyword).lower()
-    for attr in vars(enum_cls).values():
-        if isinstance(attr, SimpleKeyword) and str(attr).lower() == target:
+    for attr in keyword_members(enum_cls):
+        if str(attr).lower() == target:
             return attr
     return str(keyword)
 

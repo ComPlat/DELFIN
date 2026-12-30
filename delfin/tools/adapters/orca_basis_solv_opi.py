@@ -127,10 +127,10 @@ def _build_input_path(
         inp.add_simple_keywords(*keywords)
     inp.ncores = ncores
     inp.memory = maxcore
-    if scf_options:
-        inp.add_blocks(BlockScf(**scf_options))
-    for block in (*basis_blocks, *solv_blocks):
-        inp.add_blocks(block)
+    from delfin.opi_compat import add_blocks
+
+    add_blocks(inp, [*([BlockScf(**scf_options)] if scf_options else []),
+                     *basis_blocks, *solv_blocks])
 
     atoms = [
         Atom(str(el), coordinates=(float(x), float(y), float(z)))
