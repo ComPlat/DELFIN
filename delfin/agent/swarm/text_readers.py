@@ -63,16 +63,19 @@ def not_red_reasons(worktree, nodes) -> dict[str, str]:
     for node in nodes:
         for line in text.splitlines():
             at, end = _names_the_node(line, node, index)
-            if at < 0:
+            if at < 0 or _quotes_the_finding(line, at, end):
                 continue
-            said = _reason_after(line[end:])
+            # The full id keeps the base's reading (any words after it); a
+            # SUFFIX spelling -- the table-cell forms this reader added -- must
+            # be followed by a separator (see :data:`_REASON_SEP`).
+            said = _reason_after(line[end:], strict=line[at:end] != node)
             if said:
                 got[node] = said
                 break
     return got
 
 
-def _reason_after(tail: str) -> str:
+def _reason_after(tail: str, *, strict: bool = False) -> str:
     """The reason a line carries after a name, or "" when it carries none.
 
     A reason is WORDS. The tail is not one when it holds fewer than four
@@ -81,11 +84,47 @@ def _reason_after(tail: str) -> str:
     tail's raw length let that table row pass as a reason on the nine held waves
     the moment the name itself started matching -- the reason column would have
     been filled with ``|  |``.
+
+    ``strict``: the tail must START with a separator (:data:`_REASON_SEP`).
     """
+    if strict:
+        sep = _REASON_SEP.match(tail)
+        if not sep:
+            return ""
+        tail = tail[sep.end():]
     said = tail.lstrip(" \t:—-–,;`|*")
     if sum(1 for ch in said if ch.isalnum()) < 4:
         return ""
     return " ".join(said.split())[:200]
+
+
+#: What must stand between a SUFFIX spelling of a test and its reason: the
+#: closing ``` ` ``` or ``**`` a report wraps a name in, then a separator --
+#: ``:``, a dash, a table bar, ``=>``/``->``, or a sentence period. Without one
+#: the words after a bare name are the rest of the sentence it sits in. The
+#: suffix spellings are new with the re-read, and measured on the real
+#: ``zz-land`` records re-read after their measurement (2026-12-30) they
+#: released findings on "pinned by test_x and the", "`test_x` (SKIPPED on
+#: base) -- not addressed." and "`file.py::test_x` are **not red on the".
+_REASON_SEP = re.compile(r"[ \t`*]*(?:[:|—–]|-+>?|=>|\.(?=\s))")
+
+
+#: The words :func:`delfin.agent.swarm.landcheck.blocking_findings` writes
+#: around a not-red test. The re-read reads ``scratch/PR.md`` AFTER the stage
+#: showed the lander its findings, and a lander pastes them back: a line that
+#: is the stage's own sentence is a quote of the finding, never a reason for it.
+#: Pinned against ``blocking_findings`` by the reader's tests.
+_FINDING_BEFORE = "not red on the base:"
+_FINDING_AFTER = ("(it is SKIPPED there", "(it could not run there",
+                  "(the mutation proof does not stand in")
+
+
+def _quotes_the_finding(line: str, at: int, end: int) -> bool:
+    """Whether ``line`` writes the stage's not-red finding around the name."""
+    before = line[:at].rstrip(" \t`*").lower()
+    after = line[end:].lstrip(" \t`*")
+    return (before.endswith(_FINDING_BEFORE)
+            or any(after.startswith(t) for t in _FINDING_AFTER))
 
 
 #: Where a report may start writing a test's name: the node's own start, just
@@ -166,9 +205,10 @@ def _names_the_node(line: str, node: str, index) -> tuple[int, int]:
     depend on the order the nodes happen to arrive in.
 
     ``index`` is :func:`_spelling_index` for the whole run, or the plain list of
-    nodes it would be built from. A suffix that drops the file name must not be
-    the tail of ANOTHER file's test of the same name (see
-    :func:`_names_another_files_test`).
+    nodes it would be built from. A suffix must not be the tail of ANOTHER
+    test's name -- another directory, file or class (see
+    :func:`_names_another_test`) -- nor of another parametrization of it
+    (:func:`_past_own_parameters`).
     """
     if not isinstance(index, dict):
         index = _spelling_index(index)
@@ -181,33 +221,63 @@ def _names_the_node(line: str, node: str, index) -> tuple[int, int]:
             start = m.start()
             if not _is_a_whole_name(line, start, start + len(spelled)):
                 continue
-            if ".py" not in spelled and _names_another_files_test(line, start, node):
-                continue                # another file's test of the same name
-            return start, start + len(spelled)
+            if _names_another_test(line, start, spelled, node):
+                continue                # another directory/file/class's test
+            end = _past_own_parameters(line, start + len(spelled), node)
+            if end < 0:
+                continue                # another parametrization of it
+            return start, end
     return -1, -1
 
 
-#: A ``file.py::…`` name that ENDS where the matched name starts: the chain the
-#: path-less spelling was cut out of. A space, a backtick or a table bar ends a
-#: chain, so a file mentioned earlier in the same sentence is not attached.
-_FILE_BEFORE = re.compile(r"([A-Za-z0-9_./-]*\.py)::[^\s`|]*$")
+#: The characters that end the chain a name is written in: a space, a
+#: backtick, a table bar, a bracket or a quote. What stands between one of them
+#: and a matched spelling is the rest of the name the report wrote.
+_CHAIN_END = " \t`|*()<>\"',;"
 
 
-def _names_another_files_test(line: str, start: int, node: str) -> bool:
-    """Whether the name at ``start`` was cut out of a DIFFERENT test file's id.
+def _names_another_test(line: str, start: int, spelled: str, node: str) -> bool:
+    """Whether the spelling at ``start`` was cut out of ANOTHER test's name.
 
-    The path-less spelling (``…::test_a_flake``) is what a table cell writes.
-    But pytest allows one function name in many files, so a line naming
-    ``tests/other_file.py::test_a_flake`` would otherwise fill the reason column
-    of ``tests/test_new.py::test_a_flake`` -- a blocking finding released by a
-    sentence about somebody else's test (measured 2026-12-11: the base's reader
-    did not match it, this bundle's did).
+    A suffix spelling (``test_new.py::test_y``, ``::test_y``, ``test_y``) is
+    what a table cell writes. But the same suffix ends many names: a line
+    naming ``tests/other/test_new.py::test_y``, ``test_new.py::TestB::test_y``
+    or ``tests/other_file.py::test_y`` would otherwise fill the reason column
+    of ``tests/sub/test_new.py::TestA::test_y`` -- a blocking finding released
+    by a sentence about somebody else's test (measured 2026-12-11 for another
+    file; 2026-12-30 for another directory and another class). So the WHOLE
+    chain the line writes (back to a space, a backtick or a bar) must itself
+    be a suffix of the node, or end in the node after a path separator
+    (``./tests/…``, ``repo/tests/…``). A leading ``…`` or ``...`` is the
+    report's own elision and is not part of the name.
     """
-    m = _FILE_BEFORE.search(line[:start])
-    if not m:
+    i = start
+    while i > 0 and line[i - 1] not in _CHAIN_END:
+        i -= 1
+    prefix = line[i:start]
+    for elided in ("…", "..."):
+        if prefix.startswith(elided):
+            prefix = prefix[len(elided):]
+            break
+    written = prefix + spelled
+    base = node.split("[", 1)[0]
+    if base.endswith(written):
         return False
-    node_file = node.split("::", 1)[0].rsplit("/", 1)[-1]
-    return m.group(1).rsplit("/", 1)[-1] != node_file
+    return not (written.endswith(base) and written[-len(base) - 1] == "/")
+
+
+def _past_own_parameters(line: str, end: int, node: str) -> int:
+    """Where the name ends once the node's own ``[…]`` is read, or -1.
+
+    A spelling is matched without the parametrization (``test_x[cmd8]`` is
+    reported as ``test_x``), but a line that goes on to write ``[…]`` names a
+    parametrization, and a different one (``test_x[b]`` for ``test_x[a]``) is
+    another test case.
+    """
+    if not line.startswith("[", end):
+        return end
+    own = node[len(node.split("[", 1)[0]):]
+    return end + len(own) if own and line.startswith(own, end) else -1
 
 
 def _is_a_whole_name(line: str, at: int, end: int) -> bool:
@@ -266,12 +336,22 @@ def waived(result: dict, worktree) -> None:
         text = member_files.read_text(worktree, "scratch/PR.md", limit=1 << 20)
     except OSError:
         return
+    # What each finding itself writes after its anchor: a PR.md line that
+    # goes on with those words is the finding pasted back, not a waiver.
+    quoted: dict[str, list[str]] = {}
+    for finding, anchor in offered.items():
+        own = finding[finding.find(anchor) + len(anchor):].strip(" \t`")[:24]
+        quoted.setdefault(anchor, []).append(own)
     wavers: dict[str, str] = {}
     for line in text.splitlines():
         for anchor in _finding_anchors(line):
-            said = line[line.find(anchor) + len(anchor):].lstrip(" \t:—-–,;")
-            if len(said.strip()) >= 4:
-                wavers.setdefault(anchor, " ".join(said.split())[:200])
+            tail = line[line.find(anchor) + len(anchor):]
+            if any(own and tail.strip(" \t`").startswith(own)
+                   for own in quoted.get(anchor, ())):
+                continue
+            said = _reason_after(tail)
+            if said:
+                wavers.setdefault(anchor, said)
     if not wavers:
         return
     kept: list[str] = []

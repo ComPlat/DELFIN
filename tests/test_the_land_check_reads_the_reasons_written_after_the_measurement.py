@@ -198,7 +198,15 @@ def test_a_tail_of_three_characters_is_no_reason_and_four_are(run):
     assert _reason_after("| ab c |") == "", "a 3-alnum tail with a space too"
     assert _reason_after("| ab cd |") == "ab cd |", "a 4-alnum tail is one"
     assert _reason_after("| ab cde |") == "ab cde |", "longer tails stand"
-    assert _reason_after("ab cd -- a stated reason") == "ab cd -- a stated reason", "no leading separator: the whole tail stands"
+    # No separator after the name: the words are the rest of the sentence the
+    # name sits in ("pinned by test_x and the"), not a reason for it.
+    # The full id keeps the base's reading; a suffix spelling (strict) needs a
+    # separator after the name.
+    assert _reason_after(" ab cd -- a stated reason") == "ab cd -- a stated reason"
+    assert _reason_after(" ab cd -- a stated reason", strict=True) == ""
+    assert _reason_after(" -- a stated reason", strict=True) == "a stated reason"
+    assert _reason_after("`: a stated reason", strict=True) == "a stated reason"
+    assert _reason_after(". It is a stated pin.", strict=True) == "It is a stated pin."
 
 
 def test_spellings_drop_the_directory_and_keep_the_test(run):
@@ -448,3 +456,94 @@ def test_a_record_whose_last_finding_is_waived_is_clean(run):
     got = landcheck.read_record(RUN, TID)
     assert got["findings"] == [], got
     assert got["ok"] is True, got
+
+
+# ---------------------------------------------------------------------------
+# The re-read reads PR.md AFTER the stage told the lander its findings, so the
+# text it reads routinely QUOTES those findings. A quote is not a reason.
+# Measured on the real zz-land records (2026-12-30): "pinned by test_x and the",
+# "`test_x` (SKIPPED on base) - not addressed." and a pasted finding each
+# released the finding they were about; another directory's, another class's
+# and another parametrization's test of the same name each filled the column.
+
+NODE = "tests/sub/test_new.py::TestA::test_alpha[a]"
+
+
+@pytest.mark.parametrize("line", [
+    "- not red on the base: tests/sub/test_new.py::TestA::test_alpha[a] (it is "
+    "SKIPPED there, so it never ran on the base either)",
+    "pinned by test_alpha and the",
+    "`test_alpha` (SKIPPED on base) - not addressed.",
+    "- tests/other/test_new.py::TestA::test_alpha: pins existing behaviour",
+    "- test_new.py::TestB::test_alpha: pins existing behaviour",
+    "- test_alpha[b]: pins existing behaviour",
+    "see http://example.invalid/test_alpha: a long reason here",
+    "- tests/sub/test_new.py::TestA::test_alpha[a] (it is SKIPPED there, so "
+    "it never ran on the base either)",
+    "2. **`not red on the base: tests/sub/test_new.py::TestA::test_alpha[a] "
+    "(SKIPPED there)`**",
+])
+def test_a_quote_or_another_test_is_no_reason(run, line):
+    from delfin.agent.swarm.text_readers import not_red_reasons
+    (run["wt"] / "scratch" / "PR.md").write_text(line + "\n")
+    assert not_red_reasons(run["wt"], [NODE]) == {}, line
+
+
+@pytest.mark.parametrize("line", [
+    "- tests/sub/test_new.py::TestA::test_alpha[a]: pins existing behaviour",
+    "| `test_new.py::TestA::test_alpha` | pins existing behaviour |",
+    "- …::TestA::test_alpha -- pins existing behaviour",
+    "- test_alpha[a]: pins existing behaviour",
+    "- ./tests/sub/test_new.py::TestA::test_alpha: pins existing behaviour",
+    "- test_alpha. It pins existing behaviour.",
+])
+def test_the_node_named_with_a_separator_is_a_reason(run, line):
+    """Control: every spelling of THIS node followed by a separator fills."""
+    from delfin.agent.swarm.text_readers import not_red_reasons
+    (run["wt"] / "scratch" / "PR.md").write_text(line + "\n")
+    got = not_red_reasons(run["wt"], [NODE])
+    assert "pins existing behaviour" in got.get(NODE, ""), (line, got)
+
+
+def test_a_pasted_finding_waives_nothing(run):
+    """The stage's own finding line, pasted back into PR.md, is not a waiver;
+    the same anchor with a separator and a reason is (the control)."""
+    from delfin.agent.swarm import text_readers as tr
+    ev = {"file": "tests/census_gate.py", "detail": "tests/census_gate.py:4"}
+    un = {"file": "tests/test_y.py", "line": 7, "detail": "calls x"}
+    for f, key, line in ((ev, "evidence_files", tr._evidence_finding(ev)),
+                         (un, "untouched_tests", tr._untouched_finding(un))):
+        (run["wt"] / "scratch" / "PR.md").write_text("- " + line + "\n")
+        res = {"findings": [line], key: [f]}
+        tr.waived(res, run["wt"])
+        assert res["findings"] == [line], res
+        anchor = f["file"] if key == "evidence_files" else "tests/test_y.py:7"
+        (run["wt"] / "scratch" / "PR.md").write_text(
+            f"- {anchor}: the probe input, a person read it\n")
+        tr.waived(res, run["wt"])
+        assert res["findings"] == [], res
+
+
+def test_the_quoted_finding_words_are_the_stages_own():
+    """The phrases the reader treats as a pasted finding are the ones
+    ``blocking_findings`` writes: a rewording there must move them here."""
+    from delfin.agent.swarm import text_readers as tr
+    node = "tests/t.py::test_q"
+    for state, extra in (("skip", {}), ("error", {}), ("fail", {}),):
+        rec = {"not_red": [{"test": node, "state": state, "reason": ""}],
+               "tests": ["x"], "mutation_proof": {"why": "a stand-in"}}
+        rec.update(extra)
+        line = next(f for f in landcheck.blocking_findings(rec)
+                    if node in f)
+        at = line.find(node)
+        assert tr._quotes_the_finding(line, at, at + len(node)), line
+        assert line[:at].strip().endswith(tr._FINDING_BEFORE), line
+        after = line[at + len(node):].lstrip()
+        assert any(after.startswith(t) for t in tr._FINDING_AFTER), line
+
+
+def test_another_parametrization_is_not_a_name_of_the_node():
+    from delfin.agent.swarm.text_readers import _names_the_node
+    assert _names_the_node("- test_alpha[b]: pins it", NODE, [NODE]) == (-1, -1)
+    line = "- test_alpha[a]: pins it"
+    assert _names_the_node(line, NODE, [NODE]) == (2, line.index(":"))
