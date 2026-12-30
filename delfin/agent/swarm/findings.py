@@ -39,10 +39,20 @@ import json
 import re
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import urlsplit, urlunsplit
 
 from ..state_file import write_json_atomic
 from . import compose, rework, wave
+
+
+def _debrief_mod():
+    """``delfin.agent.debrief``, imported on use: the canonical redaction
+    recipe (``redact_evidence``) and control-character strip live there, and
+    this module imports them rather than keeping a second, weaker copy. The
+    import is per call so ``swarm/findings`` stays importable on a tree where
+    the debrief verb is absent (the base), and so the two modules never form
+    an import cycle at module load."""
+    from .. import debrief
+    return debrief
 
 #: At most this many packages per wave. A wave larger than this cannot be
 #: reviewed by one integrator and one lander, and the measured practice is
@@ -134,41 +144,22 @@ def signature(finding: dict) -> str:
 
 # -- privacy ------------------------------------------------------------------
 
-_PUBLIC_SCHEMES = ("http", "https")
-
 
 def redacted(text: Any) -> str:
     """One string from a debrief, safe to put in a spec.
 
-    A URL keeps its host and loses its query string and its fragment: a query
-    string is where a token, a share link and a person's search end up, and the
-    host is the part that says what the finding is about. A credential shape is
-    refused by :func:`_scan` before this runs, so this pass is about the parts
-    of a legitimate excerpt that must not travel.
+    Delegates to the canonical recipe (``debrief.redact_evidence``) rather
+    than keeping a second copy: the same credential scrubber
+    (``output_guard.scrub_secrets_certified``), the same home-path and email
+    replacement, the same URL query/fragment strip and the same control-
+    character strip run on every string that reaches a package body, so a
+    string redacted here cannot carry what a string redacted there carries.
+    A credential shape is REFUSED by :func:`_scan` before this runs, so this
+    pass is about the parts of a legitimate excerpt that must not travel.
     """
-    s = " ".join(str(text or "").split())
-    if not s:
+    if text is None:
         return ""
-
-    def one(m: re.Match) -> str:
-        raw = m.group(0)
-        try:
-            parts = urlsplit(raw)
-        except ValueError:
-            return raw
-        if parts.scheme not in _PUBLIC_SCHEMES or not parts.hostname:
-            return raw
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-
-    # Terminal control characters never survive: the excerpt reaches a
-    # package body a member reads (findings.py _evidence), so an ESC byte
-    # here is a terminal-escape injection waiting for a raw print. Same
-    # C0/C1 strip as debrief._CONTROLS (that module's redact_evidence
-    # holds the canonical pattern) — local copy so swarm/findings keeps
-    # no import dependency on debrief, the same reason _PUBLIC_SCHEMES
-    # above is defined here and not imported.
-    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b\u200f\u2028\u2029]", "", s)
-    return re.sub(r"https?://[^\s'\"<>]+", one, s)
+    return _debrief_mod().redact_evidence(text)
 
 
 def _scan(where: str, text: str) -> None:

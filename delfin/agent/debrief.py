@@ -68,6 +68,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .output_guard import home_paths_in, scrub_secrets_certified
 from .state_paths import ensure_dir, write_text_atomic
 
 #: Kinds, in report order. A ``kind`` in the output is always one of these.
@@ -220,10 +221,14 @@ def gate_of(text: str) -> str:
 # privacy: the one gate every piece of evidence passes
 # ---------------------------------------------------------------------------
 
-_CRED = re.compile(
-    r"(?i)((?:api[_-]?key|token|secret|password|passwd|credential|bearer)"
-    r"[\w.-]*\s*[:=]\s*)(\S+)")
-_HOME = re.compile(r"(/home/|/Users/|[A-Z]:\\Users\\)[^/\s\\]+")
+#: Credentials are NOT matched here. The repository's one scrubber
+#: (``output_guard.scrub_secrets_certified``) is asked instead: it knows the
+#: credential shapes (a GitHub ``ghp_`` token, an ``AKIA…`` access key, an
+#: ``sk-ant-…`` key, a ``Bearer`` header) and every value DELFIN holds, where
+#: a local ``key=``/``token:`` regex caught only the labelled ones and let the
+#: bare shapes through (measured: a ``ghp_`` token in a first prompt reached
+#: the written debrief whole). What is left below are the shapes output_guard
+#: does not cover: an email account, a private host/IP name, a URL's query.
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PRIVATE_HOST = re.compile(
     r"(?i)\b(?:localhost|[\w-]+\.internal|[\w-]+\.local|[\w-]+\.lan|"
@@ -233,6 +238,12 @@ _PRIVATE_IP = re.compile(
     r"\b192\.168\.\d{1,3}\.\d{1,3}\b|"
     r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b")
 _URL = re.compile(r"\bhttps?://[^\s'\"<>)\]]+", re.I)
+#: A home path, however its leading slash was stripped (``normalise_target``
+#: removes it, so ``target`` and ``signature`` carry ``home/<acct>/...`` with
+#: no leading slash). ``home_paths_in`` needs the ``/home/`` prefix, so this
+#: catches the stripped form too; the replacement is the same ``<user>`` token
+#: the title carries. Used only where ``home_paths_in`` cannot see the text.
+_HOME_PREFIX = re.compile(r"(?<![\w])(?:home|Users)/[^/\s\\]+")
 #: C0 and C1 control bytes, DEL \x7f included: what a terminal acts on
 #: rather than shows (ESC/CSI/OSC escape-injection shapes, BEL, CR/LF
 #: forging), in one strip. Applied by ``redact_evidence`` and ``redacted``;
@@ -280,10 +291,24 @@ def redact_evidence(text: Any, *, max_len: int = EVIDENCE_MAX) -> str:
     if not s:
         return ""
     try:
-        s = _CRED.sub(r"\1<redacted>", s)
+        # Credentials: the repository's one scrubber, asked and ANSWERED.
+        # ``scrub_secrets_certified`` returns (value, certified); a pass that
+        # could not run to completion is WITHHELD, not returned raw, so this
+        # fails closed: an unscrubable value yields "" rather than the text.
+        cleaned, certified = scrub_secrets_certified(s)
+        if not certified:
+            return ""
+        s = cleaned
         s = _URL.sub(lambda m: public_url(m.group(0)) or "<url>", s)
         s = _EMAIL.sub("<account>", s)
-        s = _HOME.sub(lambda m: m.group(1) + "<user>", s)
+        # Home paths: output_guard's detector replaces the whole path with the
+        # same ``<user>`` token the title carries. ``_HOME_PREFIX`` catches the
+        # stripped form (``normalise_target`` removes the leading slash, so a
+        # target/signature reads ``home/<acct>/...``) that ``home_paths_in``
+        # cannot see.
+        for hit in home_paths_in(s):
+            s = s.replace(hit, "/home/<user>")
+        s = _HOME_PREFIX.sub(lambda m: m.group(0).split("/")[0] + "/<user>", s)
         s = _PRIVATE_IP.sub("<private host>", s)
         s = _PRIVATE_HOST.sub("<private host>", s)
     except Exception:
@@ -326,6 +351,14 @@ def normalise_target(target: str) -> str:
     A commit sha, a line number and a temporary suffix change every time the
     same defect happens; keeping them would turn one finding into as many
     rows as sightings. What stays is the shape.
+
+    The result passes through :func:`redact_evidence` before it is returned:
+    a target is the path/url/name argument of a call, so it can carry a home
+    path, a private host or a credential, and ``signature()`` embeds this
+    value into the finding's stable key. Redacting here (the single funnel
+    every target passes through) is what keeps ``target`` and ``signature``
+    in the written debrief free of those — the leak the final tier measured
+    was a ``repeat_refusal`` target carrying ``home/<acct>/...`` unredacted.
     """
     s = str(target or "").strip().replace("\\", "/")
     if not s:
@@ -333,7 +366,7 @@ def normalise_target(target: str) -> str:
     s = _HEX.sub("<sha>", s)
     s = _NUM.sub("<n>", s)
     s = _WS.sub(" ", s)
-    return s.strip("/ ")[:120]
+    return redact_evidence(s.strip("/ "), max_len=120)
 
 
 def signature(kind: str, gate: str, tool: str, target: str) -> str:
