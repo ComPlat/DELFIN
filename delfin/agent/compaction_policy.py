@@ -64,6 +64,12 @@ SLIDING_WINDOW_FLOOR_PCT = 0.50
 #: over -- the case the tool-only budget cannot see.
 WHOLE_REQUEST_PCT = 0.95
 
+#: Share of the window past which the in-turn guard compacts on the
+#: endpoint's OWN count of the last request (``prompt_tokens``), whatever the
+#: character estimate says: four characters per token overstated what fits,
+#: and the guard never fired while sessions ended on context-length errors.
+REAL_TOKENS_PCT = 0.85
+
 #: The seven keep-list categories the loss report measures.
 KEEP_LIST_CATEGORIES = ("goal", "instruction", "constraints", "refusals",
                         "decisions", "waits", "tests")
