@@ -578,6 +578,10 @@ def _parse_override_step_list(raw_steps) -> list[int]:
         return []
     if isinstance(raw_steps, int):
         return [raw_steps] if raw_steps > 0 else []
+    if isinstance(raw_steps, (list, tuple, set)):
+        # The validated run config carries the lists as lists (['1', '2']);
+        # their text form "['1', '2']" would parse as no step at all.
+        raw_steps = ",".join(str(x) for x in raw_steps)
     tokens = str(raw_steps).replace(";", ",").split(",")
     result: list[int] = []
     for tok in tokens:

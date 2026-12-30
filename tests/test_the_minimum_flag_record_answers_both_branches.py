@@ -248,3 +248,25 @@ def test_an_unwritable_run_root_does_not_fail_the_step(tmp_path, caplog):
                    for r in caplog.records), caplog.text
     finally:
         root.chmod(0o700)
+
+
+def test_the_cascade_reads_the_validated_run_config(tmp_path):
+    """The workflow hands flag_step the VALIDATED config, where the step
+    lists are lists (``oxidation_steps: ['1']``), not CONTROL's text. Measured
+    in a real ORCA run (planar NH3, IMAG=no): the initial saddle was flagged,
+    but ox_step_1 got no inherited note, because the step-list parser read
+    ``"['1']"`` as no step at all."""
+    from delfin.common.control_validator import validate_control_config
+    from delfin.config import parse_control_text
+    from delfin import define
+
+    text = (define.OLD_TEMPLATE.replace("[CHARGE]", "0").replace("[SOLVENT]", "water")
+            .replace("method=[classic|manually|OCCUPIER]", "method=classic")
+            .replace("oxidation_steps=\n", "oxidation_steps=1,2\n")
+            .replace("reduction_steps=\n", "reduction_steps=1\n"))
+    config = validate_control_config(parse_control_text(text))
+    assert isinstance(config["oxidation_steps"], list), config["oxidation_steps"]
+    assert _downstream_of("initial", tmp_path, config) == [
+        "ox_step_1", "ox_step_2", "red_step_1"]
+    assert _downstream_of("ox_step_1", tmp_path, config) == ["ox_step_2"]
+    assert _downstream_of("initial", tmp_path, {"oxidation_steps": ["1"]}) == ["ox_step_1"]
