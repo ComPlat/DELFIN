@@ -231,6 +231,47 @@ def test_old_run_is_out_of_the_window_not_collected(wave_run, capsys):
     assert rep["health"] == [], "a stale run got a health row"
 
 
+def test_a_run_started_exactly_at_the_cutoff_is_kept(wave_run, capsys,
+                                                     monkeypatch):
+    """The window gate is strict: ``max(began) < cutoff`` keeps a run whose
+    newest member started exactly ``days`` ago. The mutant swaps ``<``
+    for ``<=`` (proposals.py:207 in ``collect`` and :231 in ``health``
+    carry the same gate), which drops that run -- the operator loses a
+    run that sits exactly on the window's edge. The clock is frozen so
+    the fixture's ``started`` stamp and the verb's ``cutoff`` are the
+    same instant: strict ``<`` keeps the run, ``<=`` drops it. Fails on
+    the base, where no boundary is pinned."""
+    root, run = wave_run
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    state_path = root / run / "state.json"
+    state = json.loads(state_path.read_text())
+    for a in state["agents"].values():
+        a["started"] = now - 3 * 86400.0
+    state_path.write_text(json.dumps(state))
+    code = cli.main(["swarm", "wave", "proposals", "--days", "3",
+                     "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    # Strict <: began == cutoff is inside the window, the run is collected.
+    runs = {r["run"] for r in rep["proposals"]}
+    assert runs == {run}, "a run exactly at the cutoff was dropped"
+    assert {h["run"] for h in rep["health"]} == {run}, \
+        "a run exactly at the cutoff got no health row"
+    # The named-run contract is the other half of the same gate: naming
+    # the run answers it whatever its age. Under the ``is not None``
+    # mutant a NAMED stale run is skipped (all three halves true), so the
+    # run is stamped ancient here to kill that swap too.
+    for a in state["agents"].values():
+        a["started"] = 1_000_000.0
+    state_path.write_text(json.dumps(state))
+    code = cli.main(["swarm", "wave", "proposals", run, "--days", "3",
+                     "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["proposals"] != [], "a named stale run was not answered"
+
+
 def test_a_single_row_carries_no_merge_fields(wave_run, capsys):
     """merge() adds count/members only when MORE than one identical row
     exists AND the kind is one of the three: the mutant swaps ``and``
