@@ -80,6 +80,17 @@ _DEFAULTS = {
     # below it GELB starts nothing but the allowance is still held (agreed
     # with the host watch's owner 2026-12-28).
     "gelb_start_min": 0.5,
+    # The watch's field the member count follows. Members mostly wait on a
+    # model endpoint, so the CPU load the host's own calculations make is
+    # no reason to shrink them: "headroom_ohne_last" is the watch's headroom
+    # without its load and pytest terms (every metadata, I/O, memory, disk
+    # and temperature term stays, and it is 0 on ROT). A reading without it,
+    # or "", falls back to "headroom" (agreed with the watch's owner
+    # 2026-12-28).
+    "member_key": "headroom_ohne_last",
+    # A GELB whose limit_by is one of these is the CPU load alone: under
+    # member_key it neither holds the ramp nor refuses a start.
+    "load_terms": ["load", "load5", "pytest"],
 }
 
 #: The ``agent.swarm`` settings this module and ``member_tmp`` add, spread
@@ -106,6 +117,15 @@ DEFAULTS = {
     "member_tmp_root": "/tmp/delfin-swarm-tmp",
     "member_tmp_max_gb": 20,
     "member_tmp_orphan_h": 24,
+    # The temp file system as a whole (its quota when it is a dataset of its
+    # own): at start_pct no member starts; at pause_pct the members with the
+    # largest folders are paused until the fill would be under resume_pct;
+    # at stop_pct every member is paused. Under resume_pct they are thawed.
+    # 0 switches a step off.
+    "member_tmp_fill_start_pct": 80,
+    "member_tmp_fill_pause_pct": 90,
+    "member_tmp_fill_resume_pct": 85,
+    "member_tmp_fill_stop_pct": 95,
 }
 
 _LIGHTS = ("GRUEN", "GELB", "ROT")
@@ -207,14 +227,25 @@ def read(auto: dict, now: float | None = None) -> dict:
     if math.isnan(h):
         out["why"] = "the host watch's headroom is not a number"
         return out
-    out["headroom"] = min(1.0, max(0.0, h))
+    out["headroom"] = out["headroom_cpu"] = min(1.0, max(0.0, h))
+    key = str(auto.get("member_key") or "")
+    try:
+        m = float(got.get(key)) if key and key != "headroom" else None
+    except (TypeError, ValueError):
+        m = None
+    if m is not None and not math.isnan(m):
+        out["headroom"] = min(1.0, max(0.0, m))
+        out["member_key"] = key
+        terms = {str(x).strip().lower() for x in (auto.get("load_terms") or [])}
+        out["load_only"] = str(out.get("limit_by") or "").strip().lower() in terms
     return out
 
 
 def held_on_gelb(auto: dict, reading: dict) -> bool:
     """Whether the reading is a fresh GELB that holds the allowance where it is."""
     return (str(auto.get("gelb") or "hold") == "hold"
-            and reading.get("ampel") == "GELB" and not reading.get("why"))
+            and reading.get("ampel") == "GELB" and not reading.get("why")
+            and not reading.get("load_only"))
 
 
 def desired(auto: dict, reading: dict) -> int:
@@ -314,7 +345,10 @@ def start_refusal(cfg: dict | None = None, now: float | None = None) -> str:
         return ""
     now = _now() if now is None else float(now)
     reading = read(auto, now)
-    if reading["ampel"] == "GELB" and not reading["why"]:
+    full = _tmp_full(cfg)
+    if full:
+        return full
+    if reading["ampel"] == "GELB" and not reading["why"] and not reading.get("load_only"):
         if not held_on_gelb(auto, reading):
             return "host ampel GELB: no new member starts"
         if reading["headroom"] < auto["gelb_start_min"]:
@@ -329,6 +363,19 @@ def start_refusal(cfg: dict | None = None, now: float | None = None) -> str:
         return (f"host headroom {reading['headroom']:.2f} allows no member yet "
                 "(the ramp starts at the next tick)")
     return ""
+
+
+def _tmp_full(cfg: dict | None) -> str:
+    """The members' temp file system over its start limit, or "" (also
+    when its fill cannot be read)."""
+    from . import member_tmp, wave
+    cfg = cfg if cfg is not None else wave.settings()
+    pct = member_tmp.fill_pct(cfg)
+    lim = float(cfg.get("member_tmp_fill_start_pct") or 0.0)
+    if pct is None or lim <= 0 or pct < lim:
+        return ""
+    return (f"the members' temp file system is {pct:.0f} % full "
+            f"(member_tmp_fill_start_pct {lim:.0f}): no member starts")
 
 
 def view(cfg: dict | None = None) -> dict:

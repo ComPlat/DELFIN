@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """One-shot syntax + allowed-completeness check for the help feature.
 
-Usage: python scripts/check_help_lookup.py [--commit]
+Usage: python scripts/check_help_lookup.py
 Verifies in-process (login-node-safe, no pytest):
-  1. syntax of the three touched modules
+  1. syntax of the modules named in FILES
   2. every CONTROL key resolves allowed values (spec.allowed or table)
   3. lookup finds every key and tab; misses are explicit
-Exit code 0 = all good; 1 = named gaps.
+Takes no options. Exit code 0 = all good; 1 = named gaps.
 """
 import ast
 import sys
+from pathlib import Path
+
+# The tree this script sits in, not the cwd: PATH relative to here, so the
+# checker works from any directory (the same reason scripts/claims.py sets ROOT).
+ROOT = Path(__file__).resolve().parent.parent
 
 # The modules this feature is made of. A hand-kept list of paths rots the
 # moment one of them moves -- help_lookup went from delfin/dashboard/ to
@@ -27,11 +32,17 @@ FILES = [
 ]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args:
+        # A flag the script does not implement is refused, never ignored.
+        print(f"usage: {sys.argv[0]}  (unexpected argument: {args[0]})",
+              file=sys.stderr)
+        return 2
     ok = True
     for f in FILES:
         try:
-            ast.parse(open(f).read())
+            ast.parse((ROOT / f).read_text())
         except SyntaxError as e:
             print(f"FAIL syntax {f}: {e}")
             ok = False
@@ -39,7 +50,8 @@ def main() -> int:
         return 1
     print("syntax: all", len(FILES), "modules ok")
 
-    sys.path.insert(0, ".")
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     from delfin.common.control_allowed_values import ALLOWED_BY_KEY
     from delfin.common.control_validator import CONTROL_FIELD_SPECS
     from delfin.common.help_lookup import lookup

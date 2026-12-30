@@ -17,7 +17,7 @@ from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
 from delfin.common.orca_input import broken_symmetry_sites, job_requests_broken_symmetry, split_jobs
-from delfin.utils import def2_ecp_tag, resolve_level_of_theory
+from delfin.utils import def2_ecp_tag, metal_basis_for_element, resolve_level_of_theory
 
 logger = get_logger(__name__)
 
@@ -524,8 +524,10 @@ def _format_basis_block_for_metals(
 
     lines = ["%basis"]
     for metal in unique_metals:
-        lines.append(f'  NewGTO {metal} "{metal_basisset}" end')
-        if def2_ecp_tag(metal, metal_basisset, list(metals), config or {}):
+        # a basis that exists for this metal (SARC from Rb on only)
+        basis = metal_basis_for_element(metal, metal_basisset, list(metals), config or {})
+        lines.append(f'  NewGTO {metal} "{basis}" end')
+        if def2_ecp_tag(metal, basis, list(metals), config or {}):
             lines.append(f'  NewECP {metal} "def2-ECP" end')
     lines.append("end")
 
@@ -2690,8 +2692,9 @@ def append_properties_of_interest_jobs(
             if metals and metal_basis:
                 f.write("\n%basis\n")
                 for metal in metals:
-                    f.write(f'  NewGTO {metal} "{metal_basis}" end\n')
-                    if def2_ecp_tag(metal, metal_basis, list(metals), config):
+                    basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                    f.write(f'  NewGTO {metal} "{basis}" end\n')
+                    if def2_ecp_tag(metal, basis, list(metals), config):
                         f.write(f'  NewECP {metal} "def2-ECP" end\n')
                 f.write("end\n")
 
@@ -2717,10 +2720,12 @@ def append_reorganisation_energy_jobs(
 ) -> None:
     """Append a neutral single-point job for lambda_p or lambda_m to an existing input file.
 
-    ``neutral_broken_sym`` is the neutral's own ``%scf BrokenSym a,b end``
-    line when the neutral is a broken-symmetry state.  Without one, the job
-    switches broken symmetry off if the charged job before it was broken
-    symmetry, and then starts from its own guess
+    The appended job is the neutral species at the charged geometry, so it
+    carries the neutral's spin state: ``neutral_multiplicity`` and, when the
+    neutral is a broken-symmetry solution, ``neutral_broken_sym`` (an
+    ``%scf BrokenSym a,b end`` line, as the main inputs carry it).  Without
+    one, the job switches broken symmetry off if the charged job before it
+    was broken symmetry, and then starts from its own guess
     (:func:`appended_job_broken_sym_and_guess`).
     """
     if not reorganisation_energy:
@@ -2785,8 +2790,9 @@ def append_reorganisation_energy_jobs(
         if metals and metal_basis:
             handle.write("\n%basis\n")
             for metal in metals:
-                handle.write(f'  NewGTO {metal} "{metal_basis}" end\n')
-                if def2_ecp_tag(metal, metal_basis, list(metals), config):
+                basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                handle.write(f'  NewGTO {metal} "{basis}" end\n')
+                if def2_ecp_tag(metal, basis, list(metals), config):
                     handle.write(f'  NewECP {metal} "def2-ECP" end\n')
             handle.write("end\n")
 
