@@ -50,16 +50,18 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from ..state_file import write_json_atomic
+from . import prechecks
 #: Item 7's rule -- what proves a claim about a page -- lives in its own module
 #: and these names come FROM there: one definition, so the check cannot drift
 #: between the two places a lander reads it. See ``ui_proof``.
 from .ui_proof import (PAGE_DRIVERS, UI_PATHS, UI_WORDS,  # noqa: F401
-                       drives_a_page, findings as ui_findings, is_ui_path,
-                       ui_claims)
-from .junit_cases import _file_of, cases, subtree_case  # noqa: F401  (re-exported)
+                       drives_a_page, is_ui_path, ui_claims)
+from .junit_cases import (_PYTEST_COMPLETE, _file_of, cases,  # noqa: F401  (re-exported)
+                          report_verdict, subtree_case)
 # The base-ref machinery (_operator_git, base_commit, refresh_base and the
 # new local_branch_tip / configured_remotes) lives in :mod:`.base_ref` --
 # extracted from this module, which sits at its size-budget ceiling.
@@ -107,6 +109,16 @@ CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", ".pytest.ini",
                           "setup.cfg", "pyproject.toml"})
 CONFIG_SUFFIXES = (".pth",)
 CONFIG_DIRS = frozenset({"sitecustomize"})
+# The claim checks (``unsupported_claims``, ``ui_findings`` and the record
+# adapters) live in :mod:`.claim_gate`: they are run by the land-test duty AND
+# at the end of the integrate stage, and the size ratchet forbids this module
+# growing a second copy. ``ui_findings`` reaches :func:`ui_proof.findings`
+# through ``claim_gate.claim_findings``. The names stay reachable here, as the
+# SAME function objects, for every existing caller and test.
+from .claim_gate import (  # noqa: E402,F401
+    CLAIMS_HOLD, claim_findings, claim_line, integrator_end, is_integrator,
+    negated as _negated, record_from_duty, record_from_scratch, ui_findings,
+    unsupported_claims)
 
 #: Every run also gets these, so the tree's own ``addopts`` cannot narrow the
 #: selection. ``--continue-on-collection-errors``: without it one file that
@@ -236,6 +248,7 @@ SECURITY_RELEVANT_MODULES: tuple[str, ...] = (
     "delfin/agent/api_client.py", "delfin/agent/shell_sandbox.py",  # the self-modification guard, keys; the cage's argv
     "delfin/agent/scrub.py",                # child env and tool-result redaction
     "delfin/agent/watcher_floor.py",        # the watcher with no verdict
+    "delfin/agent/local_tools/write_notes.py",  # the bash IO2 gate verdict
     "delfin/agent/web_tools.py",            # egress, the untrusted text path
     "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",  # the cage's arguments and env; its forwarder's spread search
     "delfin/agent/swarm/member_files.py",   # the walk that refuses links
@@ -917,6 +930,21 @@ def _operator_span(data: bytes, cmp_node) -> tuple[int, int]:
     return left_end, right_start
 
 
+def _main_guard(node) -> bool:
+    """Whether ``node`` is ``if __name__ == "__main__":``, in either operand
+    order: an entry point, not a decision a bundle's tests observe. Negated,
+    it runs ``main()`` with pytest's argv at import, argparse exits, and the
+    mutant ends collection with no verdict, so the proof can never stand."""
+    t = getattr(node, "test", None)
+    if not (isinstance(node, ast.If) and isinstance(t, ast.Compare)
+            and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq)):
+        return False
+    pair = (t.left, t.comparators[0])
+    return any(isinstance(a, ast.Name) and a.id == "__name__"
+               and isinstance(b, ast.Constant) and b.value == "__main__"
+               for a, b in (pair, pair[::-1]))
+
+
 _SWAP_SPELLING = {"Lt": (b"<", b"<="), "LtE": (b"<=", b"<"),
                   "Gt": (b">", b">="), "GtE": (b">=", b">")}
 
@@ -935,6 +963,7 @@ def mutants(wt, base: str, rev: str = "HEAD") -> list[dict]:
     tuple or list literal with two or more constant elements -- the
     ``SKIP_DIRS``/``MIN_LINE`` shape, of which two of eleven hand-made mutants
     survived PR #1016's tests).
+    The ``if __name__ == "__main__":`` block yields none (:func:`_main_guard`).
 
     ``blocking`` is True for a mutation in a module of
     :data:`SECURITY_RELEVANT_MODULES`: a test that does not notice a changed
@@ -948,7 +977,12 @@ def mutants(wt, base: str, rev: str = "HEAD") -> list[dict]:
             tree = ast.parse(data.decode("utf-8", "replace"))
         except (RuntimeError, SyntaxError, ValueError):
             continue
-        once = added.get(path) or set()
+        # The main block runs only as a program, never on a test's import: its
+        # guard and body yield no mutant (a negated guard crashes collection,
+        # a dropped ``raise SystemExit(main())`` can only survive).
+        entry = {n for g in ast.walk(tree) if _main_guard(g)
+                 for n in range(g.lineno, (g.end_lineno or g.lineno) + 1)}
+        once = (added.get(path) or set()) - entry
         blocking = _security_relevant(path)
         for node in ast.walk(tree):
             if not (getattr(node, "lineno", None) in once):
@@ -1261,22 +1295,16 @@ def removed_invariants(wt, base: str, rev: str = "HEAD") -> list[str]:
     that lacks a suite -- and silently drops one the bundle removes. So the
     base's listing is what the harness compares against: a suite main HAS and
     the branch does not is a removal, and a removal is a person's decision.
+
+    The deleted paths come from :func:`changed_paths`, so a diff git refused
+    RAISES (its caller in ``run`` records the class as NOT MEASURED) instead
+    of reading as "the bundle removes no invariant".
     """
     from . import land
-    try:
-        got = _git(["diff", "--name-status", f"{base}...{rev}"], wt).stdout.splitlines()
-    except Exception:
-        return []
-    out = []
-    for line in got:
-        parts = line.split("\t")
-        if len(parts) < 2 or not parts[0].startswith("D"):
-            continue
-        path = parts[-1].strip()
+    return sorted(
+        path for path in changed_paths(wt, base, rev, diff_filter="D")
         if path in land.INVARIANT_SUITES or (
-                path.startswith("tests/test_every_") and path.endswith(".py")):
-            out.append(path)
-    return sorted(out)
+            path.startswith("tests/test_every_") and path.endswith(".py")))
 
 
 # ---------------------------------------------------------------------------
@@ -1612,108 +1640,10 @@ def _read_by(wt, path: str) -> str:
     return ""
 
 
-#: The verbs and numbers a PR body claims a measurement with. Each needs the
-#: duty's own record behind it, or it is a claim nobody measured.
-#:
-#: "N passed" and "N failed" are counts. The rest are the VERBS a body claims a
-#: run with, and each is checked against the part of the record that could back
-#: it: "real run" against the run's recorded real-run rows, "measured"/"ran it"
-#: against whether the duty ran a selection at all. "verified"/"confirmed" are
-#: NOT here: no part of this record can back or refute them, and a verb that is
-#: matched but never checked is a check that only ever reads one way.
-_CLAIM_PASSED = re.compile(r"\b(\d[\d,]*)\s*(?:tests?\s*)?passed\b", re.IGNORECASE)
-_CLAIM_FAILED = re.compile(r"\b(\d[\d,]*)\s*(?:tests?\s*)?(?:failed|failures?)\b",
-                           re.IGNORECASE)
-_CLAIM_REAL_RUN = re.compile(r"\breal[- ]run\b", re.IGNORECASE)
-_CLAIM_MEASURED = re.compile(r"\b(measured|ran it)\b", re.IGNORECASE)
-
-#: A count in a TABLE: the header of a table, not a claim. ``| 12 passed |`` in
-#: a row of a measurement table is a number the table's own caption explains,
-#: and matching the header ``| N passed | total |`` flagged the column name.
-_TABLE_HEADER = re.compile(r"^\s*\|")
-
-
-def _negated(line: str, at: int) -> bool:
-    """Whether the verb at ``at`` is denied earlier in its own clause.
-
-    ``"the sample has not had a real run"`` claims the opposite of a real run,
-    and a check that reads it as the claim refuses the honest sentence. A
-    negation inside the same clause (since the last sentence stop, comma, or
-    table cell) with at most three words between it and the verb is what
-    English uses; anything further back belongs to another clause.
-    """
-    head = line[:at]
-    cut = max(head.rfind(c) for c in ".;|,")
-    clause = head[cut + 1:]
-    # The words between the LAST negation and the verb, not the clause's
-    # length: "the sample has not had a real run" has six words before the
-    # verb and two after the "not", and it is the two that decide. Matched in
-    # any case -- "NOT measured" and "No run" deny as much as "not".
-    hits = list(_NEGATION.finditer(clause))
-    return bool(hits) and len(clause[hits[-1].end():].split()) <= 3
-
-
-_NEGATION = re.compile(r"\b(?:not|no|never|neither|nor|cannot|without)\b",
-                       re.IGNORECASE)
-
-
-def unsupported_claims(wt, result: dict) -> list[dict]:
-    """Class 4: a number or verb in ``scratch/PR.md`` the record does not support.
-
-    Input: the member's worktree and the duty's own result. Output: one dict
-    per claim ``{line, claim, kind, why}`` -- ``kind`` "count" for a
-    "N passed"/"0 failures" and "verb" for "measured"/"real run"/"ran it".
-
-    Compared with what the duty MEASURED: ``tests_run`` for the counts, the
-    merged run's own failures for "0 failures", and the run's real-run rows and
-    test run for the verbs. A body that says "1200 passed" when the run measured
-    40 is refused, and so is "real run" for a bundle whose record holds no
-    real-run row.
-
-    Two selections keep the check from crying wolf, because a claim check that
-    refuses honest bodies is read as noise and then ignored:
-
-    * a NEGATED verb is the opposite claim ("the sample has not had a real
-      run"): :func:`_negated` skips it;
-    * a TABLE row is a measurement table's data, not a claim about the duty --
-      its numbers are the member's to explain in the caption beneath it.
-    """
-    from . import member_files
-    try:
-        text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
-    except OSError:
-        return []
-    ran = int(result.get("tests_run") or 0)
-    measured = bool(result.get("tests")) and not result.get("truncated") \
-        and not result.get("not_measured")
-    realrun = bool(result.get("realrun_rows"))
-    out: list[dict] = []
-    for i, line in enumerate(text.splitlines(), 1):
-        if _TABLE_HEADER.match(line):
-            continue                    # a table row, not a claim sentence
-        for m in _CLAIM_PASSED.finditer(line):
-            n = int(m.group(1).replace(",", ""))
-            if not measured or n > ran:
-                out.append({"line": i, "claim": m.group(0), "kind": "count",
-                            "why": ("no test run in the record" if not measured
-                                    else f"the record measured {ran} cases")})
-        for m in _CLAIM_FAILED.finditer(line):
-            n = int(m.group(1).replace(",", ""))
-            if not measured:
-                out.append({"line": i, "claim": m.group(0), "kind": "count",
-                            "why": "no test run in the record"})
-            elif n == 0 and len(result.get("own") or []):
-                out.append({"line": i, "claim": m.group(0), "kind": "count",
-                            "why": f"the record carries {len(result['own'])} own failure(s)"})
-        for m in _CLAIM_REAL_RUN.finditer(line):
-            if not realrun and not _negated(line, m.start()):
-                out.append({"line": i, "claim": m.group(0), "kind": "verb",
-                            "why": "the record holds no real-run row"})
-        for m in _CLAIM_MEASURED.finditer(line):
-            if not measured and not _negated(line, m.start()):
-                out.append({"line": i, "claim": m.group(0), "kind": "verb",
-                            "why": "the record holds no test run"})
-    return out
+# Classes 4a/4b (the "N passed"/"measured"/"real run" claims of a PR body) live
+# in :func:`claim_gate.claim_findings`; ``unsupported_claims`` above is that one
+# implementation, re-exported. The land-test calls it from ``run`` below, and
+# the end of the integrate stage calls it through ``claim_gate.integrator_end``.
 
 
 #: A deny/refuse/allow decision is matched by a substring or a regex somewhere
@@ -1810,15 +1740,12 @@ def blocking_findings(result: dict) -> list[str]:
 
     Input: a duty result. Output: ``[]`` when nothing blocks, otherwise one
     sentence per finding: a failure only the merged bundle has (``yours``), an
-    added test that passes on the base and carries no reason (``not red on the
-    base``), a surviving mutant on a security-relevant line, a test that fails
-    only because a line was inserted (``pins lines``), a merge conflict (which
-    leaves the merged run unmeasured, so nothing about main is known), a run
-    that did not finish (``truncated``: the window it did not reach is not a
-    window with no survivor), a tree that ships its own pytest configuration
-    (P6), a test run that gave no verdict, a base that could not be refreshed (a STALE base is not current main),
-    and an invariant suite the bundle deletes. Every one of them is a person's to
-    settle; none of them can be a measured pass.
+    added test green on the base with no reason (``not red on the base``), a
+    surviving security-relevant mutant, a test that fails only because a line
+    was inserted (``pins lines``), a merge conflict, a run that did not finish
+    (``truncated``), a tree shipping its own pytest configuration (P6), a test
+    run with no verdict, a STALE base, an invariant suite the bundle deletes,
+    and the :mod:`prechecks` classes. None of them can be a measured pass.
     """
     out: list[str] = []
     if result.get("base_unresolved"):
@@ -1906,11 +1833,12 @@ def blocking_findings(result: dict) -> list[str]:
     for f in result.get("untouched_tests") or []:
         out.append(_untouched_finding(f))
     for f in result.get("claims") or []:
-        out.append(f"scratch/PR.md:{f['line']} claims {f['claim']!r} -- {f['why']}")
+        out.append(claim_line(f))
     for f in result.get("text_only") or []:
         out.append(f"{f['file']}:{f['line']} decides by text alone ({f['rule']!r}); "
                    f"no test names these spellings of the same act: "
                    f"{', '.join(f['missing'][:5])}")
+    out.extend(prechecks.lines(result))      # stale pins, git identity, base imports
     for why in result.get("classes_not_measured") or []:
         out.append(f"the review-class checks did NOT run: {why} -- NOT MEASURED, "
                    f"not clean")
@@ -2012,7 +1940,6 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     call is handed that commit, so nothing a member's worktree configures or a
     sibling moves between two calls changes what "the base" is mid-duty.
     """
-    import time
     base = check_base(base)
     started = time.monotonic()
     cap = configured_budget() if budget_s is None else float(budget_s)
@@ -2077,7 +2004,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
     # which ``blocking_findings`` reports as NOT MEASURED, never as clean.
     for key, fn in (("evidence_files", lambda: evidence_files(wt, at)),
                     ("untouched_tests", lambda: product_untouched_tests(wt, at)),
-                    ("text_only", lambda: text_only_decisions(wt, at))):
+                    ("text_only", lambda: text_only_decisions(wt, at)),
+                    ("prechecks", lambda: prechecks.run(wt, at))):
         try:
             result[key] = fn()
         except Exception as exc:
@@ -2131,9 +2059,19 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         # by ``blocking_findings`` from ``prior_art_error`` below.
         result["prior_art_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     from . import proof_steps           # the steps a builder's proof shares
+    from .run_admission import AdmissionTimeout, admitted_test_run, note_infra_wait
     try:
-        _measure(wt, base_sha, result, timeout=timeout, cap=cap, started=started,
-                 caged_pytest=caged_pytest, run=run)
+        # The caged runs (merged tree, added tests on main, the mutation
+        # proof) start under the host-wide admission. Its wait is the host's
+        # load, never this bundle's: it moves ``started`` so the budget the
+        # measurement reads (``left``) is untouched, and it is reported apart.
+        with admitted_test_run("land self-check") as waited:
+            started += waited
+            result["admission_wait_s"] = round(waited, 1)
+            _measure(wt, base_sha, result, timeout=timeout, cap=cap,
+                     started=started, caged_pytest=caged_pytest, run=run)
+    except AdmissionTimeout as exc:     # nothing ran: no record, no verdict
+        return note_infra_wait(run, tid, result, exc)
     except Exception as exc:
         # Any exception from the measurement is a measurement NOT MADE -- the
         # reasoning below holds for every cause, not only the ``RuntimeError``
@@ -2162,6 +2100,8 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             result["realrun_rows"] = len(land._realrun_rows(run, tid))
         except Exception:
             result["realrun_rows"] = 0
+    from . import land_stale  # the report text the findings below are judged on
+    result["report_sha"] = land_stale.report_digest(wt)
     try:
         result["claims"] = unsupported_claims(wt, result)
     except Exception as exc:
@@ -2230,49 +2170,9 @@ def run_caged(python: str, tree, tests, *, tag: str, limit: float,
         if not report.is_file():
             raise RuntimeError(f"{tag}: the run wrote no JUnit report")
         return report_verdict(cases(report), getattr(done, "returncode", None),
-                              tests, tag=tag)
+                              tests, tag=tag, report=report)
     finally:
         _remove_tree(report_dir)
-
-
-#: pytest's exit codes that come with a complete report: 0 all passed, 1 some
-#: test failed or errored. 2 (interrupted), 3 (internal error), 4 (usage) and 5
-#: (nothing collected) leave the selection unmeasured.
-_PYTEST_COMPLETE = frozenset({0, 1})
-
-
-def report_verdict(got: dict[str, str], returncode, tests, *,
-                   tag: str = "run") -> dict[str, str]:
-    """``got`` when the report and pytest's exit code agree, else RuntimeError.
-
-    Three disagreements, each measured or shown possible on 2026-12-06:
-
-    * a NON-EMPTY selection with no case at all (``python_functions =
-      nope_*`` in a ``.pytest.ini``: pytest exits 5 and the report is empty,
-      and an empty report read as "nothing failed");
-    * an exit code other than 0 or 1 (interrupted, internal error, usage);
-    * an exit code that contradicts the cases: 0 with a failing case, or 1
-      with none -- one of the two is not what happened.
-
-    A test module that rewrites the report from inside the same process
-    (pytest's own junitxml hooks) and keeps the exit code consistent is NOT
-    caught here; that needs a report written outside the run's process.
-    """
-    if tests and not got:
-        raise RuntimeError(f"{tag}: the report has no test case for a selection "
-                           f"of {len(list(tests))} (exit {returncode}); nothing "
-                           f"was measured")
-    if returncode is None:
-        return got
-    if returncode not in _PYTEST_COMPLETE:
-        raise RuntimeError(f"{tag}: pytest exited {returncode}, which is not a "
-                           f"finished run; its report is not a verdict")
-    failing = any(state == "fail" for state in got.values())
-    if failing != (returncode == 1):
-        raise RuntimeError(f"{tag}: pytest exited {returncode} but its report "
-                           f"lists {'a' if failing else 'no'} failing case; the two "
-                           f"disagree, so neither is a verdict")
-    return got
 
 
 def _record(run: str, tid: str, result: dict) -> None:
@@ -2352,7 +2252,9 @@ def _measure(wt, base: str, result: dict, *, timeout: int, cap: float,
         _skip(result, "the base control")
         raise RuntimeError(f"base: {limit:.0f} s left for a run the merged side "
                            f"took {merged_s:.0f} s for -- NOT started, not green")
-    on_base = pytest_dir(Path(base_dir), present, "base", limit=limit)
+    from . import land_base  # the guard floor's base run, cached per base commit
+    on_base = land_base.control(wt, run, base, base_dir, present, pytest_dir,
+                                limit=limit, result=result)
     result["control_tests"] = present
     result["control_missing"] = sorted(set(tests) - set(present))
     # A test is "yours" when it fails only on the merged tree AND the base

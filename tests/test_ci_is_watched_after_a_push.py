@@ -162,7 +162,8 @@ def test_a_refusal_brings_githubs_reason_and_reset(monkeypatch):
     import email.message
     import io
     import urllib.error
-    import urllib.request
+
+    from delfin.agent import web_tools
 
     headers = email.message.Message()
     headers["X-RateLimit-Remaining"] = "0"
@@ -173,7 +174,12 @@ def test_a_refusal_brings_githubs_reason_and_reset(monkeypatch):
             "https://api.github.com/x", 403, "rate limit exceeded", headers,
             io.BytesIO(b'{"message": "API rate limit exceeded"}'))
 
-    monkeypatch.setattr(urllib.request, "urlopen", _refuse)
+    # The GET now runs through the public-API owner, so the seam the
+    # refusal is planted at is the owner's guarded fetch, not urlopen
+    # directly (the behaviour asserted here is unchanged). fetch_bytes
+    # asks web_tools._fetch_bytes — that is the guarded layer to stub.
+    monkeypatch.setattr(web_tools, "_check_url", lambda url: None)
+    monkeypatch.setattr(web_tools, "_fetch_bytes", _refuse)
     body = jm._default_fetch("https://api.github.com/x")
     assert body == {"message": "API rate limit exceeded",
                     "_retry_at": 1789480000.0}

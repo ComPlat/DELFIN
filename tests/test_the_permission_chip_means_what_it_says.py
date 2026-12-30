@@ -63,10 +63,11 @@ class _Broker:
     def __init__(self):
         self.asked: list = []
         self.last_timed_out = False
+        self.approve = True
 
     def callback(self, *args, **kwargs):
         self.asked.append(args[0] if args else kwargs)
-        return True
+        return self.approve
 
 
 @pytest.fixture
@@ -135,8 +136,11 @@ def test_the_lower_rungs_still_ask(scene):
     # A command the auto-allow list does not carry. The loop that used to
     # stand here is now allowed when its body is (2026-09-17), which is
     # the body's rung, not a change to this one.
-    # --no-index: the broker approves, and the command then runs; without
-    # it pip fetched the package from the index on every run.
+    # The broker records the question and then declines: an approved
+    # ``pip install`` would run in the environment executing the suite,
+    # which the hermetic install guard (tests/hermetic_install_guard.py)
+    # refuses. The record, not the answer, is what this test measures.
+    broker.approve = False
     _run("bash", {"command": "pip install --no-index requests"}, perms)
     assert broker.asked, "Accept Edits stopped asking before a shell command"
 

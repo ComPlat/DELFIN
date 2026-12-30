@@ -263,6 +263,33 @@ class Kernel:
                                 f"{channel.unit}")
         return num, None
 
+    def _step_gate(self, device, channel, num, fresh=None, planned=None):
+        """None when *num* is within ``max_step`` of the current value, else
+        the ``rate`` refusal. ``Kernel.set`` and the dry run share it.
+
+        ``fresh`` is a :meth:`_fresh` answer already taken (``Kernel.set``
+        reads the device here whatever the channel); without one the device
+        is read only when the channel has a ``max_step``. ``planned`` is
+        ``(value, unit)`` an earlier step of the same plan writes to this
+        channel: the dry run measures the step from it, as the real write
+        will meet it, instead of from today's readback.
+        """
+        if channel.max_step is None or channel.is_state or channel.text:
+            return None
+        key = f"{device.id}.{channel.name}"
+        cur = planned
+        if cur is None:
+            fresh = self._fresh(device) if fresh is None else fresh
+            cur = fresh.get(channel.readback or channel.name, _expr.UNKNOWN)
+            if cur is _expr.UNKNOWN or "__error__" in fresh:
+                return refuse("rate", f"{key}: the current value is unknown, "
+                              "so the step size cannot be checked")
+        if abs(num - float(cur[0])) > channel.max_step:
+            return refuse("rate", f"{key}: a step from {float(cur[0]):g} to "
+                          f"{num:g} {channel.unit} exceeds max_step "
+                          f"{channel.max_step:g}")
+        return None
+
     def _interlocks(self, device, channel, proposed, overrides=None):
         """None when every interlock naming the channel holds, else refusal."""
         target = _expr.Ref(device.id, channel.name)
@@ -491,17 +518,9 @@ class Kernel:
         if last and ch.min_interval_s and now - last["ts"] < ch.min_interval_s:
             return self._refused(actor, d.id, refuse(
                 "rate", f"{key}: at most one write per {ch.min_interval_s:g} s"))
-        fresh = self._fresh(d)
-        if ch.max_step is not None and not ch.is_state and not ch.text:
-            cur = fresh.get(ch.readback or ch.name, _expr.UNKNOWN)
-            if cur is _expr.UNKNOWN or "__error__" in fresh:
-                return self._refused(actor, d.id, refuse(
-                    "rate", f"{key}: the current value is unknown, so the "
-                    "step size cannot be checked"))
-            if abs(num - float(cur[0])) > ch.max_step:
-                return self._refused(actor, d.id, refuse(
-                    "rate", f"{key}: a step from {float(cur[0]):g} to "
-                    f"{num:g} {ch.unit} exceeds max_step {ch.max_step:g}"))
+        err = self._step_gate(d, ch, num, fresh=self._fresh(d))
+        if err:
+            return self._refused(actor, d.id, err)
         # 9. interlocks.
         err = self._interlocks(d, ch, num)
         if err:
@@ -518,12 +537,16 @@ class Kernel:
                                  f"{holder.get('person')} a moment ago")
             elif self.estopped(d, doc):
                 doc_out = refuse("estop", "e-stop arrived during the check")
-            elif (level == "hazardous" or d.driver != "simulator") and not approval:
-                # A device that is not the simulator is real hardware: every
-                # write to it needs a person's single-use grant, whatever its
-                # level and whatever the permission mode (the maintainer,
-                # 2026-11-26: open slowly; a harmless step on a real stirrer
-                # is still an act in the lab).
+            elif (level == "hazardous" or not d.is_simulated) and not approval:
+                # A device the manifest did not declare simulated is real
+                # hardware: every write to it needs a person's single-use
+                # grant, whatever its level and whatever the permission
+                # mode (the maintainer, 2026-11-26: open slowly; a harmless
+                # step on a real stirrer is still an act in the lab).
+                # `d.is_simulated` needs BOTH the declaration and the
+                # simulator driver: neither the driver's name alone nor the
+                # declaration alone exempts a device, so a hardware driver
+                # declared simulated still waits for a person.
                 rec = _approvals.file_request(
                     doc, digest_=dig, person=actor.person,
                     session=actor.session, device=d.id, channel=ch.name,
@@ -541,7 +564,7 @@ class Kernel:
                 # required -- a hazardous level OR real hardware. Checking
                 # only the hazardous level let any non-empty `approval`
                 # string through to a real device's benign write.
-                if level == "hazardous" or d.driver != "simulator":
+                if level == "hazardous" or not d.is_simulated:
                     why = _approvals.consume(doc, approval, digest_=dig,
                                              person=actor.person, now=now)
                     if why:
@@ -564,7 +587,7 @@ class Kernel:
             elif doc_out["code"] == "approval":
                 _audit.alert("lab_approval_refused", doc_out["reason"])
             return self._refused(actor, d.id, doc_out)
-        if level == "hazardous" or d.driver != "simulator":
+        if level == "hazardous" or not d.is_simulated:
             _audit.record("approval_consumed", id=approval, device=d.id,
                           **actor.as_dict())
         drv = self.driver(d)
@@ -709,7 +732,13 @@ class Kernel:
         return {"ok": confirmed, "device": d.id, "failures": failures}
 
     def plan_check(self, actor: Optional[Actor], steps: list) -> dict:
-        """Dry run: every step judged as the kernel would, nothing written."""
+        """Dry run: every step judged as the kernel would, nothing written.
+
+        Ranges, units, ``max_step`` (from the value an earlier step of the
+        plan writes, else the readback), interlocks and e-stop are judged
+        here. ``min_interval_s`` is not: it depends on when the write runs,
+        which only ``Kernel.set`` knows.
+        """
         if self.manifest is None:
             return refuse("no_manifest", self.load_error or "no lab manifest")
         problem = self._manifest_problem()
@@ -734,6 +763,9 @@ class Kernel:
                 else:
                     num, err = self._normalise(d, ch, step.get("value"),
                                                step.get("unit"))
+                    if not err:
+                        err = self._step_gate(d, ch, num, planned=overrides.get(
+                            _expr.Ref(d.id, ch.name)))
                     if err:
                         verdict = err
                     else:

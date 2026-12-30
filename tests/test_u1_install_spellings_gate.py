@@ -50,16 +50,34 @@ OUTSIDE = [
     "pip config set global.user true",
     "true;pip install --user somepkg",
     "bash -c 'pip install --user somepkg'",
+    "env PATH=/usr/bin pip install --user somepkg",  # behind env
     "env -i PATH=/usr/bin pip install --user somepkg",
     'echo "$(pip install --user somepkg)"',
     "echo `pip install --user somepkg`",
 ]
 
 
+#: Spellings that also remove the agent-session marker (``env -i`` clears
+#: the whole environment). In an agent session the marker rule refuses
+#: them before the install rule is reached; either refusal stops the
+#: install. The plain ``env`` spelling above keeps the install rule itself
+#: measured behind the ``env`` wrapper.
+MARKER_STRIPPING = {"env -i PATH=/usr/bin pip install --user somepkg"}
+
+
+def _install_refusal(err: str) -> bool:
+    return "unsafe install" in err and "session venv" in err.lower()
+
+
 @pytest.mark.parametrize("cmd", OUTSIDE)
 def test_every_spelling_of_an_outside_install_is_refused(cmd, tmp_path):
     err = _gate(cmd, tmp_path)
-    assert "unsafe install" in err and "session venv" in err.lower(), (cmd, err)
+    if cmd in MARKER_STRIPPING:
+        assert _install_refusal(err) or (
+            err.startswith("blocked:")
+            and "removes the agent-session marker" in err), (cmd, err)
+    else:
+        assert _install_refusal(err), (cmd, err)
 
 
 @pytest.mark.parametrize("cmd", OUTSIDE)

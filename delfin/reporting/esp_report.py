@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import glob
 import os
 import shutil
 import subprocess
@@ -140,10 +141,17 @@ def _orca_plot_run(gbw_path: Path, stdin: str) -> bool:
 def _orca_plot_generate_esp_cube(gbw_path: Path) -> bool:
     """Generate an ESP cube via orca_plot.
 
-    Settings: 1 (type of plot), 43 (Electrostatic Potential), 0 (the first
-    listed density); generate and exit are appended by ``_orca_plot_run``.
+    Settings: 1 (type of plot), 43 (Electrostatic Potential), then the name
+    of the density: ``<gbw stem>.scfp``, the SCF electron density of this
+    state.  orca_plot writes ``<density name>.esp.cube``.  When no density of
+    that name was saved, orca_plot builds the density from the .gbw into a
+    file of that name, which is again this state's own.  (An index such as
+    ``0`` is not a density name: orca_plot then reads or writes a density
+    file literally called ``0``, shared by every state in the folder, so a
+    second state got the first state's potential.)  Generate and exit are
+    appended by ``_orca_plot_run``.
     """
-    return _orca_plot_run(gbw_path, "1\n43\n0\n")
+    return _orca_plot_run(gbw_path, f"1\n43\n{gbw_path.stem}.scfp\n")
 
 
 def _pick_esp_cube(folder: Path, modified_after: float | None = None) -> Optional[Path]:
@@ -894,6 +902,31 @@ def _state_file_candidates(state_name: str, ext: str) -> list[str]:
     return candidates
 
 
+def _state_esp_cube(gbw: Path) -> Optional[Path]:
+    """The ESP cube of the state whose orbitals are in ``gbw``.
+
+    The ESD folder holds every state (S0.gbw, S1.gbw, T1.gbw, ...), so a cube
+    in the folder is not by itself this state's cube: it is looked up under
+    the state's own name (``<gbw stem>.<density>.esp.cube``, as
+    :func:`_orca_plot_generate_esp_cube` writes it) and generated from
+    ``gbw`` when missing.  A folder with a single GBW is one state only:
+    there an existing cube of another name is still used when generation is
+    not possible.
+    """
+    folder = gbw.parent
+
+    def _own() -> Optional[Path]:
+        own = list(folder.glob(f"{glob.escape(gbw.stem)}.*esp.cube"))
+        return max(own, key=lambda p: p.stat().st_mtime) if own else None
+
+    cube = _own()
+    if cube is None and _orca_plot_generate_esp_cube(gbw):
+        cube = _own()
+    if cube is None and len(list(folder.glob("*.gbw"))) == 1:
+        cube = _pick_esp_cube(folder)
+    return cube
+
+
 def generate_esp_png_for_state(workspace_root: Path, state_name: str) -> Optional[Path]:
     """Generate an ESP visualization PNG for a specific state (3D isosurface if possible, else 2D slice)."""
     gbw = _find_first_existing(workspace_root, _state_file_candidates(state_name, "gbw"))
@@ -901,13 +934,7 @@ def generate_esp_png_for_state(workspace_root: Path, state_name: str) -> Optiona
         logger.warning("No GBW file found for %s; skipping ESP plot", state_name)
         return None
 
-    # Locate / generate ESP cube (in GBW directory)
-    start_esp = time.time()
-    esp_cube = _pick_esp_cube(gbw.parent)
-    if not esp_cube:
-        ok = _orca_plot_generate_esp_cube(gbw)
-        if ok:
-            esp_cube = _pick_esp_cube(gbw.parent, modified_after=start_esp - 1.0) or _pick_esp_cube(gbw.parent)
+    esp_cube = _state_esp_cube(gbw)
     if not esp_cube:
         logger.warning("No ESP cube found/generated next to %s", gbw)
         return None

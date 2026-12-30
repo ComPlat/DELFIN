@@ -183,3 +183,14 @@ Die jeweiligen Prüfwerte und Toleranzen müssen im kuratierten Fall getrennt
 festgelegt werden; ein Dockingscore allein ist keine Pose-Abnahme.
 MD-Unsicherheiten und Equilibrierung sind eine weitere Ausbaustufe, orientiert an
 https://pymbar.readthedocs.io/en/stable/timeseries.html.
+
+## Relative tolerance
+
+A check may additionally declare a finite, nonnegative, dimensionless `rtol`.
+Both supported schemas accept this optional field; omission preserves the
+existing absolute-only behavior (`rtol = 0`). Acceptance uses
+`abs(actual - expected) <= atol + rtol * abs(expected)`. The expected value
+sets the relative scale, never the measured value. At zero expectation only
+`atol` contributes. An overflowing tolerance fails the check. Units are still
+explicit and no conversion is inferred. Choose tolerances with the curated
+reference, before examining candidate results.

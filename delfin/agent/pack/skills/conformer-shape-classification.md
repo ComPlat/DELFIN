@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 ---
 # Conformer shape classification
 

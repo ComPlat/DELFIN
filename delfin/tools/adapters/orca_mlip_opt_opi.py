@@ -408,6 +408,18 @@ class OrcaMlipOptOpiAdapter(StepAdapter):
         )
         res = read_mlip_opt(work_dir, base_name=base_name)
         done = bool(ok and res.get("terminated_normally"))
+        if done and not res.get("geometry_converged"):
+            # ORCA manual 4.1.12: "Even if the optimization does not converge,
+            # the ORCA output may still end with ****ORCA TERMINATED
+            # NORMALLY****.  Therefore do not rely on the presence of this
+            # line as an indicator of whether the geometry optimization is
+            # converged!"  This step IS a geometry optimisation, so the
+            # normal-termination line alone is not a success.
+            done = False
+            res["error"] = (
+                "the ORCA run terminated normally but the geometry "
+                "optimization did not converge"
+            )
         if (done and str(run_type).strip().lower() == "opt_freq"
                 and not res.get("frequencies_present")):
             # Asked for frequencies and the output has none: not a success.
@@ -415,12 +427,25 @@ class OrcaMlipOptOpiAdapter(StepAdapter):
             res["error"] = ("frequencies were requested (opt_freq) and the output "
                             "holds no VIBRATIONAL FREQUENCIES block")
 
+        # What contract().produces declares is what a converged run hands on:
+        # the optimised geometry (the .xyz the input's *xyzfile names; ORCA
+        # writes it back on convergence) and the run log.  Nothing is handed
+        # on before convergence.
+        geometry_out: Optional[Path] = None
+        artifacts: dict[str, Path] = {}
+        if done:
+            cand = res.get("geometry")
+            if cand is not None and Path(cand).is_file():
+                geometry_out = Path(cand)
+            artifacts["qc_output"] = out_path
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if done else StepStatus.FAILED,
             work_dir,
             start,
+            geometry=geometry_out,
             output_file=out_path,
+            artifacts=artifacts,
             data={
                 "meaningful": done,
                 "energy_Eh": res.get("energy_Eh"),

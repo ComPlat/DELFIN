@@ -56,22 +56,31 @@ from delfin.tools.co2_coordinator_opi import (  # noqa: E402
     write_co2_sp_opi_input,
 )
 
-# `classic.shutil` IS the global shutil module: assigning `which` on it
-# stubs it for every later test in the process (a module attribute is not
-# a per-module copy).  Point the classic module at a namespace that holds
-# everything shutil has EXCEPT `which`, so the classic code's
-# `shutil.which("orca")` finds nothing while every other module keeps the
-# real shutil.
-import shutil as _real_shutil  # noqa: E402
-import types as _types  # noqa: E402
 import delfin.co2.CO2_Coordinator6 as classic  # noqa: E402
-_shutil_stub = _types.SimpleNamespace(
-    **{k: v for k, v in vars(_real_shutil).items()
-       if not k.startswith("_") and k not in ("which", "copy")},
-)
-_shutil_stub.copy = _real_shutil.copy
-_shutil_stub.which = lambda *_a, **_k: None
-classic.shutil = _shutil_stub
+
+
+class _ShutilWithoutOrca:
+    """``shutil`` for the classic module only, with no ORCA to find.
+
+    ``classic.shutil`` IS the ``shutil`` module: assigning its ``which`` at
+    import replaced ``shutil.which`` for the whole session, so every later
+    test in the same process found no program at all (the MCP forwarder
+    test reported "the openssl program is missing").
+    """
+
+    def __getattr__(self, name):
+        import shutil
+        return getattr(shutil, name)
+
+    @staticmethod
+    def which(*_a, **_k):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _the_classic_writer_finds_no_orca(monkeypatch):
+    """The classic writers' ORCA launch is neutralised, for each test only."""
+    monkeypatch.setattr(classic, "shutil", _ShutilWithoutOrca())
 
 
 # A small metal-complex-like structure built from ideal geometry (never a

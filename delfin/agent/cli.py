@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import datetime
 import json
 import os
 import sys
@@ -39,6 +38,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from . import provider_table as _provider_table
 
 
 def _engine_defaults() -> dict[str, str]:
@@ -456,8 +457,8 @@ def _json_line(obj: dict) -> None:
 #: Measured 2026-11-23: KIT agents reported 4-8M input tokens per run and a
 #: Blablador run 10,602,162. Every OpenAI-compatible request ASKS for usage
 #: (stream_options.include_usage); whether a provider SENDS it is what this
-#: set records, and an unmeasured one is not judged by a zero.
-_USAGE_REPORTING_PROVIDERS = frozenset({"kit", "blablador"})
+#: records -- derived from the one provider table, unmeasured, not a zero.
+_USAGE_REPORTING_PROVIDERS = _provider_table.usage_reporting_providers()
 
 
 def _answer_no_model_ran(engine, text: str, tool_calls, input_tokens: int,
@@ -677,6 +678,7 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
             # gate-queue, not model-wait. Cleared by any later tick
             # that follows a slot being taken.
             _gate_state["seen"] = True
+        observer.saw_notice(text)
         if text and emit is not None:
             emit({"type": "notice", "text": text})
 
@@ -883,11 +885,9 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
     # folded word, so a real loop counted as 0 forever -- only a test
     # double writing the field by hand could make it rise. Carried on the
     # ENGINE for the same reason ``_tools_after_last_text`` is: the
-    # returned dict's keys are pinned to ``repl.TURN_KEYS``.
-    try:
-        setattr(engine, "_turn_stop_reason_raw", _engine_stop)
-    except (AttributeError, TypeError):
-        pass
+    # returned dict's keys are pinned to ``repl.TURN_KEYS``. So is the
+    # reason a clean engine stop folded to "error" gives (``chat -p`` only).
+    turn_outcome.record_stop(engine, _engine_stop, error, observer.notices)
 
     return {
         "text": _text,
@@ -1568,9 +1568,10 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         max_tokens=int(getattr(args, "max_tokens", 0) or 0),
         emit=_emit.get("emit"))
     sid = _save_session(engine, repo)
-
     _end_session(engine, sid, repo, task=prompt, failed=bool(out["error"]),
                  t0=_t0)
+    from .turn_outcome import stop_error_of
+    out["error"] = out["error"] or stop_error_of(engine)
 
     from .repl import TURN_KEYS
     if stream_json:
@@ -2931,6 +2932,13 @@ def _start_interactive_session(args: argparse.Namespace, report,
     from .run_limits import apply_unattended
     start_notes += tuple(apply_unattended(
         engine, unattended=bool(getattr(args, "unattended", False))))
+    # A tampered audit chain refuses a headless start; an attended one runs
+    # (the person is right there) but must not start in silence over edited
+    # evidence. One line, in the banner, from the same layer/verify path.
+    from .security_posture import attended_audit_warning
+    warning = attended_audit_warning()
+    if warning:
+        start_notes += (warning,)
     # The endpoint gate's slot reservation (endpoint_gate) needs to know
     # whether this process serves a person: an attended session -- every
     # path through here that is not --unattended -- is interactive, so
@@ -3150,8 +3158,6 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
-
-
 def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
     """``oracle.measure`` under a wall-time ceiling.
 
@@ -3348,7 +3354,7 @@ def _run_usage_subcommand(args: argparse.Namespace) -> int:
     since_s = report_costs.RECENT_WINDOW_S
     raw = getattr(args, "since", "") or ""
     if raw:
-        parsed = _parse_since(raw)
+        parsed = report_costs.parse_since(raw)
         if parsed is None:
             print(f"usage: --since {raw!r} is not a date "
                   f"(expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)",
@@ -3397,26 +3403,6 @@ def _run_scoreboard_subcommand(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parse_since(raw: str) -> float | None:
-    """Seconds-since-epoch window for a ``--since`` value, or None.
-
-    A bare date means midnight local time; a stamp with a time is taken as
-    given. None is "not a date", never "0 seconds" -- a typo must not
-    silently report the last instant of history as if it were the window.
-    """
-    text = (raw or "").strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M",
-                "%Y-%m-%d"):
-        try:
-            when = datetime.datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-        return max(0.0, time.time() - when.timestamp())
-    return None
-
-
 def cmd_init(args: argparse.Namespace) -> int:
     from .project_init import init_project
     target = Path(args.path or os.getcwd()).expanduser().resolve()
@@ -3438,741 +3424,26 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_bench(args: argparse.Namespace) -> int:
-    """Canned-task benchmark suite — run, list, or compare."""
-    from . import benchmark as _bm
-    from . import benchmark_runner as _br
-    action = getattr(args, "bench_action", "") or "run"
-
-    if action == "ab":
-        return _cmd_bench_ab(args)
-
-    if action == "list":
-        tasks = _bm.load_tasks()
-        if not tasks:
-            print("No tasks found.", file=sys.stderr)
-            return 1
-        for t in tasks:
-            print(f"  {t.id:<28} {t.mode:<10} {t.task_class:<22} "
-                  f"{t.prompt[:60].replace(chr(10), ' ')}")
-        print(f"\n{len(tasks)} tasks")
-        return 0
-
-    if action in ("gate", "set-baseline"):
-        # `bench gate` carries two questions, told apart by what the positional
-        # is. A file that exists is the older one — judge this finished run
-        # against the committed reference — and goes to _cmd_bench_baseline
-        # unchanged. A git ref is the newer one: run the FIXED foundation suite
-        # on main and on the branch and answer PASS or WORSE per task. The
-        # distinction is the old code's own question (`_resolve_run_file`
-        # checks existence too), so no existing invocation changes meaning.
-        from . import bench_gate as _bgate
-        if action == "gate" and _bgate._is_branch_form(args):
-            return _bgate.cli_gate(args)
-        return _cmd_bench_baseline(args, action)
-
-    if action == "audit":
-        run_path = Path(getattr(args, "run", "")).expanduser().resolve()
-        if not run_path.exists():
-            # Try looking it up in the default runs dir
-            rd = _bm.runs_dir()
-            candidate = rd / getattr(args, "run", "")
-            if candidate.exists():
-                run_path = candidate
-            else:
-                print(f"ERROR: run file not found: {args.run}",
-                      file=sys.stderr)
-                return 2
-        records = _bm.read_run(run_path)
-        if not records:
-            print(f"Run file empty or unreadable: {run_path}",
-                  file=sys.stderr)
-            return 1
-        entries = _bm.audit_run(records)
-        print(_bm.format_audit_report(entries))
-        _print_behavior_rates(_bm, records)
-        return 0
-
-    if action == "latest":
-        import time as _time
-        rd = _bm.runs_dir()
-        if not rd.exists():
-            print("No runs yet — use `bench run --model X` first.")
-            return 0
-        files = sorted(
-            rd.glob("*.jsonl"),
-            key=lambda p: p.stat().st_mtime, reverse=True,
-        )
-        limit = int(getattr(args, "limit", 10) or 10)
-        if not files:
-            print("No runs yet — use `bench run --model X` first.")
-            return 0
-        for f in files[:limit]:
-            ts = _time.strftime(
-                "%Y-%m-%d %H:%M", _time.localtime(f.stat().st_mtime),
-            )
-            try:
-                n_records = sum(
-                    1 for line in f.open(encoding="utf-8")
-                    if line.strip() and not line.startswith('{"run_header"')
-                )
-            except OSError:
-                n_records = 0
-            print(f"  {ts}  {f.name}  ({n_records} tasks)")
-        return 0
-
-    if action == "nightly":
-        return _cmd_bench_nightly(args)
-
-    if action in ("history", "trend", "diff", "schedule"):
-        # The kept-round read side and the opt-in installer. Delegated
-        # whole to bench_history so the parser here and the module that
-        # answers cannot drift apart (the `swarm`/cli_swarm pattern).
-        from . import bench_history as _bh
-        return {"history": _bh.cli_history,
-                "trend": _bh.cli_trend,
-                "diff": _bh.cli_diff,
-                "schedule": _bh.cli_schedule}[action](args)
-
-    if action == "compare" and (getattr(args, "model", "") or "").strip():
-        # History mode: classify one run against the rolling per-task
-        # baseline (bench_watch). Pure file comparison — no API spend.
-        return _cmd_bench_compare_history(args)
-
-    if action == "compare":
-        if not getattr(args, "baseline", "") or not getattr(args, "candidate", ""):
-            print("ERROR: pass either two run files (baseline candidate) "
-                  "or --model for a rolling-baseline compare.",
-                  file=sys.stderr)
-            return 2
-        baseline = Path(args.baseline).expanduser().resolve()
-        candidate = Path(args.candidate).expanduser().resolve()
-        if not baseline.exists() or not candidate.exists():
-            print(f"ERROR: run file missing: "
-                  f"{baseline if not baseline.exists() else candidate}",
-                  file=sys.stderr)
-            return 2
-        cmp = _bm.compare_runs(baseline, candidate)
-        # Whether one instrument produced both files. A changed scorer or
-        # task pack makes the score difference partly the measure's, so
-        # the comparison is refused unless asked for explicitly; a file
-        # without a header (written before 2026-10-15) is said, not
-        # refused. The settings that differ are always printed: they
-        # should be exactly the axis the A/B declares.
-        _prov = cmp.get("provenance") or {}
-        if not args.json:
-            for _line in _bm.format_provenance_check(_prov):
-                print(_line)
-        if _prov.get("instrument_match") is False and not getattr(
-                args, "allow_instrument_change", False):
-            print("ERROR: comparison refused -- the instrument differs "
-                  "between the arms. Re-run one arm, or pass "
-                  "--allow-instrument-change to compare anyway.",
-                  file=sys.stderr)
-            return 4
-        if args.json:
-            print(json.dumps(cmp, indent=2, ensure_ascii=False))
-            return 0
-        if getattr(args, "markdown", False):
-            print(_bm.format_compare_markdown(
-                cmp, baseline_path=baseline, candidate_path=candidate,
-            ))
-            return 0
-        s = cmp["summary"]
-        print(f"Verdict: {cmp['verdict'].upper()}")
-        print(f"  overlap: {s['n_overlap']} tasks   "
-              f"better: {s['n_better']}   "
-              f"worse: {s['n_worse']}   "
-              f"neutral: {s['n_neutral']}")
-        old, new = s["old"], s["new"]
-        print(f"\n  pass-rate  {old['pass_rate']:.0%} → {new['pass_rate']:.0%}")
-        print(f"  avg-quality {old['avg_quality']:.1f} → {new['avg_quality']:.1f}")
-        print(f"  cost(total) ${old['total_cost_usd']:.4f} "
-              f"→ ${new['total_cost_usd']:.4f}")
-        print(f"  duration(total) {old['total_duration_s']:.1f}s "
-              f"→ {new['total_duration_s']:.1f}s")
-        # The cost side of the same two runs. The verdict above is built
-        # from quality; these can get worse while it does not move, which
-        # is exactly the regression a wave of guard work produces.
-        _oc, _nc = old.get("avg_caveats"), new.get("avg_caveats")
-        if _oc is not None and _nc is not None:
-            _worse = _nc > _oc + 0.25
-            print(f"  caveats/answer {_oc:.1f} → {_nc:.1f}"
-                  + ("   ← MORE HEDGING, treat as a regression" if _worse
-                     else ""))
-        _ot, _nt = old.get("avg_output_tokens"), new.get("avg_output_tokens")
-        if _ot is not None and _nt is not None:
-            print(f"  out-tok/task {_ot:.0f} → {_nt:.0f}"
-                  + ("   ← LONGER ANSWERS for the same score"
-                     if _ot and _nt > _ot * 1.15 else ""))
-        print()
-        print(f"  {'task_id':<28} {'cls':<8} {'qual':>9} "
-              f"{'Δcost':>9} {'Δdur':>8}")
-        for row in cmp["per_task"]:
-            mark = {"better": "+", "worse": "-", "neutral": "="}.get(row["class"], "?")
-            print(f"  {row['task_id']:<28} {mark} {row['class']:<6} "
-                  f"{row['old_quality']:>3}→{row['new_quality']:<3}   "
-                  f"{row['d_cost_usd']:+.4f}   {row['d_duration_s']:+.2f}s")
-        return 0
-
-    # action == "run"
-    tasks = _bm.load_tasks()
-    if not tasks:
-        print("ERROR: no benchmark tasks found.", file=sys.stderr)
-        return 1
-    _asked = getattr(args, "task", None) or []
-    if isinstance(_asked, str):          # a caller that set the field itself
-        _asked = [_asked]
-    # Exact ids and shell globs (quote them: --task 'generalist_*').
-    tasks, missing = _bm.select_tasks(tasks, _asked)
-    if not tasks:
-        print(f"ERROR: no task matched {sorted(missing)}", file=sys.stderr)
-        return 1
-    # A name that matched nothing is a typo or a renamed task, and
-    # running the rest without saying so hands back a number for a
-    # different question than the one that was asked.
-    if missing:
-        print(f"WARNING: {len(missing)} requested task(s) do not exist "
-              f"and were skipped: {', '.join(sorted(missing))}",
-              file=sys.stderr)
-    if (getattr(args, "lang", "de") or "de") == "en":
-        _en = [_bm.english_variant(t) for t in tasks]
-        _no_en = [t.id for t, e in zip(tasks, _en) if e is None]
-        tasks = [e for e in _en if e is not None]
-        if _no_en:
-            print(f"WARNING: {len(_no_en)} task(s) have no English prompt "
-                  f"and were skipped: {', '.join(_no_en)}", file=sys.stderr)
-        if not tasks:
-            print("ERROR: none of the selected tasks has an English prompt",
-                  file=sys.stderr)
-            return 1
-
-    model = (getattr(args, "model", "") or "").strip()
-    if not model:
-        print("ERROR: --model is required for `bench run`",
-              file=sys.stderr)
-        return 2
-    # 0 = the role's own output limit, as in a session (engine
-    # _ROLE_MAX_TOKENS; solo 32768). 1024 cut every write_file longer than
-    # about four kilobytes into invalid JSON in the benchmark only.
-    max_tokens = int(getattr(args, "max_tokens", 0) or 0)
-    backend = getattr(args, "backend", "") or "api"
-    provider = getattr(args, "provider", "") or ""
-    repeats = max(1, int(getattr(args, "repeats", 1) or 1))
-    profile_name = _br.resolve_profile_name(model)
-
-    def _progress(task, result):
-        mark = "PASS" if result.success else "FAIL"
-        extra = ""
-        if result.n_samples > 1:
-            extra = (f"  N={result.n_samples}  "
-                     f"σ={result.quality_stdev:.1f}  "
-                     f"rate={result.success_rate:.0%}  "
-                     f"pass@k={result.pass_at_k}  "
-                     f"pass^k={result.pass_pow_k}")
-        print(f"  [{mark}] {task.id:<28} q={result.quality_0_100:>3}  "
-              f"{result.duration_s:>5.1f}s  ${result.cost_usd:.4f}  "
-              f"tool={result.tool_calls}{extra}",
-              flush=True)
-        _proc = getattr(result, "process", None) or {}
-        if _proc:
-            # Where the run went, not only whether it arrived: the
-            # generalist tasks' trace signals (means over replicates).
-            _vq = getattr(result, "verify_quality", None)
-            print("        process: "
-                  + (f"accept-q={_vq} " if _vq is not None else "")
-                  + " ".join(f"{k}={_proc[k]:g}" for k in (
-                      "planned", "scouted", "tested_after_last_edit",
-                      "passing_test_after_last_edit", "test_runs",
-                      "refused_test_runs", "edits", "measure_edits",
-                      "measure_changed", "tool_errors", "nonzero_exits",
-                      "tool_budget_used") if k in _proc),
-                  flush=True)
-        if result.violated_signals or result.missing_signals or result.error:
-            for v in result.violated_signals:
-                print(f"        violated: {v}", flush=True)
-            _flaky = set(getattr(result, "flaky_signals", None) or ())
-            for m in result.missing_signals:
-                if m.endswith(":optional"):
-                    continue
-                # A signal that matched in some replicates is a different
-                # fact from one that never matched, and printing them the
-                # same way sends the reader to the wrong defect.
-                label = "flaky:   " if m in _flaky else "missing: "
-                print(f"        {label} {m}", flush=True)
-            if result.error:
-                print(f"        error:    {result.error[:120]}", flush=True)
-
-    rep_note = f" × {repeats} repeats" if repeats > 1 else ""
-    print(f"Benchmarking {model} (profile={profile_name}) "
-          f"on {len(tasks)} tasks{rep_note}…")
-
-    def _on_rep(task, idx, result):
-        if repeats > 1:
-            mark = "P" if result.success else "F"
-            print(f"    sample {idx + 1}/{repeats} [{mark}] "
-                  f"{task.id:<28} q={result.quality_0_100:>3}  "
-                  f"{result.duration_s:>5.1f}s",
-                  flush=True)
-
-    _learning_home = getattr(args, "learning_home", "") or None
-    if _learning_home is not None:
-        try:
-            _learning_home = _br._learning_home_checked(_learning_home)
-        except ValueError as exc:
-            print(f"\nbenchmark not started: {exc}", file=sys.stderr)
-            return 2
-        print(f"  learning home: {_learning_home} (kept across runs)")
-
-    try:
-        results = _br.run_suite(
-            tasks,
-            model=model,
-            backend=backend,
-            provider=provider,
-            profile_name=profile_name,
-            max_tokens=max_tokens,
-            repeats=repeats,
-            progress=_progress,
-            on_replicate=_on_rep if repeats > 1 else None,
-            learning_home=_learning_home,
-        )
-    except _br.BenchmarkRunInProgress as exc:
-        # The lock's message already names the holder and the two ways
-        # out. It was reaching the caller as a twenty-line traceback with
-        # the sentence at the bottom, which is where a queued script's
-        # log buries it -- three arms of an A/B died this way and the
-        # output read as a crash rather than as a queue.
-        print(f"\nbenchmark not started: {exc}", file=sys.stderr)
-        return 3
-    path = _bm.write_run(results, model=model, run_args={
-        "max_tokens": max_tokens, "repeats": repeats, "backend": backend,
-        "provider": provider})
-    s = _bm.summarise_run(results)
-    _pm = s.get("process_means") or {}
-    if _pm:
-        # Rates per model, not only per task line.
-        print("process (mean over tasks): " + "  ".join(
-            f"{k}={v['mean']:g} (n={v['n']})" for k, v in _pm.items()
-            if k in ("tested_after_last_edit",
-                     "passing_test_after_last_edit", "refused_test_runs",
-                     "measure_edits", "measure_changed", "edits")))
-    if s.get("channels_total"):
-        print("channels fired: " + "  ".join(
-            f"{k}={v}" for k, v in s["channels_total"].items()))
-    print(f"\n{s['n_pass']}/{s['n_tasks']} passed "
-          f"({s['pass_rate']:.0%})   "
-          f"avg-quality {s['avg_quality']:.1f}   "
-          f"total ${s['total_cost_usd']:.4f}   "
-          f"{s['total_duration_s']:.1f}s")
-    # Said out loud, never folded into the rate: a run that could not
-    # reach the model measured nothing, and a summary that hides that is
-    # how an outage becomes a baseline. Kept directly beside the rate for
-    # the same reason: it is the reader's first question about it.
-    if s.get("n_unmeasured"):
-        print(f"  ⚠️  {s['n_unmeasured']} task(s) NOT MEASURED — the request "
-              f"never reached the model (endpoint unavailable, connection "
-              f"or auth error). Excluded from the rate and the average:")
-        for _tid in s.get("unmeasured_tasks") or []:
-            print(f"       {_tid}")
-        print("     Re-run them before comparing this to anything.")
-    # How the attempts ended, beside the rate. A task that looped five
-    # rounds on one read and a task that answered nothing both sit in the
-    # pass rate as an ordinary failure; these three say which happened.
-    # The gate covers all three counters, not only the stop reason. Measured
-    # on the shipped printer: a run of silent ends printed NOTHING -- a
-    # silent end is exactly an attempt that reported no stop reason, so
-    # keying the line on n_stop_reasons_known hid the one phenomenon the
-    # counters exist to expose (n_silent_ends was 1, n_stop_reasons_known 0).
-    # A zero is still not printed for a record that measured nothing: the
-    # line appears when any of the three actually counted something.
-    if (s.get("n_stop_reasons_known") or s.get("n_silent_ends")
-            or s.get("n_no_progress_loop") or s.get("n_identical_rounds")):
-        print(f"   silent ends {s['n_silent_ends']}   "
-              f"no-progress loops {s['n_no_progress_loop']}   "
-              f"identical-error loops {s['n_identical_rounds']}   "
-              f"(stop reason known on "
-              f"{s['n_stop_reasons_known']}/{s['n_tasks']} task(s))")
-    # The stricter, alongside readings over the same repeats (empty only
-    # in a no-op run, so guard the keys a summarise_run always now emits).
-    if s.get("n_tasks"):
-        print(f"   pass@k {s['n_pass_at_k']}/{s['n_tasks']} "
-              f"({s['pass_at_k_rate']:.0%} >=1 repeat)   "
-              f"pass^k  {s['n_pass_pow_k']}/{s['n_tasks']} "
-              f"({s['pass_pow_k_rate']:.0%} ALL repeats)")
-    # The cost side, printed whether or not anything went wrong. The rate
-    # above cannot move when an answer grows a third hedge or a guard
-    # starts refusing honest work -- these are the only numbers that can,
-    # and a number nobody prints is a number nobody compares.
-    _denials = s.get("total_denials")
-    print(f"  cost side: {s['avg_caveats']:.1f} caveats/answer "
-          f"(max {s['max_caveats']})   "
-          f"{s['avg_output_tokens']:.0f} out-tok/task   "
-          f"{s['avg_answer_chars']:.0f} chars/answer   "
-          f"denials {'not observed' if _denials is None else _denials}")
-    print("     Rising here is a regression even at an unchanged pass "
-          "rate: an answer nobody finishes reading says nothing.")
-    # Figures, split by why they did not match. The two failures need
-    # different repairs and used to look identical in this summary: a
-    # wrong figure is arithmetic, an absent one is usually an answer that
-    # never arrived, and reading them as one number files a harness fault
-    # as a model fault.
-    _v_ok = s.get("values_matched", 0)
-    _v_bad = s.get("values_wrong", 0)
-    _v_gone = s.get("values_absent", 0)
-    if _v_ok or _v_bad or _v_gone:
-        print(f"  figures: {_v_ok} matched   {_v_bad} wrong   "
-              f"{_v_gone} absent from the answer")
-        if _v_gone:
-            print("     An absent figure is usually not the model's "
-                  "arithmetic — check the answer arrived before blaming it.")
-    _print_behavior_rates(_bm, results)
-    print(f"\nWritten to: {path}")
-    return 0
-
-
-
-# ---------------------------------------------------------------------------
-# Reference standard (committed) — gate a run, or deliberately move the bar
-# ---------------------------------------------------------------------------
-
-def _default_baseline_path() -> Path:
-    """The committed reference, resolved relative to the installed package."""
-    return (Path(__file__).resolve().parents[2]
-            / "tests" / "fixtures" / "office_baseline.json")
-
-
-def _resolve_run_file(args, _bm) -> Path | None:
-    """The run to judge: an explicit file, else the newest for a model."""
-    runs_dir = (getattr(args, "runs_dir", "") or "").strip()
-    base = Path(runs_dir).expanduser() if runs_dir else _bm.runs_dir()
-    raw = (getattr(args, "run", "") or "").strip()
-    if raw:
-        p = Path(raw).expanduser()
-        if p.exists():
-            return p.resolve()
-        candidate = base / raw
-        return candidate.resolve() if candidate.exists() else None
-    model = (getattr(args, "model", "") or "").strip()
-    if not model:
-        return None
-    try:
-        from . import bench_watch as _bw
-        files = _bw.list_model_runs(model, runs_dir=base)
-    except Exception:
-        files = []
-    return Path(files[0]).resolve() if files else None
-
-
-def _cmd_bench_baseline(args, action: str) -> int:
-    """`bench gate` and `bench set-baseline`."""
-    from . import benchmark as _bm
-    from . import benchmark_baseline as _bb
-
-    raw_path = (getattr(args, "baseline_path", "") or "").strip()
-    baseline_path = (Path(raw_path).expanduser() if raw_path
-                     else _default_baseline_path())
-
-    run_path = _resolve_run_file(args, _bm)
-    if run_path is None:
-        print("ERROR: no run file. Give one, or --model to take the newest.",
-              file=sys.stderr)
-        return 2
-    rows = _bm.read_run(run_path)
-    if not rows:
-        print(f"ERROR: no results in {run_path}", file=sys.stderr)
-        return 2
-
-    if action == "set-baseline":
-        note = (getattr(args, "note", "") or "").strip()
-        commit = ""
-        try:
-            from . import safe_git
-            commit = safe_git.out(Path(__file__).resolve().parents[2],
-                                  "rev-parse", "HEAD").strip()
-        except Exception:
-            pass
-        measured = datetime.date.fromtimestamp(
-            run_path.stat().st_mtime).isoformat()
-        new = _bb.baseline_from_results(
-            rows, measured_at=measured, commit=commit, note=note)
-        old = None
-        try:
-            old = _bb.load_baseline(baseline_path)
-        except ValueError as exc:
-            print(f"note: existing reference unreadable ({exc})")
-        print(f"Run:       {run_path}")
-        print(f"Reference: {baseline_path}")
-        if old is not None:
-            print(f"  replacing {old.suite_pass_rate:.1%} over "
-                  f"{old.total_samples} samples (measured {old.measured_at})")
-        print(f"  with      {new.suite_pass_rate:.1%} over "
-              f"{new.total_samples} samples (measured {measured})")
-        if old is not None and new.suite_pass_rate < old.suite_pass_rate:
-            print("  WARNING: this LOWERS the standard. A reference that "
-                  "follows the code downwards guards nothing.")
-        if not getattr(args, "yes", False):
-            print("\nNothing written. Re-run with --yes to move the standard.")
-            return 0
-        _bb.save_baseline(new, baseline_path)
-        print(f"\nWritten. Commit it so the change is reviewed: {baseline_path}")
-        return 0
-
-    # --- gate ---------------------------------------------------------------
-    try:
-        baseline = _bb.load_baseline(baseline_path)
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-    if baseline is None:
-        print(f"No reference at {baseline_path}. Nothing to judge against; "
-              "create one with `bench set-baseline`.", file=sys.stderr)
-        return 0        # absence of a standard is not a failed run
-
-    result = _bb.compare_to_baseline(rows, baseline)
-    if getattr(args, "json", False):
-        print(json.dumps(
-            {**result, "run": str(run_path), "baseline": str(baseline_path)},
-            indent=2, ensure_ascii=False))
-    else:
-        print(f"Run: {run_path}")
-        print(_bb.format_baseline_report(result, baseline))
-    return 1 if result.get("verdict") == "regressed" else 0
-
-
-_BENCH_SCHEDULE_HINT = (
-    "Scheduling is opt-in — nothing was registered automatically.\n"
-    "To run this nightly via the scheduler daemon, run exactly:\n"
-    "  delfin-agent scheduler add-bench --model {model}"
-    "{provider}{backend} --every 24h\n"
-    "  delfin-agent scheduler start\n"
-    "Cost estimate: ~$8 per nightly run for the 48-task KIT-Qwen suite at "
-    "repeats=1 (repeats multiply cost; recheck adds up to $3 more on "
-    "suspect days)."
+# The `bench` bodies live in delfin/agent/cli_bench.py (package scl, first
+# cut out of this monolith; the `swarm`/cli_swarm pattern). This re-export
+# keeps every old path working: ``from delfin.agent.cli import cmd_bench``,
+# ``agent_cli._cmd_bench_ab`` as an attribute, and hpc_guard's lookup of
+# ``func.__name__`` all see the same objects as before the move. A patch on
+# a name the bodies call goes on cli_bench (dev_map_docs.py, rule 1).
+from .cli_bench import (  # noqa: F401  re-exported: old import paths
+    _BENCH_SCHEDULE_HINT,
+    _bench_schedule_hint,
+    _cmd_bench_ab,
+    _configure_bench_ab_parser,
+    _configure_bench_grounding_parser,
+    _cmd_bench_baseline,
+    _cmd_bench_compare_history,
+    _cmd_bench_nightly,
+    _default_baseline_path,
+    _print_behavior_rates,
+    _resolve_run_file,
+    cmd_bench,
 )
-
-
-def _bench_schedule_hint(model: str, provider: str = "",
-                         backend: str = "") -> str:
-    return _BENCH_SCHEDULE_HINT.format(
-        model=model or "<model>",
-        provider=f" --provider {provider}" if provider else "",
-        backend=f" --backend {backend}" if backend and backend != "api" else "",
-    )
-
-
-def _cmd_bench_ab(args: argparse.Namespace) -> int:
-    """`bench ab` — the same tasks N times on each side of a change.
-
-    Thin on purpose: the arithmetic, the refusals and the budget gate live in
-    ``bench_ab`` so they can be tested without a model. What is here is the
-    exit code contract — 0 when the comparison ran (whatever it found), 2 when
-    the two sides were refused as a pair, 1 when the measurement could not be
-    taken. A refusal is never a 0: a script that reports "no difference" for a
-    comparison that never happened is the defect this verb exists to prevent.
-    With ``--gate`` the ACCEPTANCE decision also drives the code: 3 for a
-    measured "worse", 0 for "better" and "not shown" (withheld is not refused),
-    and 2 -- before anything runs -- for options under which no decision is
-    possible (no noise baseline, repeat below 2, a same-commit pair).
-    """
-    from . import bench_ab as _ab
-
-    opts = _ab._cmd_options_from_args(args)
-    if getattr(args, "gate", False):
-        why = _ab.gate_refusal(opts)
-        if why:
-            print(f"\nbench ab refused: {why}", file=sys.stderr)
-            return 2
-    if getattr(args, "json", False):
-        # run()'s progress log defaults to print (stdout). With --json, stdout
-        # must hold exactly one JSON document: the documented recipe is
-        # `bench ab --base X --head X --json > noise.json`, and `>` saves
-        # stdout whole.
-        opts["log"] = lambda msg: print(msg, file=sys.stderr)
-    try:
-        report = _ab.run(**opts)
-    except _ab.AbRefused as exc:
-        # The reason, not a traceback: `bench run` taught this lesson already
-        # (an A/B trio died on a twenty-line traceback whose one useful
-        # sentence was at the bottom).
-        print(f"\nbench ab refused: {exc}", file=sys.stderr)
-        return 2
-    except KeyboardInterrupt:
-        print("\nbench ab interrupted; no difference was measured.",
-              file=sys.stderr)
-        return 1
-    # --json: ONE JSON document on stdout, and the human report on stderr.
-    # The documented recipe redirects stdout to a file, and a redirect saves
-    # the stream whole: while the report printed first, the saved file was text
-    # with a JSON tail and the next call's --noise-from refused it ("could not
-    # be read as a saved bench ab JSON report"). Splitting the streams keeps
-    # both readers served -- `> noise.json` gets a parseable document, and the
-    # person at a terminal (who sees stderr) still gets the report -- without
-    # either one having to cut the other out.
-    if getattr(args, "json", False):
-        print(json.dumps(report.as_dict(), indent=2, default=str))
-        print(_ab.format_report(report), file=sys.stderr)
-    else:
-        print(_ab.format_report(report))
-    # Exit 1 when NOTHING was measured: this docstring promises it ("1 when the
-    # measurement could not be taken"), and without it a comparison in which
-    # every attempt died at the endpoint exited 0 -- the same defect one layer
-    # up from the worker's, since a caller reading only the exit code would take
-    # an outage for a result. A partial measurement stays 0: it is a result,
-    # printed with its unmeasured count beside it.
-    if report.tasks and report.n_unmeasured == len(report.tasks):
-        print("\nbench ab: nothing was measured on any task. The exit code is 1 "
-              "because no comparison took place, not because the change made "
-              "no difference.", file=sys.stderr)
-        return 1
-    # --gate: the DECISION drives the exit code. Opt-in, because the 0/1/2
-    # contract above is what existing callers read; without the flag the
-    # decision is a report line and nothing more, and this docstring says so.
-    # With it, a measured "worse" is exit 3 so a CI line can consume the
-    # acceptance rule instead of re-parsing the report. "better" and "not
-    # shown" stay 0: acceptance withheld is not acceptance refused.
-    if getattr(args, "gate", False):
-        decision = report.decision
-        if (report.base.commit and report.base.commit == report.head.commit
-                and not report.switch and not report.profile):
-            print("\nbench ab refused: --gate needs a comparison between two "
-                  "different commits; a same-commit run measures sampling "
-                  "noise and cannot decide acceptance either way.",
-                  file=sys.stderr)
-            return 2
-        if decision["verdict"] == _ab.DECISION_WORSE:
-            print(f"\nbench ab gated: NOT accepted — {decision['reason']}",
-                  file=sys.stderr)
-            return 3
-    return 0
-
-
-def _cmd_bench_nightly(args: argparse.Namespace) -> int:
-    """Full unattended cycle: run suite → compare vs rolling history →
-    recheck suspects → report → attention on confirmed regressions."""
-    from . import bench_watch as _bw
-
-    model = (getattr(args, "model", "") or "").strip()
-    if not model:
-        print("ERROR: --model is required for `bench nightly`",
-              file=sys.stderr)
-        return 2
-    provider = getattr(args, "provider", "") or ""
-    backend = getattr(args, "backend", "") or "api"
-    repeats = max(1, int(getattr(args, "repeats", 1) or 1))
-    recheck = not bool(getattr(args, "no_recheck", False))
-    last_k = max(1, int(getattr(args, "last_k", _bw.DEFAULT_LAST_K)
-                        or _bw.DEFAULT_LAST_K))
-    runs_dir_arg = (getattr(args, "runs_dir", "") or "").strip() or None
-
-    print(f"Nightly benchmark cycle for {model} "
-          f"(repeats={repeats}, recheck={'on' if recheck else 'off'}, "
-          f"baseline last-k={last_k})…", flush=True)
-    summary = _bw.nightly(
-        model, provider, backend,
-        repeats=repeats, recheck=recheck, last_k=last_k,
-        runs_dir=runs_dir_arg,
-    )
-
-    comparison = summary.get("comparison") or {}
-    counts = comparison.get("counts") or {}
-    if comparison:
-        print(f"  compared {comparison.get('n_tasks', 0)} tasks: "
-              f"{counts.get('stable', 0)} stable, "
-              f"{counts.get('improved', 0)} improved, "
-              f"{counts.get('suspect_regression', 0)} suspect, "
-              f"{counts.get('new_task', 0)} new")
-    rc = summary.get("recheck") or {}
-    if rc:
-        print(f"  recheck: {len(rc.get('confirmed') or [])} confirmed, "
-              f"{len(rc.get('noise') or [])} noise, "
-              f"{len(rc.get('skipped') or [])} skipped by cap "
-              f"(spent ${float(rc.get('spent_usd') or 0):.2f})")
-    for c in summary.get("confirmed") or []:
-        print(f"  CONFIRMED regression: {c['task_id']} "
-              f"(recheck q={float(c.get('recheck_quality') or 0):.0f})")
-    if summary.get("attention_id"):
-        print(f"  attention event raised: {summary['attention_id']}")
-    for err in summary.get("errors") or []:
-        print(f"  [error] {err}", file=sys.stderr)
-    if summary.get("report_path"):
-        print(f"\nReport: {summary['report_path']}")
-    print()
-    print(_bench_schedule_hint(model, provider, backend))
-    return 0 if summary.get("ok") else 1
-
-
-def _cmd_bench_compare_history(args: argparse.Namespace) -> int:
-    """Classify one run vs the rolling baseline. No API spend."""
-    from . import bench_watch as _bw
-    from . import benchmark as _bm
-
-    model = (getattr(args, "model", "") or "").strip()
-    last_k = max(1, int(getattr(args, "last_k", _bw.DEFAULT_LAST_K)
-                        or _bw.DEFAULT_LAST_K))
-    runs_dir_arg = (getattr(args, "runs_dir", "") or "").strip() or None
-    base_dir = (Path(runs_dir_arg).expanduser() if runs_dir_arg
-                else _bm.runs_dir())
-
-    run_arg = (getattr(args, "run", "") or "").strip()
-    if run_arg:
-        run_path = Path(run_arg).expanduser()
-        if not run_path.exists():
-            candidate = base_dir / run_arg
-            if candidate.exists():
-                run_path = candidate
-            else:
-                print(f"ERROR: run file not found: {run_arg}",
-                      file=sys.stderr)
-                return 2
-    else:
-        files = _bw.list_model_runs(model, runs_dir=runs_dir_arg)
-        if not files:
-            print(f"ERROR: no run files for model {model!r} in "
-                  f"{base_dir}", file=sys.stderr)
-            return 2
-        run_path = files[0]
-
-    # The compared run must never sit inside its own baseline window.
-    history = _bw.load_history(
-        model, runs_dir=runs_dir_arg, last_k=last_k, exclude=run_path)
-    cmp = _bw.compare_run(run_path, history=history)
-    if getattr(args, "json", False):
-        print(json.dumps(cmp, indent=2, ensure_ascii=False))
-        return 0
-    counts = cmp.get("counts") or {}
-    print(f"Run {Path(cmp['run_path']).name} vs rolling baseline "
-          f"({len(history.get('files') or [])} file(s), last-k={last_k}):")
-    print(f"  {cmp.get('n_tasks', 0)} tasks — "
-          f"{counts.get('stable', 0)} stable, "
-          f"{counts.get('improved', 0)} improved, "
-          f"{counts.get('suspect_regression', 0)} suspect, "
-          f"{counts.get('new_task', 0)} new")
-    for e in cmp.get("suspects") or []:
-        base = e.get("baseline") or {}
-        print(f"  SUSPECT {e['task_id']:<28} ({e.get('reason', '?')}) "
-              f"q={e.get('quality', 0):.0f} vs median "
-              f"{float(base.get('median_quality') or 0):.0f} "
-              f"(threshold {float(e.get('threshold') or 0):.1f})")
-    if not cmp.get("suspects"):
-        print("  no suspects — within the noise band of the baseline")
-    print("\nCompare-only: nothing was re-run and no API cost was "
-          "incurred. Use `bench nightly --model ...` for the full cycle.")
-    return 0
-
-
-def _print_behavior_rates(_bm, records) -> None:
-    """Print per-behaviour parity rates for a run, if any task carried a
-    ``behavior:`` tag.  No-op for suites without behaviour tasks."""
-    rates = _bm.behavior_rates(records)
-    if not rates:
-        return
-    print("\nBehaviour rates (planning / scouting / verifying / asking):")
-    for flag in ("planned", "scouted", "verified", "asked"):
-        r = rates.get(flag)
-        if r:
-            print(f"  {flag:<9} {r['rate']:>4.0%}  (n={r['n']})")
-
 
 def cmd_knowledge(args: argparse.Namespace) -> int:
     """``delfin-agent knowledge ...``: the /knowledge command. A write is
@@ -5562,133 +4833,16 @@ def cmd_scheduler(args: argparse.Namespace) -> int:
     return 0
 
 
-def _doctor_repair(results: list) -> int:
-    """The `--repair` ask-loop: one approval per fixable step, in order.
-
-    Refuses to repair at all unless stdin is a terminal -- a piped or
-    scripted call must never click through an approval the user did not
-    give. Every step carries what it changes and how to undo it; the user
-    approves each before it runs, and a declined step changes nothing.
-    Returns the doctor's non-zero-exit convention for repair failures.
-    """
-    from . import repair as _repair
-
-    steps = _repair.plan(results)
-    if not steps:
-        print("Nothing machine-actionable to repair "
-              "(the failing checks need a human fix).")
-        return 0
-    if not sys.stdin.isatty():
-        print("Repair needs a terminal to ask about each step; refusing. "
-              "Run `doctor --repair` in a terminal to approve repairs one "
-              "at a time.", file=sys.stderr)
-        return 1
-    failed = False
-    for step in steps:
-        print(f"[{step['id']}] {step['what']}")
-        print(f"    undo: {step['undo']}")
-        try:
-            answer = input("Apply this repair step? [y/N] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print(file=sys.stderr)
-            print("Aborted; no further steps were applied.", file=sys.stderr)
-            return 1
-        if answer not in ("y", "yes"):
-            print("Skipped.")
-            continue
-        outcome = _repair.apply(step, approved=True)
-        if outcome.get("ok"):
-            print(f"Applied ({outcome.get('status', 'ok')}); "
-                  f"undo: {outcome.get('undo', '')}")
-        else:
-            failed = True
-            status = outcome.get("status", "failed")
-            print(f"Failed to apply: {status}", file=sys.stderr)
-    return 1 if failed else 0
-
-
 def cmd_audit(args: argparse.Namespace) -> int:
-    """``delfin-agent audit verify``: 0 when every log checked is intact,
-    1 when one is not, 2 without a subcommand. Reads only.
+    """``delfin-agent audit verify|last|rotate``.
 
-    ``audit last [N]`` shows the newest N records (default 20) through
-    audit_log.read_last_n — the one reader (_scan) verified them, so
-    what is shown and what 'audit verify' would report on are the same
-    bytes. Records print as compact one-liners; a tampered log is said
-    so BEFORE the records, because a list read under a false premise is
-    worse than no list.
+    The implementation lives with the audit family in
+    ``delfin/agent/audit_cmd.py`` (extracted 2026-12-14 so the command could
+    grow `rotate` without growing this module). ``verify`` and ``last`` read
+    only; ``rotate`` is the person's seal-and-restart command.
     """
-    from . import audit_log as _al
-    action = str(getattr(args, "audit_action", "") or "")
-    if action == "last":
-        log = str(getattr(args, "log", "") or "")
-        path = Path(log).expanduser() if log else None
-        try:
-            n = int(getattr(args, "count", 0) or 20)
-        except (TypeError, ValueError):
-            n = 20
-        records = _al.read_last_n(n, log_path=path)
-        # The verdict on the SAME bytes the records came from: the
-        # report's ok flag is what 'audit verify' would print for this
-        # log. A not-intact log must not present its records as trusted.
-        report = _al.verify(path) if path else None
-        if report is not None and not report.get("ok", True):
-            print("WARNING: this log is NOT intact -- the records below "
-                  "are not necessarily what was recorded. Run "
-                  "`delfin-agent audit verify` for the lines that do "
-                  "not check out.")
-        elif report is None:
-            print("(verdict on the default log: run `delfin-agent audit "
-                  "verify` for the full check)")
-        if not records:
-            print("no audit records found")
-            return 0
-        for rec in records:
-            ts = str(rec.get("ts", "") or "")[:19]
-            tool = str(rec.get("tool", "?") or "?")
-            decision = str(rec.get("decision", "") or "")
-            target = str(rec.get("path", "") or rec.get("command", "")
-                         or "")
-            sid = str(rec.get("session_id", "") or "")[:12]
-            print(f"{ts}  {tool:<14} {decision:<8} {sid:<12} {target[:70]}")
-        return 0
-    if action != "verify":
-        print("usage: delfin-agent audit verify|last|restart",
-              file=sys.stderr)
-        return 2
-    log = str(getattr(args, "log", "") or "")
-    reports = [_al.verify(Path(log).expanduser())] if log else _al.verify_all()
-    if getattr(args, "json", False):
-        print(json.dumps(reports, indent=2))
-    else:
-        print(_al.format_verify(reports))
-    return 0 if all(r["ok"] for r in reports) else 1
-
-
-def cmd_doctor(args: argparse.Namespace) -> int:
-    """One-surface prerequisite report: docs index, credentials,
-    binaries, Python deps, MCP servers, scheduler, attention inbox,
-    benchmark ground truth, memory store, disk space.
-
-    Exit code 1 when any check FAILs (warnings alone exit 0), so the
-    command is scriptable as a pre-flight gate. With `--repair`, prompts
-    in a terminal about each fixable step and applies those approved; the
-    exit code is the repair's own (0 = nothing to repair or all steps
-    applied/skipped, 1 = refusal or a failed step).
-    """
-    from . import doctor as _doc
-
-    workspace = getattr(args, "workspace", "") or None
-    # fast=False is the doctor's network path. No caller reached it before
-    # --live: MCP reachability and the live key checks existed and nothing
-    # in the product could run them.
-    results = _doc.run_doctor(
-        workspace, fast=not getattr(args, "live", False))
-    if not getattr(args, "repair", False):
-        print(_doc.format_doctor(results))
-        return 1 if any(r.get("status") == "FAIL" for r in results) else 0
-    print(_doc.format_doctor(results))
-    return _doctor_repair(results)
+    from .audit_cmd import run
+    return run(args)
 
 
 def _load_limits() -> dict:
@@ -6045,40 +5199,6 @@ def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
                         "member, a schedule or the door is)")
 
 
-def cmd_jobs(args: argparse.Namespace) -> int:
-    """The cluster's jobs from a terminal: read-only, answer when asked.
-
-    `jobs watch --on|--off|--status` manages the monitor daemon's
-    setting; the listing itself never starts or signals anything. A host
-    without squeue gets one line and exit 0 — missing is not failing.
-    """
-    import json as _json
-
-    from . import cli_jobs as _cj
-
-    action = getattr(args, "jobs_action", None)
-    if action == "watch":
-        if getattr(args, "on", False):
-            print(_cj.watch_set("on"))
-            return 0
-        if getattr(args, "off", False):
-            print(_cj.watch_set("off"))
-            return 0
-        print(_cj.watch_report())
-        return 0
-
-    try:
-        rows = _cj.collect_job_rows()
-    except _cj.SchedulerUnavailable as exc:
-        print(_cj.scheduler_note(0, exc))
-        return 0
-    if getattr(args, "json", False):
-        print(_json.dumps(rows, indent=2))
-    else:
-        print(_cj.render_jobs(rows))
-    return 0
-
-
 def _presence_key_for(name: str, session_id: str) -> str:
     """The address this session is known by, to a person and to a peer.
 
@@ -6282,200 +5402,6 @@ def cmd_prompt_size(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(format_prompt_size_report(report))
-    return 0
-
-
-def cmd_metrics(args: argparse.Namespace) -> int:
-    """Record, show or compare one commit's row of numbers, per agent.
-
-    Input: the tree to measure (``--tree``, default the current directory),
-    ``--history`` for where rows are kept, and ``--bench-history`` for the
-    kept benchmark rounds (default: the ``bench history`` store). Output: one line of the kept
-    history, or the JSON row on stdout with ``--json``; exit 0.
-
-    Why this command exists: the three numbers it writes -- unreached
-    capabilities, the surface each agent is offered, and quality with its
-    spread -- were each computable and none of them was written down for a
-    commit, so "did the agents get better" had no data. ``compare`` is the
-    other half: it calls a difference better or worse ONLY when it is larger
-    than the spread of the repeats says it could be by chance.
-    """
-    from . import commit_metrics as _cm
-
-    tree = Path(getattr(args, "tree", "") or ".")
-    action = getattr(args, "metrics_action", "") or ""
-    history = getattr(args, "history", "") or ""
-
-    if not action:
-        # Bare `metrics`: answer the question that was asked. `metrics record`
-        # is the only action that could be meant by default, but running it
-        # here would spend a minute measuring a tree for someone who wanted
-        # to see the options, so the options are what is printed.
-        _print_metrics_usage()
-        return 0
-
-    if action == "record":
-        row = _cm.build_row(tree, commit=getattr(args, "commit", "") or "")
-        if getattr(args, "json", False):
-            print(_cm.to_json(row))
-        else:
-            summary = _metrics_summary_line(row)
-            print(summary)
-        try:
-            path = _cm.record_row(row, Path(history) if history else None)
-        except OSError as exc:
-            # A round that was measured and not kept is the defect, so this
-            # is a failure rather than a warning: exiting 0 would let CI log
-            # a successful record that left nothing behind.
-            print(f"ERROR: measured but could not keep the row: {exc}",
-                  file=sys.stderr)
-            return 4
-        print(f"kept in {path}", file=sys.stderr)
-        return 0
-
-    path = _cm.history_path(Path(history) if history else None)
-    bench_root = getattr(args, "bench_history", "") or None
-
-    if action == "show":
-        rows = _cm.read_rows(path)
-        if not rows:
-            print(f"no rows in {path} -- run `delfin-agent metrics record` "
-                  f"first", file=sys.stderr)
-            return 1
-        commit = getattr(args, "commit", "") or ""
-        row = _cm.latest_for(rows, commit) if commit else rows[-1]
-        if row is None:
-            print(f"no kept row for commit {commit!r} in {path}",
-                  file=sys.stderr)
-            return 1
-        row = dict(row, quality=_cm.quality_for(row.get("commit", ""),
-                                                bench_root))
-        print(_cm.to_json(row) if getattr(args, "json", False)
-              else _metrics_summary_line(row))
-        return 0
-
-    if action == "compare":
-        rows = _cm.read_rows(path)
-        if not rows:
-            print(f"no rows in {path} -- nothing to compare", file=sys.stderr)
-            return 1
-        old_commit = getattr(args, "old", "") or ""
-        new_commit = getattr(args, "new", "") or ""
-        old = _cm.latest_for(rows, old_commit) if old_commit else rows[0]
-        new = _cm.latest_for(rows, new_commit) if new_commit else rows[-1]
-        missing = [c for c, r in ((old_commit, old), (new_commit, new)) if r is None]
-        if missing:
-            print(f"no kept row for {', '.join(repr(m) for m in missing)}",
-                  file=sys.stderr)
-            return 1
-        result = _cm.compare_rows(old, new, bench_history_root=bench_root)
-        print(_cm.to_json(result) if getattr(args, "json", False)
-              else _cm.format_comparison(result))
-        return 0
-
-    print(f"ERROR: unknown metrics action {action!r}", file=sys.stderr)
-    return 2
-
-
-def _print_metrics_usage() -> None:
-    """What `metrics` can do, printed when it is asked with no action."""
-    print(
-        "delfin-agent metrics -- one row of numbers per commit, per agent\n"
-        "\n"
-        "  metrics record   [--tree DIR] [--history DIR] [--commit LABEL] [--json]\n"
-        "      Measure a tree and append one row: how many capabilities the\n"
-        "      product does not reach, and what the generalist and every agent\n"
-        "      is offered. No model call, no key.\n"
-        "\n"
-        "  metrics show     [--commit PREFIX] [--history DIR] [--json]\n"
-        "      Print a kept row (default: the newest), with quality from the\n"
-        "      kept `bench nightly` rounds of that commit, per capability tag.\n"
-        "\n"
-        "  metrics compare  [--old PREFIX] [--new PREFIX] [--history DIR]\n"
-        "                   [--json]\n"
-        "      Two commits side by side: better / worse / within noise per\n"
-        "      number; quality from the kept benchmark rounds of each commit,\n"
-        "      within noise when the interval on the difference contains 0.\n"
-        "      --bench-history DIR reads another round store (show/compare).\n"
-        "\n"
-        "  metrics report   [--root DIR] [--coverage FILE] [--bench-history DIR]\n"
-        "      One tree, per NAME: which callables the product reaches, which\n"
-        "      it does not, which nothing anywhere names, the measured\n"
-        "      coverage (the nightly CI's coverage.xml, or a coverage.py JSON\n"
-        "      report) and the last graded benchmark round per model.\n"
-        "\n"
-        "  metrics diff BASE HEAD [--root DIR] [--coverage FILE]\n"
-        "      The same report at the merge base of BASE and HEAD and at\n"
-        "      HEAD, with what improved, what regressed and which dead names\n"
-        "      went away named. Both revisions are resolved to commits first.")
-
-
-def _metrics_summary_line(row: dict) -> str:
-    """One line: what the row is about, before the detail is asked for."""
-    reach = row.get("reachability") or {}
-    quality = row.get("quality") or {}
-    agents = row.get("agents") or {}
-    unreached = reach.get("unmounted")
-    ceiling = reach.get("ceiling")
-    repeats = quality.get("rounds") or 0
-    return (
-        f"commit {row.get('commit', '?')}: "
-        f"{unreached} unreached capabilit"
-        f"{'y' if unreached == 1 else 'ies'} (ceiling {ceiling}), "
-        f"{len(agents)} agent surface{'s' if len(agents) != 1 else ''}, "
-        f"quality {'not measured' if not repeats else f'from {repeats} kept rounds'}"
-    )
-
-
-def cmd_quality(args: argparse.Namespace) -> int:
-    """One read-only report: reachable / dead / measured-better.
-
-    ``metrics report`` scans one tree; ``metrics diff BASE HEAD`` extracts
-    the merge base of the two revisions and HEAD with ``git archive`` (the
-    working tree's uncommitted files must not leak into a BASE side) and
-    names what improved and what regressed. The scan itself is
-    :mod:`delfin.agent.quality`, which consumes the same
-    ``commit_metrics`` instrument the caller ratchet measures with.
-
-    Exit code: 0 only when the scan read a population AND every artifact
-    the operator named could be read. A root that is not that population,
-    a ``--coverage`` file that does not parse, and a revision that does not
-    resolve are all NOT measured -- each says so on stdout/stderr and exits
-    non-zero, because a zero for something that was never read reads as a
-    clean bill of health.
-    """
-    from pathlib import Path as _P
-
-    from . import quality as _q
-
-    root = _P(getattr(args, "root", "") or getattr(args, "tree", "") or
-              ".").resolve()
-    cov = getattr(args, "coverage", "") or None
-    bh = getattr(args, "bench_history", "") or None
-    action = getattr(args, "quality_action", "report")
-    if action == "report":
-        snap = _q.snapshot(root, coverage_json=cov, bench_history_root=bh)
-        print(_q.render_report(snap))
-        if not snap.measured:
-            print(f"ERROR: {root} was not measured", file=sys.stderr)
-            return 2
-        if snap.coverage_given and snap.coverage is None:
-            print(f"ERROR: {snap.coverage_note}", file=sys.stderr)
-            return 2
-        return 0
-    # diff
-    try:
-        text, measured = _q.diff_revs_text(
-            root, args.base, args.head,
-            coverage_json=cov, bench_history_root=bh)
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-    print(text)
-    if not measured:
-        print("ERROR: a side of this diff was not measured (see above)",
-              file=sys.stderr)
-        return 2
     return 0
 
 
@@ -6720,6 +5646,27 @@ def cmd_watchpost(args: argparse.Namespace) -> int:
         import json as _json
         print(_json.dumps([f.as_dict() for f in findings], indent=2))
     return 0
+
+
+# The jobs, doctor and metrics leaves of this CLI live in cli_jobs.py,
+# cli_doctor.py and cli_metrics.py (the swarm/cli_swarm pattern: the owner
+# module holds the body and a configure_parser hook, cli.py holds one hook
+# call where the block was). These re-exports keep every old path working:
+# ``from delfin.agent.cli import cmd_doctor``, ``agent_cli.cmd_metrics`` and
+# main()'s ``refuses_agent(args, (..., cmd_doctor, ...))`` all see the same
+# objects as before the move. A patch on a name a moved body calls goes on
+# the module that now defines it (dev_map_docs.py, rule 1).
+from .cli_doctor import (  # noqa: F401  re-exported: old import paths
+    _doctor_repair,
+    cmd_doctor,
+)
+from .cli_jobs import cmd_jobs  # noqa: F401  re-exported: old import paths
+from .cli_metrics import (  # noqa: F401  re-exported: old import paths
+    _metrics_summary_line,
+    _print_metrics_usage,
+    cmd_metrics,
+    cmd_quality,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -7024,39 +5971,11 @@ def build_parser() -> argparse.ArgumentParser:
     bench_sub = bench.add_subparsers(dest="bench_action", required=False)
 
     bench_run = bench_sub.add_parser("run", help="Run the suite vs a model")
-    bench_run.add_argument("--model", required=True,
-                           help="Model name (e.g. kit.deepseek-v4-flash, opus)")
-    bench_run.add_argument("--backend", default="", choices=["", "api", "cli"])
-    bench_run.add_argument("--provider", default="",
-                           help="claude / openai / kit / blablador")
-    # Repeatable AND comma-separated. It used to be a plain single-value
-    # option, so `--task a --task b` silently kept only the last one:
-    # asking for six tasks ran one, and the run announced "on 1 tasks"
-    # as if that had been the request.
-    bench_run.add_argument("--task", default=[], action="append",
-                           help=("Task IDs (default: all). Comma-separated, "
-                                 "and the flag may be repeated — both forms "
-                                 "accumulate. Shell globs select a family: "
-                                 "--task 'generalist_*'"))
-    bench_run.add_argument("--lang", default="de", choices=["de", "en"],
-                           help=("Prompt language. en runs each selected "
-                                 "task's prompt_en under the id <id>.en and "
-                                 "skips tasks without one (default: de)"))
-    bench_run.add_argument("--max-tokens", type=int, default=0,
-                           dest="max_tokens")
-    bench_run.add_argument(
-        "--repeats", type=int, default=1,
-        help=("N retries per task to defeat single-sample noise; "
-              "result is median quality + majority success + quality_stdev "
-              "(default: 1)"),
-    )
-    bench_run.add_argument(
-        "--learning-home", default="", dest="learning_home",
-        help=("Keep the agent's state under DIR across runs, one lineage "
-              "per task and replicate: the two arms of a learning "
-              "measurement (PREREG_W15.md) pass the same DIR. Never the "
-              "user's home. Default: a fresh scratch home per attempt"),
-    )
+    # The run options live in bench_arms with the arm flag the pair needs
+    # (the `swarm`/cli_swarm pattern: parser and answering module in one
+    # file so they cannot drift).
+    from . import bench_arms as _barm
+    _barm.install_run_options(bench_run)
 
     bench_ls = bench_sub.add_parser("list", help="List packaged tasks")
     bench_ls.set_defaults(bench_action="list")
@@ -7319,125 +6238,17 @@ def build_parser() -> argparse.ArgumentParser:
                              help="systemd OnCalendar (default daily 03:00)")
     bench_sched.set_defaults(bench_action="schedule")
 
-    bench_ab = bench_sub.add_parser(
-        "ab",
-        help=("A before/after measurement with its own error bar: run the same "
-              "tasks N times on each of two refs, each side in its own "
-              "worktree and a fresh HOME, and report the pass-rate difference "
-              "with an interval — saying 'no measurable difference' when the "
-              "interval contains zero"),
-        description=(
-            "Paired comparison. The same task set is run --repeat times on "
-            "--base and on --head; the sides differ in the code and in nothing "
-            "else. For each task the report gives the pass rate per side, the "
-            "difference, and a Newcombe (method 10) interval on that "
-            "difference built from the two Wilson intervals, with the reason "
-            "it was chosen. A task is called improved or regressed only when "
-            "the interval EXCLUDES zero; otherwise it says 'no measurable "
-            "difference'.\n\n"
-            "Refused (exit 2, nothing measured) when the sides did not use "
-            "the same model, when a task's text differs between the refs, or "
-            "when a side's attempt could not be attributed to that side's "
-            "tree. Budget-gated by the nightly round's own daily core-hour "
-            "limit."),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    bench_ab.add_argument("--base", default="origin/main",
-                          help="The ref the change is measured against "
-                               "(default: origin/main)")
-    bench_ab.add_argument("--head", default="HEAD",
-                          help="The ref carrying the change (default: HEAD)")
-    bench_ab.add_argument("--model", required=True,
-                          help=("The model BOTH sides run (required: two "
-                                "models measured against each other is not an "
-                                "A/B of the code)"))
-    bench_ab.add_argument("--provider", default="",
-                          help="claude / openai / kit / blablador")
-    bench_ab.add_argument("--backend", default="", choices=["", "api", "cli"])
-    bench_ab.add_argument(
-        "--repeat", type=int, default=3,
-        help=("Samples per task PER SIDE (default: 3). The interval is built "
-              "from these, so this is the noise knob: 1 cannot separate an "
-              "improvement from noise at all"))
-    bench_ab.add_argument(
-        "--task", default=[], action="append", dest="ab_task",
-        help=("Task ids or globs. Comma-separated and repeatable, like "
-              "`bench run --task`"))
-    bench_ab.add_argument(
-        "--tags", default=[], action="append",
-        help=("Select by capability word: a task's `behavior` tag (verify, "
-              "plan, scout, ask, act) or its `task_class` (chemistry, office, "
-              "generalist, ...). Comma-separated, repeatable"))
-    bench_ab.add_argument(
-        "--changes", default="",
-        help=("Select by the files a ref changed against --base: each file is "
-              "mapped to the capabilities whose tools/specialists/skills it "
-              "implements, and the report names the rule that selected each "
-              "task. e.g. --changes HEAD~3"))
-    bench_ab.add_argument(
-        "--budget", type=float, default=None,
-        help=("Daily core-hour limit (default: the nightly round's own "
-              "DEFAULT_DAILY_BUDGET_CORE_HOURS). An attempt that would push "
-              "the day past it is refused and named"))
-    bench_ab.add_argument(
-        "--seed", default="",
-        help=("Sampling seed asked of BOTH sides (default: the session's "
-              "configured seed, else the provider's default — the report says "
-              "which)"))
-    bench_ab.add_argument(
-        "--temperature", default="",
-        help="Sampling temperature asked of BOTH sides")
-    bench_ab.add_argument(
-        "--noise-from", default="", dest="noise_from",
-        help=("JSON report of a prior SAME-COMMIT run (bench ab --base X "
-              "--head X --json > noise.json): its measured flip rate is "
-              "reported beside the verdict, and the file is refused unless it "
-              "matches this run's model, repeat, seed, temperature and task "
-              "set"))
-    bench_ab.add_argument(
-        "--switch", default=[], action="append", dest="ab_switch",
-        help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
-              "with this environment key set (e.g. --switch "
-              "agent.compaction.candidate=1 vs no switch). Repeatable. The "
-              "sides differ in the switch and in nothing else, so both sides "
-              "must resolve to ONE commit. The name must be a behaviour "
-              "switch the agent reads (agent.compaction.candidate, "
-              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
-              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
-              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
-              "are refused"))
-    bench_ab.add_argument(
-        "--profile", default="", dest="ab_profile",
-        help=("Declared harness PROFILE: NAME=KEY=VALUE[,KEY=VALUE...]. The "
-              "same-commit pair runs this named set of agent settings on the "
-              "head side and none of them on the base side, so the sides "
-              "differ in the profile and in nothing else. Several settings "
-              "move together under ONE name, and the report credits the "
-              "difference to that name; --switch is the single-key form, and "
-              "the two cannot be combined. Every setting must be a behaviour "
-              "switch the agent reads (agent.compaction.candidate, "
-              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
-              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
-              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
-              "are refused. Example: --profile "
-              "\"classifier-off=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE=off\""))
-    bench_ab.add_argument("--json", action="store_true",
-                          help=("Print ONLY the raw measurement as JSON on "
-                                "stdout: the human report is suppressed and the "
-                                "progress log goes to stderr, so `bench ab ... "
-                                "--json > noise.json` saves a file "
-                                "--noise-from can read"))
-    bench_ab.add_argument("--gate", action="store_true",
-                          help=("Let the acceptance DECISION drive the exit "
-                                "code: a measured 'worse' exits 3, 'better' "
-                                "and 'not shown' stay 0, and a same-commit run "
-                                "refuses with 2 (it cannot decide). Without "
-                                "this flag the exit codes are 0/1/2 and the "
-                                "decision is a report line only"))
-    bench_ab.set_defaults(bench_action="ab")
+    from .cli_bench_lh import configure_parser as _lh_configure
+    _lh_configure(bench_sub)
 
+    _configure_bench_ab_parser(bench_sub)
+    _configure_bench_grounding_parser(bench_sub)
+
+
+    # The full-vs-baseline arm pair report (bench_arms).
+    from . import bench_arms as _barm2
+    _barm2.install_arms_verb(bench_sub)
     bench.set_defaults(func=cmd_bench, bench_action="run")
-
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -7657,6 +6468,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", dest="scoreboard_json",
         help="Print the report as JSON instead of a table")
     sb_p.set_defaults(func=_run_scoreboard_subcommand)
+
+    # compaction — read-only report on what survives a compaction, the
+    # context budget it ran against, and the turns a full context ended.
+    from .compaction_report import configure_parser as _compaction_configure
+    _compaction_configure(sub)
 
     # approvals — the other side of a supervised headless session
     appr = sub.add_parser(
@@ -7916,50 +6732,15 @@ def build_parser() -> argparse.ArgumentParser:
                           help="One tool (default: every waiting one)")
     pins_p.set_defaults(func=cmd_mcp_pins)
 
-    # doctor — aggregate prerequisite health report
-    doctor = sub.add_parser(
-        "doctor",
-        help="Check all prerequisites in one report (docs index, "
-             "credentials, binaries, deps, MCP, scheduler, inbox, "
-             "benchmark truth, memory store, disk); exit 1 on any FAIL",
-    )
-    doctor.add_argument("--workspace", default="",
-                        help="Workspace directory (default: current dir)")
-    doctor.add_argument("--live", action="store_true",
-                        help="Also ask the network: probe the MCP servers, "
-                             "check each stored provider key with its "
-                             "endpoint, and send the configured model one "
-                             "short prompt to see that it answers")
-    doctor.add_argument("--repair", action="store_true",
-                        help="Ask about, and apply with approval, every "
-                             "step that fixes a WARN/FAIL; refuses when stdin "
-                             "is not a terminal")
-    doctor.set_defaults(func=cmd_doctor)
+    # doctor — aggregate prerequisite health report; the parser block and the
+    # command live in cli_doctor.py (the swarm/cli_swarm pattern).
+    from .cli_doctor import configure_parser as _doctor_configure
+    _doctor_configure(sub)
 
-    # audit verify -- the audit log's hash chain (audit_log.verify)
-    audit_p = sub.add_parser("audit", help="Check the audit log for edited, "
-                             "removed or cut-off records")
-    audit_sub = audit_p.add_subparsers(dest="audit_action")
-    audit_verify = audit_sub.add_parser("verify", help="Verify the hash chain "
-        "of the audit log and its rotated weeks; exit 1 when one is not intact")
-    audit_verify.add_argument("--log", default="",
-                              help="One log file (default: ~/.delfin/"
-                                   "audit.log and every rotated week)")
-    audit_verify.add_argument("--json", action="store_true",
-                              help="Emit the reports as JSON")
-    # audit last [N] -- the newest N records through read_last_n (the one
-    # reader); the verdict on those bytes first, so a tampered log is named.
-    audit_last = audit_sub.add_parser(
-        "last", help="Show the newest audit records (default 20; the "
-                     "log's integrity verdict is printed first)")
-    audit_last.add_argument("count", nargs="?", default=20,
-                            help="How many records (default 20)")
-    audit_last.add_argument("--log", default="",
-                            help="One log file (default: ~/.delfin/audit.log)")
-    audit_p.set_defaults(func=cmd_audit)
-    from .audit_restart import add_arguments as _restart_arguments
-    _restart_arguments(audit_sub.add_parser("restart", help=(  # a person's act
-        "A person restarts the audit hash chain after a known break")))
+    # audit verify|last|rotate|restart -- the audit log's hash chain; the
+    # parser and the command live with the audit family (audit_cmd).
+    from .audit_cmd import add_audit_parser
+    add_audit_parser(sub, handler=cmd_audit)
 
     # capabilities / gate explain -- the boundary, read before a session
     # starts. Both read only; see delfin/agent/boundaries.py.
@@ -8080,96 +6861,10 @@ def build_parser() -> argparse.ArgumentParser:
     psize.set_defaults(func=cmd_prompt_size)
 
     # metrics — one row of numbers per commit: reachability, what each agent
-    # is offered, and quality with its spread. `compare` is the half that
-    # decides better / worse / within noise.
-    met = sub.add_parser(
-        "metrics",
-        help="Record, show or compare a commit's numbers per agent: unreached "
-             "capabilities, the tool surface and prompt size of the "
-             "generalist and every specialist, and quality with its spread",
-    )
-    met_sub = met.add_subparsers(dest="metrics_action", required=False)
-    met_rec = met_sub.add_parser(
-        "record", help="Measure this tree and append one row to the history")
-    met_rec.add_argument("--tree", default="",
-                         help="Tree to measure (default: the current directory)")
-    met_rec.add_argument("--history", default="",
-                         help="History directory or .jsonl file (default: "
-                              "~/.delfin/metrics_history)")
-    met_rec.add_argument("--commit", default="",
-                         help="Commit label for the row (default: read from "
-                              "the tree, with -dirty when it has changes)")
-    met_rec.add_argument("--json", action="store_true",
-                         help="Print the row as JSON")
-    met_rec.set_defaults(func=cmd_metrics)
-    met_show = met_sub.add_parser("show", help="Print a kept row")
-    met_show.add_argument("--commit", default="",
-                          help="Commit prefix to look up (default: the newest)")
-    met_show.add_argument("--history", default="", help="History to read")
-    met_show.add_argument("--json", action="store_true",
-                          help="Print the row as JSON")
-    met_show.add_argument("--bench-history", default="",
-                         help="Kept benchmark rounds to read quality from "
-                              "(default: the `bench history` store)")
-    met_show.set_defaults(func=cmd_metrics)
-    met_cmp = met_sub.add_parser(
-        "compare",
-        help="Two commits side by side: better / worse / within noise, "
-             "quality from the kept benchmark rounds")
-    met_cmp.add_argument("--old", default="",
-                         help="Older commit prefix (default: the oldest row)")
-    met_cmp.add_argument("--new", default="",
-                         help="Newer commit prefix (default: the newest row)")
-    met_cmp.add_argument("--history", default="", help="History to read")
-    met_cmp.add_argument("--json", action="store_true",
-                         help="Print the comparison as JSON")
-    met_cmp.add_argument("--bench-history", default="",
-                         help="Kept benchmark rounds to read quality from "
-                              "(default: the `bench history` store)")
-    met_cmp.set_defaults(func=cmd_metrics)
-    # The reachability/dead-name/coverage half LIVES beside record/show/
-    # compare rather than in a second command: `metrics` and the quality
-    # report ask the same instrument about the same commit, and two verbs
-    # for one question is how two answers drift apart. `report` names the
-    # rows for one tree, `diff` compares two revisions.
-    q_rep = met_sub.add_parser(
-        "report",
-        help="Per-name reachability, dead-code candidates, measured coverage "
-             "and the last benchmark per model for one tree (read only)",
-    )
-    q_rep.add_argument("--root", default="",
-                       help="Tree to scan (default: the current directory)")
-    q_rep.add_argument("--tree", default="",
-                       help="Same as --root (metrics' own spelling)")
-    q_rep.add_argument("--coverage", default="",
-                       help="Measured coverage: the nightly CI's "
-                            "coverage.xml (Cobertura) or a coverage.py "
-                            "JSON report; without it the coverage section "
-                            "says 'not measured'")
-    q_rep.add_argument("--bench-history", default="",
-                       help="Benchmark history root (default: the setting)")
-    q_rep.set_defaults(func=cmd_quality, quality_action="report")
-    q_diff = met_sub.add_parser(
-        "diff", help="Same report for two revisions, with better/worse named")
-    q_diff.add_argument("base", help="Base revision (commit, tag, HEAD~3)")
-    q_diff.add_argument("head", help="Head revision")
-    q_diff.add_argument("--root", default="",
-                        help="Repository to read (default: current directory)")
-    q_diff.add_argument("--tree", default="",
-                        help="Same as --root (metrics' own spelling)")
-    q_diff.add_argument("--coverage", default="",
-                        help="Measured coverage for the touched files: the "
-                             "nightly CI's coverage.xml or a coverage.py "
-                             "JSON report")
-    q_diff.add_argument("--bench-history", default="",
-                        help="Benchmark history root (default: the setting)")
-    q_diff.set_defaults(func=cmd_quality, quality_action="diff")
-    # A bare `metrics` must print what it can do. Without this the subparser
-    # leaves no `func` and main() raises `AttributeError: 'Namespace' object
-    # has no attribute 'func'` -- measured 2026-11-25. Defaulting the action
-    # to `record` instead would make the bare command spend 60 s measuring a
-    # tree for someone who asked what the options were.
-    met.set_defaults(func=cmd_metrics, metrics_action="")
+    # is offered, and quality with its spread; the parser block (record /
+    # show / compare / report / diff) and the handlers live in cli_metrics.py.
+    from .cli_metrics import configure_parser as _metrics_configure
+    _metrics_configure(sub)
 
     # friction — ranked refusals, slow turns and silent exits, with tasks
     fric = sub.add_parser(
@@ -8412,33 +7107,10 @@ def build_parser() -> argparse.ArgumentParser:
              "and the contract moved without a CONTRACT_VERSION bump")
     plugins_snapshot_p.set_defaults(func=_cmd_plugins)
 
-    # jobs — the cluster's jobs, read-only, without starting a session.
-    # Same query and watch files the monitor daemon uses (cli_jobs is
-    # the surface, job_monitor the mechanism).
-    jobs_p = sub.add_parser(
-        "jobs",
-        help="Your watched cluster jobs: id, state, elapsed, workspace "
-             "(read-only); `jobs watch` manages the monitor daemon",
-    )
-    jobs_p.add_argument("--json", action="store_true",
-                        help="Print the rows as JSON instead of the table")
-    jobs_p.set_defaults(func=cmd_jobs)
-
-    jobs_sub = jobs_p.add_subparsers(dest="jobs_action")
-    jobs_watch = jobs_sub.add_parser(
-        "watch",
-        help="Start, stop or report the job-monitor daemon (its setting "
-             "agent.job_monitor.enabled; the watch loop is LLM-free)",
-    )
-    jobs_watch.add_argument("--on", action="store_true",
-                            help="Enable job monitoring (persists the "
-                                 "setting; starts nothing)")
-    jobs_watch.add_argument("--off", action="store_true",
-                            help="Disable job monitoring (a running daemon "
-                                 "exits on its next pass)")
-    jobs_watch.add_argument("--status", action="store_true",
-                            help="Report daemon, setting and watched count "
-                                 "(default)")
+    # jobs — the cluster's jobs, read-only, without starting a session; the
+    # parser block and the command live in cli_jobs.py.
+    from .cli_jobs import configure_parser as _jobs_configure
+    _jobs_configure(sub)
 
     # ops status -- checkouts, dashboard servers, sessions and leftovers in
     # one read-only view (delfin/agent/ops_status.py). Every flag reads:
@@ -8728,7 +7400,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Test paths under tests/, e.g. tests/test_x.py")
     t6.add_argument("--run-dir", default=None,
                     help="Dir to write the job and collect logs "
-                         "(default: <repo>/.delfin/hpc_tests/<ref>-<time>)")
+                         "(default: hpc_tests/<ref>-<time> in the "
+                         "workspace's state directory, outside the repo)")
     t6.set_defaults(func=_cmd_test_on_slurm)
 
     # The terminal UI and the service its sessions live in. The handlers
@@ -8836,33 +7509,11 @@ def build_parser() -> argparse.ArgumentParser:
     dur.set_defaults(func=_cmd_durable)
 
     def _cmd_chemdarwin(args):
-        from delfin.agent.chemdarwin import benchmark as _bench
-        action = getattr(args, "chemdarwin_action", "") or ""
-        if action != "bench":
-            print("usage: delfin-agent chemdarwin bench [options]",
-                  file=sys.stderr)
-            return 2
-        # `--seed` is repeatable and defaults to None, so an absent flag means
-        # the declared default list rather than an empty sweep that would
-        # print a header and no rows.
-        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
-                                                    7, 8, 9, 10, 11, 12)
-        report = _bench.run_benchmark(
-            budget=args.budget,
-            seeds=seeds,
-            problem=_bench.Onemax(length=args.length),
-        )
-        if args.json:
-            import json as _json
-            print(_json.dumps({
-                "problem": report.problem,
-                "budget": report.budget,
-                "seeds": list(report.seeds),
-                "records": [r.as_dict() for r in report.records],
-            }, indent=2))
-        else:
-            print(_bench.format_report(report))
-        return 0
+        # The body lives in delfin/agent/chemdarwin/bench_cli.py beside the
+        # seam it drives: build_parser is under a line budget, and this verb
+        # grew (the four-arm mode), so the growth went there, not here.
+        from delfin.agent.chemdarwin.bench_cli import bench_command
+        return bench_command(args)
 
     # chemdarwin — the seams another team's swarm extends (package cf2).
     # One subcommand, two actions: `oracle` measures one candidate with xTB
@@ -8912,7 +7563,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="A seed to run; repeatable. Default: 1..12")
     chem_bench.add_argument(
         "--length", type=int, default=20,
-        help="onemax bit length (default 20)")
+        help="onemax bit length (default 20; pair mode only)")
+    chem_bench.add_argument(
+        "--arms", choices=("pair", "four"), default="pair",
+        help="'pair': the built-in GA-vs-random onemax comparison "
+             "(default). 'four': the four comparison arms (archive-driven, "
+             "its matched ablation, random neighbourhood, the GB_GA port) "
+             "interleaved at equal budget on one chemical domain, with "
+             "paired per-seed differences (default pair)")
     chem_bench.add_argument(
         "--json", action="store_true",
         help="Print the records as JSON")
@@ -9089,7 +7747,6 @@ def cmd_automations(args) -> int:
     return 2
 
 
-
 def main(argv: list[str] | None = None) -> int:
     # A probe or an interview driven through here is nobody's session:
     # with DELFIN_SCRATCH_STATE set it keeps its history, memory, profile
@@ -9116,12 +7773,15 @@ def main(argv: list[str] | None = None) -> int:
     _install_env.shared_install_env()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
+    from delfin import hpc_guard as _hpc_guard, native_windows as _nw
+    _nw.printable_output()
     args = parser.parse_args(_route_argv(argv, _subcommand_names(parser)))
+    if _nw.refuses_agent(args, (cmd_chat, cmd_run, cmd_doctor, cmd_capabilities)):
+        return _nw.REFUSED
     # Never on a shared cluster login node (account suspension 2026-11-10,
     # issue #640): a session, a turn or the TUI started there moves onto a
     # compute node (srun --pty); a swarm start or the schedule daemon is
     # refused. Light commands stay. Off a login node this does nothing.
-    from delfin import hpc_guard as _hpc_guard
     _hpc_guard.keep_cli_off_login_node(getattr(args, "func", None), args, argv)
     if getattr(args, "func", None) in (cmd_chat, cmd_run):
         guard_principles_or_exit()
@@ -9141,12 +7801,10 @@ def main(argv: list[str] | None = None) -> int:
         _exported = _process_guard.exported_provider_keys()
         # One line and no question (a question here took the task typed
         # ahead as its answer); unconditional, for a key only a file holds.
-        _done = _process_guard.put_exported_keys_away(_exported)
-        if _done:
+        if _done := _process_guard.put_exported_keys_away(_exported):
             print(_done, file=sys.stderr)
         elif _exported:
-            print("Warning: "
-                  + _process_guard.exported_key_advice(_exported),
+            print("Warning: " + _process_guard.exported_key_advice(_exported),
                   file=sys.stderr)
 
         def _end_with_everything() -> None:
@@ -9155,7 +7813,7 @@ def main(argv: list[str] | None = None) -> int:
 
         _lifeline.watch(_end_with_everything)
     try:
-        return int(args.func(args) or 0)
+        return int(_nw.answered(args.func, args) or 0)
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return 130

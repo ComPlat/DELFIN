@@ -27,7 +27,11 @@ class ServiceProcess:
     def __init__(self, tmp_path: Path, *, idle_exit: float = 120.0,
                  start: bool = True):
         from conftest import child_env
+        import _person_side
 
+        # Its windows are this suite's process: refused as the person where
+        # an agent's shell started the suite (tests/_person_side.py).
+        _person_side.skip_if_an_agent_started_the_suite()
         self.tmp = tmp_path
         # The suite's one way to give a child its own HOME and scratch state.
         self.env = child_env(tmp_path)

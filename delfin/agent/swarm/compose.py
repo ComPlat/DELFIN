@@ -136,6 +136,13 @@ the cost of ignoring it is written next to it.
     naming the models that wrote the commits. No model, provider or site
     name anywhere else in that text.
 
+21. THE TOOLS ON YOUR PATH ARE ALL THE TOOLS THERE ARE. The operator's
+    toolchains (node, npm, cargo, go, and bun where this host has it) are
+    first on your PATH. If `command -v bun` prints nothing, this cage has
+    no bun: do not look for it in the home directory or anywhere else --
+    24,213 such looks were refused, none found one. Say in PR.md which
+    check you could not run.
+
 WHAT IS NOT SCORED: the number of things you change. One change with a
 before/after measurement beats five without.
 """
@@ -364,11 +371,16 @@ report what happened, command and output.
 
 
 def _family(model: str) -> str:
-    try:
-        from .land import model_family
-        return model_family(model)
-    except Exception:
-        return ""
+    """The table family of ``model``, unchecked, for refusing only.
+
+    Compose uses a family solely to REFUSE a reviewer of the lander's own
+    family, never to allow one, so an alias keeps its table family here even
+    when no endpoint has vouched for it: a lack of evidence must not let a
+    same-family pair through. The landing gate (``land.model_family``) checks
+    aliases because there a family is what admits a review.
+    """
+    from . import land
+    return land.MODEL_FAMILY.get((model or "").strip(), "")
 
 
 def _branch_of(ref: str) -> str:
@@ -475,15 +487,25 @@ Check the bundle against these rules too; each breach is a finding:
 
 {_rules_text(BUILD_RULES, land_ref=land_ref, base=base)}
 
-Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings". Then one
-row per finding: severity (blocks / should fix / note), file:line, what is
-wrong, the evidence (command and its output, or the caller), and the
-smallest fix. A finding you could not confirm is not a finding -- leave it
-out or mark it "unconfirmed". No account names, home paths or person names."""
+Write scratch/REVIEW.md: first line "REVIEW {key}: <n> findings", second line
+"VERDICT: BLOCK" or "VERDICT: PASS". Then one row per finding: severity
+(blocks / should fix / note), file:line, "trigger: <the input, call or
+condition under which it goes wrong>", what is wrong, the evidence (command
+and its output, or the caller), and the smallest fix. A finding you could not
+confirm is not a finding -- leave it out or mark it "unconfirmed".
+
+The verdict has two values and one rule. BLOCK only with at least one finding
+ranked above a note that names a file and line of the bundle's diff AND a
+concrete trigger; otherwise PASS. A risk without a located, triggerable
+defect -- a wish for a test, a stale comment, a number in a report you could
+not re-derive -- is a note: write it down, it does not block. The bundle
+counts as blocked when reviewers of two model families block on the same
+file, or one blocking finding is "blocks" or about security.
+No account names, home paths or person names."""
 
 
 def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dict,
-            lander: dict, reviewer: dict, fixer: dict, base: str = "origin/main",
+            lander: dict, reviewer: dict | list[dict], fixer: dict, base: str = "origin/main",
             stages: tuple = ("arms", "integrate", "land", "review", "fix"),
             quorum: int = 2, quorum_wait_s: int = 10800, rules: str = DELIVERY_RULES,
             real_runs: str = REAL_RUNS, arm_refs: dict | None = None) -> list[dict]:
@@ -492,7 +514,8 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
     ``packages``: ``[{"id", "title", "body"}]`` -- ``body`` is the package's
     own brief (what to do, which files, which suites, what to measure).
     ``arms``, ``integrator``, ``lander``, ``reviewer``, ``fixer``: each
-    ``{"provider", "model"}`` (``arms`` a list, one per arm). The reviewers
+    ``{"provider", "model"}`` (``arms`` a list, one per arm; ``reviewer`` a
+    spec or a list the review roles take in turn). The reviewers
     must be of another model family than the lander when both families are
     known. ``stages`` leaves out what is not wanted (no arms: the integrator
     works the package itself). ``arm_refs`` names arms that already ran, per
@@ -504,13 +527,20 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
     arm_refs = dict(arm_refs or {})
     if "arms" in stages and len(arms) < 1:
         raise wave.WaveError("arms needs at least one {provider, model}")
-    lf, rf = _family(lander.get("model", "")), _family(reviewer.get("model", ""))
-    if "review" in stages and lf and rf and lf == rf:
-        raise wave.WaveError(f"the reviewers are of the lander's family ({lf}); "
-                             "a review of a model's work by its own family is not independent")
+    # ``reviewer`` may be a list: the roles take the specs in turn, so two
+    # families review one bundle and a block can rest on their agreement
+    # (``review_verdict.bundle_verdict``).
+    reviewers = list(reviewer) if isinstance(reviewer, (list, tuple)) else [reviewer]
+    if not reviewers:
+        raise wave.WaveError("reviewer needs at least one {provider, model}")
+    lf = _family(lander.get("model", ""))
+    for rf in (_family(r.get("model", "")) for r in reviewers):
+        if "review" in stages and lf and rf and lf == rf:
+            raise wave.WaveError(f"the reviewers are of the lander's family ({lf}); "
+                                 "a review of a model's work by its own family is not independent")
 
     def m(spec: dict) -> dict:
-        return {k: spec[k] for k in ("provider", "model") if spec.get(k)}
+        return {k: spec[k] for k in ("provider", "model", "effort") if spec.get(k)}
 
     tasks: list[dict] = []
     finals: list[str] = []
@@ -543,7 +573,10 @@ The arms (their branches are in this repository's refs):
 
 STEPS
 1. Control: on your untouched tree ({base}) run the suites the package
-   names and record the numbers in scratch/PR.md.
+   names, leaving each report on disk (pytest -q <selection>
+   --junitxml=scratch/control.xml), and record the numbers in scratch/PR.md.
+   Every number or "measured" you write is checked against the reports you
+   leave in scratch/ the moment you end: claim only what they show.
 2. For each arm: `git log --oneline {base}..<its branch>`, read the diff and
    its report. Do not trust the report: re-run its new tests on {base}
    (red, for the reason they name) and on its branch (green). An arm may
@@ -636,11 +669,11 @@ THE LANDING RULES -- each one is a landing that measured its absence:
 {rules}"""})
     revs = []
     if "review" in stages and "land" in stages:
-        for key in REVIEW_FOCUS:
+        for i, key in enumerate(REVIEW_FOCUS):
             rid = f"zz-rev-{key}"
             revs.append(f"{run}/{rid}")
             tasks.append({"id": rid, "base": f"wave/{land_ref}", "seconds": 10800, "turns": 150,
-                          **m(reviewer), "after": [f"{land_ref}.final"],
+                          **m(reviewers[i % len(reviewers)]), "after": [f"{land_ref}.final"],
                           "collect": [land_ref, *finals],
                           "no_realrun": True, "land": "none",
                         "brief": reviewer_brief(key, run=run, land_ref=land_ref, base=base)})

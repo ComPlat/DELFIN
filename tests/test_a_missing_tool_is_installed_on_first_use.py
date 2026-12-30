@@ -111,22 +111,33 @@ def test_the_status_note_is_short_and_says_what_happens(fake_installer):
 def test_the_template_shows_the_goat_method_choices_and_validates():
     from delfin.config import validate_control_text
     from delfin.dashboard import goat_method
-    from delfin.define import TEMPLATE
+    from delfin.define import OLD_TEMPLATE, TEMPLATE
 
-    assert "global_opt_method=[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]" in TEMPLATE
-    assert "global_opt_mlip_model=" in TEMPLATE and "global_opt_time_limit=" in TEMPLATE
-    assert goat_method.read_method(TEMPLATE) == (goat_method.XTB, "[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]")
-    assert not [e for e in validate_control_text(TEMPLATE, converts_smiles=True) if "global_opt" in e]
-    assert tool_install.needed_for_control(TEMPLATE, input_is_smiles=False) == []
+    # Both heads: the one shipped before 23.12.2026 and the shipped one.
+    old_list = "[xtb|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]"
+    new_list = "[XTB2|GXTB|XTB1|XTB0|XTBFF|mlip:aimnet2|mlip:orb|mlip:mace|mlip:uma]"
+    assert "global_opt_method=" + old_list in OLD_TEMPLATE
+    assert "global_opt_mlip_model=" in OLD_TEMPLATE and "global_opt_time_limit=" in OLD_TEMPLATE
+    assert "global_opt_method=" + new_list in TEMPLATE
+    for head, choices in ((OLD_TEMPLATE, old_list), (TEMPLATE, new_list)):
+        assert goat_method.read_method(head) == (goat_method.XTB, choices)
+        assert not [e for e in validate_control_text(head, converts_smiles=True) if "global_opt" in e]
+        assert tool_install.needed_for_control(head, input_is_smiles=False) == []
 
 
-def test_validate_control_names_a_missing_tool(tmp_path, monkeypatch, capsys):
+def test_the_line_under_the_control_names_a_missing_tool(tmp_path, monkeypatch):
+    # No VALIDATE button any more (user, 24.12.2026): the live line under
+    # the CONTROL names the tool SUBMIT installs first.
     pytest.importorskip("ipywidgets")
+    import types
+
     from delfin.dashboard import tab_submit
     from delfin.dashboard.context import DashboardContext
 
     monkeypatch.setattr(tool_install, "is_present", lambda name: False)
     monkeypatch.setenv("DELFIN_AUTO_INSTALL_QM_TOOLS", "1")
+    monkeypatch.setattr(tab_submit.threading, "Timer", lambda _d, function: types.SimpleNamespace(
+        start=function, cancel=lambda: None, daemon=False))
     for name in ("calc", "archive", "office"):
         (tmp_path / name).mkdir()
     ctx = DashboardContext(calc_dir=tmp_path / "calc", archive_dir=tmp_path / "archive",
@@ -135,9 +146,5 @@ def test_validate_control_names_a_missing_tool(tmp_path, monkeypatch, capsys):
     _tab, refs = tab_submit.create_tab(ctx)
     refs["coords_widget"].value = "CCO"
     refs["control_widget"].value = CONTROL
-    shown = []
-    monkeypatch.setattr("builtins.print", lambda *a, **k: shown.append(" ".join(map(str, a))))
-    refs["handle_validate_control"](None)
-    text = "\n".join(shown)
-    assert "Tools (non-blocking):" in text
+    text = refs["control_check"].value
     assert "rxembed: not installed, SUBMIT installs it first" in text

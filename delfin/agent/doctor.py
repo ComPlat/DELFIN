@@ -30,7 +30,10 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from . import provider_table as _provider_table
 from . import safe_git
+from .doctor_cluster import check_cluster_install as _check_cluster_install
+from .office_parts.formats import OFFICE_INSTALL_COMMAND
 
 PASS = "PASS"
 WARN = "WARN"
@@ -40,13 +43,12 @@ _ICONS = {PASS: "✅", WARN: "⚠️", FAIL: "❌"}
 
 # Provider label → credential name consumed by the engine (see
 # ``credentials._WELL_KNOWN_KEYS``).  Labels are what the report shows;
-# values are looked up but NEVER printed.
-_PROVIDER_KEYS: tuple[tuple[str, str], ...] = (
-    ("KIT", "KIT_TOOLBOX_API_KEY"),
-    ("Blablador", "BLABLADOR_API_KEY"),
-    ("Anthropic", "ANTHROPIC_API_KEY"),
-    ("OpenAI", "OPENAI_API_KEY"),
-)
+# values are looked up but NEVER printed — derived from the one provider
+# table, so a provider added there is reported without editing this tuple.
+_PROVIDER_KEYS: tuple[tuple[str, str], ...] = tuple(
+    (_provider_table.provider_labels()[provider], env)
+    for provider, env in _provider_table.key_names().items()
+    if provider in _provider_table.provider_labels())
 
 _CHEM_BINARIES: tuple[str, ...] = ("xtb", "orca")
 _PYTHON_DEPS: tuple[str, ...] = ("rdkit", "openbabel")
@@ -182,10 +184,10 @@ def _stale_documents(index: dict) -> list[str]:
 
 def _check_credentials(ctx: dict) -> list[dict]:
     """Which providers have keys — presence only, values never shown."""
-    from .credentials import load_credential
+    from .credential_read import read_credential
 
     have = [label for label, name in _PROVIDER_KEYS
-            if bool(load_credential(name))]
+            if bool(read_credential(name))]
     missing = [label for label, _ in _PROVIDER_KEYS if label not in have]
     if not have:
         return [_row(
@@ -1073,7 +1075,7 @@ def _check_document_backends(ctx: dict) -> list[dict]:
                 label, WARN,
                 f"{dist} not importable ({type(exc).__name__}) — "
                 f"{capability} unavailable",
-                "pip install 'delfin-complat[office]'",
+                OFFICE_INSTALL_COMMAND,
             ))
         else:
             out.append(_row(label, PASS, f"{dist} available"))
@@ -1372,6 +1374,7 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("terminal window", "_check_tui"),
     ("MLIP", "_check_mlip"),
     ("provider live", "_check_provider_live"),
+    ("cluster install", "_check_cluster_install"),
 )
 
 

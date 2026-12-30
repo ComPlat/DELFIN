@@ -200,15 +200,17 @@ class TestControlRunsPassScienceRules:
             self, tmp_path, caplog):
         """The metals the SMILES names must reach the rules.
 
-        Platinum is 5d (``_TM_D45`` in ``delfin/utils.py``), so DELFIN's own
-        basis policy (``utils.set_main_basisset``) upgrades a plain
-        ``def2-SVP`` to ``ZORA-def2-SVP`` for it — that basis carries a
-        relativistic mark, so the ``relativistic-required`` rule stays
-        SILENT and the run is not nagged. The defect this test pins is the
-        opposite one: a metal that reaches the adapter but whose basis was
-        NOT upgraded. Both halves are asserted here, because passing
-        ``metals`` through and then ignoring them reproduces the silent
-        run the audit item is about.
+        Platinum is 5d (``_TM_D45`` in ``delfin/utils.py``), so with
+        relativity=ZORA DELFIN's own basis policy (``utils.set_main_basisset``)
+        upgrades a plain ``def2-SVP`` to ``ZORA-def2-SVP`` for it — that basis
+        carries a relativistic mark, so the ``relativistic-required`` rule
+        stays SILENT and the run is not nagged. (With relativity=none the
+        policy keeps def2 and ORCA's def2-ECP instead, see
+        tests/test_relativity_none_heavy_metal_def2_ecp.py.) The defect this
+        test pins is the opposite one: a metal that reaches the adapter but
+        whose basis was NOT upgraded. Both halves are asserted here, because
+        passing ``metals`` through and then ignoring them reproduces the
+        silent run the audit item is about.
 
         The input that must fail: a spec step whose ``kwargs`` carry no
         ``metals`` while the SMILES names Pt — that is exactly what
@@ -217,6 +219,8 @@ class TestControlRunsPassScienceRules:
         from delfin.tools.science_gate import control_config_to_spec
 
         path = _control(tmp_path, smiles="[Pt+2]", charge=2, mult=1)
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "relativity=none", "relativity=ZORA"), encoding="utf-8")
         config = read_control_file(str(path))
         step = control_config_to_spec(config)["steps"][0]["kwargs"]
         assert step.get("metals") == ["Pt"], (

@@ -1,7 +1,7 @@
 ---
 name: approach-a-task
 description: Solve the task, and solve it the right way — goal first, evidence before claims, gaps reported
-domains: code, data, web, general
+domains: general
 ---
 # Approach a task: solve it, and solve it the right way
 

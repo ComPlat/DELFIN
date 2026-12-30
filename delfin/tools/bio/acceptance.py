@@ -116,7 +116,7 @@ def validate_reference(reference, plan):
     nodes = {node["id"] for node in plan["nodes"]}
     seen = set()
     for check in checks:
-        if not isinstance(check, dict) or set(check) != {
+        if not isinstance(check, dict) or set(check) - {"rtol"} != {
             "node",
             "path",
             "expected",
@@ -137,6 +137,8 @@ def validate_reference(reference, plan):
             not finite(check["expected"])
             or not finite(check["atol"])
             or check["atol"] < 0
+            or not finite(check.get("rtol", 0))
+            or check.get("rtol", 0) < 0
         ):
             raise ValueError(
                 "reference requires finite expectation and nonnegative tolerance"
@@ -162,7 +164,10 @@ def assess(manifest, reference):
                 actual = actual[key]
             if not finite(actual):
                 raise ValueError("observable must be finite numeric data")
-            passed = abs(actual - check["expected"]) <= check["atol"]
+            tolerance = check["atol"] + check.get("rtol", 0) * abs(check["expected"])
+            if not finite(tolerance):
+                raise ValueError("reference tolerance overflow")
+            passed = abs(actual - check["expected"]) <= tolerance
             error = None if passed else "outside reference tolerance"
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             actual, passed, error = None, False, str(exc)

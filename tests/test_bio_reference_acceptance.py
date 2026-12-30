@@ -353,3 +353,33 @@ def test_invalid_native_journal_is_reported_without_hiding_exception(
 
 def test_out_of_range_numeric_observable_fails_without_losing_report(reference_case):
     assert assess(manifest(10**400), reference_case[1])["status"] == "failed"
+
+
+def test_relative_tolerance_uses_reference_scale_and_defaults_to_zero(reference_case):
+    plan, ref = reference_case
+    check = ref['checks'][0]
+    check.update(expected=100, atol=1)
+    assert assess(manifest(102), ref)['status'] == 'failed'
+    check['rtol'] = 0.02
+    validate_reference(ref, plan)
+    assert assess(manifest(103), ref)['status'] == 'passed'
+    assert assess(manifest(103.01), ref)['status'] == 'failed'
+    check.update(expected=0, atol=0.1, rtol=100)
+    assert assess(manifest(0.11), ref)['status'] == 'failed'
+
+
+@pytest.mark.parametrize('rtol', [-1, True, float('nan'), float('inf'), '0.1'])
+def test_invalid_relative_tolerance_is_rejected(reference_case, rtol):
+    plan, ref = reference_case
+    ref['checks'][0]['rtol'] = rtol
+    with pytest.raises(ValueError, match='tolerance'):
+        validate_reference(ref, plan)
+
+
+def test_overflowing_relative_tolerance_cannot_pass(reference_case):
+    plan, ref = reference_case
+    ref['checks'][0].update(expected=1e308, rtol=1e308)
+    validate_reference(ref, plan)
+    report = assess(manifest(-1e308), ref)
+    assert report['status'] == 'failed'
+    assert 'overflow' in report['checks'][0]['error']

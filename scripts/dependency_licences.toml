@@ -5,6 +5,11 @@
 # reports (--from=mixed); a different string fails the check until someone
 # reads the licence again and updates the entry. `spdx` is what the review
 # found, `reason` says what was read and what follows from it.
+# `only_in_extras` (optional) limits where the package may come from: the
+# check fails when the core or an extra not named there requires it, so a
+# copyleft package reviewed for an opt-in extra cannot slide into the agent
+# install. A package another one pulls in is caught through its parent's
+# entry; its own entry covers a later direct requirement.
 
 [[package]]
 name = "openbabel-wheel"
@@ -95,31 +100,43 @@ own licence.
 [[package]]
 name = "formulas"
 licence = "European Union Public Licence 1.1 (EUPL 1.1)"
-spdx = "EUPL-1.1"
-reviewed = "2026-12-22"
+spdx = "EUPL-1.1+"
+reviewed = "2026-12-23"
+only_in_extras = ["office", "full"]
 reason = """
-formulas 1.3.4, copyright European Commission (JRC). dist-info/licenses/
+formulas 1.3.4, copyright European Commission (JRC) and Vincenzo Arcidiacono.
+METADATA License field "EUPL 1.1+", classifier EUPL 1.1; dist-info/licenses/
 LICENSE.txt is the EUPL v1.1 text; the source headers say "Licensed under the
-EUPL" without a version, so v1.1 is what the distribution grants. Imported
-lazily by delfin/dashboard/spreadsheet_view.py to evaluate a cell's formula;
-DELFIN does not modify or ship it. Installed by the extras [agent] and
-[office]; missing, the grid shows the formula and says why. The EUPL's
-copyleft covers works derived from formulas itself; its compatibility list
-names GPL-2.0, not LGPL-3.0, so a redistributed bundle that contains a
-modified formulas together with DELFIN needs a legal check
-(THIRD_PARTY_NOTICES.md section 3). An engineering reading, not legal advice.
+EUPL" without a version. Nothing restricts it to v1.1 only, and the v1.1
+copyleft clause (Art. 5) lets a redistributor use "a later version of this
+Licence unless the Original Work is expressly distributed only under this
+version". EUPL v1.2, the later version, lists LGPL-2.1 and LGPL-3.0 among its
+compatible licences (v1.1's own appendix lists only GPL-2.0, OSL, CPL, EPL,
+CeCILL). Imported lazily by delfin/dashboard/spreadsheet_view.py to evaluate a
+cell's formula; DELFIN neither modifies nor ships it, and without it the grid
+shows the formula and names the [office] extra. Installed by the extras
+[office] and [full] only: since 2026-12-27 [agent] does not carry it, so an
+agent install contains no EUPL code, and only_in_extras makes the licence
+check fail when the core or any other extra requires it. Compatible with
+distributing DELFIN under LGPL-3.0-or-later. An engineering reading, not
+legal advice.
 """
 
 [[package]]
 name = "schedula"
 licence = "European Union Public Licence 1.1 (EUPL 1.1)"
-spdx = "EUPL-1.1"
-reviewed = "2026-12-22"
+spdx = "EUPL-1.1+"
+reviewed = "2026-12-23"
+only_in_extras = ["office", "full"]
 reason = """
-schedula 1.6.15, copyright Vincenzo Arcidiacono. Dependency of formulas,
-never imported by DELFIN directly. dist-info/licenses/LICENSE.txt is the EUPL
-v1.1 text; the headers say "Licensed under the EUPL" without a version. Same
-reading as formulas.
+schedula 1.6.15, copyright Vincenzo Arcidiacono. A dependency of formulas
+(Requires-Dist of formulas 1.3.4), never imported by DELFIN directly.
+METADATA License field "EUPL 1.1+", dist-info/licenses/LICENSE.txt is the
+same EUPL v1.1 text as formulas', the headers say "Licensed under the EUPL"
+without a version. Same reading as formulas: v1.1 or later, and v1.2 lists
+LGPL-3.0 as compatible. It arrives only with formulas, so only through
+[office] and [full]; only_in_extras also fails the check should it ever be
+required directly by another extra.
 """
 
 [[package]]
@@ -127,6 +144,7 @@ name = "odfpy"
 licence = "Apache Software License; GNU General Public License (GPL); GNU Library or Lesser General Public License (LGPL)"
 spdx = "LGPL-2.1-or-later AND GPL-2.0-or-later AND (Apache-2.0 OR GPL-2.0-or-later)"
 reviewed = "2026-12-22"
+only_in_extras = ["office", "full"]
 reason = """
 odfpy 1.4.1 (Soren Roug, European Environment Agency, and contributors). The
 licence is per file, not one choice for the package: odf/opendocument.py and
@@ -136,5 +154,111 @@ delfin/agent/office.py imports opendocument, namespaces and teletype to READ
 .ods/.odt (writing ODF is refused). GPL-2.0-or-later and LGPL-2.1-or-later are
 compatible with DELFIN's LGPL-3.0-or-later; a distributed combination that
 includes odf/teletype.py is under GPL-3.0 terms. Installed by the extras
-[agent] and [office] only.
+[office] and [full] only (no longer by [agent], since 2026-12-27); without
+it an .ods/.odt read is refused with the [office] install line.
+"""
+
+[[package]]
+name = "crem"
+licence = "BSD License"
+spdx = "BSD-3-Clause"
+reviewed = "2026-12-24"
+reason = """
+DrrDom/crem (Polishuk et al.), CReM: chemically reasonable mutations by
+fragment replacement. The reviewed terms are the LICENSE.txt of the upstream
+repository, BSD-3-Clause, read in docs/design/chemdarwin-licence-audit.md.
+NOT a dependency of DELFIN and NOT installed by any change here: no extra
+pulls it, the licence job never sees it, and delfin/chemdarwin/space.py
+imports it only under guard (CReMSource refuses by name when it is absent).
+An operator who installs it into their own environment to run
+``delfin chemdarwin space --source crem:mutate`` gets the terms from this
+entry; the entry's "licence" string is the classifier string pip-licenses
+reports for a BSD package and must be re-read against the installed
+metadata the first time the package actually appears in a licence report
+(tests/test_the_crem_source_mutates_from_a_database_the_caller_supplies.py
+pins the entry's presence and its not-installed wording).
+"""
+
+[[package]]
+name = "selfies"
+licence = "Apache Software License"
+spdx = "Apache-2.0"
+reviewed = "2026-12-26"
+reason = """
+aspuru-guzik-group/selfies (Krenn et al.), the SELFIES string representation
+in which every token sequence decodes to a valid molecule. The reviewed
+terms are the LICENSE of the upstream repository, Apache-2.0, read in
+docs/design/chemdarwin-licence-audit.md and confirmed against the installed
+distribution's metadata (selfies 2.2.0, "License :: OSI Approved :: Apache
+Software License"). NOT a dependency of DELFIN and NOT installed by any
+change here: no extra pulls it, the licence job never sees it, and
+delfin/chemdarwin/strings.py imports it only under guard (SelfiesSource
+refuses by name when it is absent). An operator who installs it into their
+own environment to run ``delfin chemdarwin space --source selfies:mutate``
+gets the terms from this entry. The STONED edit set the module implements
+comes from the paper (Chem. Sci. 12, 7079 (2021)), not from
+the-matter-lab/stoned-selfies, which carries no licence file at all --
+no line of that repository is used.
+"""
+
+
+# Extras the "dependency licences" job does not install. It installs
+# `.[full]` (core + chem + agent + docs + office, see packaging.yml);
+# tests/test_every_extra_is_licence_checked.py fails for any package of an
+# extra that is neither installed by that job nor in a group below, and for a
+# group entry whose extra the job does install after all. Adding an extra, or
+# a package to one of the default extras, therefore needs a decision here.
+# THIRD_PARTY_NOTICES.md section 3 and LICENSE_GUARD.md record the licences
+# of the copyleft ones among them.
+
+[[unchecked_extra]]
+extras = ["pdf", "dev"]
+reason = """
+PyMuPDF is AGPL-3.0 and kept out of the checked set on purpose: the check
+would have to allow-list it for every environment. Reviewed in
+THIRD_PARTY_NOTICES.md section 3; [dev] carries it only for the test jobs,
+together with test tooling (pytest, ruff, black, flake8, hypothesis).
+"""
+
+[[unchecked_extra]]
+extras = ["test"]
+reason = """
+Test runner only (pytest, pytest-timeout), installed by the CI test jobs and
+never by a user's agent or chemistry install; both are MIT.
+"""
+
+[[unchecked_extra]]
+extras = ["web", "messenger", "keyring", "browser"]
+reason = """
+Small opt-in integrations a person asks for by name (metasearch, a messenger
+socket, the system keyring, a headless browser). ddgs and playwright are
+reviewed in LICENSE_GUARD.md; websockets 17.1 declares BSD-3-Clause; keyring
+is unread (not installed where this list was written).
+"""
+
+[[unchecked_extra]]
+extras = ["lab-gpio", "lab-mqtt", "lab-opcua"]
+reason = """
+Lab drivers that need hardware or a broker; libgpiod bindings (LGPL), paho-mqtt
+(EPL-2.0 or EDL-1.0) and asyncua (LGPL-3.0) are reviewed in
+THIRD_PARTY_NOTICES.md section 3. Each is imported only when its driver
+reaches a real device or broker.
+"""
+
+[[unchecked_extra]]
+extras = ["pymol", "csp", "orca", "analysis", "weddell"]
+reason = """
+Optional science tools that need system libraries or an external program
+(PyMOL, MPI, ORCA's OPI) or are imported only by one workflow. orca-pi
+(GPL-3.0) is reviewed in THIRD_PARTY_NOTICES.md section 3.
+"""
+
+[[unchecked_extra]]
+extras = ["mlp", "mlp-full", "mlp-materials", "ai-foundation", "ai-retro",
+          "ai-screening", "ai-complex"]
+reason = """
+Machine-learning stacks of several gigabytes (torch and CUDA wheels) that do
+would multiply the job's install time. molSimplify (GPL-3.0) is reviewed in
+THIRD_PARTY_NOTICES.md section 3; the rest is read when one of them becomes
+part of a checked extra.
 """

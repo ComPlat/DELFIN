@@ -144,7 +144,7 @@ def test_tool_handler_exception_does_not_crash_turn(client, monkeypatch):
     def _boom(name, args, permissions=None):
         raise RuntimeError("handler blew up")
 
-    monkeypatch.setattr(ac._doc_executor, "execute", _boom)
+    monkeypatch.setitem(vars(ac._doc_executor), "execute", _boom)
     events, _ = _drive(client, [_tool_round("read_file", "{}"), _final()])
     results = _tool_results(events)
     assert results, "no tool_result — the exception escaped the turn"

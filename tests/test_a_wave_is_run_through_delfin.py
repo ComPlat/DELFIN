@@ -93,8 +93,11 @@ def waves(tmp_path, monkeypatch):
     member.write_text(_MEMBER)
     # A slice of the test's own: the shipped name is the live swarm's, and an
     # emergency stop in a test stopped it, ending a running wave (2026-11-24).
+    # The composed waves here name a kit model on purpose (the daily-quota
+    # case below), so the shipped exclusion of kit.* (roster.excluded_model)
+    # is lifted the way an operator lifts it: an empty list.
     cfg = dict(wave._DEFAULTS, waves_root=str(root), min_available_gb=0, max_load_per_core=1e9,
-               slice=f"delfin-test-{os.getpid()}.slice")
+               slice=f"delfin-test-{os.getpid()}.slice", excluded_models=[])
     monkeypatch.setattr(wave, "settings", lambda: dict(cfg))
     # The daily-quota counter and the provider table: a private runtime
     # directory (both readers write it) and empty settings (the shipped
@@ -403,10 +406,16 @@ def test_a_real_run_request_is_checked():
 def test_the_real_runs_hand_each_provider_the_key_its_client_reads():
     import inspect
     from delfin.agent import api_client as A
+    from delfin.agent import provider_table
     src = inspect.getsource(A.create_client)
+    # The client reads each provider's key name from the one provider table,
+    # so the run's key map must name the same variable the table records.
     for provider, key in realrun.PROVIDER_KEYS.items():
-        assert key in src or key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY") and key in inspect.getsource(A), (provider, key)
-    assert 'key_env_var="KIT_TOOLBOX_API_KEY"' in src and 'key_env_var="BLABLADOR_API_KEY"' in src
+        assert provider_table.key_names().get(provider) == key, (provider, key)
+    assert "key_env_var=_kit_record.key_env" in src
+    assert "key_env_var=_bla_record.key_env" in src
+    assert provider_table.PROVIDERS["kit"].key_env == "KIT_TOOLBOX_API_KEY"
+    assert provider_table.PROVIDERS["blablador"].key_env == "BLABLADOR_API_KEY"
 
 
 # -- the tick and the brake -----------------------------------------------------------
@@ -475,7 +484,7 @@ def test_an_emergency_stop_in_a_test_never_reaches_the_live_slice(waves):
     guard.emergency_stop("test")
     guard.clear_stop()
     assert waves["systemctl"] == [["stop", f"delfin-test-{os.getpid()}.slice"]]
-    assert wave._DEFAULTS["slice"] not in json.dumps(waves["systemctl"])
+    assert wave.LIVE_SLICE not in json.dumps(waves["systemctl"])
 
 
 def test_a_run_keeps_its_limit_when_the_tick_starts_the_rest(waves):

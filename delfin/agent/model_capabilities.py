@@ -479,16 +479,10 @@ _STATIC_PREFIX: tuple[tuple[str, dict[str, Any]], ...] = (
 # family name. The KIT gateway lists kit.*, azure.* AND google.* ids, so all
 # three must be stripped before family matching — otherwise a served id
 # silently falls through to the heuristic default and mis-gates tools.
-_PROVIDER_PREFIXES = ("kit.", "azure.", "google.")
-
-
-def _base_name(model: str) -> str:
-    """``model`` with a known gateway prefix removed (case-insensitive)."""
-    low = (model or "").lower()
-    for p in _PROVIDER_PREFIXES:
-        if low.startswith(p):
-            return model[len(p):]
-    return model
+# The ONE definition lives in delfin/agent/model_families.py (moved 2026-12-24
+# so the landing review gate and this gate read the same table); these are
+# bindings, not a second copy.
+from delfin.agent.model_families import _base_name, remember_listing
 
 
 def _static_spec(model: str) -> dict[str, Any] | None:
@@ -1165,10 +1159,11 @@ def _remember_served(base_url: str, entries: list[dict]) -> None:
     """Record the chat ids from a ``/v1/models`` response."""
     served: set[str] = set()
     for e in entries:
-        info = e.get("info")
-        mid = str((info or {}).get("id") or e.get("id") or "")
+        info = e.get("info") if isinstance(e.get("info"), dict) else {}
+        mid = str(info.get("id") or e.get("id") or "")
         if mid and not nonchat_reason(mid):
             served.add(mid)
+    remember_listing(base_url or _KIT_BASE_URL, entries)   # model_families.checked_family
     if served:
         _SERVED_CACHE[base_url or _KIT_BASE_URL] = (time.time(), served)
 
@@ -1230,24 +1225,17 @@ _CLASSIFIER_MODELS = (
 )
 
 
-def model_family(model: str) -> str:
+def model_family(model: str, base_url: str = "") -> str:
     """Vendor family of a served model id (lower-case).
 
-    ``kit.deepseek-v4-flash`` -> ``deepseek``, ``kit.glm-5.3-flash`` -> ``glm``,
-    ``kit.mistral-small-4-119b-a8b`` -> ``mistral``. Strips a known gateway
-    prefix (kit./azure./google.), then the leading alphabetic run. An
-    unrecognised vendor still returns its first token, so "different family"
-    stays a sane comparison.
+    ``kit.deepseek-v4-flash`` -> ``deepseek``; the table in
+    :mod:`delfin.agent.model_families` answers first. An ``alias-*`` id (a
+    name its operator may repoint) has the table's family only while
+    ``base_url``'s fresh listing agrees (``model_families.checked_family``);
+    otherwise it is unknown (""), and the gates refuse or ask on unknown.
     """
-    base = ((model or "").strip() or "").lower()
-    if not base:
-        return ""
-    base = _base_name(model).lower()
-    for p in ("alias.", "standard-"):
-        if base.startswith(p):
-            base = base[len(p):]
-    m = _re.match(r"[a-z]+", base)
-    return m.group(0) if m else ""
+    from delfin.agent.model_families import family_of
+    return family_of(model, checked=base_url or _KIT_BASE_URL)
 
 
 def _served_chat_kit_local(served: set) -> list:
@@ -1274,49 +1262,59 @@ def _served_chat_kit_local(served: set) -> list:
     return out
 
 
-def classifier_choice(*, served: set, session_model: str,
-                      cfg_model: str, cfg_explicit: bool) -> str:
-    """The classifier's primary model id.
+def classifier_choice(*, served: set, session_model: str, cfg_model: str,
+                      cfg_explicit: bool, base_url: str = "") -> str:
+    """The classifier's primary model id -- never of the actor's family.
 
-    When ``agent.classifier.model`` was set explicitly, that. Otherwise the
-    first served model in the bench lineup (_CLASSIFIER_MODELS), which is
-    kit.mistral-small-4-119b-a8b when the endpoint serves it (fastest). Only
-    the session's family served, or a roster outside the lineup, falls back to
-    any served chat local (sole family decides alone, today's behaviour); a
-    stale/empty roster falls back to ``cfg_model`` -- never no classifier.
+    ``session_model`` is the acting model; a candidate of its family is
+    skipped on every provider. Order: an explicit ``agent.classifier.model``,
+    else the first served model of the bench lineup (_CLASSIFIER_MODELS),
+    else any other served chat model in a stable order; a stale/empty roster
+    keeps ``cfg_model``. "" when no candidate survives: the gate reads it as
+    "no independent judge" and asks (refuses when nobody can be asked).
+    An unknown family (an unlisted or unchecked alias) is never independent;
+    aliases are checked against ``base_url``'s listing (the judges' endpoint).
     """
-    if cfg_explicit:
-        return cfg_model
+    fam = lambda m: model_family(m, base_url)  # noqa: E731
+    if (session_model or "").strip() and not fam(session_model):
+        return ""
+    avoid = {fam(session_model)} - {""}
     locals_ = _served_chat_kit_local(served)
     served_ids = {m.lower() for m in locals_}
-    for mid in _CLASSIFIER_MODELS:
-        if mid in served_ids:
-            return mid
-    # Nothing from the lineup served: whatever the endpoint offers decides
-    # alone (the whole session runs on a family no bench covers). Preserve
-    # set/roster stability by picking the first in a stable order.
-    for mid in sorted(locals_):
-        return mid
-    # A roster that offered nothing usable: fall back, never drop the watch.
-    return cfg_model
+    if cfg_explicit:
+        candidates = [cfg_model]
+    else:
+        candidates = ([m for m in _CLASSIFIER_MODELS if m in served_ids]
+                      + sorted(locals_) + ([] if locals_ else [cfg_model]))
+    return next((m for m in candidates
+                 if fam(m) and fam(m) not in avoid), "")
 
 
-def classifier_confirmation(*, served: set, primary: str,
-                            cfg_model: str) -> tuple:
+def classifier_confirmation(*, served: set, primary: str, cfg_model: str,
+                            session_model: str = "", base_url: str = "") -> tuple:
     """The ordered ALLOW-confirmation chain for the primary model.
 
     ``primary``'s own refuse/ask stands at once; only an allow needs a second
-    opinion. This returns the bench models the endpoint serves from a family
-    OTHER than the primary's, in bench order. Empty tuple exactly when only
-    the primary's family is served (the primary decides alone, today's
-    behaviour) -- ``cfg_model`` is deliberately not appended: a lone family
-    is a legitimate one-vote decision, and inventing a second model the
-    endpoint does not serve would only 404 in the confirmation.
+    opinion. This returns the served chat models of a family other than the
+    primary's AND the actor's (``session_model``): the served bench lineup,
+    in bench order; only when the lineup offers none, any other served chat
+    id in a stable order, so a provider outside the lineup can still give a
+    second family while a KIT chain stays the benchmarked one. Empty when
+    no such family is served; the gate then asks instead of allowing on one
+    vote. ``cfg_model`` is deliberately not appended: inventing a model the
+    endpoint does not serve would only fail in the confirmation. Empty when
+    the primary's or the actor's family is unknown; never an unknown one.
     """
-    fam = model_family(primary)
-    served_ids = {m.lower() for m in _served_chat_kit_local(served)}
-    return tuple(m for m in _CLASSIFIER_MODELS
-                 if model_family(m) != fam and m in served_ids)
+    fam = lambda m: model_family(m, base_url)  # noqa: E731
+    if not fam(primary) or (
+            (session_model or "").strip() and not fam(session_model)):
+        return ()
+    fams = {fam(primary), fam(session_model)} - {""}
+    locals_ = _served_chat_kit_local(served)
+    served_ids = {m.lower() for m in locals_}
+    _other = lambda m: bool(fam(m)) and fam(m) not in fams  # noqa: E731
+    chain = tuple(m for m in _CLASSIFIER_MODELS if _other(m) and m in served_ids)
+    return chain or tuple(m for m in sorted(locals_) if _other(m))
 
 
 def kit_best_model(base_url: str = "", api_key: str = "",

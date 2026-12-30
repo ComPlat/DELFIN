@@ -93,7 +93,7 @@ ENERGY_IMPROVEMENT_TOL = 1e-5
 
 OK_MARKER = "ORCA TERMINATED NORMALLY"
 
-_OPT_TOKEN = re.compile(r"^(?:(?:TIGHT|LOOSE|VERYTIGHT|NORMAL|SLOPPY|CRUDE)?OPT|[CZ]OPT)$", re.IGNORECASE)
+_OPT_TOKEN = re.compile(r"^(?:(?:TIGHT|LOOSE|VERYTIGHT|NORMAL|SLOPPY|CRUDE)?(?:OPT|OPTTS)|[CZ]OPT)$", re.IGNORECASE)
 _FREQ_TOKEN = re.compile(r"^(?:NUM|AN)?FREQ$", re.IGNORECASE)
 _BASE_RE = re.compile(r'(?im)^\s*%base\s+"?([^"\s]+)"?\s*$')
 _MOINP_RE = re.compile(r'(?im)^\s*%moinp\s+"?([^"\s]+)"?\s*$')
@@ -218,6 +218,32 @@ def _collect_imaginary_modes_text(log_file: str) -> List[Tuple[int, float]]:
         logger.error("Log file '%s' not found when collecting imaginary modes.", log_file)
         return []
     return sorted(modes, key=lambda item: item[1])
+
+
+def imaginary_mode_mark(out_file, config: Mapping[str, Any]) -> str:
+    """How a G read from ``out_file`` is marked when its frequencies hold an imaginary mode.
+
+    ``" (imag. mode accepted: -35 cm-1)"`` for modes allow_imaginary_freq
+    accepts (IMAG leaves them in place), a second part for modes beyond it
+    (a saddle IMAG did not remove), ``""`` for a minimum or a missing file.
+    The modes are the ones :func:`collect_imaginary_modes` reads, the same
+    list IMAG decides on. A mark only: the value is reported unchanged.
+    """
+    if not Path(out_file).is_file():
+        return ""
+    freqs = [freq for _, freq in collect_imaginary_modes(str(out_file))]
+    if not freqs:
+        return ""
+    threshold = _threshold(config)
+    accepted = [f for f in freqs if f >= threshold]
+    beyond = [f for f in freqs if f < threshold]
+    parts = []
+    if accepted:
+        parts.append("imag. mode accepted: " + ", ".join(f"{f:.0f}" for f in accepted) + " cm-1")
+    if beyond:
+        parts.append(f"imag. mode beyond allow_imaginary_freq={threshold:g}: "
+                     + ", ".join(f"{f:.0f}" for f in beyond) + " cm-1")
+    return " (" + "; ".join(parts) + ")"
 
 
 def search_imaginary_mode2(log_file) -> Optional[float]:

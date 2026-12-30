@@ -327,10 +327,14 @@ def _check_mult_triplet(*, charge: int, mult: int,
     """Refuse a physically wrong spin state.
 
     For a fixed electron count a non-integer total spin cannot be a pure
-    spin-multiplicity: an even number of electrons must give an odd
-    multiplicity.  When the geometry is known the check runs on the real
-    electron count (sum of atomic numbers minus charge); without a geometry
-    only the trivial ``mult >= 1`` guard runs.
+    spin-multiplicity: since ``M = 2S + 1`` with ``2S`` an integer bounded by
+    ``N``, the electron count ``N`` and the multiplicity ``M`` must have
+    opposite parity — an even number of electrons forces an odd multiplicity,
+    an odd number of electrons forces an even one (equivalently: ``N + M``
+    must be odd; the same rule :mod:`delfin.tools.adapters.orca_solv_free_opi`
+    enforces as ``(electrons + mult) % 2 != 0``).  When the geometry is known
+    the check runs on the real electron count (sum of atomic numbers minus
+    charge); without a geometry only the trivial ``mult >= 1`` guard runs.
     Returns a refusal reason or ``None``.
     """
     if mult < 1:
@@ -344,11 +348,12 @@ def _check_mult_triplet(*, charge: int, mult: int,
             f"{n_electrons} electrons (elements {list(elements)}, charge "
             f"{charge}); refusing rather than launching a meaningless job."
         )
-    # Electron count parity: N_even -> S integer -> 2S+1 odd.
-    if n_electrons % 2 == 0 and mult % 2 == 0:
+    # Electron count parity: N_even -> M odd, N_odd -> M even, i.e. N + M odd.
+    if (n_electrons + mult) % 2 == 0:
+        forced = "odd" if n_electrons % 2 == 0 else "even"
         return (
             "multiplicity is inconsistent with the electron count: "
-            f"{n_electrons} electrons force an odd multiplicity, got {mult}. "
+            f"{n_electrons} electrons force an {forced} multiplicity, got {mult}. "
             "Refusing rather than silently changing the spin state."
         )
     return None
@@ -455,12 +460,11 @@ def _lookup(enum_cls: type, keyword: str) -> Any:
     """Return the OPI SimpleKeyword enum member whose ORCA keyword matches
     ``keyword`` (case-blind) or the bare validated string when OPI has no
     member for it."""
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
 
-    for member in vars(enum_cls).values():
-        if isinstance(member, SimpleKeyword):
-            if str(member).upper() == str(keyword).upper():
-                return member
+    for member in keyword_members(enum_cls):
+        if str(member).upper() == str(keyword).upper():
+            return member
     return str(keyword)
 
 
@@ -493,10 +497,10 @@ def _read_output_with_reason(wdir: Path, base_name: str) -> tuple:
     OPI's ``Output`` takes the run's base name and working directory and
     reads ``<base_name>.out`` (plus the property JSON when present) from
     there."""
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     try:
-        out = Output(basename=base_name, working_dir=wdir)
+        out = output_reader(base_name, wdir)
         out.parse()
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         first = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
@@ -554,6 +558,12 @@ def read_rel_sp_result(wdir: Path, base_name: str) -> OrcaRelSpinResult:
                   "output); the energy is not reported")
     elif ok:
         energy = out.get_final_energy()
+        if energy is None:
+            # A single point that printed no final energy has no result;
+            # ok drives StepStatus.SUCCESS, so it must not stay True.
+            ok = False
+            reason = ("ORCA terminated normally but reported no final single "
+                      "point energy; the energy is not reported")
     elif reason is None:
         reason = "ORCA did not terminate normally"
     return OrcaRelSpinResult(
@@ -678,7 +688,10 @@ def read_zfs_result(wdir: Path, base_name: str) -> OrcaRelSpinResult:
                                  error="ORCA did not terminate normally")
     z = read_zfs_parameters(wdir, base_name)
     if z is None:
-        return OrcaRelSpinResult(ok=True, work_dir=wdir,
+        # Fail closed: a ZFS step without its D_Tensor record has no
+        # result, however normally ORCA ended — ok=True here would map to
+        # StepStatus.SUCCESS with a null D/E in the data.
+        return OrcaRelSpinResult(ok=False, work_dir=wdir,
                                  output_file=wdir / f"{base_name}.out",
                                  job="zfs", terminated_normally=True,
                                  meaningful=False, error="no D_Tensor record")
@@ -1013,8 +1026,13 @@ class OrcaRelSpinOpiAdapter(StepAdapter):
     category = "relativistic"
     produces_geometry = False
     consumes = ()
-    produces = ("result.json",)
-    requires_python = ()
+    # Vocabulary tags (delfin/tools/_spec.py): the step writes an .inp, runs
+    # ORCA, and reads D/E back from the .property.json — the same pair the
+    # orca_eprnmr_opi sibling declares.  ("result.json" was not in the
+    # vocabulary and no such artifact was ever written; the typed values go
+    # into StepResult.data.)
+    produces = ("qc_output", "property_json")
+    requires_python = ("opi",)
 
     def execute(self, work_dir: Path, *, cores: int = 1,
                 **kwargs: Any) -> StepResult:

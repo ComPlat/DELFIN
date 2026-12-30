@@ -10,6 +10,13 @@ from _lab_support import call, lab_fixture, sim  # noqa: F401  (fixture)
 
 
 def _make_real(device: str) -> None:
+    """Turn one demo device into hardware, declaring it so.
+
+    The manifest's ``simulated:`` field is what the kernel reads, so
+    flipping the driver alone would leave a device whose transport says
+    ``tasmota`` while its declaration still says simulated -- exactly the
+    confusion the field removes.
+    """
     from delfin.lab import manifest, store
     from delfin.lab.safety import pin
     path = store.manifest_path()
@@ -21,11 +28,15 @@ def _make_real(device: str) -> None:
             inside = line.split(":", 1)[1].strip() == device
         if inside and line.strip() == "driver: simulator":
             line = line.replace("driver: simulator", "driver: tasmota")
+        elif inside and line.strip() == "simulated: true":
+            line = line.replace("simulated: true", "simulated: false")
             inside = False
         out.append(line)
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
     pin(manifest.load(path), by="alice")
-    assert manifest.load(path).devices[device].driver == "tasmota", doc
+    real = manifest.load(path).devices[device]
+    assert real.driver == "tasmota", doc
+    assert real.simulated is False, doc
 
 
 @pytest.mark.parametrize("mode", ["bypassPermissions", "default"])

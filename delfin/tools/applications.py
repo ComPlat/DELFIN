@@ -39,6 +39,7 @@ opt_freq_energy = Application.from_pipeline(
     inputs=(
         ParamSpec("smiles", "str", required=True, description="Input SMILES string"),
         ParamSpec("charge", "int", required=True, description="Molecular charge"),
+        key("mult"),
         ParamSpec("method", "str", default="B3LYP", description="DFT functional"),
         ParamSpec("basis", "str", default="def2-SVP", description="Basis set"),
     ),
@@ -65,6 +66,7 @@ redox = Application.from_pipeline(
     inputs=(
         ParamSpec("smiles", "str", required=True, description="Input SMILES string"),
         key("charge", required=True),
+        key("mult", description="Multiplicity of the neutral species"),
         key("method"),
         key("basis"),
         ParamSpec("mult_ox", "int", default=2, description="Multiplicity of the oxidized species"),
@@ -93,6 +95,7 @@ multi_level_energy = Application.from_pipeline(
     inputs=(
         ParamSpec("smiles", "str", required=True, description="Input SMILES string"),
         key("charge", required=True),
+        key("mult"),
         key("method"),
         ParamSpec("small_basis", "str", default="def2-SVP", description="Small (opt) basis"),
         ParamSpec("large_basis", "str", default="def2-TZVP", description="Large (refine) basis"),
