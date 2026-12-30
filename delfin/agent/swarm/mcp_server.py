@@ -29,8 +29,15 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import (friction, guard, landing_state, resume_refusal, run_gate,
-               run_orphans, wave)
+from . import (
+    friction,
+    guard,
+    landing_state,
+    resume_refusal,
+    run_gate,
+    run_orphans,
+    wave,
+)
 
 
 def _dumps(obj: Any) -> str:

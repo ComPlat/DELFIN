@@ -347,6 +347,141 @@ def test_every_hold_marker_blocks_the_waiting_slot_it_blocks(tmp_path, monkeypat
     assert _main_rule(root, name + "-without")["verdict"] == "waiting-slot"
 
 
+# -- the jam gate must not be optimistic: ready semantics, not could-start -------
+#
+# Measured defect (FINAL REVIEW): ``classify`` counted a waiting task as
+# startable by ``startable._could_start`` -- the tick's CHEAP half, deliberately
+# ``any(wave.ended(r))`` and blind to a proof hold (startable.py:18-35 documents
+# why: it avoids ``wave.ready``'s observation side effect, right for a cost
+# filter, wrong for a gate). So a run whose only waiting task waits on a
+# proof-held arm, or on a ``.final`` ref a person never delivered, read as
+# ``waiting-slot`` ("a waiting task could start") while ``wave.ready`` is False
+# and no tick will ever start it. The jam gate then stopped refusing for work
+# that was NOT going to happen. The fix asks ``wave.ready``'s answer -- all of
+# ``after`` ended (or ``after_min`` met), and no proof hold -- without its event
+# side effect, because this module is read-only by construction.
+
+def test_a_run_waiting_on_a_proof_held_arm_is_an_orphan(tmp_path, monkeypatch):
+    """The lander waits on ``a1/r1.final`` and ``a1/r2.final``; ``a1`` holds an
+    arm on its proof (``r1.proof_held``). ``wave.ready`` is False (proof_held_in
+    names it), so no tick starts the lander: it is an ORPHAN, not waiting-slot.
+    ``_could_start`` says True (``r1.final``... no: the ref is a1/r1.final, a
+    file that does not exist, and a1/r2.final exists -> any() True) and called
+    the run waiting-slot. RED on the unfixed code, green after."""
+    root = _fake_root(tmp_path, monkeypatch)
+    # a1: one member ended done, one arm held on its proof.
+    _run(root, "a1", tasks=[], agents={}, events=[
+        {"t": NOW - 200, "kind": "ended", "id": "r2", "stop_reason": "done"},
+    ], **{"r2.final": None, "r1.proof_held": None})
+    # The lander waits on both arms; r2.final exists, r1.proof_held holds a1.
+    _run(root, "int", tasks=[
+        {"id": "zz-land", "after": ["a1/r1.final", "a1/r2.final"],
+         "provider": "p", "model": "m"},
+    ], agents={}, events=[{"t": NOW - 100, "kind": "started", "id": "i1"}])
+
+    verdict = run_orphans.classify("int")
+    assert verdict["verdict"] == "orphan", verdict
+    # The control: wave.ready is False for the lander's task (the proof hold).
+    task = {"after": ["a1/r1.final", "a1/r2.final"]}
+    assert wave.ready(task) is False
+
+
+def test_a_run_waiting_on_an_undelivered_final_ref_is_an_orphan(tmp_path, monkeypatch):
+    """Two arms both ended, but only one stage marked its ``.final``: the other
+    ``.final`` ref does not exist, so ``wave.ready`` is False (not all of
+    ``after`` ended) and no tick starts the run -- an ORPHAN. ``_could_start``
+    said True (one ``.final`` exists -> any() True) and hid it as waiting-slot.
+    RED on the unfixed code, green after."""
+    root = _fake_root(tmp_path, monkeypatch)
+    # a1: both members ended done; only r1's stage was marked final.
+    _run(root, "a1", tasks=[], agents={}, events=[
+        {"t": NOW - 200, "kind": "ended", "id": "r1", "stop_reason": "done"},
+        {"t": NOW - 200, "kind": "ended", "id": "r2", "stop_reason": "done"},
+    ], **{"r1.final": None})
+    # The lander waits on both finals; r2.final is absent (undelivered).
+    _run(root, "int", tasks=[
+        {"id": "zz-land", "after": ["a1/r1.final", "a1/r2.final"],
+         "provider": "p", "model": "m"},
+    ], agents={}, events=[{"t": NOW - 100, "kind": "started", "id": "i1"}])
+
+    verdict = run_orphans.classify("int")
+    assert verdict["verdict"] == "orphan", verdict
+    task = {"after": ["a1/r1.final", "a1/r2.final"]}
+    assert wave.ready(task) is False
+
+
+# -- the age skip reads the first line, not the whole history --------------------------
+#
+# Measured defect (FINAL REVIEW): ``classify`` parsed the WHOLE events.jsonl
+# (read_text on every line) before the 14-day age skip, and ``h_runs``
+# classifies every run dir under the waves root (1511 entries measured). A run
+# born more than MAX_AGE_S ago is skipped whatever its history says, so the
+# full parse is wasted on exactly the runs that need none of it -- the heredoc
+# read only the first line for the age. The fix peeks the first line, computes
+# the age, and skips before the full parse.
+
+def test_an_old_run_is_skipped_without_parsing_its_whole_history(tmp_path, monkeypatch):
+    """A run born MAX_AGE_S+1 ago with a large events.jsonl: the verdict is the
+    age skip, and the full history is NOT parsed. The observable is how many
+    lines ``json.loads`` is asked to parse: the age skip reads the first line
+    only, so the count is 1, not the file's length. RED on the unfixed code
+    (the full parse runs, count == number of lines), green after."""
+    root = _fake_root(tmp_path, monkeypatch)
+    old = time.time() - (run_orphans.MAX_AGE_S + 1)
+    # 500 history lines AFTER the old birth: a full parse reads all of them.
+    lines = [json.dumps({"t": old, "kind": "started", "id": "m0"})]
+    lines += [json.dumps({"t": old + i, "kind": "ended", "id": f"m{i}"})
+              for i in range(1, 500)]
+    d = root / "oldrun"
+    d.mkdir()
+    (d / "state.json").write_text(json.dumps({"agents": {}, "repo": "."}))
+    (d / "tasks.json").write_text("[]")
+    (d / "events.jsonl").write_text("\n".join(lines) + "\n")
+
+    real_loads = run_orphans.json.loads
+    calls = {"n": 0}
+
+    def counting_loads(s, *a, **k):
+        calls["n"] += 1
+        return real_loads(s, *a, **k)
+
+    monkeypatch.setattr(run_orphans.json, "loads", counting_loads)
+    verdict = run_orphans.classify("oldrun")
+    assert verdict["verdict"] == "skipped", verdict
+    assert "days ago" in verdict["why"], verdict
+    # The age skip parsed the first line only; the full history was not read.
+    assert calls["n"] == 1, (calls["n"], "the full history was parsed for an old run")
+
+
+def test_a_recent_run_still_parses_its_history(tmp_path, monkeypatch):
+    """The control: a run born recently is NOT age-skipped, so its full history
+    IS parsed (the count is the file's length). Passes on both base and branch
+    -- it pins that the early skip did not break the normal path."""
+    root = _fake_root(tmp_path, monkeypatch)
+    recent = time.time() - 100
+    lines = [json.dumps({"t": recent, "kind": "started", "id": "m0"})]
+    lines += [json.dumps({"t": recent + i, "kind": "ended", "id": f"m{i}",
+                          "stop_reason": "done"}) for i in range(1, 50)]
+    d = root / "recentrun"
+    d.mkdir()
+    (d / "state.json").write_text(json.dumps({"agents": {}, "repo": "."}))
+    (d / "tasks.json").write_text("[]")
+    (d / "events.jsonl").write_text("\n".join(lines) + "\n")
+
+    real_loads = run_orphans.json.loads
+    calls = {"n": 0}
+
+    def counting_loads(s, *a, **k):
+        calls["n"] += 1
+        return real_loads(s, *a, **k)
+
+    monkeypatch.setattr(run_orphans.json, "loads", counting_loads)
+    run_orphans.classify("recentrun")
+    # Every line of the history was parsed (plus tasks.json/state.json reads
+    # use json.loads too, so the count is >= the event-line count).
+    assert calls["n"] >= len(lines), (calls["n"], len(lines))
+
+
 # -- main(): the line format wave_start.sh reads ---------------------------------------
 
 def test_main_prints_the_lines_wave_start_reads(tmp_path, monkeypatch, capsys):

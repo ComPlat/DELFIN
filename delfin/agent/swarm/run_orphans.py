@@ -16,9 +16,14 @@ The rule used to exist only as a Python heredoc inside the operator's
   marker-free), and the two the heredoc lacked:
 
   1. a run whose waiting tasks (in ``tasks.json``, absent from ``state.json``
-     agents) could be launched by ``wave.start`` -- ``startable._could_start``
-     True -- is ``waiting-slot``: it waits on a cap, a provider's cap, a
-     model's room or the host's room, and ``why_not``'s sentence names which;
+     agents) ``wave.ready`` would launch -- ``startable._ready_without_observation``
+     True (all of ``after`` ended or ``after_min`` met, no proof hold), the
+     pure half of ``ready`` without its ``moved_dependencies`` observation --
+     is ``waiting-slot``: it waits on a cap, a provider's cap, a model's room
+     or the host's room, and ``why_not``'s sentence names which. (The tick's
+     cost filter uses the optimistic ``startable._could_start``; a jam gate
+     must not, or a run waiting on a proof-held arm or an undelivered ref
+     hides as waiting-slot while no tick will start it.)
   2. the queued flag comes from the resume queue FILE (``wave.resume_queue``),
      not from a ``resume_queued`` event the heredoc read: an event recorded
      before a later ``ended`` was lost, and the run was called orphan.
@@ -98,6 +103,33 @@ def _land_selfcheck_held(events: list[dict]) -> bool:
         return False
 
 
+def _first_event(d: Path) -> tuple[bool, object]:
+    """``(found, value)`` for the first non-blank ``events.jsonl`` line.
+
+    ``found`` is False when there is no such line (the file is missing or
+    empty): the age skip has nothing to read and does not fire. ``value`` is
+    the parsed line when ``found`` -- a dict for a well-formed event, anything
+    else (an int, a list) for a malformed one, which the caller answers as
+    "malformed first event" exactly as the whole-parse path did. Reads only the
+    first line: the age skip needs the birth timestamp and nothing else
+    (FINAL REVIEW: parsing the whole history before the age skip wasted work on
+    every old run)."""
+    try:
+        with (d / "events.jsonl").open() as fh:
+            for line in fh:
+                if line.strip():
+                    try:
+                        return True, json.loads(line)
+                    except ValueError:
+                        # A truncated/corrupt first line: the whole-parse path
+                        # kept its good prefix (empty here) and answered no
+                        # readable birth; the age skip likewise has none.
+                        return False, None
+    except OSError:
+        pass
+    return False, None
+
+
 def _event_walk(events: list[dict]) -> tuple[dict | None, bool, bool]:
     """The heredoc's event walk: ``ended`` resets, ``land_selfcheck_held``
     sets held, ``resume_queued`` sets queued. Returns (last_ended, held,
@@ -141,6 +173,28 @@ def classify(run: str) -> dict:
     why = _skipped(run, d)
     if why:
         return {"run": run, "verdict": "skipped", "why": why}
+    # FINAL REVIEW (measured defect): the age skip must not pay for the full
+    # history. ``h_runs`` classifies every run dir under the waves root, and a
+    # run born more than MAX_AGE_S ago is skipped whatever its history says,
+    # so parsing all of it first is wasted on exactly the runs that need none
+    # of it (the heredoc read only the first line for the age). Peek the first
+    # non-blank line, answer the age from it, and skip BEFORE the full parse;
+    # a run that is not old still gets the line-by-line good-prefix parse.
+    first_found, first = _first_event(d)
+    if first_found:
+        if not isinstance(first, dict):
+            # A scalar/list first line: the whole-parse path answered this via
+            # ``events[0].get`` raising AttributeError; keep the same skip.
+            return {"run": run, "verdict": "skipped",
+                    "why": "malformed first event, no readable birth"}
+        try:
+            born = float(first.get("t") or 0)
+        except (TypeError, ValueError, AttributeError):
+            return {"run": run, "verdict": "skipped",
+                    "why": "malformed first event, no readable birth"}
+        if born and time.time() - born > MAX_AGE_S:
+            return {"run": run, "verdict": "skipped",
+                    "why": f"born more than {MAX_AGE_S / 86400:.0f} days ago"}
     events = []
     try:
         # Line-by-line, keeping the good prefix (wave._last_result reads a
@@ -157,15 +211,6 @@ def classify(run: str) -> dict:
                 break
     except OSError:
         pass
-    if events:
-        try:
-            born = float(events[0].get("t") or 0)
-        except (TypeError, ValueError, AttributeError):
-            return {"run": run, "verdict": "skipped",
-                    "why": "malformed first event, no readable birth"}
-        if born and time.time() - born > MAX_AGE_S:
-            return {"run": run, "verdict": "skipped",
-                    "why": f"born more than {MAX_AGE_S / 86400:.0f} days ago"}
     st = wave.load_state(run)
     agents = st.get("agents") or {}
     live = _live_agents(st)
@@ -194,7 +239,19 @@ def classify(run: str) -> dict:
     # nothing -- ``why_not``'s sentence names which. The live sample is the
     # WHOLE swarm's (as the tick passes it: guard.py:1247 ``everyone``),
     # because the caps it checks are the swarm's.
-    could = [t for t in waiting if startable._could_start(t)]
+    #
+    # FINAL REVIEW (measured defect): this gate must NOT be optimistic. The
+    # tick's cost filter uses ``startable._could_start`` -- deliberately
+    # ``any(ended)`` and blind to a proof hold, because it must stay cheap
+    # (startable.py:18-35). A jam gate that asked the same question hides a
+    # run waiting on a proof-held arm or an undelivered ``.final`` as
+    # ``waiting-slot`` while ``wave.ready`` is False and no tick will start
+    # it, and ``wave_start.sh`` stops refusing for work that is not coming.
+    # So the gate asks ``wave.ready``'s answer -- all of ``after`` ended (or
+    # ``after_min`` met), no proof hold -- through the pure
+    # ``_ready_without_observation`` (``ready``'s decision half without its
+    # ``moved_dependencies`` event side effect: this module is read-only).
+    could = [t for t in waiting if startable._ready_without_observation(t)]
     if could:
         cfg = wave.settings()
         try:

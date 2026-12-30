@@ -58,6 +58,8 @@ start": the start still decides, with its own rules and its own messages.
 """
 from __future__ import annotations
 
+import time
+
 from . import capacity, wave
 
 
@@ -74,6 +76,38 @@ def _could_start(task: dict) -> bool:
     if not refs:
         return True
     return any(wave.ended(r) for r in refs)
+
+
+def _ready_without_observation(task: dict, now: float | None = None) -> bool:
+    """``wave.ready``'s answer WITHOUT its observation side effect.
+
+    ``wave.ready`` is the product's rule, but it also OBSERVES: for every ended
+    dependency it calls ``moved_dependencies`` -> ``branch_moved_by_another``,
+    which runs two ``git`` subprocesses per dependency and may write a
+    ``branch_moved`` event. That observation is a side effect a read-only
+    caller must not pay (the module docstring above measures the cost), and a
+    jam report is read-only by construction.
+
+    This is ``ready``'s decision half only, byte-for-byte the same conditions:
+    no ``after`` -> True; a proof hold in ``after`` -> False; every ref ended
+    -> True; else ``after_min`` ended refs whose first ended ``after_wait_s``
+    ago. It never calls ``moved_dependencies``, so it writes nothing and runs
+    no git. The tick's cost filter keeps ``_could_start`` (it must stay cheap
+    and optimistic); a gate that must NOT loosen uses this.
+    """
+    refs = task.get("after") or []
+    if not refs:
+        return True
+    if wave.proof_held_in(refs):
+        return False
+    done = [r for r in refs if wave.ended(r)]
+    if len(done) == len(refs):
+        return True
+    need = int(task.get("after_min") or 0)
+    if need and len(done) >= need:
+        first = min(wave._ended_at(r) for r in done)
+        return ((now or time.time()) - first) >= int(task.get("after_wait_s") or 0)
+    return False
 
 
 def _members_by_provider(live: list[dict]) -> dict:
