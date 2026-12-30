@@ -76,9 +76,13 @@ DEBYE_C_M = 1e-21 / SPEED_OF_LIGHT_M_S
 #: base precedes the units derived from it.
 CHEMISTRY_UNITS = (
     # ---- molar energy (base: J/mol, registered by core) -------------------
+    # "[Eh]" is DELFIN's own code, not UCUM: UCUM reserves square brackets
+    # for its own atoms and defines no hartree, so the code carries
+    # vocabulary="DELFIN" and names the hartree in its derivation.
     UnitDef("[Eh]", "molar_energy", HARTREE_MOLAR_J,
-            derivation="delfin.common.units.HARTREE_TO_KJ_MOL (CODATA 2018), "
-                       "in J/mol"),
+            vocabulary="DELFIN",
+            derivation="the hartree (Eh); delfin.common.units.HARTREE_TO_KJ_MOL "
+                       "(CODATA 2018), in J/mol"),
     UnitDef("eV", "molar_energy", EV_MOLAR_J,
             derivation="[Eh] / delfin.common.units.HARTREE_TO_EV "
                        "(CODATA 2018); equal to e * N_A"),
@@ -89,9 +93,10 @@ CHEMISTRY_UNITS = (
                        "calorie (exact), per mole"),
     UnitDef("cm-1", "molar_energy", WAVENUMBER_MOLAR_J,
             derivation="h * c * (100 m^-1) times N_A"),
-    # ---- length (base: m, registered by core) -----------------------------
-    UnitDef("Ang", "length", 1e-10, derivation="Angstrom = 1e-10 m"),
-    # ---- electric dipole moment (base: C m, registered by core) -----------
+    # UCUM's code for the angstrom is "Ao"; "Ang" is not UCUM grammar and
+    # stays resolvable as an alias below.
+    UnitDef("Ao", "length", 1e-10, derivation="Angstrom = 1e-10 m, UCUM code Ao"),
+    # ---- electric dipole moment (base: C.m, registered by core) -----------
     UnitDef("D", "electric_dipole_moment", DEBYE_C_M,
             derivation="Debye = 1e-18 statC cm = 3.335640952e-30 C m "
                        "= 1e-21 / c, c in m/s"),
@@ -103,8 +108,12 @@ CHEMISTRY_UNITS = (
     # 3.2064e-53 C^3 m^3 J^-2) carries it as a CONDITION, the same way the
     # esu form does. No factor for it is stated here: no adapter converts a
     # beta yet, and a constant nothing reads is a number nobody checks.
-    UnitDef("C^3 m^3 J-2", "first_hyperpolarizability", 1.0, base=True,
-            derivation="the SI product of charge^3, length^3 and energy^-2"),
+    # UCUM states a product with the full stop and an exponent straight after
+    # the unit, without "^": "C3.m3.J-2". The old caret spelling is kept as
+    # an alias below so stored records still resolve.
+    UnitDef("C3.m3.J-2", "first_hyperpolarizability", 1.0, base=True,
+            derivation="the SI product of charge^3, length^3 and energy^-2, "
+                       "in UCUM grammar"),
 )
 
 
@@ -121,7 +130,8 @@ CHEMISTRY_ALIASES = (
     ("kcal mol-1", "kcal/mol"), ("kcal/mol-1", "kcal/mol"),
     ("cm^-1", "cm-1"), ("cm**-1", "cm-1"), ("cm\u207b\u00b9", "cm-1"),
     ("1/cm", "cm-1"), ("wavenumber", "cm-1"),
-    ("angstrom", "Ang"), ("angstroem", "Ang"), ("\u00c5", "Ang"),
+    ("angstrom", "Ao"), ("angstroem", "Ao"), ("\u00c5", "Ao"),
+    ("Ang", "Ao"), ("C^3 m^3 J-2", "C3.m3.J-2"),
     ("debye", "D"),
 )
 
