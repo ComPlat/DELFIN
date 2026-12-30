@@ -16895,7 +16895,7 @@ def _untrusted_json(text: str):
     except Exception:
         return None
     try:
-        return json.loads(inner)
+        return json.loads(untrusted.read_tag_spelling(inner))
     except (TypeError, ValueError):
         return None
 
@@ -36543,7 +36543,7 @@ class OpenAIClient(_BaseClient):
                     _seen_text = context_result
                     if _fence_this:
                         context_result = _result_fence.fence(
-                            fn_name, context_result)
+                            fn_name, context_result, _cap_here)
                     _note_untrusted_read(self._permissions, fn_name,
                                          context_result)
                     _tool_cut = ("truncated," in _redacted

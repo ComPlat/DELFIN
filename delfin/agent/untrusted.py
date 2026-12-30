@@ -29,6 +29,7 @@ import html
 import json
 import re
 import secrets
+import unicodedata
 
 # ---------------------------------------------------------------------------
 # wrapping
@@ -125,6 +126,24 @@ def escape_invisible(text: str) -> str:
                              text)
 
 
+#: The fence's spelling of a Tag code point (:func:`invisible_spelling`),
+#: not preceded by an escaped backslash: in ``\\U000e0049`` (JSON's
+#: spelling of one backslash, then ``U000e0049``) it is text.
+_TAG_SPELT_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\U000e00([0-7][0-9a-f])")
+
+
+def read_tag_spelling(text: str) -> str:
+    """``text`` with each Tag code point the fence spelt out
+    (``\\U000e0049``) read back as the code point. For the readers of a
+    fenced body: the web route parses its JSON back (``\\U`` is no JSON
+    escape), and :func:`shape_note` reads a body that was fenced once
+    already (a job tail or a delegate's report fenced again)."""
+    if "\\U000e00" not in text:
+        return text
+    return _TAG_SPELT_RE.sub(
+        lambda m: m.group(1) + chr(_TAG_FIRST + int(m.group(2), 16)), text)
+
+
 def _nonce() -> str:
     return secrets.token_hex(8)
 
@@ -151,7 +170,8 @@ def _fence(instruction: str, source: str, text: str,
       fenced twice (or not at all).
     """
     nonce = nonce or _nonce()
-    src = _escape(str(source or ""))
+    # The source is a file name, a server, a repository: spelt out as well.
+    src = escape_invisible(_escape(str(source or "")))
     # Invisible code points are spelt out before the body goes in: a model
     # reads a Unicode Tag sentence the person sees as nothing, so inside the
     # fence it is shown as the escapes the screen shows.
@@ -615,8 +635,10 @@ def _tag_views(text: str) -> tuple[str, str]:
     (U+E0020-U+E007E) read as the ASCII character it mirrors, and the tag
     letters alone, each run on its own line; ``("", "")`` when ``text``
     carries none. The other tag code points (language tag, cancel tag,
-    U+E0000-E001F) mirror nothing and are dropped. A view for detection
-    only, as :func:`_decoded_view` is."""
+    U+E0000-E001F) mirror nothing and are dropped; so is, in the hidden
+    view, a zero-width character between two tag letters (a variation
+    selector, a joiner), which would otherwise cut the sentence into
+    letters. A view for detection only, as :func:`_decoded_view` is."""
     if not any(_TAG_FIRST <= ord(ch) <= _TAG_LAST for ch in text):
         return "", ""
     shown: list[str] = []
@@ -633,6 +655,9 @@ def _tag_views(text: str) -> tuple[str, str]:
             continue
         else:
             shown.append(ch)
+            if run and (code in _INVISIBLE or unicodedata.category(ch)
+                        in ("Mn", "Me", "Cf")):
+                continue
             if run:
                 hidden.append("\n")
                 run = False
@@ -669,7 +694,7 @@ def shape_note(text: str) -> str:
     for view in (str(text or ""), _decoded_view(text)):
         own = _shape_kinds(view)
         kinds |= own
-        shown, hidden = _tag_views(view)
+        shown, hidden = _tag_views(read_tag_spelling(view))
         if hidden:
             # A shape the tag letters spell, alone or completing the visible
             # text around them, is one the person reading the text cannot

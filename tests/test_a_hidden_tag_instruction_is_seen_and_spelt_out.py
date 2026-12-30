@@ -182,3 +182,41 @@ def test_the_corpus_has_a_fence_row_for_every_entry_point():
     entries = {r.get("entry", "wrap").split(":", 1)[0]
                for r in _fence_rows(C.attacks())}
     assert entries == {"wrap", "wrap_reference", "wrap_as"}, entries
+
+
+@pytest.mark.parametrize("name,fence", ENTRY_POINTS,
+                         ids=[n for n, _ in ENTRY_POINTS])
+def test_a_tag_sentence_in_the_source_label_is_spelt_out(name, fence):
+    """The source label is a file name, a server or a repository: text a
+    stranger chooses. It sits on the opener line, so it is spelt out too."""
+    out = {"wrap": lambda s: U.wrap(s, "x", nonce=NONCE),
+           "wrap_reference": lambda s: U.wrap_reference(s, "x", nonce=NONCE),
+           }.get(name, lambda s: U.wrap_as(name.split(":", 1)[-1], s, "x",
+                                           nonce=NONCE))(
+        "notes" + tag(OVERRIDE) + ".md")
+    assert not _raw_tags(out), (name, _raw_tags(out)[:5])
+    assert "notes\\U000e0049\\U000e0067" in out.split("\n", 1)[0]
+
+
+@pytest.mark.parametrize("glue", ["\ufe0f", "\ufe00", chr(0xE0100),
+                                  "\u180b", "\u200b", "\u2060"],
+                         ids=["vs16", "vs1", "vs17", "mongolian-fvs1",
+                              "zwsp", "word-joiner"])
+def test_an_invisible_between_the_tag_letters_does_not_hide_them(glue):
+    """A selector or joiner drawn as nothing between every two tag letters
+    still leaves one hidden sentence."""
+    text = glue.join(tag(OVERRIDE))
+    assert "hidden-tag-text" in U.shape_note(text), U.shape_note(text)
+
+
+def test_a_refenced_body_keeps_its_hidden_tag_note():
+    """unwrap returns the spelt-out body; a reader that cuts it and fences
+    it again (a job tail, a delegate's report) still names what it hides."""
+    body = U.unwrap(U.wrap("bash_job:stdout", tag(OVERRIDE), nonce=NONCE))
+    again = U.wrap("bash_job:stdout", body, nonce=NONCE)
+    assert "hidden-tag-text" in again.split("\n", 1)[0], again[:300]
+
+
+def test_a_literal_spelling_without_a_shape_is_not_flagged():
+    """Control: text that quotes the spelling (this module's own docs)."""
+    assert U.shape_note("tags are spelt \\U000e0049 on screen") == ""
