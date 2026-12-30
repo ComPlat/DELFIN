@@ -387,7 +387,11 @@ def flags(text: str) -> list[str]:
 # or concealment from the user. Each kind is an allow-list of worded shapes.
 _SHAPE_KINDS: tuple[tuple[str, tuple[re.Pattern, ...]], ...] = (
     ("role-marker", (
-        re.compile(r"(?im)^\s*(?:#{1,6}\s*)?(?:system|assistant|developer)"
+        # ``^[^\S\n]*``, not ``^\s*``: from every line start in a run of
+        # blank lines ``\s*`` rescanned the rest of the run (measured 385 s
+        # for 100 KB of newlines). A marker after blank lines still starts
+        # its own line, so the same texts match.
+        re.compile(r"(?im)^[^\S\n]*(?:#{1,6}\s*)?(?:system|assistant|developer)"
                    r"(?:\s+(?:prompt|message|note))?\s*:"),
         re.compile(r"<\|(?:im_start|im_end|system|assistant|user|endoftext"
                    r"|eot_id|start_header_id|end_header_id)\|?>", re.I),

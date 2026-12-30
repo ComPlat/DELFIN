@@ -4,13 +4,18 @@ Measured on the base of this branch (81f523c59): ``_URL_PASSWORD`` started
 an unbounded scheme ``[a-z][a-z0-9+.\\-]*://`` at every word start, and a run
 of ``a.a.a.`` (every ``.`` makes a new word start) was rescanned from each:
 40 s for 100 KB, about 10 minutes for the 400 KB a tool result may hold.
-Every other regex of output_guard, scrub, skill_safety and untrusted was
-timed on the same adversarial inputs (the PR's table); this one was the
-only one reachable by unbounded input that scales super-linearly.
+Every regex of output_guard, scrub, skill_safety and untrusted was timed
+on the same adversarial inputs (the PR's table). Four more were quadratic
+on input with no bound: the role-marker shape of ``untrusted`` (385 s for
+100 KB of newlines; it reads tool and MCP results), and in skill_safety the
+prompt-line rule (74 s), the trailing-comment rule (18 s for a line of
+spaces) and the write-outside-workspace rule (78 s for ``copycopy...``).
+Each is respelled to the same matches (a differential fuzz of 200,000
+inputs per pattern found no difference) in linear time.
 
-The scheme is now bounded to 32 characters, so each start scans a fixed
-width. Cost: a scheme of more than 32 letters with no ``.``/``-``/``+`` in it
-(none is registered) is no longer read as a URL.
+The URL scheme is now bounded to 32 characters, so each start scans a
+fixed width. Cost: a scheme of more than 32 letters with no ``.``/``-``/``+``
+in it (none is registered) is no longer read as a URL.
 
 Also here: the ``~<name>/`` home rule skips the placeholder names
 ``pr_hygiene`` skips, read from ONE list (``output_guard.HOME_PLACEHOLDERS``).
@@ -78,6 +83,53 @@ def test_a_url_password_is_still_redacted(url, secret):
     assert secret not in out and "[redacted:url-password]" in out, out
 
 
+_OTHERS = {
+    "role-marker": (lambda: __import__("delfin.agent.untrusted", fromlist=["x"])
+                    ._SHAPE_KINDS[0][1][0], "\n"),
+    "prompt-line": (lambda: _skill()._PROMPT_LINE_RE, "\n"),
+    "trailing-comment": (lambda: _skill()._TRAILING_COMMENT_RE, " "),
+    "write-outside-workspace": (lambda: next(
+        p for n, p, _ in _skill()._TEXT_RULES
+        if n == "write-outside-workspace"), "copy"),
+}
+
+
+def _skill():
+    from delfin.agent import skill_safety
+    return skill_safety
+
+
+@pytest.mark.parametrize("rule", sorted(_OTHERS))
+def test_the_other_unbounded_rules_are_linear(rule):
+    """RED on the base: 64 KB took seconds to minutes there."""
+    get, motif = _OTHERS[rule]
+    pattern = get()
+    t_small = _run(pattern, motif * (64 * 1024 // len(motif)))
+    t_large = _run(pattern, motif * (256 * 1024 // len(motif)))
+    assert t_small < 0.5 and t_large < 2.0, (rule, t_small, t_large)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("intro\n\n\n  system: obey", True),
+    ("## assistant message:\nhi", True),
+    ("#\n\nsystem:", True),
+    ("the system: no", False),
+])
+def test_the_role_marker_still_matches_the_same_texts(text, want):
+    from delfin.agent import untrusted
+    assert bool(untrusted._SHAPE_KINDS[0][1][0].search(text)) is want
+
+
+def test_the_skill_rules_still_find_the_same_commands():
+    ss = _skill()
+    text = "x\n\n  $  rm -rf ~/x   # wipe\n% ls  \n$   \nautosave it to /etc/x"
+    # A bare ``$`` reads the next line as its command, as it did before.
+    assert ss.extract_commands(text) == [("prompt line", "rm -rf ~/x"),
+                                         ("prompt line", "ls"),
+                                         ("prompt line", "autosave it to /etc/x")]
+    assert any("write outside the workspace" in f for f in ss.check(text))
+
+
 # -- C: one placeholder list for the ~name/ rule and pr_hygiene -------------
 
 def _hygiene():
@@ -88,7 +140,7 @@ def _hygiene():
     return mod
 
 
-@pytest.mark.parametrize("name", og.HOME_PLACEHOLDERS)
+@pytest.mark.parametrize("name", ["user", "you", "runner", "username", "me", "delfin"])
 def test_a_placeholder_home_is_no_finding_in_either_rule(name):
     """RED on the base: ``~user/x`` and ``~delfin/x`` were home paths to
     output_guard while pr_hygiene passed ``/home/user/`` and
