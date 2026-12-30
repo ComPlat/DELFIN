@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -180,6 +182,69 @@ time.sleep(0.2)
 """
 
 
+def test_old_run_is_out_of_the_window_not_collected(wave_run, capsys):
+    """A run whose directory was last touched before the --days window is
+    not collected and gets no health row: the mutant swaps the cutoff
+    ``or`` into ``and``, which walks stale runs as if they were fresh."""
+    root, run = wave_run
+    old = os.path.join(root, run)
+    os.utime(old, (1_000_000, 1_000_000))  # far outside the 3-day window
+    code = cli.main(["swarm", "wave", "proposals", run, "--days", "3",
+                     "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["proposals"] == [], "a stale run was collected"
+    assert rep["per_run"] == {}, "a stale run got a health row"
+
+
+def test_a_single_row_carries_no_merge_fields(wave_run, capsys):
+    """merge() adds count/members only when MORE than one identical row
+    exists AND the kind is one of the three: the mutant swaps ``and``
+    for ``or``, which stamps merge fields onto single rows too."""
+    root, run = wave_run
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    single = [r for r in rep["proposals"] if r["what"] == "odd kind stays"][0]
+    assert "count" not in single, "a single row was stamped as merged"
+    assert "members" not in single, "a single row got a member list"
+
+
+def test_a_friction_kind_passes_through_unrenamed(wave_run, capsys):
+    """The three kinds are exact: the mutant drops one element of KINDS,
+    and a row already carrying that kind gets renamed to ``idea`` with a
+    ``kind_raw`` -- the file's own word erased."""
+    root, run = wave_run
+    (root / run / "p1-a1" / "scratch" / "proposals.json").write_text(
+        json.dumps([{"kind": "friction", "file": "a.py", "line": 1,
+                     "what": "stays friction", "evidence": "e", "why": "w"}]))
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    row = {r["what"]: r for r in rep["proposals"]}["stays friction"]
+    assert row["kind"] == "friction", "friction was renamed away"
+    assert "kind_raw" not in row, "a known kind was given a kind_raw"
+
+
+def test_a_member_without_a_worktree_is_not_counted_as_written(wave_run,
+                                                               capsys):
+    """member_has_file returns False when the worktree is gone (OSError):
+    the mutant flips that ``return False`` to True, and the health table
+    counts a member whose worktree was deleted as having written."""
+    root, run = wave_run
+    gone = root / run / "p1-gone"
+    gone.mkdir()
+    agents = wave.load_state(run)["agents"]
+    agents["p1-gone"] = {"worktree": str(gone), "task": {"brief": "b"}}
+    wave._save_state(run, {"agents": agents})
+    shutil.rmtree(gone)
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    h = rep["per_run"][run]
+    assert h["files_written"] == 2, "a deleted worktree was counted as written"
+
+
 def test_a_missing_arm_scratch_is_recorded_by_the_launch(tmp_path, monkeypatch):
     """Point D through the REAL launch: an integrator whose collect list
     names an arm whose scratch is missing got its report unreachable --
@@ -225,29 +290,22 @@ def test_a_missing_arm_scratch_is_recorded_by_the_launch(tmp_path, monkeypatch):
         return {"id": tid, "brief": "b", "provider": "", "model": "",
                 "base": "main"}
 
-    # The copy loop the launch runs: an arm with scratch -> no event; an
-    # arm without -> exactly one.
-    state = wave.load_state(run)
+    # Point D through the REAL _launch: the copy loop at wave.py:1316-1326
+    # is product code the gate mutates; replaying it here would test a
+    # copy, not DELFIN. _launch itself records the event on the branch;
+    # on origin/main it records nothing, so this is red there.
     task = _task("p1-int")
     task["collect"] = ["wd1/p1-a1", "wd1/p1-b1"]
-    refs = wave.collected_refs(run, task, state)
-    assert refs == ["wd1/p1-a1", "wd1/p1-b1"]
-    from delfin.agent.swarm import member_files
-    wt_int = repo / "wt-int"
-    wt_int.mkdir()
-    (wt_int / "scratch").mkdir(exist_ok=True)
-    for ref in refs:
-        orun, _, otid = ref.partition("/")
-        src = wave.run_dir(orun) / otid
-        if not member_files.list_files(src, "scratch"):
-            wave.record(run, "arm_scratch_missing", "p1-int", ref=ref)
-        wave._copy_in(src, wt_int, f"scratch/arms/{otid}")
+    info = wave._launch(run, task, repo)
+    assert info["worktree"], "the integrator's worktree is the launch's own"
+    wt_int = Path(info["worktree"])
     events = [e for e in wave.events(run)["events"]
               if e.get("kind") == "arm_scratch_missing"]
     assert len(events) == 1, "only the arm WITHOUT scratch is recorded"
     assert events[0]["id"] == "p1-int" and events[0]["ref"] == "wd1/p1-b1"
     # and the arm WITH scratch was really copied (the copy still works):
     assert (wt_int / "scratch/arms/p1-a1/PR.md").exists()
+    assert not (wt_int / "scratch/arms/p1-b1/PR.md").exists()
 
 
 # -- the control: passes on the base and on the branch ----------------------
