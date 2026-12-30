@@ -120,22 +120,40 @@ def load_checkpoint(model_path, device: str = "cpu", *,
     (tensors and plain containers only; an explicit argument, which
     ``TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD`` and an older torch's default do
     not change). A checkpoint that holds a whole model object is unpickled
-    in full only when its sha256 is one of ``trusted_sha256``, the digests
-    the user lists for the files they trust; else it is refused, its
-    sha256 named.
+    in full only when its sha256 is one of ``trusted_sha256`` (one digest
+    or several), the digests the user lists for the files they trust; else
+    it is refused, its sha256 named. A torch whose ``weights_only`` load is
+    missing or still runs code (before 2.6: CVE-2025-32434) loads only
+    trusted files.
     """
     import hashlib
+    import inspect
     import io
     import pickle
+    import re
 
     import torch
 
     data = Path(model_path).read_bytes()
     digest = hashlib.sha256(data).hexdigest()
-    trusted = {str(d).strip().lower() for d in (trusted_sha256 or ())}
+    if isinstance(trusted_sha256, (str, bytes)):
+        trusted_sha256 = (trusted_sha256,)
+    trusted = {(d.decode() if isinstance(d, bytes) else str(d)).strip().lower()
+               for d in (trusted_sha256 or ())}
+    try:
+        has_weights_only = "weights_only" in inspect.signature(torch.load).parameters
+    except (TypeError, ValueError):
+        has_weights_only = False
     if digest in trusted:
-        return torch.load(io.BytesIO(data), map_location=device,
-                          weights_only=False), digest
+        full = {"weights_only": False} if has_weights_only else {}
+        return torch.load(io.BytesIO(data), map_location=device, **full), digest
+    version = re.match(r"(\d+)\.(\d+)", str(torch.__version__))
+    if not has_weights_only or not version or tuple(map(int, version.groups())) < (2, 6):
+        raise ValueError(
+            f"torch {torch.__version__} has no weights_only load that runs no code "
+            f"(it needs torch 2.6 or newer, CVE-2025-32434), so {model_path} "
+            f"(sha256 {digest}) is not loaded. Update torch, or if you trust this "
+            "file, pass its sha256 in trusted_sha256.")
     try:
         return torch.load(io.BytesIO(data), map_location=device,
                           weights_only=True), digest

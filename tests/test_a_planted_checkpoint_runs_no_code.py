@@ -10,7 +10,9 @@ refusal, and the calculator the factory builds.
 Semantics pinned here: the planted checkpoint is refused and writes no
 marker, also with ``TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD`` set (what an older
 torch does by default); tensors load; a whole model object loads only with
-its sha256 listed as trusted, and the calculator carries that sha256.
+its sha256 listed as trusted, and the calculator carries that sha256;
+the bytes hashed are the bytes loaded; a torch without a weights_only load
+that runs no code (none, or before 2.6) loads only trusted files.
 """
 
 from __future__ import annotations
@@ -88,3 +90,60 @@ def test_a_whole_model_loads_only_when_its_sha256_is_trusted(tmp_path, monkeypat
                                          trusted_sha256=[digest.upper()])
     assert isinstance(calc.model, torch.nn.Linear)
     assert calc.delfin_model_sha256 == digest
+
+
+def test_a_torch_whose_weights_only_runs_code_refuses_untrusted_files(planted, tmp_path,
+                                                                     monkeypatch):
+    # Before torch 2.6 weights_only=True could still run code (CVE-2025-32434).
+    path, marker = planted
+    weights = tmp_path / "weights.pt"
+    torch.save({"w": torch.ones(2)}, weights)
+    monkeypatch.setattr(torch, "__version__", "2.5.1")
+    for each in (path, weights):
+        digest = hashlib.sha256(each.read_bytes()).hexdigest()
+        with pytest.raises(ValueError, match=f"2.6.*{digest}"):
+            calculators.load_checkpoint(each)
+    assert not marker.exists()
+    state, _ = calculators.load_checkpoint(
+        weights, trusted_sha256=hashlib.sha256(weights.read_bytes()).hexdigest())
+    assert torch.equal(state["w"], torch.ones(2))
+
+
+def test_a_torch_without_weights_only_refuses_untrusted_files(planted, monkeypatch):
+    path, marker = planted
+    real = torch.load
+
+    def old_load(f, map_location=None, pickle_module=None):   # torch < 1.13
+        return real(f, map_location=map_location, weights_only=False)
+    monkeypatch.setattr(torch, "load", old_load)
+    with pytest.raises(ValueError, match="weights_only"):
+        calculators.load_checkpoint(path)
+    assert not marker.exists()
+
+
+def test_one_trusted_sha256_may_be_given_as_a_string(tmp_path):
+    path = tmp_path / "best_model.pt"
+    torch.save(torch.nn.Linear(3, 2), path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    model, got = calculators.load_checkpoint(path, trusted_sha256=digest)
+    assert isinstance(model, torch.nn.Linear) and got == digest
+
+
+def test_the_bytes_hashed_are_the_bytes_loaded(tmp_path, monkeypatch):
+    import io
+    path = tmp_path / "best_model.pt"
+    torch.save(torch.nn.Linear(3, 2), path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    import functools
+    real, seen = torch.load, []
+
+    @functools.wraps(real)
+    def spy(f, *a, **kw):                     # a reopen of the path could read other bytes
+        assert isinstance(f, io.BytesIO)
+        seen.append(hashlib.sha256(f.getvalue()).hexdigest())
+        return real(f, *a, **kw)
+    monkeypatch.setattr(torch, "load", spy)
+    calculators.load_checkpoint(path, trusted_sha256=[digest])
+    with pytest.raises(ValueError):
+        calculators.load_checkpoint(path)
+    assert seen == [digest, digest]
