@@ -833,53 +833,118 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
 #: Origins of the ligand radicals a closed-shell drawing hides (review C2): kept
 #: by OCCUPIER_candidates=dcount whatever the preceding winner was.
 _HIDDEN_ORIGINS = ("redox-ligand-", "parent-ligand-")
+#: Origin of a metal spin coupled antiferromagnetically to the one ligand radical
+#: the step itself makes (BrokenSym 2S_M,1): kept by dcount at every reduction,
+#: and at an oxidation after an open-shell winner (user decision 30.12.2026).
+_RADICAL_BS_ORIGIN = "ligand-radical-bs:"
+
+
+def _open_shell(configuration: Dict[str, Any]) -> bool:
+    """Whether a recorded configuration has unpaired electrons (m > 1, or broken symmetry)."""
+    try:
+        return int(configuration.get("m") or 1) > 1 or bool(str(configuration.get("BS") or "").strip())
+    except (TypeError, ValueError):
+        return False
+
+
+def keep_near_the_winner(full: List[Dict[str, Any]], origins, near: List[Dict[str, Any]], *,
+                         radical_bs: bool = True) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(kept, left out) of the d-count list at a dcount redox step (user decision 30.12.2026).
+
+    Kept: every pure m of the list (a spin change of five in m, Fe(II) low spin
+    m 1 to Fe(III) high spin m 6, lies outside any window); every broken
+    symmetry the winner rules in ``near`` name, matched on its NA,NB label (the
+    rules carry some labels at another m, review I1); the ligand radicals a
+    closed-shell drawing hides; and with ``radical_bs`` every metal spin
+    coupled antiferromagnetically to the one ligand radical the step makes
+    (Fe(III)-phenoxyl BS 5,1, Cu(II)-phenoxyl BS 1,1, Co(II) low spin with a
+    radical anion BS 3,1).  Every other broken symmetry (two or three ligand
+    radicals) only where the rules name it.  The order of ``full`` is kept and
+    "from" is pointed again (:func:`_repoint_sources`).
+    """
+    labels = {str(e.get("BS") or "") for e in near if e.get("BS")}
+    kept: List[Dict[str, Any]] = []
+    left: List[Dict[str, Any]] = []
+    for entry, origin in zip(full, origins):
+        bs = str(entry.get("BS") or "")
+        if (not bs or bs in labels
+                or any(str(o).startswith(_HIDDEN_ORIGINS) for o in origin)
+                or (radical_bs and any(str(o).startswith(_RADICAL_BS_ORIGIN) for o in origin))):
+            kept.append(dict(entry))
+        else:
+            left.append(dict(entry))
+    _repoint_sources(kept)
+    return kept, left
+
+
+def _dcount_candidate_label(entry: Dict[str, Any]) -> str:
+    return f"BS {entry['BS']}" if entry.get("BS") else f"m {entry['m']}"
 
 
 def _near_the_preceding_winner(config: Dict[str, Any], delta: int, result) -> Tuple[List[Dict[str, Any]], str]:
     """OCCUPIER_candidates=dcount at a redox step: (kept candidates, how they were chosen).
 
-    The d-count candidates the auto rules give around the preceding step's
-    winner (occupier_auto.winner_rule_neighbourhood: its pure window and
-    broken-symmetry rules, every thermally populated configuration, with the
-    CONTROL's OWN_* settings; OWN_progressive_from only shapes "from" there,
-    as in auto), plus the hidden ligand-radical states of the step
-    (user decision 30.12.2026).  The full list where no winner of the
+    :func:`keep_near_the_winner` with the broken-symmetry states the auto rules
+    give for the preceding step's winner (occupier_auto.winner_rule_neighbourhood:
+    its broken-symmetry rules, every thermally populated configuration, the
+    CONTROL's OWN_TREE_PURE_WINDOW and OWN_BS_IN_OXIDATION, which shape only
+    this part; the rules' top m is the d-count list's own, review N6).  At an
+    oxidation the one-ligand-radical broken symmetry comes only after an
+    open-shell winner (m > 1 or broken symmetry, in any populated
+    configuration): a closed-shell metal with one ligand radical is a plain
+    doublet (user decision 30.12.2026).  The full list where no winner of the
     preceding step is recorded (first step, failed step, recalc without a
-    record) or nothing would be left.
+    record), where the winner rules have no baseline ladder, or where the
+    state cannot be read; the note says which.
     """
-    from delfin.occupier_auto import winner_rule_neighbourhood
+    from delfin.occupier_auto import populated_parents, winner_rule_neighbourhood
     from delfin.occupier_sequences import _get_custom_baseline_sequences
     full = result.sequence
     parity = "even" if int(full[0]["m"]) % 2 == 1 else "odd"
+    top = max(int(e["m"]) for e in full if not e.get("BS"))
     try:
-        found = winner_rule_neighbourhood(delta, _get_custom_baseline_sequences(config) or {}, parity,
-                                          config=config)
+        baseline = _get_custom_baseline_sequences(config)
+        if not baseline:
+            return full, "no baseline ladder for the winner rules, so the full list"
+        found = winner_rule_neighbourhood(delta, baseline, parity, config=config, max_m=top)
     except Exception as exc:  # noqa: BLE001 - a damaged state: the full list, said so
-        logger.debug("dcount: the preceding winner could not be read: %s", exc)
-        found = None
+        logger.warning("dcount: the preceding winner could not be read: %s", exc)
+        return full, f"the preceding winner could not be read ({type(exc).__name__}), so the full list"
     if found is None:
         return full, "no winner of the preceding step recorded, so the full list"
     near, winner = found
-    pairs = {(int(e["m"]), str(e.get("BS") or "")) for e in near}
-    kept = [dict(entry) for entry, origin in zip(full, result.origins)
-            if (int(entry["m"]), str(entry.get("BS") or "")) in pairs
-            or any(str(o).startswith(_HIDDEN_ORIGINS) for o in origin)]
+    radical_bs = int(delta) < 0 or any(_open_shell(p) for p in populated_parents(winner))
+    kept, left = keep_near_the_winner(full, result.origins, near, radical_bs=radical_bs)
     if not kept:
         return full, "nothing near the preceding winner, so the full list"
-    _repoint_sources(kept)
     bs = f" BrokenSym {winner['BS']}" if winner.get("BS") else ""
+    out = ", ".join(_dcount_candidate_label(e) for e in left) if left else "nothing"
     return kept, (f"near the preceding winner (m {winner['m']}{bs}), {len(kept)} of {len(full)} "
-                  "d-count candidates")
+                  f"d-count candidates; left out (dcount_all would add): {out}")
 
 
 def _repoint_sources(sequence: List[Dict[str, Any]]) -> None:
-    """Point every "from" at a candidate still in ``sequence`` (as dcount_candidates does), else 0."""
+    """Point every "from" at an earlier candidate still in ``sequence`` (as dcount_candidates does), else 0.
+
+    A pure m starts from the kept pure m - 2, else from the kept pure state
+    before it.  A broken symmetry NA,NB starts from its high-spin partner
+    m = NA + NB + 1; where that is not kept, from the kept pure state nearest
+    to it (the higher on a tie), else 0 (review N9).  In dcount every pure m is
+    kept, so the partner always is.  The pure states precede the broken
+    symmetry in the list, so "from" never points at itself or a later entry.
+    """
     plain = {int(e["m"]): int(e["index"]) for e in sequence if not e.get("BS")}
     previous = 0
     for entry in sequence:
         if entry.get("BS"):
             na, nb = (int(x) for x in str(entry["BS"]).split(","))
-            entry["from"] = plain.get(na + nb + 1, 0)
+            target = na + nb + 1
+            if target in plain:
+                entry["from"] = plain[target]
+            elif plain:
+                entry["from"] = plain[min(plain, key=lambda m: (abs(m - target), -m))]
+            else:
+                entry["from"] = 0
         else:
             m = int(entry["m"])
             entry["from"] = plain.get(m - 2, previous)
@@ -1144,6 +1209,6 @@ def adopt_finished_candidate(folder: Path, idx: int) -> Optional[int]:
 __all__ = [
     "DCOUNT_INDEX_MIN", "OXIDATION_STATE_KEY", "RECORD_NAME", "SOURCE_KEY", "adopt_finished_candidate",
     "attach_parent_record", "dcount_bundle", "dcount_mode", "dcount_resolution", "ensure_parent_record",
-    "keep_output_aside", "load_parent", "start_geometry_elements",
+    "keep_near_the_winner", "keep_output_aside", "load_parent", "start_geometry_elements",
     "parent_from_smiles", "parent_smiles", "record_parent", "sequence_note",
 ]

@@ -697,6 +697,7 @@ def generate_sequence_from_winner_rules(
     pure_window: Optional[int] = None,
     progressive_from: bool = False,
     include_bs: bool = True,
+    max_m: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Generate next sequence based on winner using rules (no tree needed).
 
@@ -705,9 +706,14 @@ def generate_sequence_from_winner_rules(
     - BS candidates (if include_bs=True):
       - If BS won: evolve BS (M±1,N), (M,N±1)
       - If pure won: initiate BS with BS(m-1,1)
+
+    ``max_m`` (OCCUPIER_candidates=dcount only) replaces the top pure m of the
+    baseline ladder that caps BS(M+1,N) and BS(M,N+1); auto never passes it.
     """
     builder = _CustomTreeBuilder(even_seq, odd_seq, pure_window=pure_window,
                                  progressive_from=progressive_from)
+    if max_m is not None:
+        builder.max_m[target_parity] = int(max_m)
 
     # Generate pure states
     seq = builder._pure_window_sequence(target_parity, prev_m)
@@ -778,6 +784,7 @@ def winner_rule_neighbourhood(
     *,
     root: Optional[Path] = None,
     config: Optional[Dict[str, Any]] = None,
+    max_m: Optional[int] = None,
 ) -> Optional[Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
     """(the configurations the auto rules derive for ``delta``, the preceding winner), or None.
 
@@ -787,6 +794,8 @@ def winner_rule_neighbourhood(
     by OCCUPIER_candidates=dcount to keep the d-count candidates near the
     preceding winner.  None when no winner of the preceding step is recorded
     (first step, failed step, recalc without a record) or ``delta`` is 0.
+    ``max_m``: the top m that caps the broken-symmetry rules (dcount passes the
+    d-count list's own top m, so the CONTROL ladder does not shape it).
     """
     if not delta:
         return None
@@ -810,7 +819,8 @@ def winner_rule_neighbourhood(
     sequences = [
         generate_sequence_from_winner_rules(
             even_baseline, odd_baseline, parent["m"], parent.get("BS", "") or "", target_parity,
-            pure_window=pure_window, progressive_from=progressive_from, include_bs=include_bs)
+            pure_window=pure_window, progressive_from=progressive_from, include_bs=include_bs,
+            max_m=max_m)
         for parent in populated_parents(winner_info)
     ]
     return merge_sequences([s for s in sequences if s]), winner_info

@@ -1,11 +1,13 @@
 """OCCUPIER_candidates has two d-count sub-modes (user decision 30.12.2026).
 
 ``dcount``: the start gets the full d-count list; every oxidation and
-reduction keeps the d-count candidates the auto rules give around the
-preceding step's winner (pure window, broken-symmetry rules, every
-thermally populated configuration, the CONTROL's OWN_* settings), plus the
-ligand radicals a closed-shell drawing hides.  Without a recorded preceding
-winner the full list stands and the note says so.
+reduction keeps every pure m of the d-count list, the one-ligand-radical
+broken symmetry (at an oxidation after an open-shell winner only), the
+ligand radicals a closed-shell drawing hides, and the other broken-symmetry
+states where the auto rules name them around the preceding step's winner
+(broken-symmetry rules, every thermally populated configuration, the
+CONTROL's OWN_* settings; round 10, user decisions 30.12.2026).  Without a
+recorded preceding winner the full list stands and the note says so.
 
 ``dcount_all``: the full d-count list at every step (the behaviour before).
 """
@@ -114,16 +116,17 @@ def test_a_reduction_keeps_the_neighbourhood_and_the_hidden_radicals(run_root):
     assert "OCCUPIER_candidates=dcount: near the preceding winner (m 5)" in note
 
 
-def test_an_oxidation_keeps_its_neighbourhood_without_bs_unless_asked(run_root):
-    # red before: the full list.  Fe(III) aqua d5 high spin oxidised: the auto rules give the
-    # pure states around m 6 and, without OWN_BS_IN_OXIDATION, no broken symmetry
+def test_an_oxidation_keeps_every_pure_m_and_the_radical_bs_after_an_open_shell_winner(run_root):
+    # red before: the full list; round 10 (user decision 30.12.2026, "Reine m immer +
+    # Radikal-BS"): Fe(III) aqua d5 high spin oxidised keeps m 1 (outside the window of m 6)
+    # and the Fe(III)-ligand-radical BS 5,1, 3,1, 1,1 whatever OWN_BS_IN_OXIDATION says
     _won(0, 6)
     seq, _ = dcount_resolution(_config(*FE_AQUA3, 1), 1, None)
     full, _ = dcount_resolution(_config(*FE_AQUA3, 1, "dcount_all"), 1, None)
-    assert _pairs(seq) == {(3, ""), (5, ""), (7, "")} and len(full) == 7
-    assert _pairs(seq) < _pairs(full)
+    assert _pairs(seq) == _pairs(full) and len(full) == 7
+    assert {(1, ""), (5, "5,1"), (3, "3,1"), (1, "1,1")} <= _pairs(seq)
     with_bs, _ = dcount_resolution(_config(*FE_AQUA3, 1, OWN_BS_IN_OXIDATION="yes"), 1, None)
-    assert _pairs(with_bs) == {(3, ""), (5, ""), (5, "5,1"), (7, "")}
+    assert _pairs(with_bs) == _pairs(seq)
 
 
 def test_the_preceding_step_is_the_step_just_before(run_root):
@@ -169,11 +172,13 @@ def test_without_a_preceding_winner_the_full_list_stands_with_a_note(run_root):
 
 def test_dcount_all_keeps_the_full_list_whatever_won(run_root):
     # red before: dcount_all was not a value
-    _won(0, 6)
-    seq, note = dcount_resolution(_config(*FE_AQUA3, -1, "dcount_all"), -1, None)
-    near, _ = dcount_resolution(_config(*FE_AQUA3, -1), -1, None)
-    assert len(seq) == 7 and _pairs(near) == {(3, ""), (5, ""), (5, "5,1"), (7, "")}
+    # (round 10: red2 after a closed-shell red1 winner, where dcount leaves the two-radical BS out)
+    _won(-1, 1)
+    seq, note = dcount_resolution(_config(*FE_AQUA3, -2, "dcount_all"), -2, None)
+    near, near_note = dcount_resolution(_config(*FE_AQUA3, -2), -2, None)
+    assert _pairs(near) < _pairs(seq)
     assert note.endswith("OCCUPIER_candidates=dcount_all: the full list")
+    assert "left out (dcount_all would add): BS " in near_note
 
 
 # ----------------------------------------------------------- OCCUPIER.txt, recalc
