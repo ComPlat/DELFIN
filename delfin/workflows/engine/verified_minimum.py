@@ -348,7 +348,13 @@ def flag_step(step_name: str, out_path: Path, config: Mapping[str, Any], work_ro
             cascade_from = own_note
 
         entries[step_name] = entry
-        _write_record(work_root, entries)
+        try:
+            _write_record(work_root, entries)
+        except OSError as exc:
+            # The step's numbers are fine; only the record could not be
+            # written (read-only or full run root). Say so and go on.
+            logger.warning("%s: minimum flag record not written in %s: %s",
+                           step_name, work_root, exc)
 
     if cascade_from is not None:
         logger.warning("%s: flagged; values kept -- %s", step_name, cascade_from)

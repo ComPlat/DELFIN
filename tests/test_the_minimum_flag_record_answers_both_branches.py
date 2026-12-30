@@ -184,5 +184,67 @@ def test_force_frequency_after_skip_is_none_when_the_hess_is_already_there(tmp_p
     (home / "initial.inp").write_text('%base "initial"\n! PBE0 OPT FREQ\n')
     (home / "initial.out").write_text("x")
     (home / "initial.hess").write_text("$vibrational_frequencies\n")
+    # A frequency-free retry input and a final geometry: without the .hess
+    # guard this IS a skip_freq recovery and a NumFreq job would run.
+    (home / "initial.retry1.inp").write_text('%base "initial"\n! PBE0 OPT\n')
+    (home / "initial.xyz").write_text("2\n\nH 0 0 0\nH 0 0 0.74\n")
+    calls = []
+
+    def run_orca(*a, **k):
+        calls.append(a)
+        return True
+
     assert force_frequency_after_skip("initial", home / "initial.inp",
-                                      home / "initial.out", {}, lambda *a, **k: True) is None
+                                      home / "initial.out", {}, run_orca) is None
+    assert calls == [], "a NumFreq job ran although the .hess was there"
+    assert not (home / "initial.forcedfreq.inp").exists()
+
+
+def test_a_hess_without_frequencies_is_not_a_verified_minimum(tmp_path):
+    """``eliminate_imaginary_modes`` reading a .hess that carries no
+    ``$vibrational_frequencies``: frequencies not computed, ``hess_read``
+    False -- never "verified minimum" because an empty list has no imaginary
+    mode in it. No job runs."""
+    from delfin.imag import eliminate_imaginary_modes
+
+    (tmp_path / "initial.inp").write_text(
+        '%base "initial"\n! PBE0 OPT FREQ\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n')
+    (tmp_path / "initial.out").write_text("x")
+    (tmp_path / "initial.hess").write_text("\n$orca_hessian_file\n\n$end\n")
+
+    def run_orca(*a, **k):
+        raise AssertionError("no job may run for a frequency-less .hess")
+
+    res = eliminate_imaginary_modes(label="initial", input_path=tmp_path / "initial.inp",
+                                    output_path=tmp_path / "initial.out", config={},
+                                    run_orca=run_orca)
+    assert res.hess_read is False
+    assert res.resolved is False
+    assert "frequencies not computed" in res.minimum_note()
+
+
+def test_an_unwritable_run_root_does_not_fail_the_step(tmp_path, caplog):
+    """flag_step is documented never to raise: it runs inside the step job
+    right after ORCA succeeded, so a record that cannot be written must cost
+    a warning, not the step. RED before the fix: PermissionError from the
+    atomic write's tmp file."""
+    import logging
+    import os
+
+    from delfin.imag import ImagResult
+
+    root = tmp_path / "run"
+    root.mkdir()
+    root.chmod(0o500)
+    try:
+        if os.access(root, os.W_OK):
+            pytest.skip("this account can write a read-only directory")
+        with caplog.at_level(logging.WARNING):
+            got = vm.flag_step("initial", root / "initial.out", {}, root,
+                               imag_result=ImagResult(label="initial"))
+        assert isinstance(got, ImagResult)
+        assert not record_path(root).exists()
+        assert any("minimum flag record not written" in r.getMessage()
+                   for r in caplog.records), caplog.text
+    finally:
+        root.chmod(0o700)
