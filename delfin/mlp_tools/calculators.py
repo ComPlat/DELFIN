@@ -15,6 +15,7 @@ Usage::
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from ase.calculators.calculator import Calculator
@@ -109,13 +110,53 @@ def _create_m3gnet(device: str = "cpu", **kwargs) -> Calculator:
     return calc
 
 
-def _create_schnetpack(device: str = "cpu", model_path: str = "", **kwargs) -> Calculator:
+def load_checkpoint(model_path, device: str = "cpu", *,
+                    trusted_sha256=()) -> tuple:
+    """(object, sha256) of a torch checkpoint, loaded without running code.
+
+    A checkpoint is a pickle: unpickled in full it runs whatever it names
+    (``__reduce__``). It is read once into memory and hashed, so the bytes
+    hashed are the bytes loaded, and loaded with ``weights_only=True``
+    (tensors and plain containers only; an explicit argument, which
+    ``TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD`` and an older torch's default do
+    not change). A checkpoint that holds a whole model object is unpickled
+    in full only when its sha256 is one of ``trusted_sha256``, the digests
+    the user lists for the files they trust; else it is refused, its
+    sha256 named.
+    """
+    import hashlib
+    import io
+    import pickle
+
+    import torch
+
+    data = Path(model_path).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    trusted = {str(d).strip().lower() for d in (trusted_sha256 or ())}
+    if digest in trusted:
+        return torch.load(io.BytesIO(data), map_location=device,
+                          weights_only=False), digest
+    try:
+        return torch.load(io.BytesIO(data), map_location=device,
+                          weights_only=True), digest
+    except pickle.UnpicklingError as exc:
+        raise ValueError(
+            f"{model_path} holds Python objects beyond tensors (sha256 "
+            f"{digest}); unpickling it in full would run code from the file. "
+            "If you trust this file, pass its sha256 in trusted_sha256."
+        ) from exc
+
+
+def _create_schnetpack(device: str = "cpu", model_path: str = "",
+                       trusted_sha256=(), **kwargs) -> Calculator:
     """Create a SchNetPack ASE calculator.
 
     Requires a trained model. Use model_path to specify the model checkpoint.
-    For pre-trained models, see: schnetpack.org
+    For pre-trained models, see: schnetpack.org. A saved model object (what
+    training writes) loads only with its sha256 in ``trusted_sha256``
+    (:func:`load_checkpoint`); the calculator carries the sha256 of the
+    weights it was built from (``delfin_model_sha256``).
     """
-    import torch
     import schnetpack
 
     if not model_path:
@@ -123,7 +164,8 @@ def _create_schnetpack(device: str = "cpu", model_path: str = "", **kwargs) -> C
             "SchNetPack requires a trained model. Provide model_path kwarg.\n"
             "Train with: spktrain experiment=... or download pre-trained models."
         )
-    model = torch.load(model_path, map_location=device)
+    model, digest = load_checkpoint(model_path, device,
+                                    trusted_sha256=trusted_sha256)
     calc = schnetpack.interfaces.SpkCalculator(
         model=model,
         neighbor_list=schnetpack.transform.ASENeighborList(cutoff=5.0),
@@ -131,7 +173,9 @@ def _create_schnetpack(device: str = "cpu", model_path: str = "", **kwargs) -> C
         force_key="forces",
         device=device,
     )
-    logger.info("Created SchNetPack calculator from %s (device=%s)", model_path, device)
+    calc.delfin_model_sha256 = digest
+    logger.info("Created SchNetPack calculator from %s (sha256 %s, device=%s)",
+                model_path, digest, device)
     return calc
 
 
