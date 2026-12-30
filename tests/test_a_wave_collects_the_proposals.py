@@ -262,6 +262,34 @@ def test_a_single_row_carries_no_merge_fields(wave_run, capsys):
     assert "members" not in lone[0], "a lone known-kind row got members"
 
 
+def test_an_empty_list_is_the_duty_s_own_answer_not_unreadable(wave_run, capsys):
+    """A member whose proposals.json is ``[]`` said "nothing to say" -- the
+    duty's own empty-list answer. The mutant drops the ``not isinstance
+    (doc, list)`` half of the malformed-document gate and stamps an
+    ``unreadable`` row onto that member ("proposals.json is a list, not a
+    list"), which a real run measured (2026-12-30, probe-b2): the row is a
+    false error against an honest member. Fails on the base, where the
+    gate stamps the row on every empty document."""
+    root, run = wave_run
+    state_path = root / run / "state.json"
+    state = json.loads(state_path.read_text())
+    # zz-land's fixture writes an empty list; give p1-a1 one too, so the
+    # empty answer is the only thing the member said.
+    (root / run / "p1-a1" / "scratch" / "proposals.json").write_text(
+        json.dumps([]))
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    # Under the mutant the empty-list member gets a row (kind normalized to
+    # "idea", what "proposals.json is a list, not a list" -- the row the
+    # real run showed). The honest answer: no row for that member at all.
+    p1 = [r for r in rep["proposals"] if r["id"] == "p1-a1"]
+    assert p1 == [], f"an honest empty list produced a row: {p1}"
+    health = rep["health"][0]
+    assert health["empty_lists"] == 1, health
+    assert health["unreadable"] == 0, health
+
+
 def test_a_friction_kind_passes_through_unrenamed(wave_run, capsys):
     """The three kinds are exact: the mutant drops one element of KINDS,
     and a row already carrying that kind gets renamed to ``idea`` with a
