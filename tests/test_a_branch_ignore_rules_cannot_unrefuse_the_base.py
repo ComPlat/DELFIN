@@ -378,3 +378,30 @@ def test_info_exclude_is_read_from_the_common_dir_of_a_linked_worktree(worktree)
     _git("commit", "-qm", "carry the copies", cwd=member)
     said = land_mod._added_or_nested_refusal(member, "HEAD~1")
     assert "bundle-copies/blob.bin (is ignored by the base's .gitignore)" in said, said
+
+
+def test_a_common_dir_git_cannot_name_fails_closed(worktree, monkeypatch):
+    """When git cannot name the common dir, the exclude rules are unknown,
+    so the answer is "NOT known" -- not a check that silently ran without
+    them."""
+    _smuggled_branch(worktree)
+    real_git = land_mod.git
+
+    def broken_git(args, *rest, **kw):
+        if args[:1] == ["rev-parse"] and "--git-common-dir" in args:
+            return subprocess.CompletedProcess(list(args), 128, "", "broken")
+        return real_git(args, *rest, **kw)
+
+    said = _added_via(worktree, broken_git, monkeypatch)
+    assert "the base's ignore rules could not be read" in said, said
+    assert "NOT known" in said, said
+
+
+def test_a_calibration_cache_that_is_not_an_object_raises(tmp_path, monkeypatch):
+    """A lenient read in a writer destroys data: a cache that parses but is
+    not an object is an error, never an empty cache."""
+    cal = tmp_path / "cal.json"
+    cal.write_text("[1, 2]")
+    monkeypatch.setattr(land_mod, "REVIEW_CALIBRATION", cal)
+    with pytest.raises(ValueError, match="is not an object"):
+        land_mod._read_calibration()

@@ -96,3 +96,23 @@ def test_a_sha512_hex_digest_is_not_refused():
         == "a base85 block that decodes to text (152 characters), from line 1"
     assert encoded_blob(_wrap(base64.a85encode(digest.encode()).decode())) \
         == "an ascii85 block that decodes to text (152 characters), from line 1"
+
+
+def test_a_block_of_lines_exactly_wrap_chars_wide_is_joined():
+    # Each 40-character line alone decodes to 32 bytes, under TEXT_BYTES:
+    # only the joined block decodes to the report, so a reader that took
+    # lines LONGER than WRAP_CHARS only would see nothing.
+    from delfin.agent.swarm.encoded_text import WRAP_CHARS
+    run = base64.a85encode(REPORT[:200].encode()).decode()
+    lines = [run[i:i + WRAP_CHARS] for i in range(0, len(run), WRAP_CHARS)]
+    assert len(lines[0]) == WRAP_CHARS
+    assert encoded_blob("\n".join(lines)).startswith(
+        "an ascii85 block that decodes to text"), lines[:2]
+
+
+def test_a_single_long_run_is_named_on_its_line():
+    # One unwrapped line is a run, not a block: the finding names the line
+    # it is on ("on line"), as the base64 run rule does.
+    run = base64.b85encode(REPORT[:120].encode()).decode()
+    assert encoded_blob("intro\n" + run) == (
+        f"a base85 block that decodes to text ({len(run)} characters), on line 2")
