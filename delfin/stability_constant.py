@@ -1,9 +1,28 @@
 """Thermodynamics calculation for log K via a Born-Haber thermodynamic cycle.
 
-Thermodynamic cycle:
-  [M(Solv)_m]^x+  +  Σ L_i  →  [ML_1...L_k(Solv)_{m-n}]^y+  +  n·Solv
+Two cycles, chosen by stability_constant_mode:
 
-  ΔG = G(complex) + n·G(solvent) - G(solv_complex) - Σ(count_i · G(ligand_i))
+auto (the complex of the run, built up from its solvated metal):
+  coordinating solvent: the reference holds m = n_explicit_solvent solvent
+  molecules and the complex is computed without solvent, so the cycle is
+  atom balanced only when all m are released (user decision 2026-12-26):
+    [M(Solv)_m]^x+  +  Σ count_i·L_i  →  [Complex]^y  +  m·Solv
+    ΔG = G(complex) + m·G(solvent) - G(solv_complex) - Σ(count_i · G(ligand_i))
+    e.g. [Cu(H2O)6]2+ + 4 NH3 → [Cu(NH3)4]2+ + 6 H2O
+  non-coordinating solvent (DCM, toluene, CHCl3, nitromethane): the reference
+  is the bare ion in the implicit solvent, nothing is released:
+    M^x+  +  Σ count_i·L_i  →  [Complex]^y
+    ΔG = G(complex) - G(M) - Σ(count_i · G(ligand_i))
+
+reaction (user-defined, stability_reaction=a*{A}+b*{B}>>>c*{C}+d*{D}):
+    ΔG = Σ c_p·G(product_p) - Σ c_r·G(reactant_r)
+
+In both, the G of ORCA (ideal gas, 1 atm) is brought to the solution
+standard state: 1 mol/L for every solute and the pure liquid for the
+solvent, ΔG(1 mol/L) = ΔG(1 atm) + Δn·RT ln(RT/p) + n_S·RT ln[S], with Δn
+the change in the number of species and n_S the net solvent molecules
+released (auto: Δn = m - Σ count_i, n_S = m; see PURE_SOLVENT_MOLARITY);
+both values are reported.
   log K = -ΔG / (2.303 · R · T)
 """
 
@@ -44,7 +63,7 @@ THERMODYNAMICS_DIRNAME = "thermodynamics"
 # Solvent database: name → {smiles, donor atom, display name}
 # ---------------------------------------------------------------------------
 
-SOLVENT_DB: Dict[str, Dict[str, str]] = {
+SOLVENT_DB: Dict[str, Dict[str, Optional[str]]] = {
     "water":            {"smiles": "O",           "donor": "O",  "name": "Water"},
     "dmso":             {"smiles": "CS(=O)C",     "donor": "O",  "name": "DMSO"},
     "dmf":              {"smiles": "O=CN(C)C",    "donor": "O",  "name": "DMF"},
@@ -53,17 +72,138 @@ SOLVENT_DB: Dict[str, Dict[str, str]] = {
     "methanol":         {"smiles": "CO",          "donor": "O",  "name": "MeOH"},
     "ethanol":          {"smiles": "CCO",         "donor": "O",  "name": "EtOH"},
     "pyridine":         {"smiles": "c1ccncc1",    "donor": "N",  "name": "Pyridine"},
-    "dichloromethane":  {"smiles": "ClCCl",       "donor": "Cl", "name": "DCM"},
-    "toluene":          {"smiles": "Cc1ccccc1",   "donor": "C",  "name": "Toluene"},
+    # donor None: a non-coordinating solvent.  No molecule of it binds the
+    # metal; the reference is the bare metal ion in the implicit solvent.
+    # User decisions 2026-12-26: DCM, toluene, CHCl3 and nitromethane.
+    "dichloromethane":  {"smiles": "ClCCl",       "donor": None, "name": "DCM"},
+    "toluene":          {"smiles": "Cc1ccccc1",   "donor": None, "name": "Toluene"},
     "acetone":          {"smiles": "CC(=O)C",     "donor": "O",  "name": "Acetone"},
-    "chloroform":       {"smiles": "ClC(Cl)Cl",   "donor": "Cl", "name": "CHCl3"},
+    "chloroform":       {"smiles": "ClC(Cl)Cl",   "donor": None, "name": "CHCl3"},
     "diethylether":     {"smiles": "CCOCC",       "donor": "O",  "name": "Et2O"},
     "1,4-dioxane":      {"smiles": "C1COCCO1",    "donor": "O",  "name": "Dioxane"},
-    "nitromethane":     {"smiles": "C[N+](=O)[O-]", "donor": "O", "name": "MeNO2"},
+    "nitromethane":     {"smiles": "C[N+](=O)[O-]", "donor": None, "name": "MeNO2"},
     "formamide":        {"smiles": "O=CN",        "donor": "O",  "name": "Formamide"},
     "nmp":              {"smiles": "CN1CCCC1=O",  "donor": "O",  "name": "NMP"},
     "dmac":             {"smiles": "CN(C)C(=O)C", "donor": "O",  "name": "DMAc"},
 }
+
+# Ambidentate solvents whose donor atom depends on the metal ion:
+# solvent -> {(metal symbol, oxidation state): donor}.  An ion not listed
+# binds through the SOLVENT_DB donor.
+#   DMSO: S-bound at the soft ions Ru(II), Rh(III), Pd(II), Pt(II), O-bound at
+#   hard and borderline ions (M. Calligaris, Coord. Chem. Rev. 248, 351-375
+#   (2004), doi:10.1016/j.ccr.2004.02.005).
+SOLVENT_DONOR_BY_METAL_ION: Dict[str, Dict[Tuple[str, int], str]] = {
+    "dmso": {("Ru", 2): "S", ("Rh", 3): "S", ("Pd", 2): "S", ("Pt", 2): "S"},
+}
+
+# Other names of the SOLVENT_DB solvents, as CONTROL's solvent (the ORCA CPCM
+# name) may spell them; case is ignored.
+SOLVENT_ALIASES: Dict[str, str] = {
+    "h2o": "water",
+    "dimethylsulfoxide": "dmso", "dimethyl sulfoxide": "dmso",
+    "n,n-dimethylformamide": "dmf", "dimethylformamide": "dmf",
+    "mecn": "acetonitrile", "ch3cn": "acetonitrile",
+    "tetrahydrofuran": "thf",
+    "meoh": "methanol", "etoh": "ethanol",
+    "ch2cl2": "dichloromethane", "dcm": "dichloromethane",
+    "chcl3": "chloroform",
+    "et2o": "diethylether", "diethyl ether": "diethylether",
+    "dioxane": "1,4-dioxane",
+    "meno2": "nitromethane", "ch3no2": "nitromethane",
+    "n-methyl-2-pyrrolidone": "nmp",
+    "n,n-dimethylacetamide": "dmac", "dimethylacetamide": "dmac",
+}
+
+
+def solvent_db_key(solvent: str) -> Optional[str]:
+    """The SOLVENT_DB key of ``solvent`` (its key or an alias), else None."""
+    key = str(solvent or "").strip().lower()
+    key = SOLVENT_ALIASES.get(key, key)
+    return key if key in SOLVENT_DB else None
+
+
+# ---------------------------------------------------------------------------
+# Standard state (user decision 2026-12-26: apply the correction, show both)
+# ---------------------------------------------------------------------------
+# ORCA's free energies are for an ideal gas at p = 1 atm.  The equilibrium
+# constant of a reaction in solution refers to c = 1 mol/L for every solute,
+# and to the pure liquid for the solvent itself (its activity is 1 and it
+# does not appear in K).  Per species (Ho & Ertem, J. Phys. Chem. B 120,
+# 1319 (2016), doi:10.1021/acs.jpcb.6b00164; Bryantsev, Diallo & Goddard,
+# J. Phys. Chem. B 112, 9709 (2008), doi:10.1021/jp802665d):
+#   G(1 mol/L)   = G(1 atm) + RT ln(RT/p)            [RT/p = 24.46 L/mol at
+#                                                      298.15 K: +1.89 kcal/mol]
+#   G(solvent)   = G(1 mol/L) + RT ln([S] / 1 mol/L)  [S]: pure-liquid molarity
+# so a reaction changes by  dn * RT ln(RT/p) + n_S * RT ln[S], where dn is
+# the change in the number of species (products minus reactants) and n_S
+# the net number of solvent molecules released.
+GAS_CONSTANT_L_ATM = 0.082057366  # L atm / (mol K)
+
+# Pure-liquid molarity [S] = 1000 rho / M (mol/L) from the density at 25 C
+# (g/mL) and the molar mass (g/mol); densities from the CRC Handbook of
+# Chemistry and Physics.  Water: the conventional 55.5 mol/L (rho(25 C)/M
+# gives 55.3; RT ln of the difference is 0.002 kcal/mol).
+_SOLVENT_DENSITY_MOLAR_MASS: Dict[str, Tuple[float, float]] = {
+    "dmso":            (1.0955, 78.133),
+    "dmf":             (0.9445, 73.095),
+    "acetonitrile":    (0.7766, 41.053),
+    "thf":             (0.8811, 72.107),
+    "methanol":        (0.7866, 32.042),
+    "ethanol":         (0.7849, 46.069),
+    "pyridine":        (0.9782, 79.101),
+    "dichloromethane": (1.316, 84.932),
+    "toluene":         (0.8623, 92.140),
+    "acetone":         (0.7845, 58.080),
+    "chloroform":      (1.4788, 119.377),
+    "diethylether":    (0.7076, 74.123),
+    "1,4-dioxane":     (1.0280, 88.106),
+    "nitromethane":    (1.1313, 61.040),
+    "formamide":       (1.1292, 45.041),
+    "nmp":             (1.023, 99.133),
+    "dmac":            (0.9372, 87.122),
+}
+PURE_SOLVENT_MOLARITY: Dict[str, float] = {
+    "water": 55.5,
+    **{key: 1000.0 * rho / mass for key, (rho, mass) in _SOLVENT_DENSITY_MOLAR_MASS.items()},
+}
+
+
+def gas_to_solution_kcal(temperature: float) -> float:
+    """RT ln(RT/p): a species' free energy from 1 atm (gas) to 1 mol/L."""
+    return R_KCAL * temperature * math.log(GAS_CONSTANT_L_ATM * temperature)
+
+
+def standard_state_correction_kcal(
+    temperature: float,
+    species_change: int,
+    solvent_key: str = "",
+    solvent_released: int = 0,
+) -> float:
+    """dn * RT ln(RT/p) + n_S * RT ln[S] (kcal/mol), see the table above.
+
+    ``species_change``: products minus reactants, counted with their
+    coefficients; ``solvent_released``: net solvent molecules on the product
+    side (negative when consumed).
+    """
+    correction = species_change * gas_to_solution_kcal(temperature)
+    if solvent_released:
+        molarity = PURE_SOLVENT_MOLARITY[solvent_key.strip().lower()]
+        correction += solvent_released * R_KCAL * temperature * math.log(molarity)
+    return correction
+
+
+def solvent_donor_for(solvent_key: str, metal_ion: Tuple[str, int]) -> Optional[str]:
+    """The donor atom through which ``solvent_key`` binds ``metal_ion``.
+
+    ``metal_ion`` is (symbol, oxidation state) as the analysis resolved it:
+    the metal's charge after the ligands' charges are taken off the complex.
+    None means the solvent does not coordinate.
+    """
+    key = solvent_key.strip().lower()
+    symbol, oxidation_state = metal_ion
+    by_ion = SOLVENT_DONOR_BY_METAL_ION.get(key, {})
+    return by_ion.get((symbol, int(oxidation_state)), SOLVENT_DB[key]["donor"])
 
 
 # ---------------------------------------------------------------------------
@@ -91,9 +231,15 @@ class StabilityAnalysis:
     solvent_smiles: str
     solvent_donor: str
     n_explicit_solvent: int
-    n_displaced: int
+    n_displaced: int                        # solvent released = n_explicit_solvent (all m)
     solv_complex_smiles: str
     metal_charge: int                       # total metal charge
+    # False: the solvent does not coordinate; the reference is the bare metal
+    # ion with implicit solvation only and no solvent is displaced.
+    solvent_coordinating: bool = True
+    # SOLVENT_DB key of the solvent (its pure-liquid concentration enters the
+    # standard-state correction of released solvent molecules).
+    solvent_key: str = ""
 
 
 @dataclass
@@ -113,7 +259,13 @@ class SpeciesEnergy:
 
 @dataclass
 class StabilityResult:
-    """Final thermodynamics result."""
+    """Final thermodynamics result.
+
+    ``delta_g_*`` and ``log_k`` refer to the solution standard state (1 mol/L
+    for every solute, released solvent at its pure-liquid concentration);
+    ``*_1atm`` are the same sums of ORCA's free energies without that
+    correction (every species an ideal gas at 1 atm).
+    """
     delta_g_hartree: float
     delta_g_kcal: float
     delta_g_kj: float
@@ -122,6 +274,10 @@ class StabilityResult:
     species: List[SpeciesEnergy]
     analysis: StabilityAnalysis
     logK_exp: Optional[float] = None
+    standard_state_correction_kcal: float = 0.0
+    delta_g_hartree_1atm: Optional[float] = None
+    delta_g_kcal_1atm: Optional[float] = None
+    log_k_1atm: Optional[float] = None
 
 
 @dataclass
@@ -228,23 +384,15 @@ def analyze_complex(smiles: str, solvent: str, n_explicit_solvent: int) -> Stabi
             seen.add(lig.smiles)
             unique_ligands.append(lig)
 
-    # Total displaced solvent molecules = sum of denticities across ALL ligands
-    n_displaced = sum(lig.denticity for lig in ligands)
-    if n_displaced > n_explicit_solvent:
-        logger.warning(
-            "n_displaced (%d) > n_explicit_solvent (%d) — "
-            "complex has more donor atoms than explicit solvent molecules. "
-            "Consider increasing n_explicit_solvent.",
-            n_displaced, n_explicit_solvent,
-        )
-
-    # Resolve solvent
-    solvent_key = solvent.strip().lower()
-    if solvent_key not in SOLVENT_DB:
+    # Resolve solvent (its SOLVENT_DB key or an alias such as CH2Cl2)
+    resolved_key = solvent_db_key(solvent)
+    if resolved_key is None:
         raise ValueError(
             f"Solvent '{solvent}' not found in SOLVENT_DB. "
-            f"Available: {', '.join(sorted(SOLVENT_DB.keys()))}"
+            f"Available: {', '.join(sorted(SOLVENT_DB.keys()))} "
+            f"(aliases: {', '.join(sorted(SOLVENT_ALIASES))})"
         )
+    solvent_key = resolved_key
     solv_info = SOLVENT_DB[solvent_key]
 
     # Total metal charge after charge-separated coordination notation is
@@ -265,9 +413,39 @@ def analyze_complex(smiles: str, solvent: str, n_explicit_solvent: int) -> Stabi
                 total_complex_charge,
             )
 
+    # The solvent binds the metal written last in the reference SMILES (its
+    # branches follow that atom), so that ion decides an ambidentate donor.
+    donor = solvent_donor_for(solvent_key, metals[-1])
+    coordinating = donor is not None
+
+    if coordinating:
+        # User decision 2026-12-26 ("release all m"): the cycle is atom
+        # balanced.  The reference holds m = n_explicit_solvent solvent
+        # molecules and the complex is computed without solvent, so all m
+        # are released:  [M(Solv)_m] + sum L -> [Complex] + m Solv.
+        # (The ligands' donor-atom count is no part of the balance.)
+        n_displaced = n_explicit_solvent
+        n_donor_sites = sum(lig.denticity for lig in ligands)
+        if n_donor_sites != n_explicit_solvent:
+            logger.info(
+                "[SC] The reference holds %d solvent molecules, the complex has %d "
+                "donor atoms: the metal's coordination number changes in the cycle.",
+                n_explicit_solvent, n_donor_sites,
+            )
+    else:
+        # A non-coordinating solvent: no solvent molecule at the metal, none
+        # displaced; the reference is the bare ion in the implicit solvent.
+        logger.info(
+            "[SC] %s is non-coordinating: the reference is the bare metal ion "
+            "with implicit solvation only (n_explicit_solvent=%d ignored)",
+            solv_info["name"], n_explicit_solvent,
+        )
+        n_explicit_solvent = 0
+        n_displaced = 0
+
     # Build solvation complex SMILES
     solv_complex_smiles = build_solvation_complex_smiles(
-        metals, solv_info["smiles"], solv_info["donor"], n_explicit_solvent,
+        metals, solv_info["smiles"], donor, n_explicit_solvent,
     )
 
     return StabilityAnalysis(
@@ -278,11 +456,13 @@ def analyze_complex(smiles: str, solvent: str, n_explicit_solvent: int) -> Stabi
         ligand_counts=dict(counts),
         solvent_name=solv_info["name"],
         solvent_smiles=solv_info["smiles"],
-        solvent_donor=solv_info["donor"],
+        solvent_donor=donor if coordinating else "none",
         n_explicit_solvent=n_explicit_solvent,
         n_displaced=n_displaced,
         solv_complex_smiles=solv_complex_smiles,
         metal_charge=metal_charge,
+        solvent_coordinating=coordinating,
+        solvent_key=solvent_key,
     )
 
 
@@ -906,15 +1086,63 @@ def parse_stability_reaction(
 # 2. Build solvation complex SMILES
 # ---------------------------------------------------------------------------
 
+def _donor_first_smiles(solvent_smiles: str, donor_atom: str) -> str:
+    """``solvent_smiles`` rewritten to start at its first ``donor_atom``.
+
+    The donor token carries the hydrogen count of the free solvent in brackets
+    (``[OH2]``, ``[OH]C``), so the bond to the metal does not change how many
+    hydrogens it has.  Without RDKit, or when the donor element is absent
+    from the solvent, the SMILES is returned unchanged.
+    """
+    try:
+        from rdkit import Chem
+    except Exception:
+        return solvent_smiles
+    mol = Chem.MolFromSmiles(solvent_smiles)
+    if mol is None:
+        return solvent_smiles
+    donor = next((a for a in mol.GetAtoms()
+                  if a.GetSymbol() == str(donor_atom).strip().capitalize()), None)
+    if donor is None:
+        return solvent_smiles
+    if donor.GetTotalNumHs() and donor.GetFormalCharge() == 0:
+        donor.SetNumExplicitHs(donor.GetTotalNumHs())
+        donor.SetNoImplicit(True)
+    rooted = Chem.MolToSmiles(mol, rootedAtAtom=donor.GetIdx(), canonical=False)
+    n_h = donor.GetTotalNumHs()
+    if not rooted.startswith("[") and (n_h or _metal_bond_adds_hydrogens(rooted, n_h)):
+        # An unbracketed donor gets its hydrogens from its valence, and the
+        # metal bond counts towards it: water's O would lose one, DMSO's S
+        # (valence 2/4/6) would gain one.  The bracket fixes the count.
+        symbol = donor.GetSymbol().lower() if donor.GetIsAromatic() else donor.GetSymbol()
+        if rooted.startswith(symbol):
+            h_token = f"H{n_h}" if n_h > 1 else ("H" if n_h else "")
+            rooted = f"[{symbol}{h_token}]" + rooted[len(symbol):]
+    return rooted
+
+
+def _metal_bond_adds_hydrogens(rooted: str, n_h: int) -> bool:
+    """True if the first atom of ``rooted``, bonded to a metal, would be read
+    with a hydrogen count other than ``n_h``."""
+    from rdkit import Chem
+
+    bound = Chem.MolFromSmiles(f"[Cu]({rooted})", sanitize=False)
+    if bound is None:
+        return False
+    bound.UpdatePropertyCache(strict=False)
+    return bound.GetAtomWithIdx(1).GetTotalNumHs() != n_h
+
+
 def build_solvation_complex_smiles(
     metals: List[Tuple[str, int]],
     solvent_smiles: str,
-    donor_atom: str,
+    donor_atom: Optional[str],
     n_solvent: int,
 ) -> str:
     """Build SMILES for [M(Solv)_n]^x+ solvation complex.
 
-    Example: Cu2+ + 6 DMSO → [Cu+2](OS(C)C)(OS(C)C)(OS(C)C)(OS(C)C)(OS(C)C)(OS(C)C)
+    Example: Cu2+ + 6 DMSO -> [Cu+2](O=S(C)C)(O=S(C)C)(O=S(C)C)(O=S(C)C)(O=S(C)C)(O=S(C)C).
+    With no donor (a non-coordinating solvent) or n_solvent 0: the bare ion.
     """
     parts = []
     for symbol, charge in metals:
@@ -927,11 +1155,23 @@ def build_solvation_complex_smiles(
         parts.append(f"[{symbol}{charge_str}]")
 
     metal_part = "".join(parts)
+    if donor_atom is None or n_solvent <= 0:
+        # non-coordinating solvent: the bare metal ion
+        return metal_part
 
-    # Attach solvent molecules via donor atom
+    # Attach solvent molecules via donor atom: in a branch "(...)" the metal
+    # bonds to the branch's FIRST atom, so the solvent is written donor-first
+    # with the donor's own hydrogens stated (water -> [OH2], not O, which a
+    # metal-bonded reading turns into a hydroxide).
+    donor_first = _donor_first_smiles(solvent_smiles, donor_atom)
+    # An aromatic donor (pyridine's n) is bonded dative: as a covalent bond
+    # the extra bond to the metal leaves the ring without a Kekule structure
+    # and RDKit-based converters (QUICK) reject it.
+    first = donor_first.lstrip("[")
+    bond = "<-" if first[:1].islower() else ""
     solvent_bonds = []
     for _ in range(n_solvent):
-        solvent_bonds.append(f"({solvent_smiles})")
+        solvent_bonds.append(f"({bond}{donor_first})")
 
     return metal_part + "".join(solvent_bonds)
 
@@ -1234,14 +1474,25 @@ def compute_stability_constant(
     g_complex: SpeciesEnergy,
     g_solv_complex: SpeciesEnergy,
     g_ligands: Dict[str, SpeciesEnergy],  # smiles → energy
-    g_solvent: SpeciesEnergy,
+    g_solvent: Optional[SpeciesEnergy],
     temperature: float = 298.15,
     logK_exp: Optional[float] = None,
 ) -> StabilityResult:
-    """Compute ΔG and log K from free energies of all species."""
+    """Compute ΔG and log K from free energies of all species.
+
+    n = analysis.n_displaced = m, every solvent molecule of the reference
+    (the complex is computed without solvent; user decision 2026-12-26).
+    With a non-coordinating solvent nothing is released (n = 0): the
+    solvent molecule is no species of the cycle and ``g_solvent`` may be None.
+    """
+
+    # The solvent is a species only when molecules of it are released.
+    solvent_species = [g_solvent] if analysis.n_displaced else []
+    if analysis.n_displaced and g_solvent is None:
+        raise ValueError("The released solvent has no free energy (g_solvent is None).")
 
     # Check all species have G_total
-    all_species = [g_complex, g_solv_complex, g_solvent] + list(g_ligands.values())
+    all_species = [g_complex, g_solv_complex] + solvent_species + list(g_ligands.values())
     for sp in all_species:
         if sp.g_total is None:
             raise ValueError(
@@ -1251,17 +1502,33 @@ def compute_stability_constant(
 
     n = analysis.n_displaced
 
-    # ΔG = G(complex) + n·G(solvent) - G(solv_complex) - Σ(count_i · G(ligand_i))
-    delta_g = g_complex.g_total + n * g_solvent.g_total - g_solv_complex.g_total
+    # ΔG = G(complex) + m·G(solvent) - G(solv_complex) - Σ(count_i · G(ligand_i))
+    if n:
+        delta_g = g_complex.g_total + n * g_solvent.g_total - g_solv_complex.g_total
+    else:
+        delta_g = g_complex.g_total - g_solv_complex.g_total
     for lig in analysis.unique_ligands:
         count = analysis.ligand_counts[lig.smiles]
         delta_g -= count * g_ligands[lig.smiles].g_total
 
-    delta_g_kcal = delta_g * HARTREE_TO_KCAL
+    # As computed: every species an ideal gas at 1 atm (ORCA's G).
+    delta_g_1atm = delta_g
+    delta_g_kcal_1atm = delta_g_1atm * HARTREE_TO_KCAL
+    log_k_1atm = -delta_g_kcal_1atm / (2.303 * R_KCAL * temperature)
+
+    # Solution standard state: products (complex + m solvent) minus
+    # reactants (reference + ligands): dn = m - sum count_i; the m released
+    # solvent molecules at the pure-liquid concentration (n_S = m).
+    n_ligands = sum(analysis.ligand_counts[lig.smiles] for lig in analysis.unique_ligands)
+    correction_kcal = standard_state_correction_kcal(
+        temperature, n - n_ligands, _solvent_key_of(analysis), n,
+    )
+    delta_g_kcal = delta_g_kcal_1atm + correction_kcal
+    delta_g = delta_g_kcal / HARTREE_TO_KCAL
     delta_g_kj = delta_g * HARTREE_TO_KJ
     log_k = -delta_g_kcal / (2.303 * R_KCAL * temperature)
 
-    species = [g_complex, g_solv_complex, g_solvent] + [
+    species = [g_complex, g_solv_complex] + solvent_species + [
         g_ligands[lig.smiles] for lig in analysis.unique_ligands
     ]
 
@@ -1274,12 +1541,94 @@ def compute_stability_constant(
         species=species,
         analysis=analysis,
         logK_exp=logK_exp,
+        standard_state_correction_kcal=correction_kcal,
+        delta_g_hartree_1atm=delta_g_1atm,
+        delta_g_kcal_1atm=delta_g_kcal_1atm,
+        log_k_1atm=log_k_1atm,
     )
+
+
+def _solvent_key_of(analysis: StabilityAnalysis) -> str:
+    """The SOLVENT_DB key of the analysis' solvent (by key, else by SMILES)."""
+    if analysis.solvent_key:
+        return analysis.solvent_key
+    for key, info in SOLVENT_DB.items():
+        if info["smiles"] == analysis.solvent_smiles:
+            return key
+    return ""
 
 
 # ---------------------------------------------------------------------------
 # 8. Report generation
 # ---------------------------------------------------------------------------
+
+def _append_standard_state_balance(
+    lines: List[str],
+    result: Any,
+    *,
+    species_change: int,
+    solvent_key: str,
+    solvent_released: int,
+    solvent_name: str,
+) -> None:
+    """The energy balance as computed (1 atm) and the standard-state step."""
+    t = result.temperature
+    lines.append("  As computed (every species an ideal gas at 1 atm, ORCA's G):")
+    lines.append(f"  DeltaG(1 atm) = {result.delta_g_hartree_1atm:+.10f} Eh")
+    lines.append(f"                = {result.delta_g_kcal_1atm:+.4f} kcal/mol")
+    lines.append("")
+    lines.append("  Standard state: 1 mol/L for every solute; released solvent at its")
+    lines.append("  pure-liquid concentration [S] (its activity is 1, it is not in K).")
+    lines.append(f"    RT ln(RT/p) = {gas_to_solution_kcal(t):+.4f} kcal/mol per species "
+                 f"(1 atm -> 1 mol/L, RT/p = {GAS_CONSTANT_L_ATM * t:.2f} L/mol)")
+    lines.append(f"    dn          = {species_change:+d} (species of the products minus the reactants)")
+    if solvent_released:
+        molarity = PURE_SOLVENT_MOLARITY[solvent_key]
+        rt_ln_s = R_KCAL * t * math.log(molarity)
+        lines.append(f"    RT ln[S]    = {rt_ln_s:+.4f} kcal/mol per {solvent_name} "
+                     f"([S] = {molarity:.2f} mol/L), {solvent_released:+d} released")
+        lines.append("    Correction  = dn*RT ln(RT/p) + n_S*RT ln[S] "
+                     f"= {result.standard_state_correction_kcal:+.4f} kcal/mol")
+    else:
+        lines.append("    Correction  = dn*RT ln(RT/p) "
+                     f"= {result.standard_state_correction_kcal:+.4f} kcal/mol")
+    lines.append("")
+    lines.append("  DeltaG(1 mol/L) = DeltaG(1 atm) + Correction")
+    lines.append(f"                  = {result.delta_g_hartree:+.10f} Eh")
+    lines.append(f"                  = {result.delta_g_kcal:+.4f} kcal/mol")
+    lines.append(f"                  = {result.delta_g_kj:+.4f} kJ/mol")
+    lines.append("")
+
+
+def _append_result_lines(
+    lines: List[str],
+    thin: str,
+    delta_g_kcal: float,
+    log_k: float,
+    delta_g_kcal_1atm: float,
+    log_k_1atm: float,
+    solvent_name: str,
+    logK_exp: Optional[float],
+    exp_note: str = "",
+) -> None:
+    """Result block: the standard-state value first, the uncorrected one after."""
+    lines.append(thin)
+    lines.append("  Result:")
+    lines.append(thin)
+    lines.append("")
+    rows = [
+        (f"DeltaG({solvent_name}, 1 mol/L)", f"{delta_g_kcal:+.4f} kcal/mol"),
+        ("log K(calc, 1 mol/L)", f"{log_k:.2f}"),
+        (f"DeltaG({solvent_name}, 1 atm, uncorrected)", f"{delta_g_kcal_1atm:+.4f} kcal/mol"),
+        ("log K(calc, 1 atm, uncorrected)", f"{log_k_1atm:.2f}"),
+    ]
+    if logK_exp is not None:
+        rows.append(("log K(exp)", f"{logK_exp:.2f}{exp_note}"))
+        rows.append(("Delta log K (1 mol/L)", f"{log_k - logK_exp:+.2f}"))
+    width = max(len(label) for label, _ in rows)
+    lines.extend(f"  {label:<{width}} = {value}" for label, value in rows)
+    lines.append("")
+
 
 def write_stability_report(report_path: Path, result: StabilityResult) -> None:
     """Write STABILITY.txt report."""
@@ -1302,7 +1651,11 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
     metal_str = ", ".join(f"{sym}({_fmt_charge(chg)})" if chg else sym for sym, chg in a.metals)
     lines.append(f"  Metal:             {metal_str}")
     lines.append(f"  Solvent:           {a.solvent_name}  (SMILES: {a.solvent_smiles}, donor: {a.solvent_donor})")
-    lines.append(f"  Explicit Solvent:  {a.n_explicit_solvent}")
+    if a.solvent_coordinating:
+        lines.append(f"  Explicit Solvent:  {a.n_explicit_solvent}")
+    else:
+        lines.append(f"  Explicit Solvent:  none. {a.solvent_name} is non-coordinating: no solvent molecule binds the metal;")
+        lines.append("                     the reference is the bare metal ion, solvated by the implicit model only.")
     lines.append(f"  Temperature:       {result.temperature:.2f} K")
     lines.append("")
 
@@ -1317,25 +1670,33 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
     lines.append("      | DeltaG_solv(react)          DeltaG_solv(prod)")
     lines.append("      v                                          v")
     lines.append("  Reactants(solv) --------------------> Products(solv)")
-    lines.append("                      DeltaG_aq")
+    lines.append(f"                      DeltaG({a.solvent_name})")
     lines.append("")
 
-    # Build reaction string
-    reactants = f"[M(Solv)_{a.n_explicit_solvent}]^{a.metal_charge}+"
+    # Build reaction string: the balanced equation that is computed.  The
+    # complex is computed without solvent, so every one of the m solvent
+    # molecules of the reference is released (user decision 2026-12-26).
+    def _sup(chg: int) -> str:
+        return f"^{_fmt_charge(chg)}" if chg else ""
+
+    m_ref = f"[M(Solv)_{a.n_explicit_solvent}]" if a.solvent_coordinating else "[M]"
+    reactants = f"{m_ref}{_sup(a.metal_charge)}"
     for lig in a.unique_ligands:
         count = a.ligand_counts[lig.smiles]
         charge_str = f"^{lig.charge}" if lig.charge != 0 else ""
         count_str = f"{count} " if count > 1 else ""
         reactants += f" + {count_str}{lig.label}{charge_str}"
 
-    n_remaining = a.n_explicit_solvent - a.n_displaced
     complex_charge = a.metal_charge + sum(lig.charge * a.ligand_counts[lig.smiles] for lig in a.unique_ligands)
-    products = f"[Complex(Solv)_{n_remaining}]^{complex_charge}"
+    products = f"[Complex]{_sup(complex_charge)}"
     if a.n_displaced > 0:
         products += f" + {a.n_displaced} Solv"
 
     lines.append(f"  {reactants}")
     lines.append(f"    --> {products}")
+    if a.solvent_coordinating:
+        lines.append(f"  M = {metal_str}, Solv = {a.solvent_name} (bound through {a.solvent_donor}); [Complex] is")
+        lines.append(f"  computed without solvent, so all {a.n_displaced} solvent molecules of the reference are released.")
     lines.append("")
 
     # Species details
@@ -1367,7 +1728,7 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
     terms_plus = [f"G(complex)"]
     if a.n_displaced > 0:
         terms_plus.append(f"{a.n_displaced}*G({a.solvent_name})")
-    terms_minus = [f"G([M(Solv)_{a.n_explicit_solvent}])"]
+    terms_minus = [f"G({m_ref})"]
     for lig in a.unique_ligands:
         count = a.ligand_counts[lig.smiles]
         if count > 1:
@@ -1377,22 +1738,15 @@ def write_stability_report(report_path: Path, result: StabilityResult) -> None:
 
     lines.append(f"  DeltaG = {' + '.join(terms_plus)} - {' - '.join(terms_minus)}")
     lines.append("")
-    lines.append(f"  DeltaG = {result.delta_g_hartree:+.10f} Eh")
-    lines.append(f"         = {result.delta_g_kcal:+.4f} kcal/mol")
-    lines.append(f"         = {result.delta_g_kj:+.4f} kJ/mol")
-    lines.append("")
-
-    # Result
-    lines.append(thin)
-    lines.append("  Result:")
-    lines.append(thin)
-    lines.append("")
-    lines.append(f"  DeltaG(aq)    = {result.delta_g_kcal:+.4f} kcal/mol")
-    lines.append(f"  log K(calc)   = {result.log_k:.2f}")
-    if result.logK_exp is not None:
-        lines.append(f"  log K(exp)    = {result.logK_exp:.2f}  (from CONTROL.txt)")
-        lines.append(f"  Delta log K   = {result.log_k - result.logK_exp:+.2f}")
-    lines.append("")
+    n_ligands = sum(a.ligand_counts[lig.smiles] for lig in a.unique_ligands)
+    _append_standard_state_balance(
+        lines, result, species_change=a.n_displaced - n_ligands,
+        solvent_key=_solvent_key_of(a), solvent_released=a.n_displaced,
+        solvent_name=a.solvent_name,
+    )
+    _append_result_lines(lines, thin, result.delta_g_kcal, result.log_k,
+                         result.delta_g_kcal_1atm, result.log_k_1atm,
+                         a.solvent_name, result.logK_exp, "  (from CONTROL.txt)")
     lines.append(sep)
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1492,11 +1846,14 @@ def build_stability_constant_plan(
 
     logger.info("[SC] Analyzing complex SMILES: %s", smiles)
     analysis = analyze_complex(smiles, solvent, n_explicit)
+    blocker = bare_ion_reference_blocker(analysis)
+    if blocker:
+        raise ValueError(blocker)
     logger.info("[SC] Metal: %s", analysis.metals)
     logger.info("[SC] Ligands: %s", [(l.label, l.charge, l.denticity) for l in analysis.ligands])
     logger.info("[SC] Unique ligands: %d", len(analysis.unique_ligands))
     logger.info("[SC] Solv complex SMILES: %s", analysis.solv_complex_smiles)
-    logger.info("[SC] Displaced solvent: %d", analysis.n_displaced)
+    logger.info("[SC] Released solvent: %d (all of the reference)", analysis.n_displaced)
     logger.info(
         "[SC] Solv complex workflow mirrors main system: smiles_converter=%s, preopt=%s",
         solv_converter,
@@ -1520,6 +1877,12 @@ def build_stability_constant_plan(
             return False
 
     solv_dir = sc_dir / "solv_complex"
+    stale = stale_reference_folder_blocker(solv_dir, analysis)
+    if stale:
+        raise ValueError(stale)
+    # n_explicit is the CONTROL value; a non-coordinating solvent has none.
+    reference_label = ("[M]" if _is_bare_ion_reference(analysis)
+                       else f"[M(Solv)_{n_explicit}]")
 
     def _work_solv_occupier(cores: int) -> None:
         local_config = dict(config)
@@ -1537,7 +1900,7 @@ def build_stability_constant_plan(
     jobs.append(WorkflowJob(
         job_id="sc_solv_occ",
         work=_work_solv_occupier,
-        description=f"SC: OCCUPIER for [M(Solv)_{n_explicit}]",
+        description=f"SC: OCCUPIER for {reference_label}",
         dependencies=set(),
         cores_min=max(1, min(total_cores, 2)),
         cores_optimal=max(2, min(total_cores, total_cores // 2)),
@@ -1559,7 +1922,7 @@ def build_stability_constant_plan(
     jobs.append(WorkflowJob(
         job_id="sc_solv_freq",
         work=_work_solv_freq,
-        description=f"SC: OPT+FREQ [M(Solv)_{n_explicit}]",
+        description=f"SC: OPT+FREQ {reference_label}",
         dependencies={"sc_solv_occ"},
         cores_min=max(1, min(total_cores, 2)),
         cores_optimal=total_cores,
@@ -1615,19 +1978,24 @@ def build_stability_constant_plan(
             cwd_lock=cwd_lock,
         )
 
-    jobs.append(WorkflowJob(
-        job_id="sc_solvent",
-        work=_work_solvent,
-        description=f"SC: OPT+FREQ solvent {analysis.solvent_name}",
-        dependencies=set(),
-        cores_min=1,
-        cores_optimal=max(2, total_cores // 4),
-        cores_max=total_cores,
-        working_dir=solvent_dir,
-        precomplete_check=lambda _dir=solvent_dir: _precomplete_orca(_dir / "calc.inp", _dir / "calc.out"),
-    ))
+    # The solvent molecule is a species of the cycle only when some of it is
+    # displaced; a non-coordinating solvent (bare-ion reference) has none.
+    if analysis.n_displaced:
+        jobs.append(WorkflowJob(
+            job_id="sc_solvent",
+            work=_work_solvent,
+            description=f"SC: OPT+FREQ solvent {analysis.solvent_name}",
+            dependencies=set(),
+            cores_min=1,
+            cores_optimal=max(2, total_cores // 4),
+            cores_max=total_cores,
+            working_dir=solvent_dir,
+            precomplete_check=lambda _dir=solvent_dir: _precomplete_orca(_dir / "calc.inp", _dir / "calc.out"),
+        ))
 
-    all_dep_ids = {"sc_solv_freq", "sc_solvent"} | {f"sc_ligand_{i + 1}" for i in range(len(analysis.unique_ligands))}
+    all_dep_ids = {"sc_solv_freq"} | {f"sc_ligand_{i + 1}" for i in range(len(analysis.unique_ligands))}
+    if analysis.n_displaced:
+        all_dep_ids.add("sc_solvent")
     if initial_completion_dependency:
         all_dep_ids.add(initial_completion_dependency)
 
@@ -1874,6 +2242,105 @@ def _find_initial_output(cwd: Path, config: Dict[str, Any]) -> Optional[Path]:
     return None
 
 
+def bare_ion_reference_blocker(analysis: StabilityAnalysis) -> Optional[str]:
+    """Why the reference of a non-coordinating solvent cannot be computed, or None.
+
+    That reference is the bare metal ion, one atom.  OCCUPIER computes its
+    spin states as single points (an atom has no geometry; user decision
+    2026-12-26, delfin.occupier.occupier_geometry_keywords), so one ion is
+    fine.  With several metals the bare ions are separate species, not one
+    molecule: written as one SMILES they would be bonded to each other, which
+    is no reference.  That case is refused.
+    """
+    if analysis.solvent_coordinating or len(analysis.metals) == 1:
+        return None
+    ions = ", ".join(sym for sym, _ in analysis.metals)
+    return (
+        f"{analysis.solvent_name} is non-coordinating: the reference would be the "
+        f"bare metal ions ({ions}) with implicit solvation only. Several separate "
+        "ions are no single reference species, so this stability constant is not "
+        "computed."
+    )
+
+
+def _is_bare_ion_reference(analysis: StabilityAnalysis) -> bool:
+    """True when the reference is one bare metal ion (non-coordinating solvent)."""
+    return not analysis.solvent_coordinating and len(analysis.metals) == 1
+
+
+def _write_bare_ion_start(solv_dir: Path, analysis: StabilityAnalysis) -> Path:
+    """start.txt of the bare ion: the metal at the origin.  One atom has no
+    geometry to build or pre-optimise, so no SMILES converter and no xTB."""
+    symbol = analysis.metals[0][0]
+    start_path = solv_dir / "start.txt"
+    start_path.write_text(f"{symbol}   0.000000   0.000000   0.000000\n", encoding="utf-8")
+    logger.info("[SC] Bare ion reference: wrote %s (%s, 1 atom)", start_path, symbol)
+    return start_path
+
+
+def _elements_of_start(start_path: Path) -> Counter:
+    """Element counts (H included) of the coordinate lines of a start.txt."""
+    counts: Counter = Counter()
+    for line in start_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            [float(x) for x in parts[1:4]]
+        except ValueError:
+            continue
+        counts[parts[0].capitalize()] += 1
+    return counts
+
+
+def _elements_of_smiles(smiles: str) -> Optional[Counter]:
+    """Element counts of a reference SMILES, every H it states included."""
+    from rdkit import Chem
+
+    mol = Chem.MolFromSmiles(smiles, sanitize=False)
+    if mol is None:
+        return None
+    mol.UpdatePropertyCache(strict=False)
+    return +_count_atoms_in_mol(mol)
+
+
+def stale_reference_folder_blocker(solv_dir: Path, analysis: StabilityAnalysis) -> Optional[str]:
+    """Why ``solv_dir`` cannot hold this run's reference species, or None.
+
+    The reference of every run lives in thermodynamics/solv_complex.  An
+    earlier run with another solvent, another n_explicit_solvent, the other
+    kind of reference ([M(Solv)_m] against the bare ion), or another build of
+    the same formula (main wrote [Cu(OH)6] for [Cu(H2O)6]2+: 6 H instead of
+    12, another electron count) left its start.txt, OCCUPIER folder and FREQ
+    job there; none of it may be reused.  The reference SMILES states every
+    H, and the converters write exactly those atoms (checked for QUICK and
+    NORMAL), so a start.txt with other element counts, H included, means
+    another species.
+    """
+    start_path = Path(solv_dir) / "start.txt"
+    if not start_path.exists():
+        return None
+    expected = _elements_of_smiles(analysis.solv_complex_smiles)
+    if expected is None:
+        return None
+    found = +_elements_of_start(start_path)
+    if found == expected:
+        return None
+
+    def _formula(counts: Counter) -> str:
+        # Hill order: C, H, then the other elements alphabetically
+        order = [el for el in ("C", "H") if el in counts] + sorted(el for el in counts if el not in ("C", "H"))
+        return "".join(f"{el}{counts[el] if counts[el] > 1 else ''}" for el in order) or "nothing"
+
+    reference = ("the bare " + analysis.metals[0][0] + " ion" if _is_bare_ion_reference(analysis)
+                 else f"[M(Solv)_{analysis.n_explicit_solvent}] = {analysis.solv_complex_smiles}")
+    return (
+        f"{start_path} holds another species ({_formula(found)}), left by an earlier run; "
+        f"the reference here is {reference} ({_formula(expected)}). Delete or rename "
+        f"{Path(solv_dir)} and run again, so no result of the other species is reused."
+    )
+
+
 def _run_solv_complex_occupier(
     solv_dir: Path,
     analysis: StabilityAnalysis,
@@ -1887,19 +2354,32 @@ def _run_solv_complex_occupier(
     """Set up solvation complex folder and run OCCUPIER (like initial_OCCUPIER)."""
     from delfin.occupier import run_OCCUPIER
 
+    blocker = bare_ion_reference_blocker(analysis)
+    if blocker:
+        raise RuntimeError(blocker)
+    stale = stale_reference_folder_blocker(solv_dir, analysis)
+    if stale:
+        raise RuntimeError(stale)
+
     solv_dir.mkdir(parents=True, exist_ok=True)
     occ_dir = solv_dir / "solv_OCCUPIER"
     occ_dir.mkdir(parents=True, exist_ok=True)
 
+    bare_ion = _is_bare_ion_reference(analysis)
+
     # Step 1: SMILES → XYZ
     start_path = solv_dir / "start.txt"
     if not start_path.exists():
-        _convert_smiles_and_write(
-            analysis.solv_complex_smiles, solv_dir, converter=converter, config=config,
-        )
+        if bare_ion:
+            _write_bare_ion_start(solv_dir, analysis)
+        else:
+            _convert_smiles_and_write(
+                analysis.solv_complex_smiles, solv_dir, converter=converter, config=config,
+            )
 
-    # Step 2: Mirror the main-system preopt sequence before OCCUPIER.
-    if preopt_steps:
+    # Step 2: Mirror the main-system preopt sequence before OCCUPIER
+    # (nothing to pre-optimise for a single atom).
+    if preopt_steps and not bare_ion:
         mult_guess = 1  # initial guess, OCCUPIER will determine the right one
         _run_preopt_sequence(
             solv_dir,
@@ -2266,21 +2746,96 @@ def _run_metal_reaction_species(
     logger.info("[SC] Metal reaction species %s completed: %s", label, out_path)
 
 
+@dataclass
+class ReactionEnergy:
+    """dG and log K of a user-defined reaction, at the solution standard
+    state and as computed (1 atm), as in StabilityResult."""
+    temperature: float
+    delta_g_hartree: float
+    delta_g_kcal: float
+    delta_g_kj: float
+    log_k: float
+    standard_state_correction_kcal: float
+    delta_g_hartree_1atm: float
+    delta_g_kcal_1atm: float
+    log_k_1atm: float
+    species_change: int
+    solvent_key: str
+    solvent_released: int
+    # Why no species could be taken as the solvent (empty when it could).
+    solvent_note: str = ""
+
+
+def _canonical_smiles(smiles: str) -> str:
+    try:
+        from rdkit import Chem
+        mol = Chem.MolFromSmiles(smiles)
+        return Chem.MolToSmiles(mol) if mol is not None else smiles
+    except Exception:
+        return smiles
+
+
 def _compute_reaction_delta_g(
     analysis: ReactionStabilityAnalysis,
     species_map: Dict[str, SpeciesEnergy],
     *,
     temperature: float,
-) -> Tuple[float, float, float, float]:
+    solvent: str = "",
+) -> ReactionEnergy:
     delta_g = 0.0
     for item in analysis.products:
         delta_g += item.coefficient * species_map[item.species_key].g_total
     for item in analysis.reactants:
         delta_g -= item.coefficient * species_map[item.species_key].g_total
-    delta_g_kcal = delta_g * HARTREE_TO_KCAL
-    delta_g_kj = delta_g * HARTREE_TO_KJ
-    log_k = -delta_g_kcal / (2.303 * R_KCAL * temperature)
-    return delta_g, delta_g_kcal, delta_g_kj, log_k
+    delta_g_kcal_1atm = delta_g * HARTREE_TO_KCAL
+    log_k_1atm = -delta_g_kcal_1atm / (2.303 * R_KCAL * temperature)
+
+    # Standard state: every species counted with its coefficient; a species
+    # that is the solvent itself stands at its pure-liquid concentration.
+    species_change = (sum(item.coefficient for item in analysis.products)
+                      - sum(item.coefficient for item in analysis.reactants))
+    solvent_key = solvent_db_key(solvent) or ""
+    solvent_released = 0
+    solvent_note = ""
+    if solvent_key:
+        solvent_smiles = _canonical_smiles(SOLVENT_DB[solvent_key]["smiles"])
+        smiles_of = {spec.key: spec.smiles for spec in analysis.unique_species}
+        for sign, items in ((1, analysis.products), (-1, analysis.reactants)):
+            for item in items:
+                if _canonical_smiles(smiles_of.get(item.species_key, "")) == solvent_smiles:
+                    solvent_released += sign * item.coefficient
+    elif str(solvent or "").strip():
+        # Never silent: a solvent DELFIN does not know cannot be recognised
+        # among the species, so a solvent molecule in the reaction would get
+        # the 1 mol/L state instead of its pure liquid.
+        solvent_note = (
+            f"solvent '{str(solvent).strip()}' is not in the solvent table "
+            f"(known: {', '.join(sorted(SOLVENT_DB))}; aliases: "
+            f"{', '.join(sorted(SOLVENT_ALIASES))}). No species is taken as the "
+            "solvent: a solvent molecule in the reaction is counted at 1 mol/L, "
+            "not as the pure liquid (no RT ln[S] term)."
+        )
+        logger.warning("[SC] %s", solvent_note)
+    correction = standard_state_correction_kcal(
+        temperature, species_change, solvent_key, solvent_released,
+    )
+    delta_g_kcal = delta_g_kcal_1atm + correction
+    delta_g_h = delta_g_kcal / HARTREE_TO_KCAL
+    return ReactionEnergy(
+        temperature=temperature,
+        delta_g_hartree=delta_g_h,
+        delta_g_kcal=delta_g_kcal,
+        delta_g_kj=delta_g_h * HARTREE_TO_KJ,
+        log_k=-delta_g_kcal / (2.303 * R_KCAL * temperature),
+        standard_state_correction_kcal=correction,
+        delta_g_hartree_1atm=delta_g,
+        delta_g_kcal_1atm=delta_g_kcal_1atm,
+        log_k_1atm=log_k_1atm,
+        species_change=species_change,
+        solvent_key=solvent_key,
+        solvent_released=solvent_released,
+        solvent_note=solvent_note,
+    )
 
 
 def _reaction_report_bs(spec: ReactionSpeciesSpec, sp: SpeciesEnergy) -> str:
@@ -2295,13 +2850,11 @@ def _write_reaction_stability_report(
     analysis: ReactionStabilityAnalysis,
     species_map: Dict[str, SpeciesEnergy],
     *,
-    temperature: float,
-    delta_g_h: float,
-    delta_g_kcal: float,
-    delta_g_kj: float,
-    log_k: float,
+    energy: ReactionEnergy,
     logK_exp: Optional[float],
+    solvent_name: str = "solution",
 ) -> None:
+    temperature = energy.temperature
     sep = "=" * 70
     thin = "-" * 70
     lines: List[str] = [
@@ -2355,20 +2908,17 @@ def _write_reaction_stability_report(
     react_terms = [f"{item.coefficient}*G({species_map[item.species_key].label})" for item in analysis.reactants]
     lines.append(f"  DeltaG = {' + '.join(prod_terms)} - {' - '.join(react_terms)}")
     lines.append("")
-    lines.append(f"  DeltaG = {delta_g_h:+.10f} Eh")
-    lines.append(f"         = {delta_g_kcal:+.4f} kcal/mol")
-    lines.append(f"         = {delta_g_kj:+.4f} kJ/mol")
-    lines.append("")
-    lines.append(thin)
-    lines.append("  Result:")
-    lines.append(thin)
-    lines.append("")
-    lines.append(f"  DeltaG(aq)    = {delta_g_kcal:+.4f} kcal/mol")
-    lines.append(f"  log K(calc)   = {log_k:.2f}")
-    if logK_exp is not None:
-        lines.append(f"  log K(exp)    = {logK_exp:.2f}")
-        lines.append(f"  Delta log K   = {log_k - logK_exp:+.2f}")
-    lines.append("")
+    _append_standard_state_balance(
+        lines, energy, species_change=energy.species_change,
+        solvent_key=energy.solvent_key, solvent_released=energy.solvent_released,
+        solvent_name=solvent_name,
+    )
+    if energy.solvent_note:
+        lines.append(f"  WARNING: {energy.solvent_note}")
+        lines.append("")
+    _append_result_lines(lines, thin, energy.delta_g_kcal, energy.log_k,
+                         energy.delta_g_kcal_1atm, energy.log_k_1atm,
+                         solvent_name, logK_exp)
     lines.append(sep)
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -2434,30 +2984,33 @@ def _run_reaction_postprocessing(
         if sp.g_total is None:
             raise ValueError(f"Species '{sp.label}' is missing G_total. Ensure OPT+FREQ completed.")
 
-    delta_g_h, delta_g_kcal, delta_g_kj, log_k = _compute_reaction_delta_g(
-        analysis, species_map, temperature=temperature,
+    solvent = str(config.get("solvent", "")).strip()
+    energy = _compute_reaction_delta_g(
+        analysis, species_map, temperature=temperature, solvent=solvent,
     )
+    solvent_name = SOLVENT_DB.get(solvent_db_key(solvent) or "", {}).get("name") or solvent or "solution"
 
     report_path = sc_dir / "STABILITY.txt"
     _write_reaction_stability_report(
         report_path,
         analysis,
         species_map,
-        temperature=temperature,
-        delta_g_h=delta_g_h,
-        delta_g_kcal=delta_g_kcal,
-        delta_g_kj=delta_g_kj,
-        log_k=log_k,
+        energy=energy,
         logK_exp=logK_exp,
+        solvent_name=solvent_name,
     )
 
-    logger.info("[SC] reaction DeltaG = %.4f kcal/mol", delta_g_kcal)
-    logger.info("[SC] reaction log K = %.2f", log_k)
+    delta_g_kcal, log_k = energy.delta_g_kcal, energy.log_k
+    logger.info("[SC] reaction DeltaG(1 mol/L) = %.4f kcal/mol (1 atm, uncorrected: %.4f)",
+                delta_g_kcal, energy.delta_g_kcal_1atm)
+    logger.info("[SC] reaction log K(1 mol/L) = %.2f (1 atm, uncorrected: %.2f)", log_k, energy.log_k_1atm)
     if logK_exp is not None:
         logger.info("[SC] reaction log K(exp) = %.2f  (Delta = %+.2f)", logK_exp, log_k - logK_exp)
     print("\n  Thermodynamics Result (reaction mode):")
-    print(f"  DeltaG = {delta_g_kcal:+.4f} kcal/mol")
-    print(f"  log K  = {log_k:.2f}")
+    if energy.solvent_note:
+        print(f"  WARNING: {energy.solvent_note}")
+    print(f"  DeltaG(1 mol/L) = {delta_g_kcal:+.4f} kcal/mol   (1 atm, uncorrected: {energy.delta_g_kcal_1atm:+.4f})")
+    print(f"  log K(1 mol/L)  = {log_k:.2f}   (1 atm, uncorrected: {energy.log_k_1atm:.2f})")
     if logK_exp is not None:
         print(f"  log K(exp) = {logK_exp:.2f}  (Delta = {log_k - logK_exp:+.2f})")
     print(f"  Report: {report_path}\n")
@@ -2504,7 +3057,8 @@ def _run_postprocessing(
     solv_out = sc_dir / "solv_complex" / "solv_complex.out"
     logger.info("[SC] Extracting solvation complex energy from %s", solv_out)
     g_solv = extract_free_energy(solv_out)
-    g_solv.label = f"[M(Solv)_{analysis.n_explicit_solvent}]^{analysis.metal_charge}+"
+    reference = "[M]" if _is_bare_ion_reference(analysis) else f"[M(Solv)_{analysis.n_explicit_solvent}]"
+    g_solv.label = f"{reference}^{analysis.metal_charge}+"
     g_solv.folder = f"{THERMODYNAMICS_DIRNAME}/solv_complex"
     g_solv.charge = analysis.metal_charge
 
@@ -2533,15 +3087,18 @@ def _run_postprocessing(
         g_lig.multiplicity = 1
         g_ligands[lig.smiles] = g_lig
 
-    # 4. Solvent energy
-    solvent_label = re.sub(r"[^a-zA-Z0-9_]", "", analysis.solvent_name) or "solvent"
-    solv_mol_out = sc_dir / f"solvent_{solvent_label}" / "calc.out"
-    logger.info("[SC] Extracting solvent energy from %s", solv_mol_out)
-    g_solvent = extract_free_energy(solv_mol_out)
-    g_solvent.label = f"{analysis.solvent_name} (Solvent, displaced: {analysis.n_displaced})"
-    g_solvent.folder = f"{THERMODYNAMICS_DIRNAME}/solvent_{solvent_label}"
-    g_solvent.charge = 0
-    g_solvent.multiplicity = 1
+    # 4. Solvent energy (a species only when some of it is displaced; a
+    # non-coordinating solvent has no solvent job, see the plan)
+    g_solvent: Optional[SpeciesEnergy] = None
+    if analysis.n_displaced:
+        solvent_label = re.sub(r"[^a-zA-Z0-9_]", "", analysis.solvent_name) or "solvent"
+        solv_mol_out = sc_dir / f"solvent_{solvent_label}" / "calc.out"
+        logger.info("[SC] Extracting solvent energy from %s", solv_mol_out)
+        g_solvent = extract_free_energy(solv_mol_out)
+        g_solvent.label = f"{analysis.solvent_name} (Solvent, released: {analysis.n_displaced})"
+        g_solvent.folder = f"{THERMODYNAMICS_DIRNAME}/solvent_{solvent_label}"
+        g_solvent.charge = 0
+        g_solvent.multiplicity = 1
 
     # 5. Compute thermodynamics result
     logger.info("[SC] Computing thermodynamics result...")
@@ -2561,15 +3118,16 @@ def _run_postprocessing(
 
     # 7. Print summary
     logger.info("[SC] " + "=" * 50)
-    logger.info("[SC]  DeltaG = %.4f kcal/mol", result.delta_g_kcal)
-    logger.info("[SC]  log K  = %.2f", result.log_k)
+    logger.info("[SC]  DeltaG(1 mol/L) = %.4f kcal/mol (1 atm, uncorrected: %.4f)",
+                result.delta_g_kcal, result.delta_g_kcal_1atm)
+    logger.info("[SC]  log K(1 mol/L)  = %.2f (1 atm, uncorrected: %.2f)", result.log_k, result.log_k_1atm)
     if logK_exp is not None:
         logger.info("[SC]  log K(exp) = %.2f  (Delta = %+.2f)", logK_exp, result.log_k - logK_exp)
     logger.info("[SC] " + "=" * 50)
 
     print(f"\n  Thermodynamics Result:")
-    print(f"  DeltaG = {result.delta_g_kcal:+.4f} kcal/mol")
-    print(f"  log K  = {result.log_k:.2f}")
+    print(f"  DeltaG(1 mol/L) = {result.delta_g_kcal:+.4f} kcal/mol   (1 atm, uncorrected: {result.delta_g_kcal_1atm:+.4f})")
+    print(f"  log K(1 mol/L)  = {result.log_k:.2f}   (1 atm, uncorrected: {result.log_k_1atm:.2f})")
     if logK_exp is not None:
         print(f"  log K(exp) = {logK_exp:.2f}  (Delta = {result.log_k - logK_exp:+.2f})")
     print(f"  Report: {report_path}\n")
