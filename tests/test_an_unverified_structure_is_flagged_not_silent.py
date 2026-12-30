@@ -121,6 +121,9 @@ class _FakeOrca:
             retry = re.sub(r"(?m)^(! .*)\b(?:NUM)?FREQ\b(.*)$", r"\1\2", retry)
             (inp.parent / f"{step}.retry4.inp").write_text(retry, encoding="utf-8")
         freqs = spec.get("freqs", _MIN_FREQS)
+        if freqs is None and "hess_text" in spec:
+            # a corrupt/truncated .hess written verbatim (never-parse shapes)
+            (inp.parent / f"{step}.hess").write_text(spec["hess_text"], encoding="utf-8")
         if freqs is not None:
             _write_hess(inp.parent / f"{step}.hess", freqs)
         return True
@@ -281,7 +284,12 @@ def test_j2b_a_forced_frequency_that_succeeds_keeps_the_old_bytes_and_verifies(
     assert not result.failed
     entry = record["initial"]
     assert entry["verified"] is True and entry["hess_read"] is True
-    assert (tmp_path / "initial.out").read_bytes().startswith(_STEP_OUT.encode())
+    appended = (tmp_path / "initial.out").read_bytes()
+    assert appended.startswith(_STEP_OUT.encode())
+    # the forced job's own output block joins the step's bytes (the survivor
+    # mutant removed this append; asserting the block kills it)
+    assert appended.count("Final Gibbs free energy".encode()) >= 2, \
+        "the forced job's frequency/Gibbs block is appended to initial.out"
 
 
 # ------------------------------------------------------------------- J3
@@ -363,6 +371,30 @@ def test_j5_imagresult_level_noise_and_missing_hess(tmp_path):
     assert result.resolved and result.hess_read
     assert result.accepted_noise == [(6, -12.0)]
     assert "accepted as numerical noise" in result.minimum_note()
+
+
+# ------------------------------------------------------------------ J6
+
+def test_j6_a_corrupt_hess_count_line_is_flagged_not_raised(tmp_path, monkeypatch,
+                                                            displace_patched):
+    """The "Never raises" contract (verified_minimum.py flag_step docstring):
+    a `.hess` truncated mid-write carries `$vibrational_frequencies` and a
+    count line that is not an integer; the text parser's `int()` raises
+    ValueError out of `imag_step_result`.  The flag layer must answer
+    `hess_read=False` ("frequencies not computed") instead -- the step's
+    numbers stay, the record exists, no job fails.  Red on the base for this
+    reason: on the base no flag reads the `.hess`, so `flag_step` did not
+    exist; on the unfixed bundle the ValueError escapes `_drive`'s engine."""
+    corrupt = "$vibrational_frequencies\nnot-a-number\n"
+    result, fake, record = _drive(
+        tmp_path, monkeypatch, {"initial": {"freqs": None, "hess_text": corrupt}},
+        control_overrides={"IMAG": "no", "oxidation_steps": "1"})
+
+    assert not result.failed, "the flag is the product, not an exception"
+    assert not result.skipped
+    entry = record["initial"]
+    assert entry["verified"] is False and entry["hess_read"] is False
+    assert "frequencies not computed" in entry["note"]
 
 
 # ---------------------------------------------------------------- control
