@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
+from delfin.common.control_validator import brokensym_ladder_multiplicity
 from delfin.common.logging import get_logger
 from delfin.common.orca_blocks import OrcaInputBuilder, collect_output_blocks, resolve_maxiter
 from delfin.common.paths import GLOBAL_CWD_LOCK, pushd
@@ -797,7 +798,7 @@ def resolve_reaction_species_spin(
             raise ReactionSpinError(
                 f"{where}: bs={n_a},{n_b} -- site A carries the larger number, write bs={n_b},{n_a}."
             )
-        bs_mult = n_a - n_b + 1
+        bs_mult = brokensym_ladder_multiplicity(n_a, n_b)
         if multiplicity is None:
             multiplicity = bs_mult
         elif multiplicity != bs_mult:
