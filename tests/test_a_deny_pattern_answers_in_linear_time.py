@@ -373,10 +373,25 @@ def test_a_pattern_below_the_floor_passes_whatever_its_ratio():
     tens of microseconds. Whatever ratio that produces on a loaded host, it
     says nothing about whether the pattern backtracks -- and that is exactly
     the verdict that flaked in CI (pattern[47], on an unrelated change).
+
+    The clock is patched, so this is the same on every machine. Read off the
+    real clock the case was itself a sub-millisecond wall: a loaded runner
+    put the literal at 613 us, above the floor, and the test reported its own
+    premise as false. The readings below are the flake's shape, made worse:
+    40 us -> 400 us is x10, above :data:`C.LINEAR_RATIO_MAX`, and still under
+    the floor, so a floor that let any ratio through would convict it here.
     """
+    from unittest import mock
+
     literal = re.compile(r"\bGet-StoredCredential\b", re.IGNORECASE)
-    ratio, t_small, t_large = C.growth_ratio(
-        literal.search, " " + ";" * 4000, " " + ";" * 16000)
+    with mock.patch.object(
+            time, "process_time",
+            _clock_for(*[(40e-6, 400e-6)] * C.MAX_PASSES)):
+        ratio, t_small, t_large = C.growth_ratio(
+            literal.search, " " + ";" * 4000, " " + ";" * 16000)
+    assert t_large / t_small >= C.LINEAR_RATIO_MAX, (
+        f"the planned readings {t_small:.6f}s -> {t_large:.6f}s are under the "
+        "ratio bound, so this case would pass without the floor")
     assert t_large < C.LINEAR_FLOOR_S, (
         f"the literal cost {t_large:.6f}s on the LARGE line, at or above the "
         f"floor of {C.LINEAR_FLOOR_S:.6f}s, so this case is not below it")
@@ -499,8 +514,10 @@ def test_the_shipped_pattern_is_not_the_catastrophic_one():
     Compared as the compiled text, so the failure says which entry and which
     class, instead of a ratio that a fast machine might not reach.
     """
+    # Selected by its leading fetch word: the single-stage entries also
+    # name both words, inside the gap that stops at the next fetch word.
     fetch_and_run = [p for p in _DEFAULT_BASH_DENY_PATTERNS
-                     if "(?:curl|wget)" in p]
+                     if p.startswith(r"\b(?:curl|wget)\b")]
     assert len(fetch_and_run) == 1, fetch_and_run
     pattern = fetch_and_run[0]
     assert "[^;&|]" in pattern, (
@@ -522,7 +539,8 @@ def test_the_rewrite_does_not_change_what_the_pattern_matches():
     catch either.
     """
     repaired = re.compile(
-        [p for p in _DEFAULT_BASH_DENY_PATTERNS if "(?:curl|wget)" in p][0],
+        [p for p in _DEFAULT_BASH_DENY_PATTERNS
+         if p.startswith(r"\b(?:curl|wget)\b")][0],
         re.IGNORECASE)
     strings = C.suite_strings()
     assert len(strings) > 5000, len(strings)

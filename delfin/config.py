@@ -684,7 +684,9 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
 
     # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
     # file itself never set) count as user keys: the template defaults
-    # must not overwrite what the new spelling resolved to.
+    # must not overwrite what the new spelling resolved to. The same holds
+    # for OCCUPIER_compare derived from frequency_calculation_OCCUPIER in a
+    # file older than the new key.
     alias_fills = validated.get("_alias_fills")
     if isinstance(alias_fills, dict):
         user_keys.update(alias_fills.keys())
@@ -975,7 +977,8 @@ def OCCUPIER_parser(path: str) -> Dict[str, Any]:
 
     # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
     # file itself never set) count as user keys: the template defaults
-    # must not overwrite what the new spelling resolved to.
+    # must not overwrite what the new spelling resolved to. The same holds
+    # for OCCUPIER_compare derived from frequency_calculation_OCCUPIER.
     alias_fills = validated.get("_alias_fills")
     if isinstance(alias_fills, dict):
         user_keys.update(alias_fills.keys())

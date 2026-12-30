@@ -2219,6 +2219,21 @@ def _as_occupier_compare(value: Any) -> str:
     raise ValueError("must be FSPE or G")
 
 
+def occupier_compare_from_legacy_key(config) -> str | None:
+    """OCCUPIER_compare as a file without the key says it through the older one.
+
+    None when the file names OCCUPIER_compare itself or carries no value for
+    frequency_calculation_OCCUPIER; otherwise G for yes (true, 1, on) and FSPE
+    for anything else, the reading resolve_occupier_compare gives it.
+    """
+    if "OCCUPIER_compare" in config:
+        return None
+    legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
+    if not legacy:
+        return None
+    return "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
+
+
 def resolve_occupier_compare(config) -> str:
     """The energy OCCUPIER compares by, honouring the key that was set.
 
@@ -2250,6 +2265,47 @@ def resolve_occupier_compare(config) -> str:
             resolved, legacy_raw, resolved,
         )
     return resolved
+
+
+#: The occupier_selection words the OCCUPIER selection knows, per mode
+#: (delfin/reporting/occupier_reports.py, generate_summary_report_OCCUPIER).
+_OCCUPIER_SELECTION_WORDS = {
+    "rounding": frozenset({"rounding", "round", "gerundet", "runden"}),
+    "tolerance": frozenset({"tolerance", "toleranz", "toleranzband", "epsilon"}),
+    "truncation": frozenset({"truncation", "truncate"}),
+}
+
+
+def resolve_occupier_selection(value: Any) -> tuple[str, bool]:
+    """The selection mode an occupier_selection value runs, and whether the word is known.
+
+    Only the text before the first ``|`` is read, so the old template list
+    ``tolerance|truncation|rounding`` runs as tolerance. Every word that is not
+    a rounding or tolerance word has always run as truncation, and still does:
+    an old CONTROL file has to reproduce. A word that is not a truncation word
+    either (a typo such as ``tolerence``) returns ``known=False`` so the caller
+    can say that the run fell back to truncation.
+    """
+    word = str(value).lower().split("|")[0].strip()
+    for method, words in _OCCUPIER_SELECTION_WORDS.items():
+        if word in words:
+            return method, True
+    return "truncation", False
+
+
+def occupier_selection_note(value: Any) -> str:
+    """The warning for an occupier_selection word the selection does not know, else ""."""
+    if value is None or str(value).strip() == "":
+        return ""
+    _method, known = resolve_occupier_selection(value)
+    if known:
+        return ""
+    return (
+        f"occupier_selection={value} is not a known mode (tolerance, rounding, "
+        f"truncation): the OCCUPIER selection falls back to truncation at "
+        f"occupier_precision decimals, as it always has. Write tolerance for the "
+        f"default tie band."
+    )
 
 
 def _as_occupier_method(value: Any) -> str:
@@ -3799,6 +3855,7 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     notes = [_advisory_note(spec, config.get(spec.name)) for spec in CONTROL_FIELD_SPECS
              if spec.advisory and spec.name not in inert]
     notes += manual_spin_pair_notes(config)
+    notes.append(occupier_selection_note(config.get("occupier_selection")))
     return [n for n in notes if n] + _aux_ri_findings(config)[1] + _orca_value_notes(config)
 
 
@@ -4056,6 +4113,11 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     # asking for FSPE. Left at that, a legacy file saying yes would move from
     # Gibbs free energies to electronic ones with nothing to show for it, so
     # the value is derived from the old key instead.
+    #
+    # The derived value is the file's own setting, spelled the old way, so it
+    # is recorded in _alias_fills like a GUPPY_* alias fill: read_control_file
+    # and OCCUPIER_parser then count OCCUPIER_compare as set by the user and
+    # do not overwrite it with the template's FSPE.
     if "OCCUPIER_compare" in config and not str(config.get("OCCUPIER_compare") or "").strip():
         # No semicolon in here: the errors are joined with "; " for display.
         errors.append(
@@ -4063,12 +4125,13 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
             "FINAL SINGLE POINT ENERGY) or G (Gibbs free energy, adds a "
             "frequency run per candidate)"
         )
-    elif "OCCUPIER_compare" not in config:
-        legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
-        if legacy:
-            validated["OCCUPIER_compare"] = (
-                "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
-            )
+    else:
+        derived = occupier_compare_from_legacy_key(config)
+        if derived is not None:
+            validated["OCCUPIER_compare"] = derived
+            fills = dict(validated.get("_alias_fills") or {})
+            fills["OCCUPIER_compare"] = derived
+            validated["_alias_fills"] = fills
 
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)

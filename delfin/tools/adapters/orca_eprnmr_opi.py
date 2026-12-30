@@ -262,6 +262,21 @@ def validate_eprnmr(
             )
 
     # -- physical refusals --------------------------------------------------
+    # ssall (the spin-spin coupling flag ORCA must see) exists only inside a
+    # ``Nuclei`` specification (nmr.txt 5.21.11; the knowledge store answers
+    # known_block_option("eprnmr", "ssall") == False), and this module
+    # writes it solely from nuclei.j_coupling.  A top-level j_coupling=True
+    # without a nucleus selection therefore computes no J coupling at all —
+    # refuse rather than silently write an input that does nothing asked.
+    if j_coupling and (nuclei is None or not nuclei.j_coupling):
+        errors.append(
+            "j_coupling=True without a nuclei selection carrying "
+            "j_coupling: ssall is written only inside 'Nuclei = all X "
+            "{ ssall }' (nmr.txt 5.21.11), so nothing would compute the J "
+            "couplings; pass nuclei=NucleusSelection(element=..., "
+            "j_coupling=True) instead.  Refused."
+        )
+
     epr_requested = bool(gtensor) or (nuclei is not None and (nuclei.aiso or nuclei.adip))
     if epr_requested and mult == 1:
         errors.append(
@@ -536,11 +551,15 @@ def _read_a_tensors(text: str) -> tuple[ATensor, ...]:
     5.22.2.2).
     """
     tensors: list[ATensor] = []
-    for header in _NUCLEUS_HEADER_RE.finditer(text):
+    headers = list(_NUCLEUS_HEADER_RE.finditer(text))
+    for n, header in enumerate(headers):
         idx = int(header.group(1))
         element = header.group(2)
-        block_head = header.end()
-        block = text[block_head:]
+        # Bound the search to THIS nucleus's block: up to the next header.
+        # Searching to the end of the file hands a nucleus without its own
+        # A(Tot) row the NEXT nucleus's tensor values.
+        block_end = headers[n + 1].start() if n + 1 < len(headers) else len(text)
+        block = text[header.end():block_end]
         m = _A_TOT_RE.search(block)
         if not m:
             continue
