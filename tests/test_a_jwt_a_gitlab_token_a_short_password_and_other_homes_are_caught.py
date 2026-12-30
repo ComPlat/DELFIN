@@ -51,6 +51,8 @@ def _scrub(text: str) -> str:
     ("pwd=Tr0ub4dor&3", "Tr0ub4dor&3", "password"),
     ("db password = 'p4ssW0rd9'", "p4ssW0rd9", "password"),
     ('{"user": "edge", "password": "s3cr3t"}', "s3cr3t", "password"),
+    ("password: Hunter2", "Hunter2", "password"),
+    ("password=!Hunter", "!Hunter", "password"),
 ])
 def test_each_shape_is_redacted(text, secret, kind):
     out = _scrub(text)
@@ -80,6 +82,18 @@ def test_each_shape_is_redacted(text, secret, kind):
     "password: required",
     "password: Optional[str] = None",
     "password: Example",
+    # Identifiers and type names in code a tool result shows (measured on
+    # pydantic, SQLAlchemy, jupyter_server and a notebook bundle: 16 of
+    # the 17 hits of the first version of the rule there were these).
+    "    password: SecretStr = Field(...)",
+    "password: Defaults = None",
+    "password = Unicode(config=True)",
+    "  password: newPassword,",
+    "const user = { password: hashedPw };",
+    "login(username=name, password=userInput)",
+    "q.password=escapeHtml(pw)",
+    "PWD=Documents",
+    "password: !vault |",
     "the pwd command prints the directory",
     "the eyJ prefix marks base64 JSON",
 ])

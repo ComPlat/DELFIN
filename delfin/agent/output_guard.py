@@ -184,6 +184,15 @@ def _plausible_password(value: str) -> bool:
     ``OTHER_SECRET`` are identifiers in code, not passwords."""
     if _NOT_A_PASSWORD.match(value):
         return False
+    # Letters only is a name in code, not a chosen password: an identifier
+    # (``newPassword``, ``hashedPw``), a type (``SecretStr``, ``Unicode``)
+    # or a lowercase YAML tag (``!vault``). Measured on pydantic,
+    # SQLAlchemy, jupyter_server and a notebook bundle (1,084 files): 16 of
+    # the rule's 17 hits there (the last, a dotted module path). The cost:
+    # a password of letters only (``IAmSensitive``) is no longer caught.
+    if value.isalpha() or (value[:1] == "!" and value[1:].isalpha()
+                           and value[1:].islower()):
+        return False
     classes = sum((any(c.islower() for c in value),
                    any(c.isupper() for c in value),
                    any(c.isdigit() for c in value),
