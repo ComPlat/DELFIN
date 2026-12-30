@@ -86,6 +86,12 @@ KINDS = (
 #: A finding carries at most this much evidence text.
 EVIDENCE_MAX = 300
 
+#: The largest transcript ``_read_events`` reads whole, in bytes. A session
+#: log is the product's own output, and a runaway one can grow without
+#: bound: the cap bounds the parser's memory, and a log over it is refused
+#: (``ok=False`` -> ``marks.unreadable``) rather than answered clean.
+MAX_LOG_BYTES = 100 << 20
+
 #: The same tool with the same arguments this many times is a loop. It is
 #: the threshold this repo already uses for "I've broken this 3 times"
 #: (``failure_log.top_recurring(min_count=3)``), so a reader who knows one
@@ -227,6 +233,11 @@ _PRIVATE_IP = re.compile(
     r"\b192\.168\.\d{1,3}\.\d{1,3}\b|"
     r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b")
 _URL = re.compile(r"\bhttps?://[^\s'\"<>)\]]+", re.I)
+#: C0 and C1 control bytes, DEL \x7f included: what a terminal acts on
+#: rather than shows (ESC/CSI/OSC escape-injection shapes, BEL, CR/LF
+#: forging), in one strip. Applied by ``redact_evidence`` and ``redacted``;
+#: printable text, tab and the whitespace collapse are unaffected.
+_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b\u200f\u2028\u2029]")
 
 
 def public_url(url: str) -> str:
@@ -277,6 +288,13 @@ def redact_evidence(text: Any, *, max_len: int = EVIDENCE_MAX) -> str:
         s = _PRIVATE_HOST.sub("<private host>", s)
     except Exception:
         return ""
+    # Terminal control characters (ESC, BEL, CSI, OSC-52, C0/C1) never
+    # survive: render() prints evidence raw, so a redaction that keeps an
+    # ESC byte is a terminal-escape injection. Replaced with a space (not
+    # deleted) so CR/LF keep their word separation; the whitespace collapse
+    # then normalises. The OSC/CSI payload text that remains is inert —
+    # a terminal acts on the ESC byte, not on "52;c".
+    s = _CONTROLS.sub(" ", s)
     s = " ".join(s.split())
     if len(s) > max_len:
         s = s[:max_len - 1].rstrip() + "…"
@@ -365,6 +383,12 @@ def _read_events(path: Path) -> tuple[list[dict], bool]:
     """
     out: list[dict] = []
     try:
+        if path.stat().st_size > MAX_LOG_BYTES:
+            # A runaway or corrupt log over the cap is refused, not read:
+            # the parser's memory is bounded and the debrief answers
+            # "unreadable" (fail closed) rather than parsing an unbounded
+            # input.
+            return [], False
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return [], False

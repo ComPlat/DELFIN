@@ -160,6 +160,14 @@ def redacted(text: Any) -> str:
             return raw
         return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
+    # Terminal control characters never survive: the excerpt reaches a
+    # package body a member reads (findings.py _evidence), so an ESC byte
+    # here is a terminal-escape injection waiting for a raw print. Same
+    # C0/C1 strip as debrief._CONTROLS (that module's redact_evidence
+    # holds the canonical pattern) — local copy so swarm/findings keeps
+    # no import dependency on debrief, the same reason _PUBLIC_SCHEMES
+    # above is defined here and not imported.
+    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u200b\u200f\u2028\u2029]", "", s)
     return re.sub(r"https?://[^\s'\"<>]+", one, s)
 
 
@@ -502,7 +510,7 @@ def _evidence(g: dict) -> str:
     if g["files"]:
         lines.append("- seen in: " + ", ".join(redacted(f) for f in g["files"][:8]))
     for excerpt in g["excerpts"][:3]:
-        lines.append(f"- DELFIN's own words: \"{excerpt}\"")
+        lines.append(f"- DELFIN's own words: \"{redacted(excerpt)}\"")
     return "\n".join(lines)
 
 
