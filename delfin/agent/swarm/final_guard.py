@@ -62,6 +62,22 @@ _CEILING_NOTE = (
     "and commit after each one. If your task asks for a report rather than "
     "code, write that report now.")
 
+#: The marker of the one resume a clean ENGINE stop gets (the chat -p result
+#: ends 'error' and names the stop in ``error``: ``turn_outcome.stop_text``).
+#: Before, such an ending was held at once with no reason at all.
+ENGINE_STOP_RESUMED = "engine_stop_resumed"
+
+_ENGINE_STOP_NOTE = (
+    "Your session was ended by the engine, not by an error of the endpoint: "
+    "{error}. Your branch has no accepted result yet. Do not repeat the call "
+    "that ended it: if the same tool call failed or returned the same data "
+    "again and again, take a different step (other arguments, a script that "
+    "does the whole job, a long command run in the background); if the "
+    "context was full, do not re-read what you already read -- run "
+    "`git status` and `git log --oneline -3` and go on from there. Commit "
+    "each working step by name. If your task asks for a report rather than "
+    "code, write that report now.")
+
 
 #: The run-name prefix of the read-only explorer runs: the fallback when a
 #: task does not say ``report_only`` itself (the ops scripts know these runs
@@ -189,30 +205,61 @@ def ceiling_resume(run: str, tid: str, res: dict, log: Path,
     """
     if is_report_only(run, task):
         return None
-    d = wave.run_dir(run)
-    if (d / f"{tid}.{CEILING_RESUMED}").exists() or not ended_on_output_ceiling(log):
+    if ((wave.run_dir(run) / f"{tid}.{CEILING_RESUMED}").exists()
+            or not ended_on_output_ceiling(log)):
         return None
     calls = len(res.get("tool_calls") or [])
-    note = _CEILING_NOTE.format(calls=calls)
-    (d / f"{tid}.{CEILING_RESUMED}").write_text(note + "\n")
-    wave.record(run, "ceiling_resume", tid, tool_calls=calls)
+    return _resume_once(
+        run, tid, CEILING_RESUMED, "ceiling_resume",
+        _CEILING_NOTE.format(calls=calls), "ceiling resume queued",
+        "resumed: output ceiling",
+        f"ended budget on the output ceiling after {calls} tool call(s) with "
+        "no commit on its branch", tool_calls=calls)
+
+
+def engine_stop_resume(run: str, tid: str, res: dict) -> dict | None:
+    """Resume ONCE a member whose 'error' ending was a clean engine stop --
+    the context window full, a no-progress loop, the identical-errors abort
+    (``turn_outcome.RESUMABLE_ENGINE_STOPS``, named at the head of the
+    result's ``error``); None otherwise. The shape of :func:`ceiling_resume`
+    (marker ``<tid>.engine_stop_resumed``, event ``engine_stop_resume``); a
+    later ending finds the marker and the caller holds it, now with the
+    reason. A report-only member is resumed too: the note asks for its
+    report, and the stop says nothing about its task."""
+    from ..turn_outcome import engine_stop_of
+    err = str(res.get("error") or "")
+    stop = engine_stop_of(err)
+    if not stop or (wave.run_dir(run) / f"{tid}.{ENGINE_STOP_RESUMED}").exists():
+        return None
+    return _resume_once(
+        run, tid, ENGINE_STOP_RESUMED, "engine_stop_resume",
+        _ENGINE_STOP_NOTE.format(error=err[:160]), "engine stop resume queued",
+        f"resumed: engine stop {stop}", f"ended error on the engine's {stop}",
+        stop=stop)
+
+
+def _resume_once(run: str, tid: str, marker: str, event: str, note: str,
+                 queued: str, did: str, why: str, **fields) -> dict:
+    """Write ``<tid>.<marker>``, record ``event`` and resume ``tid`` with
+    ``note``: the one-resume-then-hold step the ceiling and engine-stop
+    paths share."""
+    d = wave.run_dir(run)
+    (d / f"{tid}.{marker}").write_text(note + "\n")
+    wave.record(run, event, tid, **fields)
     from . import stages  # lazy: stages imports this module
     try:
         got = wave.resume(run, tid, note, wait_max_s=stages._stage_wait_s())
     except wave.WaitTimeout:
         # The note never reached the member: undo the marker so the next
         # pass asks again instead of holding on an ask nobody made.
-        (d / f"{tid}.{CEILING_RESUMED}").unlink(missing_ok=True)
+        (d / f"{tid}.{marker}").unlink(missing_ok=True)
         raise
     if isinstance(got, dict) and not got.get("resumed"):
         # Queued for room (or declined): the marker stays, as on the claim
         # path, so the queue's single-entry rule holds and a declined resume
         # is held at the next ending instead of asked for every tick.
-        return {"id": tid, "did": "ceiling resume queued",
-                "why": str(got.get("why") or "")}
-    return {"id": tid, "did": "resumed: output ceiling",
-            "why": f"ended budget on the output ceiling after {calls} tool "
-                   "call(s) with no commit on its branch"}
+        return {"id": tid, "did": queued, "why": str(got.get("why") or "")}
+    return {"id": tid, "did": did, "why": why}
 
 
 def branch_commits(run: str, task: dict, a: dict) -> int | None:
@@ -301,8 +348,10 @@ def final_guard(run: str, tid: str) -> dict | None:
                 and report_delivered(str(a.get("worktree") or ""))))
         if not delivered:
             if not wave.never_started(Path(a["log"])):
-                if stop == "budget":
-                    resumed = ceiling_resume(run, tid, res, Path(a["log"]), task)
+                if stop in ("budget", "error"):
+                    resumed = (ceiling_resume(run, tid, res, Path(a["log"]), task)
+                               if stop == "budget"
+                               else engine_stop_resume(run, tid, res))
                     if resumed:
                         return resumed
                 err = str(res.get("error") or "")[:160]

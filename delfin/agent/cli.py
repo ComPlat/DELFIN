@@ -678,6 +678,7 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
             # gate-queue, not model-wait. Cleared by any later tick
             # that follows a slot being taken.
             _gate_state["seen"] = True
+        observer.saw_notice(text)
         if text and emit is not None:
             emit({"type": "notice", "text": text})
 
@@ -884,11 +885,9 @@ def _run_once(engine, prompt: str, *, max_tokens: int = 4096,
     # folded word, so a real loop counted as 0 forever -- only a test
     # double writing the field by hand could make it rise. Carried on the
     # ENGINE for the same reason ``_tools_after_last_text`` is: the
-    # returned dict's keys are pinned to ``repl.TURN_KEYS``.
-    try:
-        setattr(engine, "_turn_stop_reason_raw", _engine_stop)
-    except (AttributeError, TypeError):
-        pass
+    # returned dict's keys are pinned to ``repl.TURN_KEYS``. So is the
+    # reason a clean engine stop folded to "error" gives (``chat -p`` only).
+    turn_outcome.record_stop(engine, _engine_stop, error, observer.notices)
 
     return {
         "text": _text,
@@ -1569,9 +1568,10 @@ def cmd_run(args: argparse.Namespace, *, prepare: Any = None) -> int:
         max_tokens=int(getattr(args, "max_tokens", 0) or 0),
         emit=_emit.get("emit"))
     sid = _save_session(engine, repo)
-
     _end_session(engine, sid, repo, task=prompt, failed=bool(out["error"]),
                  t0=_t0)
+    from .turn_outcome import stop_error_of
+    out["error"] = out["error"] or stop_error_of(engine)
 
     from .repl import TURN_KEYS
     if stream_json:
