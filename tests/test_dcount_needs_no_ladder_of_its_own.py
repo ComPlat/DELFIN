@@ -6,8 +6,7 @@ oxidation state, a high one without a hard donor) the fixed list stands, and a
 CONTROL that holds no OCCUPIER_sequence_profiles block gets the built-in
 ladder of the CONTROL template -- never a crash or an empty sequence -- and
 OCCUPIER.txt says so.  A ladder the user still writes is read without a
-warning; as in auto mode, reading the main CONTROL drops it, so the built-in
-ladder is the fallback there too.
+warning and, as in auto mode, is that fallback (user decision 30.12.2026).
 """
 
 from __future__ import annotations
@@ -92,15 +91,15 @@ def test_occupier_txt_names_the_built_in_ladder(tmp_path):
                     "no SMILES; built-in ladder of the CONTROL template)")
 
 
-def test_a_ladder_the_user_writes_is_read_quietly_and_the_d_count_still_decides(tmp_path, caplog):
-    # pin (green before as well): no warning, and the d-count list decides where it stands.  As in
-    # auto mode, reading the main CONTROL drops its own ladder (remove_existing_sequence_blocks),
-    # so the fallback is the built-in ladder there too.
+def test_a_ladder_the_user_writes_is_read_quietly_and_is_the_fallback(tmp_path, caplog):
+    # red before (the fallback part): as in auto, the CONTROL's own ladder was dropped on read and the
+    # built-in one stood in; now it is kept (user decision 30.12.2026) and is the fallback
     caplog.set_level(logging.WARNING)
     config = _read(tmp_path, _USER_LADDER)
     assert not [r for r in caplog.records if "sequence" in r.getMessage().lower()]
     derived, _ = dcount_resolution({**config, "_occupier_dcount_parent": FE3}, 0, "odd")
     assert is_dcount_sequence(derived)
     fallback = resolve_sequences_for_delta({**config, "_occupier_dcount_parent": NO_SMILES}, 0, "odd")
-    assert [(e["m"], e["BS"]) for e in fallback["odd_seq"]] == \
-        [(e["m"], e["BS"]) for e in _template_ladder("odd_seq")]
+    assert [(e["m"], e["BS"]) for e in fallback["odd_seq"]] == [(2, ""), (4, "")]
+    note = sequence_note({**config, "_occupier_dcount_parent": NO_SMILES}, 0, fallback["odd_seq"], False)
+    assert note == "Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: no SMILES)"

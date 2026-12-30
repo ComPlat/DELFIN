@@ -53,17 +53,18 @@ def _alias_text(old, new) -> str:
     return text
 
 
-# old key, new key -> (OCCUPIER_method, OCCUPIER_candidates, own sequence kept, warns)
+# old key, new key -> (OCCUPIER_method, OCCUPIER_candidates, own sequence kept, warns); since
+# 30.12.2026 auto (and the d-count modes) keep the CONTROL's own ladder too, so it is kept everywhere
 CASES = [
     ("manually", None, ("manually", "manually", True, False)),
-    ("auto", None, ("auto", "auto", False, False)),
+    ("auto", None, ("auto", "auto", True, False)),
     (None, "manually", ("manually", "manually", True, False)),
-    (None, "auto", ("auto", "auto", False, False)),
-    (None, "dcount", ("auto", "dcount", False, False)),
+    (None, "auto", ("auto", "auto", True, False)),
+    (None, "dcount", ("auto", "dcount", True, False)),
     ("manually", "manually", ("manually", "manually", True, False)),
-    ("auto", "auto", ("auto", "auto", False, False)),
-    ("manually", "auto", ("auto", "auto", False, True)),
-    ("manually", "dcount", ("auto", "dcount", False, True)),
+    ("auto", "auto", ("auto", "auto", True, False)),
+    ("manually", "auto", ("auto", "auto", True, True)),
+    ("manually", "dcount", ("auto", "dcount", True, True)),
     ("auto", "manually", ("manually", "manually", True, True)),
     ("template", "manually", ("manually", "manually", True, True)),
 ]

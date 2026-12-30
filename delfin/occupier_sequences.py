@@ -452,36 +452,6 @@ def _sequence_profiles_end(text: str, start: int) -> int | None:
     return None
 
 
-def _strip_sequence_profiles(text: str, fallback_end_markers: tuple[str, ...]) -> str:
-    """Remove the OCCUPIER_sequence_profiles section.
-
-    The section ends where its own bracket literal closes. This used to be
-    found by looking for the documentation block that happened to follow it,
-    so a CONTROL file written without one lost everything from here to the end
-    of the file — and with persist=True that loss was written back to disk.
-    Everything behind the block (ORCA base overrides, CO2 coordination, ...)
-    is unrelated to the sequences and has to survive.
-    """
-    start = text.find("OCCUPIER_sequence_profiles:")
-    if start == -1:
-        return text
-    end = _sequence_profiles_end(text, start)
-    if end is None:
-        # No ``<deltas>=[...]`` literal found: the fallback markers below
-        # would otherwise cut to the end of the file and take keys that
-        # follow the sequence block (CO2 coordination, thermodynamics) with
-        # it. Keeping the section is the safe reading -- the sequence block
-        # stays in the text and nothing behind it is lost.
-        return text
-    # take a separator line that is left dangling behind the block with it
-    rest = text[end:]
-    newline = rest.find("\n")
-    first = rest[:newline if newline != -1 else len(rest)]
-    if first.strip() and set(first.strip()) == {"-"}:
-        end += (newline + 1) if newline != -1 else len(rest)
-    return text[:start] + text[end:]
-
-
 def _strip_infos_and_esd_sections(text: str) -> str:
     """Remove everything from INFOS: to the end of ESD MODULE section (including all dashes)."""
     # Find INFOS: marker
@@ -553,12 +523,21 @@ def remove_existing_sequence_blocks(
     persist: bool = True,
     preserve_auto_sequences: bool = False,
 ) -> str:
-    """Remove OCCUPIER sequence/INFO blocks before writing auto overrides.
+    """Remove the generated OCCUPIER sections before writing auto overrides.
+
+    The CONTROL's own ladder (OCCUPIER_sequence_profiles) is kept in every
+    mode, in the main CONTROL and in the stage copies: under auto it is the
+    start's sequence and the baseline the winner rules read (user decision
+    30.12.2026; before, auto dropped it unless the text said
+    OCCUPIER_tree=own, and the template's ladder ran instead).  Without a
+    ladder of its own the template's stands, as before.
 
     Args:
         control_path: Path to CONTROL.txt file
-        force: If True, this is a copied CONTROL file - remove based on method.
-               If False, this is main CONTROL - only remove OCCUPIER_sequence_profiles if method=auto.
+        force: If True, this is a copied CONTROL file: INFOS, the ESD module
+               and, under auto, the earlier generated overrides go.
+               If False, this is main CONTROL: under auto only the earlier
+               generated overrides go.
     """
     try:
         original = control_path.read_text(encoding="utf-8")
@@ -567,14 +546,6 @@ def remove_existing_sequence_blocks(
 
     updated = original
 
-    lower = original.lower()
-    own_mode = "occupier_tree=own" in lower or "occupier_tree=dee4" in lower
-
-    # In own-mode keep sequences in the main CONTROL (force=False) but strip
-    # them from the OCCUPIER copies (force=True) so auto-tree handles them.
-    if own_mode and not force:
-        return original
-
     if preserve_auto_sequences:
         return original
     is_auto = _control_text_runs_auto(original)
@@ -582,11 +553,7 @@ def remove_existing_sequence_blocks(
     if force:
         # For copied CONTROL files
         if is_auto:
-            # Auto mode: remove all template sections (OCCUPIER_sequence_profiles, INFOS, ESD MODULE)
-            updated = _strip_sequence_profiles(
-                updated,
-                ("INFOS:", "# AUTO sequence overrides"),
-            )
+            # Auto mode: the ladder stays; INFOS, ESD MODULE and old overrides go
             updated = _strip_infos_and_esd_sections(updated)
             updated = _strip_section(
                 updated,
@@ -597,12 +564,10 @@ def remove_existing_sequence_blocks(
             # Manually mode: keep OCCUPIER_sequence_profiles, remove only INFOS and ESD MODULE
             updated = _strip_infos_and_esd_sections(updated)
     else:
-        # For main CONTROL file: only remove OCCUPIER_sequence_profiles if method=auto
+        # For main CONTROL file: under auto only the old generated overrides go
         if not is_auto:
             return original
 
-        # Remove OCCUPIER_sequence_profiles section (but keep INFOS)
-        updated = _strip_sequence_profiles(updated, ("INFOS:",))
         # Remove old AUTO sequence overrides if present
         updated = _strip_section(
             updated,
