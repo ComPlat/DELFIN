@@ -122,7 +122,9 @@ def test_the_measurement_columns_are_never_rewritten_by_pr_md(run):
     assert got["added_tests"] == RECORD["added_tests"], got
     # The control's OWN claim must be judged too: the stored finding stands,
     # because a PR.md sentence cannot waive a finding it does not name.
-    assert got["findings"] == RECORD["findings"] or got["waived"] == [], got
+    assert got["waived"] == [], got
+    assert any(f.startswith("not red on the base: tests/test_x.py::test_x")
+               for f in got["findings"]), got
 
 
 # --- Mutation-proof strengthening (land gate, proof round 1) --------------
@@ -147,12 +149,10 @@ def test_a_record_missing_one_complete_column_is_a_stub(run):
 
 
 def test_an_empty_pr_md_reads_no_waiver(run):
-    """Kills landcheck.py:545 ``negate_condition`` on ``if answered:``.
-
-    ``waived`` runs only when the PR.md ANSWERED (``bool(text.strip())``):
-    negated, the waiver reader runs on an EMPTY PR.md and moves ``waived``
-    without anything written. An empty PR.md must leave ``waived`` exactly
-    as the stored record carried it -- nothing added, nothing dropped.
+    """Control: an EMPTY PR.md waives nothing and the findings are the ones
+    the stored measurement composes, the waivable evidence finding included.
+    (The mutant on ``if answered:`` is killed by
+    :func:`test_a_waiver_written_after_the_measurement_drops_its_finding`.)
     """
     run["record"].write_text(json.dumps(dict(
         RECORD, evidence_files=[{"file": "scratch/proof.json",
@@ -172,12 +172,9 @@ def test_an_empty_pr_md_reads_no_waiver(run):
 
 
 def test_a_nonzero_offset_full_id_is_matched(run):
-    """Kills text_readers.py:179 ``swap_operator`` on ``at >= 0``.
-
-    ``_names_the_node`` matches the full id at a NON-ZERO offset (the name
-    sits after ``judgement: `` on the line). Swapping ``>= 0`` to ``<= 0``
-    would match only a line that STARTS with the node -- a report line with
-    any prefix before it must still fill the reason column.
+    """The full id at a NON-ZERO offset (after ``judgement: ``) fills the
+    reason column. (The offset-zero edge of ``at >= 0`` is killed by
+    :func:`test_a_line_that_starts_with_a_spellingless_node_fills_it`.)
     """
     (run["wt"] / "scratch" / "PR.md").write_text(
         "scratch/PR.md judgement: tests/test_x.py::test_x -- the test is a "
@@ -221,12 +218,10 @@ def test_spellings_drop_the_directory_and_keep_the_test(run):
 
 
 def test_a_short_last_segment_is_no_spelling_and_a_long_one_is(run):
-    """Kills text_readers.py:130 ``swap_operator`` on ``< 4``.
-
-    ``_spellings`` refuses a spelling whose last ``::`` segment is shorter
-    than FOUR characters -- ``::ab`` is a fragment that matches every line.
-    Swapped to ``> 4`` it would refuse every real name and keep fragments.
-    Both sides are asserted: the fragment is refused, the real name stands.
+    """``_spellings`` refuses a spelling whose last ``::`` segment is shorter
+    than FOUR characters -- ``::ab`` is a fragment that matches every line --
+    and keeps a real name. (The four-character edge of ``< 4`` is killed by
+    :func:`test_a_four_character_name_is_still_a_spelling`.)
     """
     from delfin.agent.swarm.text_readers import _spellings
     got = _spellings("tests/test_x.py::test_x")
@@ -276,12 +271,10 @@ def test_another_files_test_fills_nothing(run):
 
 
 def test_a_full_id_match_reaches_a_real_reason(run):
-    """Kills text_readers.py:69 ``swap_operator`` on ``if at < 0: continue``.
-
-    The scan skips a line that does NOT name the node; swapped, it skips
-    every line that DOES -- the reason column would fill only from lines the
-    spelling path matched, and a plain full-id line would answer nothing.
-    A full-id line with its reason must fill the column.
+    """A full-id line with its reason fills the column, and a line naming
+    ANOTHER test fills nothing for ours. (The offset-zero edge of
+    ``if at < 0: continue`` is killed by
+    :func:`test_a_line_that_starts_with_the_node_fills_it`.)
     """
     (run["wt"] / "scratch" / "PR.md").write_text(REASON_LINE)
     got = landcheck.read_record(RUN, TID)
@@ -297,14 +290,9 @@ def test_a_full_id_match_reaches_a_real_reason(run):
 
 
 def test_a_node_without_spellings_is_filled_by_the_full_id_path(run):
-    """Kills text_readers.py:179 ``swap_operator`` on ``at >= 0``.
-
-    ``_spellings("tests/test_x.py::ab")`` returns [] (measured): a node
-    whose last ``::`` segment is under four characters carries NO spelling,
-    so the spelling path cannot answer it and the FULL-ID path is the only
-    one that can. Swapping ``at >= 0`` to ``at <= 0`` would refuse the full
-    id at a nonzero offset and the reason column would stay empty -- the
-    read must fill it.
+    """``_spellings("tests/test_x.py::ab")`` returns []: a node whose last
+    ``::`` segment is under four characters carries NO spelling, so only the
+    FULL-ID path can answer it, here at a nonzero offset.
     """
     run["record"].write_text(json.dumps(dict(
         RECORD, not_red=[{"test": "tests/test_x.py::ab", "state": "skip",
@@ -361,3 +349,81 @@ def test_a_plain_node_list_is_rebuilt_before_the_spelling_path():
     at, end = _names_the_node(line, nodes[0], nodes)
     spelled = line[at:end]
     assert "test_x" in spelled, (at, end)
+
+
+# --- Mutation-proof strengthening, round 4 (the four survivors of the
+# harness's own measurement of the integrator head) ------------------------
+
+def test_a_line_that_starts_with_the_node_fills_it(run):
+    """Kills text_readers.py:69 ``swap_operator`` (``at < 0`` -> ``at <= 0``).
+
+    A report line may START with the node id -- a bullet-less list, or a
+    line wrapped after the name. ``at == 0`` is a match, not a miss: the
+    mutant skips it and the reason column stays empty.
+    """
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "tests/test_x.py::test_x -- the test is a pin of the budget "
+        "fixture's existing row, a stated reason")
+    got = landcheck.read_record(RUN, TID)
+    assert got["not_red"][0]["reason"] == (
+        "the test is a pin of the budget fixture's existing row, a stated "
+        "reason"), got["not_red"]
+
+
+def test_a_line_that_starts_with_a_spellingless_node_fills_it(run):
+    """Kills text_readers.py:179 ``swap_operator`` (``at >= 0`` -> ``at > 0``).
+
+    ``tests/test_x.py::ab`` carries no suffix spelling (its last segment is
+    under four characters), so the full-id check is the ONLY path that can
+    answer it. At offset zero the mutant refuses the full id and nothing
+    else can fill the column.
+    """
+    run["record"].write_text(json.dumps(dict(
+        RECORD, not_red=[{"test": "tests/test_x.py::ab", "state": "skip",
+                          "reason": ""}])))
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "tests/test_x.py::ab -- a pin of the existing row, a stated reason")
+    got = landcheck.read_record(RUN, TID)
+    assert got["not_red"][0]["reason"] == (
+        "a pin of the existing row, a stated reason"), got["not_red"]
+
+
+def test_a_four_character_name_is_still_a_spelling(run):
+    """Kills text_readers.py:130 ``swap_operator`` (``< 4`` -> ``<= 4``).
+
+    The fragment rule refuses a last segment SHORTER than four characters;
+    a test called ``t_ab`` is four and is a name. Written path-less, as a
+    report table writes it, only its spelling can match (the full id with
+    ``tests/`` is not on the line), so the mutant fills nothing.
+    """
+    run["record"].write_text(json.dumps(dict(
+        RECORD, not_red=[{"test": "tests/test_x.py::t_ab", "state": "skip",
+                          "reason": ""}])))
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "| `test_x.py::t_ab` | a pin of the existing row, a stated reason |")
+    got = landcheck.read_record(RUN, TID)
+    assert got["not_red"][0]["reason"].startswith(
+        "a pin of the existing row, a stated reason"), got["not_red"]
+
+
+def test_a_waiver_written_after_the_measurement_drops_its_finding(run):
+    """Kills landcheck.py:545 ``negate_condition`` on ``if answered:``.
+
+    The re-read recomposes ``findings`` from the stored columns and then
+    applies the waivers the CURRENT PR.md writes. A waivable finding (a
+    shipped evidence file) named with a reason after the measurement is
+    dropped and recorded in ``waived``. Negated, the waiver read is skipped
+    for every PR.md that says anything, and the finding stays.
+
+    RED on the base for the same reason as the reason column: main returns
+    the stored record, whose ``waived`` is empty.
+    """
+    run["record"].write_text(json.dumps(dict(
+        RECORD, evidence_files=[{"file": "scratch/proof.json",
+                                 "detail": "the duty's own read"}])))
+    (run["wt"] / "scratch" / "PR.md").write_text(
+        "scratch/proof.json -- the probe input, not a result; nothing reads "
+        "it as a gate record")
+    got = landcheck.read_record(RUN, TID)
+    assert [w["anchor"] for w in got["waived"]] == ["scratch/proof.json"], got
+    assert not any("ships its own evidence" in f for f in got["findings"]), got

@@ -71,11 +71,8 @@ from .junit_cases import (_PYTEST_COMPLETE, _file_of, cases,  # noqa: F401  (re-
 from .base_ref import (  # noqa: F401  (re-exported for callers + tests)
     _operator_git, base_commit, configured_remotes, local_branch_tip,
     refresh_base)
-from .text_readers import (  # noqa: F401  (re-exported public surface)
-    _evidence_finding, _finding_anchors, _is_a_whole_name,
-    _names_another_files_test, _names_the_node, _reason_after,
-    _spelling_index, _spellings, _untouched_finding, _waivable, not_red_reasons,
-    waived)
+from .text_readers import (
+    _evidence_finding, _untouched_finding, not_red_reasons, waived)
 
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.

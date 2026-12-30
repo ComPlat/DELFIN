@@ -1,24 +1,21 @@
-"""What a lander's ``scratch/PR.md`` SAYS: the reasons, the waivers, the claims.
+"""What a lander's ``scratch/PR.md`` SAYS: the reasons and the waivers.
 
-The land stage reads a member's pull-request text three ways, and all three
-are readings of the same untrusted document: a test that is green on the base
-may be released by a line that names it and says why (:func:`not_red_reasons`),
-a waivable finding may be dropped by a line that names it and says why
-(:func:`waived`), and a number or a verb in the body must be backed by what
-the duty measured (:func:`unsupported_claims`).
+The land stage reads a member's pull-request text two ways, both readings of
+the same untrusted document: a test that is green on the base may be released
+by a line that names it and says why (:func:`not_red_reasons`), and a waivable
+finding may be dropped by a line that names it and says why (:func:`waived`).
+The third reading, whether a number or a verb in the body is backed by what
+the duty measured, is :func:`delfin.agent.swarm.claim_gate.unsupported_claims`.
 
 They lived in :mod:`delfin.agent.swarm.landcheck`, which runs the measurement
-itself; that module grew past its size ceiling as the readers accumulated
-tests. This module is that half extracted, unchanged -- ``landcheck`` imports
-the names back, so every caller and every test spells them as before, and
-``delfin.agent.swarm.text_readers`` is the one place a PR-text rule changes.
+itself and sits at its size ceiling. ``waived`` and its helpers moved here
+unchanged; ``not_red_reasons`` also accepts the suffix spellings a report
+table writes (see its docstring). ``landcheck`` imports the names its callers
+use back, so every caller spells them as before.
 
-WHY IT IS A SEPARATE MODULE and not a smaller reader: the three readings
-share the property that decides their failure direction -- none of them can
-turn a measurement into a pass. A reason can only fill a reason column, a
-waiver only drop a finding that promises one, and a claim check only report a
-sentence the record does not back. Keeping them together keeps that property
-reviewable in one file.
+Both readings share the property that decides their failure direction: a
+reason can only fill a reason column and a waiver only drop a finding that
+promises one, so neither can turn a measurement into a pass.
 """
 
 from __future__ import annotations
@@ -331,13 +328,3 @@ def _finding_anchors(line: str) -> list[str]:
             seen.append(hit)
     return seen
 
-
-#: The verbs and numbers a PR body claims a measurement with. Each needs the
-#: duty's own record behind it, or it is a claim nobody measured.
-#:
-#: "N passed" and "N failed" are counts. The rest are the VERBS a body claims a
-#: run with, and each is checked against the part of the record that could back
-#: it: "real run" against the run's recorded real-run rows, "measured"/"ran it"
-#: against whether the duty ran a selection at all. "verified"/"confirmed" are
-#: NOT here: no part of this record can back or refute them, and a verb that is
-#: matched but never checked is a check that only ever reads one way.
