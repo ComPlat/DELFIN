@@ -330,3 +330,14 @@ def test_a_harness_lock_is_named_as_the_harnesss_not_a_persons(cage):
     assert BC.lock_reason({"locked": True}) == "locked (git worktree lock)"
     assert BC.lock_reason({"locked": "mine, do not touch"}) == (
         "locked (git worktree lock)")
+
+
+def test_the_clean_up_view_keeps_a_harness_lock_with_the_harnesss_words(cage):
+    """Wired, not only defined: ``candidates`` (the Clean up view and
+    ``delfin-dev sprawl``) keeps the member's worktree and gives the harness
+    wording for it."""
+    cands, kept = BC.candidates(cage["repo"], gh=None)
+    assert str(cage["own"]) not in {c.path for c in cands}
+    why = {Path(k.name).name: k.why for k in kept if k.kind == "worktree"}
+    assert "own" in why, kept
+    assert "swarm harness" in why["own"] and "w999/t1" in why["own"], why
