@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -438,15 +439,22 @@ def ignored_by_base_tree(wt: Path, base: str, added: list[str],
     try:
         archive_tree(wt, base, base_tree)
         git(["init", "-q"], base_tree)
-        excludes = wt / ".git" / "info" / "exclude"
-        if excludes.exists():
+        # ``info/exclude`` lives in the COMMON dir: a member's worktree is a
+        # linked worktree whose ``.git`` is a file, so ``wt/.git/info`` is
+        # never there (the cage binds the common ``info`` read-only).
+        common = git(["rev-parse", "--path-format=absolute",
+                      "--git-common-dir"], wt)
+        if common.returncode != 0:
+            raise RuntimeError(f"git rev-parse --git-common-dir failed "
+                               f"({common.returncode})")
+        excludes = Path((common.stdout or "").strip()) / "info" / "exclude"
+        if excludes.is_file():
             (base_tree / ".git" / "info").mkdir(parents=True, exist_ok=True)
             shutil.copy2(excludes, base_tree / ".git" / "info" / "exclude")
         check = git(["check-ignore", "--no-index", "-z", "--stdin"],
                     base_tree,
                     input="\0".join(added) + "\0")
-    except RuntimeError as exc:
-        shutil.rmtree(base_tree, ignore_errors=True)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         return set(), (f"the base's ignore rules could not be read ({exc}), so "
                        "whether the branch adds an ignored path is NOT known")
     finally:

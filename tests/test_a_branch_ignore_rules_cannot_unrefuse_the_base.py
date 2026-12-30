@@ -356,3 +356,25 @@ def test_ls_tree_failure_fails_closed_not_partial(worktree, monkeypatch):
     assert said, ("a ls-tree that cannot read answered clean -- the nested-"
                   "repository check judged an unread tree")
     assert "NOT known" in said, said
+
+
+def test_info_exclude_is_read_from_the_common_dir_of_a_linked_worktree(worktree):
+    """A member's worktree is a LINKED worktree: its ``.git`` is a file and
+    ``info/exclude`` lives in the common dir. The rule written there (and
+    only there) must still refuse the smuggled path; reading
+    ``<worktree>/.git/info/exclude`` found nothing in that shape and the
+    judge answered clean."""
+    (worktree / ".gitignore").write_text("")
+    _git("add", ".gitignore", cwd=worktree)
+    _git("commit", "-qm", "empty the ignore rules", cwd=worktree)
+    (worktree / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (worktree / ".git" / "info" / "exclude").write_text("bundle-copies\n")
+    member = worktree.parent / "member"
+    _git("worktree", "add", "-q", "-b", "wave/r/m", str(member), cwd=worktree)
+    assert (member / ".git").is_file()
+    (member / "bundle-copies").mkdir()
+    (member / "bundle-copies" / "blob.bin").write_text("x")
+    _git("add", "-f", "bundle-copies/blob.bin", cwd=member)
+    _git("commit", "-qm", "carry the copies", cwd=member)
+    said = land_mod._added_or_nested_refusal(member, "HEAD~1")
+    assert "bundle-copies/blob.bin (is ignored by the base's .gitignore)" in said, said

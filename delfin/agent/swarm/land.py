@@ -44,7 +44,6 @@ import re
 import socket
 import stat
 import subprocess
-import shutil
 import sys
 import tempfile
 import time
@@ -2559,20 +2558,27 @@ def case_diff(case: dict) -> str:
 
 REVIEW_CALIBRATION = ROOT / "review_calibration.json"
 REVIEW_LOG = ROOT / "review_log.jsonl"
+_REVIEW_AT_IMPORT = (REVIEW_CALIBRATION, REVIEW_LOG)
 
 
 def _review_log_path() -> Path:
-    """``ROOT`` re-read at call time: a test that patches ``land.ROOT`` (or the
-    isolation fixture that points the waves root at ``tmp_path``) must reach
-    the log the land call appends to -- the module constant is bound at
-    import, so a test that patched ROOT afterwards still appended to the
-    real ``review_log.jsonl`` (2026-12-29: 15,717 lines, 13,565 stubs)."""
+    """The review log, resolved at call time: ``REVIEW_LOG`` when a caller
+    set it, else ``ROOT`` as it is NOW. The constant is bound at import, so a
+    test that patched only ``ROOT`` still appended to the real
+    ``review_log.jsonl`` (2026-12-29: 15,717 lines, 13,565 stubs); a test
+    that patches ``REVIEW_LOG`` itself keeps writing where it pointed it."""
+    if REVIEW_LOG != _REVIEW_AT_IMPORT[1]:
+        return REVIEW_LOG
     return ROOT / "review_log.jsonl"
 
 
 def _review_calibration_path() -> Path:
-    """``ROOT`` re-read at call time, same rule as ``_review_log_path``."""
+    """The calibration cache, by the same rule as :func:`_review_log_path`."""
+    if REVIEW_CALIBRATION != _REVIEW_AT_IMPORT[0]:
+        return REVIEW_CALIBRATION
     return ROOT / "review_calibration.json"
+
+
 #: A calibration result older than this is not evidence about the model that
 #: answers now: the KIT ids are deployment aliases and what is served behind
 #: one changes without notice (the roster lost four models in a day on
@@ -3250,7 +3256,7 @@ def _read_calibration() -> dict:
     text = cal.read_text()
     data = json.loads(text)
     if not isinstance(data, dict):
-        raise ValueError(f"{REVIEW_CALIBRATION} is not an object")
+        raise ValueError(f"{cal} is not an object")
     return data
 
 
@@ -4222,7 +4228,11 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             # -- ``check``, ``squash_message`, the review diff -- gets the
             # commit, never the name; a base that never resolves is
             # refused, never replaced with the name.
-            resolved = _resolved_base(wt, base, run=run, repo=repo)
+            # A state that names no repository (a person's checkout, a test)
+            # resolves in the worktree, as the bare name did before; never in
+            # whatever repository the process happens to run in.
+            resolved = _resolved_base(wt, base, run=run,
+                                      repo=repo if st.get("repo") else wt)
             base_sha = str(resolved.get("sha") or "")
             if not base_sha:
                 results.append({"run": run, "id": tid, "outcome": "refused",
@@ -4339,10 +4349,10 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             # Nothing above this line was checked by anyone but the author.
             # The independent review runs here, before the push, and a refusal
             # leaves the branch unopened exactly like the refusals above it.
-            # ``review_gate`` reads the task's base for its diff; it now
-            # reads the RESOLVED commit set above, so the reviewer's diff
-            # and the gate's diff measure against the same commit.
-            r_ok, r_why, rec = review_gate(wt, run, tid, a)
+            # The reviewer's diff is taken against the commit resolved above,
+            # not the task's ref name (which a local branch could shadow).
+            r_ok, r_why, rec = review_gate(
+                wt, run, tid, dict(a, task=dict(a.get("task") or {}, base=base)))
             log(f"{run}/{tid}: review {'passed' if r_ok else 'REFUSED'} -- {r_why}")
             records.append(rec)
             try:
