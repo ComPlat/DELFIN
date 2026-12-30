@@ -56,6 +56,9 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
+# Versions are compared where every ORCA version is read (versions.py).
+from .versions import holds_without_version, in_range
+
 #: Numeric comparison operators accepted by ``mult``/``charge`` conditions.
 _OPS = (">=", "<=", "==", ">", "<")
 
@@ -83,24 +86,6 @@ RELATION_KEYS = ("requires", "conflicts_with", "supersedes", "see_also")
 
 
 # ---------------------------------------------------------------- conditions
-
-def _version_tuple(version: str) -> tuple[int, ...]:
-    parts = []
-    for piece in str(version).strip().split("."):
-        m = re.match(r"\d+", piece)
-        if not m:
-            raise ValueError(f"not a version number: {version!r}")
-        parts.append(int(m.group(0)))
-    return tuple(parts or [0])
-
-
-def _compare_version(left: str, op: str, right: str) -> bool:
-    a, b = _version_tuple(left), _version_tuple(right)
-    n = max(len(a), len(b))
-    a += (0,) * (n - len(a))
-    b += (0,) * (n - len(b))
-    return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b, "==": a == b}[op]
-
 
 def _compare_int(left: Any, op: str, right: int) -> bool:
     if not isinstance(left, int):
@@ -242,24 +227,9 @@ def _eval(cond: Any, calc: dict, _path: str = "applies") -> bool:
         if version is None:
             # No version stated: the calc could be any version. Conservative:
             # true only when the range is not an upper bound.
-            return _versionless_ok(value)
-        return all(_compare_version(str(version), op, rhs)
-                   for op, rhs in (re.match(r"^(>=|<=|==|>|<)(.+)$", p).groups()
-                                   for p in value.replace(" ", "").split(",")))
+            return holds_without_version(value)
+        return in_range(str(version), value)
     raise ValueError(f"{_path}: unknown condition key {key!r}")
-
-
-def _versionless_ok(range_expr: str) -> bool:
-    """True when the range holds for *some* version we cannot pin down -- a
-    calc without a version is treated as "unknown", and a condition is true
-    only if it cannot be excluded for any version (i.e. its upper bounds are
-    open). Conservative: '>=6.0' -> True, '>=6.0,<7' -> True (most versions
-    fit), '<6.0' -> False."""
-    for op, rhs in (re.match(r"^(>=|<=|==|>|<)(.+)$", p).groups()
-                    for p in range_expr.replace(" ", "").split(",")):
-        if op in ("<", "<=", "=="):
-            return False
-    return True
 
 
 def applies(card: dict, calc: dict) -> bool:

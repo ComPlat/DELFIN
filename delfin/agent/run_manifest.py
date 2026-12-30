@@ -125,11 +125,16 @@ def _environment(unresolved: list[str]) -> dict[str, Any]:
         if name == "orca":
             # ORCA reads --version as an input file name; `orca -v` is
             # asked where DELFIN asks it everywhere (qm_runtime).
+            # The program header is read where every ORCA version is read;
+            # a text without one gets the pattern every engine gets.
+            from delfin.orca_knowledge.versions import banner_text
             from delfin.qm_runtime import orca_version_output
 
-            found_version = _VERSION_RE.search(orca_version_output(found) or "")
-            if found_version:
-                out["engines"][name]["version"] = found_version.group(1)
+            said = orca_version_output(found) or ""
+            loose = _VERSION_RE.search(said)
+            stated = banner_text(said) or (loose.group(1) if loose else "")
+            if stated:
+                out["engines"][name]["version"] = stated
         for args in ([] if name == "orca" else
                      ([found, "--version"], [found, "-v"])):
             try:

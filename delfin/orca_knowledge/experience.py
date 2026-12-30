@@ -29,6 +29,8 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .versions import banner_text
+
 __all__ = [
     "extract", "link", "dir_hash", "system_class", "main",
     "MAX_FILE_BYTES",
@@ -346,7 +348,6 @@ _OPT_FAIL = re.compile(r"THE OPTIMIZATION DID NOT CONVERGE")
 _NATOMS = re.compile(r"Number of atoms\s+\.+\s+(\d+)")
 _CHARGE = re.compile(r"Total Charge\s+Charge\s+\.+\s+(-?\d+)")
 _MULT = re.compile(r"Multiplicity\s+Mult\s+\.+\s+(\d+)")
-_VERSION = re.compile(r"Program Version\s+([\d.]+)")
 _NIMAG = re.compile(
     r"(?:imaginary modes?|imaginary frequencies?)\s*[:=|]?\s*(\d+)",
     re.IGNORECASE)
@@ -375,9 +376,9 @@ def _parse_out(text: str) -> dict:
         "charge": None,
         "multiplicity": None,
     }
-    m = _VERSION.search(text)
-    if m:
-        out["orca_version"] = m.group(1)
+    stated = banner_text(text)
+    if stated:
+        out["orca_version"] = stated
     m = _NATOMS.search(text)
     if m:
         out["atom_count"] = int(m.group(1))
