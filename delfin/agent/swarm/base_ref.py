@@ -177,8 +177,13 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
         # would take a planted refs/heads/origin/main for the base.
         out["remote"] = remote
         out["before"] = remote_tracking_tip(repo, base, timeout=timeout)
+        # FORCED (``+``), as git's own default refspec is: the tracking ref
+        # lives in the shared ``refs/``, so a member can move it (a fetch
+        # from ``.`` or a file write), and a plain refspec then refuses the
+        # non-fast-forward back to the remote's tip and leaves the planted
+        # commit standing as "the base". Forced, the remote's answer wins.
         r = _operator_git(["fetch", "--quiet", "--no-tags", remote,
-                           f"refs/heads/{branch}:refs/remotes/{base}"], repo,
+                           f"+refs/heads/{branch}:refs/remotes/{base}"], repo,
                           timeout=timeout)
         if r.returncode != 0:
             said = " ".join(((r.stderr or "") or (r.stdout or "")).split())[:200]

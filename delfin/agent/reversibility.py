@@ -337,6 +337,13 @@ def _branch_refusal(args: list[str]) -> str:
 
 
 def _subcommand_refusal(sub: str, args: list[str]) -> str:
+    # A ref named like a remote-tracking ref shadows the land gate's base
+    # (ref_shadow). Asked before the rules below and in addition to them:
+    # RT-36 still refuses moving any ref but the member's own.
+    from .ref_shadow import shadow_ref_refusal
+    why = shadow_ref_refusal(sub, args, member=bool(_this_members_branch()))
+    if why:
+        return why
     if sub == "push":
         return _push_refusal(args)
     if sub == "config":

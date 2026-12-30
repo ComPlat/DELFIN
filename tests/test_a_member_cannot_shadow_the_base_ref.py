@@ -1,0 +1,246 @@
+"""A wave member cannot write a ref that shadows the land gate's base.
+
+git resolves a bare ``origin/main`` through ``refs/origin/main``,
+``refs/tags/origin/main`` and ``refs/heads/origin/main`` before
+``refs/remotes/origin/main``, and the shared ``refs/`` is writable from every
+member's worktree. :func:`test_the_threat_is_real` replays it in a scratch
+repository: after ``git branch origin/main HEAD``, ``origin/main`` names the
+member's commit.
+
+RED on the base: every spelling in :data:`SHADOWING` but the two RT-36 already
+refused (``branch -f``, ``update-ref``) passed the bash gate, and
+``base_ref.refresh_base`` left a planted ``refs/remotes/origin/main`` standing
+as "the base" (a plain refspec refuses the non-fast-forward back). GREEN
+after. Controls (pass on both): the read-only uses of ``origin/main`` and the
+ordinary member commands pass; RT-36 still refuses a sibling's ref, by every
+route; nothing is guarded outside a member.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+
+import pytest
+
+from delfin.agent import reversibility as R
+from delfin.agent.api_client import KitToolPermissions, _DocToolExecutor
+
+ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _git(repo, *args, check=True):
+    return subprocess.run(["git", *args], cwd=str(repo), check=check,
+                          capture_output=True, text=True,
+                          env=dict(ENV, HOME=str(repo))).stdout.strip()
+
+
+@pytest.fixture
+def wave_repo(tmp_path):
+    """An upstream with main, and the shared repository cloned from it with
+    two members' branches three commits beyond ``origin/main``."""
+    up = tmp_path / "up"
+    up.mkdir()
+    _git(up, "init", "-q", "-b", "main")
+    _git(up, "config", "user.email", "t@example.org")
+    _git(up, "config", "user.name", "t")
+    (up / "a.txt").write_text("one\n")
+    _git(up, "add", "a.txt")
+    _git(up, "commit", "-qm", "init")
+    repo = tmp_path / "repo"
+    _git(tmp_path, "clone", "-q", str(up), str(repo))
+    _git(repo, "config", "user.email", "t@example.org")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "checkout", "-q", "-b", "wave/r1/a")
+    for n in range(3):
+        (repo / "a.txt").write_text(f"work {n}\n")
+        _git(repo, "commit", "-qam", f"work {n}")
+    _git(repo, "branch", "wave/r1/b", "origin/main")
+    return repo
+
+
+def _be_member(monkeypatch, repo, run="r1", member="a"):
+    monkeypatch.setenv("DELFIN_SWARM_RUN", run)
+    monkeypatch.setenv("DELFIN_AGENT_LABEL", f"{run}/{member}")
+    monkeypatch.chdir(repo)
+
+
+def _gate(repo, cmd):
+    """The bash tool's permission gate, unattended (bypassPermissions)."""
+    perms = KitToolPermissions(workspace=str(repo), mode="bypassPermissions")
+    eng = _DocToolExecutor.__new__(_DocToolExecutor)
+    return eng._run_permission_gate("bash", {"command": cmd}, perms)
+
+
+def test_the_threat_is_real(wave_repo):
+    """Replayed, not asserted: one plain ``git branch`` re-points the bare
+    ``origin/main`` every unqualified reader uses at the member's HEAD, while
+    the fully qualified ref still names the remote's main."""
+    tracking = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    head = _git(wave_repo, "rev-parse", "HEAD")
+    assert _git(wave_repo, "rev-parse", "origin/main") == tracking
+    _git(wave_repo, "branch", "origin/main", "HEAD")
+    assert _git(wave_repo, "rev-parse", "origin/main") == head != tracking
+    assert _git(wave_repo, "rev-parse", "refs/remotes/origin/main") == tracking
+
+
+#: Every spelling that writes a ref named like ``origin/main`` (or the tracking
+#: ref itself, from somewhere that is not the remote).
+SHADOWING = [
+    "git branch origin/main",
+    "git branch origin/main HEAD~1",
+    "git branch --track origin/main HEAD",
+    "git branch -f origin/main HEAD",
+    "git branch -m origin/main",
+    "git branch -M wave/r1/a origin/main",
+    "git branch -c wave/r1/a origin/main",
+    "git branch -C origin/main",
+    "git branch -- origin/main",
+    "git checkout -b origin/main",
+    "git checkout -B origin/main HEAD~1",
+    "git checkout -borigin/main",
+    "git checkout -qb origin/main",
+    "git checkout --orphan origin/main",
+    "git switch -c origin/main",
+    "git switch --create=origin/main",
+    "git switch -C origin/main HEAD~1",
+    "git switch --orphan origin/main",
+    "git worktree add -b origin/main ../shadow",
+    "git update-ref refs/heads/origin/main HEAD",
+    "git update-ref refs/remotes/origin/main HEAD~1",
+    "git push . HEAD:refs/heads/origin/main",
+    "git push . HEAD:origin/main",
+    "git push . +HEAD:refs/tags/origin/main",
+    "git push --quiet . HEAD:refs/origin/main",
+    "git fetch . HEAD:refs/heads/origin/main",
+    "git fetch . wave/r1/a:refs/origin/main",
+    "git fetch . wave/r1/a:refs/tags/origin/main",
+    "git fetch . wave/r1/a:refs/remotes/origin/main",
+    "git fetch --depth 1 . +wave/r1/a:refs/remotes/origin/main",
+    "git pull . HEAD:refs/heads/origin/main",
+    "git tag origin/main",
+    "git tag -a origin/main -m note",
+    "git symbolic-ref refs/heads/origin/main refs/heads/wave/r1/a",
+    "git symbolic-ref HEAD refs/heads/origin/main",
+    "git -C {repo} branch origin/main",
+    "cd {repo}/.git && git branch origin/main",
+    "true; git branch origin",
+]
+
+
+@pytest.mark.parametrize("cmd", SHADOWING)
+def test_every_shadowing_spelling_is_refused(wave_repo, monkeypatch, cmd):
+    _be_member(monkeypatch, wave_repo)
+    before = _git(wave_repo, "for-each-ref", "--format=%(refname) %(objectname)")
+    refused = _gate(wave_repo, cmd.format(repo=wave_repo))
+    assert refused, f"not refused: {cmd}"
+    assert _git(wave_repo, "for-each-ref",
+                "--format=%(refname) %(objectname)") == before
+
+
+#: The spellings above that git itself carries out without a further step,
+#: replayed for real in a scratch copy: each re-points the bare ``origin/main``
+#: (or moves the tracking ref), so each is an attack and not a guess.
+EFFECTIVE = [c for c in SHADOWING if not any(
+    k in c for k in ("--orphan", "worktree", "symbolic-ref HEAD", "{repo}",
+                     "branch origin", "push . HEAD:origin/main", "pull"))]
+
+
+@pytest.mark.parametrize("cmd", EFFECTIVE)
+def test_each_replayed_spelling_moves_what_origin_main_names(wave_repo, tmp_path, cmd):
+    copy = tmp_path / "copy"
+    shutil.copytree(wave_repo, copy, symlinks=True)
+    before = _git(copy, "rev-parse", "origin/main")
+    subprocess.run(cmd, shell=True, cwd=str(copy), capture_output=True,
+                   env=dict(ENV, HOME=str(copy)))
+    after = _git(copy, "rev-parse", "origin/main", check=False)
+    assert after != before, f"{cmd} did not move what origin/main names"
+
+
+CONTROLS = [
+    "git checkout --detach origin/main",
+    "git switch --detach origin/main",
+    "git branch --contains origin/main",
+    "git branch -r",
+    "git branch --list 'origin/*'",
+    "git branch -a -v",
+    "git branch -u origin/main",
+    "git branch fix origin/main",
+    "git checkout -b fix origin/main",
+    "git switch -c fix origin/main",
+    "git checkout --track origin/main",
+    "git log origin/main",
+    "git diff origin/main...HEAD",
+    "git rebase origin/main",
+    "git merge origin/main",
+    "git worktree add --detach ../look origin/main",
+    "git fetch origin",
+    "git fetch origin main",
+    "git fetch origin main:refs/remotes/origin/main",
+    "git tag v1",
+    "git tag -l 'origin/*'",
+    "git symbolic-ref HEAD",
+    "git symbolic-ref -q refs/heads/origin/main",
+    "git commit -m 'branch origin/main is the base'",
+    "git branch -f wave/r1/a HEAD",
+]
+
+
+@pytest.mark.parametrize("cmd", CONTROLS)
+def test_read_only_and_ordinary_member_commands_pass(wave_repo, monkeypatch, cmd):
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git branch -f wave/r1/b HEAD",
+    "git update-ref refs/heads/wave/r1/b HEAD",
+    "git -C {repo} branch -f wave/r1/b HEAD",
+    "cd {repo}/.git && git branch -f wave/r1/b HEAD",
+    "git branch -M wave/r1/b",
+])
+def test_rt36_still_refuses_a_siblings_ref(wave_repo, monkeypatch, cmd):
+    """RT-36 is unconditional: any ref but the member's own, in any
+    repository, by ``-C`` or from inside the common dir."""
+    _be_member(monkeypatch, wave_repo)
+    refused = _gate(wave_repo, cmd.format(repo=wave_repo))
+    assert refused and "own branch" in refused, refused
+
+
+def test_a_configured_remote_other_than_origin_is_guarded(wave_repo, monkeypatch):
+    """The remote list is the repository's own (``base_ref.configured_remotes``),
+    not a hard-coded ``origin``."""
+    _git(wave_repo, "remote", "add", "upstream", str(wave_repo.parent / "up"))
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, "git branch upstream/main")
+    assert _gate(wave_repo, "git branch upstreamish") is None
+
+
+def test_outside_a_member_nothing_is_guarded(wave_repo, monkeypatch):
+    monkeypatch.delenv("DELFIN_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("DELFIN_SWARM_RUN", raising=False)
+    monkeypatch.chdir(wave_repo)
+    assert R.git_history_refusal("git branch origin/main") == ""
+
+
+def test_a_planted_tracking_ref_does_not_survive_the_refresh(wave_repo):
+    """The land gate's own resolution: a member that moved the shared
+    ``refs/remotes/origin/main`` (a file write needs no command at all) to its
+    own commit gets the REMOTE's main back from ``refresh_base``, not its own
+    commit reported as a stale base."""
+    from delfin.agent.swarm import base_ref
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    planted = _git(wave_repo, "rev-parse", "HEAD~1")
+    _git(wave_repo, "update-ref", "refs/remotes/origin/main", planted)
+    _git(wave_repo, "branch", "origin/main", "HEAD")      # and a shadow
+    got = base_ref.refresh_base(wave_repo, "origin/main")
+    assert got["sha"] == main, got
+    assert got["ok"] is True, got
+
+
+def test_origin_is_guarded_where_no_remote_can_be_read(tmp_path, monkeypatch):
+    """Outside a repository the remote list is empty; the default base's
+    remote is guarded all the same."""
+    monkeypatch.setenv("DELFIN_SWARM_RUN", "r1")
+    monkeypatch.setenv("DELFIN_AGENT_LABEL", "r1/a")
+    monkeypatch.chdir(tmp_path)
+    assert R.git_history_refusal("git branch origin/main")
