@@ -36,6 +36,7 @@ ways, 0.4 s against 190 s).
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -140,31 +141,62 @@ def _reads_map(root: Path, rev: str,
     return defs, flags
 
 
+def _tree_at(root: Path, rev: str,
+             paths: list[str] | None = None) -> dict[str, str]:
+    """``{path: source}`` of *rev*'s product files, read and returned once.
+
+    The one blob read a ``check()`` run makes of a revision: the definition
+    side, the flag side and the base-at-changed reads all parse from this
+    dict instead of re-reading the same blobs (measured: the base tree was
+    read three times per run before, which is what put a small PR's check at
+    36-40 s against the 20 s the spec allows).
+    """
+    return _sources_at(root, rev, paths)
+
+
+def _parse_tree(sources: dict[str, str]
+                ) -> tuple[dict[str, dict], dict[str, list[tuple[str, int]]]]:
+    """``(definitions-by-qualified-key, flags-by-name)`` of parsed sources."""
+    defs: dict[str, dict] = {}
+    flags: dict[str, list[tuple[str, int]]] = {}
+    for path, src in sources.items():
+        d, reads = _extract(path, src)
+        for q, rec in d.items():
+            defs[f"{path}::{q}"] = rec
+        for flag, line in reads:
+            flags.setdefault(flag, []).append((path, line))
+    return defs, flags
+
+
+def _reads_map(root: Path, rev: str,
+               paths: list[str] | None = None) -> tuple[dict[str, dict],
+                                                        dict[str, list[tuple[str, int]]]]:
+    """``_tree_at`` + ``_parse_tree``: kept for callers that want one rev."""
+    return _parse_tree(_tree_at(root, rev, paths))
+
+
 # ---------------------------------------------------------------------------
 # 1. Prior art of the definitions the range adds
 # ---------------------------------------------------------------------------
 
-def prior_art_findings(root: Path, base: str, head: str, pr_body: str,
-                       allowed: dict[str, str]) -> tuple[list[str], list[str], set[str]]:
-    """``(failures, info, produced)`` for the definitions the range adds.
+def _definition_findings(changed: list[str],
+                         base_defs: dict[str, dict],
+                         head_defs: dict[str, dict],
+                         base_at_changed: dict[str, str],
+                         pr_body: str,
+                         allowed: dict[str, str],
+                         ) -> tuple[list[str], list[str], set[str]]:
+    """The definition half of a ``check()`` run over ONE parsed read.
 
-    A PUBLIC match FAILS unless the body names the existing definition under
-    ``## Prior art`` (``prior_art.unexplained``'s rule, applied here to the
-    whole candidate list) or the allowlist accepts it. An underscore match is
-    INFO. ``produced`` is every definition name the range adds, for the
-    stale-allowlist report.
+    ``base_defs``/``head_defs`` are the qualified-key maps ``_parse_tree``
+    returns; ``base_at_changed`` the base source of the changed files (the
+    per-file ``was`` side, because ``pa.definitions`` reads one file's text).
     """
-    changed = changed_product_files(root, base, head)
     if not changed:
         return [], [], set()
-    # The base tree once; the changed files at head; the base source of the
-    # changed files (a second narrowed read, because rev_blobs reads the whole
-    # tree otherwise -- measured: 0.6 s narrowed against 20 s full at this
-    # size). A file the head DELETES is absent from the head side and its
-    # qualnames fall into ``gone`` on their own -- a move is not prior art.
-    existing, _ = _reads_map(root, base)
-    head_defs, _ = _reads_map(root, head, changed)
-    base_at_changed = _sources_at(root, base, changed)
+    # A file the head DELETES is absent from the head side and its qualnames
+    # fall into ``gone`` on their own -- a move is not prior art.
+    existing = {k: v for k, v in base_defs.items() if k.startswith("delfin/")}
     added: dict[str, dict] = {}
     gone: set[str] = set()
     produced: set[str] = set()
@@ -201,11 +233,11 @@ def prior_art_findings(root: Path, base: str, head: str, pr_body: str,
             # An underscore helper with a same-named helper elsewhere is a
             # homonym as often as a duplicate; printed, never failed.
             info.append(f"note: `{new_name}` ({c['new']}) has a same-named "
-                        f"helper at {c['existing']}; a private homonym is not "
-                        "a finding")
+                      f"helper at {c['existing']}; a private homonym is not "
+                      "a finding")
         elif id(c) not in unexplained_ids:
             info.append(f"explained {c['new']} resembles {c['existing']} "
-                        f"({c['why']}); named under '## Prior art'")
+                      f"({c['why']}); named under '## Prior art'")
         else:
             failures.append(
                 f"{c['new']} resembles {c['existing']} ({c['why']}); reuse it "
@@ -214,26 +246,50 @@ def prior_art_findings(root: Path, base: str, head: str, pr_body: str,
     return failures, info, produced
 
 
-# ---------------------------------------------------------------------------
-# 2. Environment flags
-# ---------------------------------------------------------------------------
+def prior_art_findings(root: Path, base: str, head: str, pr_body: str,
+                       allowed: dict[str, str]) -> tuple[list[str], list[str], set[str]]:
+    """``(failures, info, produced)`` for the definitions the range adds.
 
-def env_flag_findings(root: Path, base: str, head: str, pr_body: str,
-                      allowed: dict[str, str]) -> tuple[list[str], list[str], set[str]]:
-    """``(failures, info, produced)`` for the environment flags the range
-    adds reads of.
-
-    A flag read at *head* but nowhere at *base* is new: a twin of an existing
-    flag FAILS (unless explained or allowed), a brand-new name is silent, and
-    a new read of an existing flag is a second reader (INFO). ``produced``
-    feeds the stale-allowlist report.
+    A PUBLIC match FAILS unless the body names the existing definition under
+    ``## Prior art`` (``prior_art.unexplained``'s rule, applied here to the
+    whole candidate list) or the allowlist accepts it. An underscore match is
+    INFO. ``produced`` is every definition name the range adds, for the
+    stale-allowlist report.
     """
     changed = changed_product_files(root, base, head)
     if not changed:
         return [], [], set()
-    _, base_flags = _reads_map(root, base)
-    _, head_flags = _reads_map(root, head, changed)
-    explained = pa.prior_art_section(pr_body)
+    # The base tree once; the changed files at head; the base source of the
+    # changed files (a second narrowed read, because rev_blobs reads the whole
+    # tree otherwise -- measured: 0.6 s narrowed against 20 s full at this
+    # size). A file the head DELETES is absent from the head side and its
+    # qualnames fall into ``gone`` on their own -- a move is not prior art.
+    existing, _ = _reads_map(root, base)
+    head_defs, _ = _reads_map(root, head, changed)
+    base_at_changed = _sources_at(root, base, changed)
+    return _definition_findings(changed, existing, head_defs,
+                                base_at_changed, pr_body, allowed)
+
+
+# ---------------------------------------------------------------------------
+# 2. Environment flags
+# ---------------------------------------------------------------------------
+
+def _flag_findings(base_flags: dict[str, list[tuple[str, int]]],
+                   head_flags: dict[str, list[tuple[str, int]]],
+                   pr_body: str,
+                   allowed: dict[str, str],
+                   ) -> tuple[list[str], list[str], set[str]]:
+    """The flag half of a ``check()`` run over ONE parsed read.
+
+    ``explained`` matches the NEW flag's name as a whole word under
+    ``## Prior art`` (the same word rule ``prior_art.unexplained`` applies to
+    definitions): a substring test would let a mention of ``DELFIN_X_Y``
+    "explain" the unrelated ``DELFIN_X``.
+    """
+    if not head_flags:
+        return [], [], set()
+    section = pa.prior_art_section(pr_body)
     failures: list[str] = []
     info: list[str] = []
     produced: set[str] = set()
@@ -251,7 +307,8 @@ def env_flag_findings(root: Path, base: str, head: str, pr_body: str,
             info.append(f"ALLOWED new flag {flag} at {where}: {allowed[flag]}")
             continue
         twin = env_flags.twin_of(flag, base_flags)
-        if twin and flag not in explained:
+        explained = re.search(rf"(?<!\w){re.escape(flag)}(?!\w)", section)
+        if twin and not explained:
             failures.append(
                 f"new environment flag {flag} (read at {where}) is a twin of "
                 f"an existing flag: {twin}; reuse the existing flag or name "
@@ -260,6 +317,24 @@ def env_flag_findings(root: Path, base: str, head: str, pr_body: str,
             info.append(f"explained new flag {flag} ({twin}); named under "
                         "'## Prior art'")
     return failures, info, produced
+
+
+def env_flag_findings(root: Path, base: str, head: str, pr_body: str,
+                      allowed: dict[str, str]) -> tuple[list[str], list[str], set[str]]:
+    """``(failures, info, produced)`` for the environment flags the range
+    adds reads of.
+
+    A flag read at *head* but nowhere at *base* is new: a twin of an existing
+    flag FAILS (unless explained or allowed), a brand-new name is silent, and
+    a new read of an existing flag is a second reader (INFO). ``produced``
+    feeds the stale-allowlist report.
+    """
+    changed = changed_product_files(root, base, head)
+    if not changed:
+        return [], [], set()
+    _, base_flags = _reads_map(root, base)
+    _, head_flags = _reads_map(root, head, changed)
+    return _flag_findings(base_flags, head_flags, pr_body, allowed)
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +362,13 @@ def load_allowlist(root: Path) -> dict[str, str]:
 # The run
 # ---------------------------------------------------------------------------
 
+def _head_names(names) -> set[str]:
+    """The names the head tree still holds: a key is STALE when its leaf is
+    absent from this set (spec E: stale means "name no longer present", not
+    "nothing in this range matches it")."""
+    return {n.rsplit("::", 1)[-1].rsplit(".", 1)[-1] for n in names}
+
+
 def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
     """One check of *rev_range* over the repository at *root*.
 
@@ -296,6 +378,12 @@ def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
     finding: the PR fails until the row carries its reason. A parse error or
     a git refusal is exit 2 with the reason: the check never reports clean
     when it could not run.
+
+    The two findings functions share ONE read of each revision: the base tree,
+    the changed files at head and the base source of the changed files are
+    read once and both parse from those dicts (before, every run re-read the
+    base tree three times, which is what put a small PR's check at 36-40 s
+    against the 20 s the spec allows).
     """
     base, _, head = rev_range.partition("..")
     if not base or not head:
@@ -305,10 +393,16 @@ def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
     except CheckError as exc:
         return 1, [f"prior-art check: {exc}"]
     try:
-        def_failures, def_info, produced = prior_art_findings(
-            root, base, head, pr_body, allowed)
-        flag_failures, flag_info, flag_produced = env_flag_findings(
-            root, base, head, pr_body, allowed)
+        changed = changed_product_files(root, base, head)
+        base_sources = _tree_at(root, base)
+        head_sources = _tree_at(root, head, changed)
+        base_at_changed = _sources_at(root, base, changed)
+        base_defs, base_flags = _parse_tree(base_sources)
+        head_defs, head_flags = _parse_tree(head_sources)
+        def_failures, def_info, produced = _definition_findings(
+            changed, base_defs, head_defs, base_at_changed, pr_body, allowed)
+        flag_failures, flag_info, flag_produced = _flag_findings(
+            base_flags, head_flags, pr_body, allowed)
     except CheckError as exc:
         return 2, [f"prior-art check: {exc}"]
     except (OSError, ValueError) as exc:
@@ -318,10 +412,28 @@ def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
 
     produced |= flag_produced
     lines = list(flag_info) + list(def_info)
-    for key in sorted(set(allowed) - produced):
-        lines.append(f"note: allowlist row is stale (nothing in this range "
-                     f"matches {key}); delete it or it would cover a future "
-                     "finding")
+    # Stale means "the name is no longer in the HEAD tree" (spec E), not
+    # "nothing in this range matches it": a PR that does not touch an
+    # accepted row must not report that row as stale, but a row whose
+    # definition the range DELETED is stale -- the head tree is the truth.
+    # The head side is narrowed to the changed files, so a name survives if
+    # it is in the head's changed files OR in no changed file at all (its
+    # base copy is untouched and still in the tree); only a deleted or
+    # renamed-away definition disappears from both.
+    changed_set = set(changed)
+    head_names = _head_names(
+        [k for k in head_defs if k.startswith("delfin/")]
+        + [f for f in head_flags if f.startswith(("DELFIN_", "WEDDELL_", "LOOP_"))]
+        + [k for k in base_defs
+           if k.startswith("delfin/") and k.split("::", 1)[0] not in changed_set]
+        + [f for f in base_flags
+           if f.startswith(("DELFIN_", "WEDDELL_", "LOOP_"))
+           and all(p not in changed_set for p, _ in f)])
+    for key in sorted(k for k in allowed
+                      if k.rsplit(".", 1)[-1] not in head_names):
+        lines.append(f"note: allowlist row is stale ({key} is no longer in "
+                       f"the head tree); delete it or it would cover a future "
+                       "finding")
     failures = def_failures + flag_failures
     lines += [f"FAIL: {line}" for line in failures]
     if failures:

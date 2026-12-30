@@ -634,3 +634,100 @@ def test_a_stale_allowlist_row_in_a_changed_file_fires(tmp_path):
     assert "collect_report_rows" not in produced, (
         "the row's definition was not added by this range, so it is not "
         f"produced: produced was {sorted(produced)}")
+
+
+# ---------------------------------------------------------------------------
+# The rework round: stale semantics, exact flag match, rarity twin
+# ---------------------------------------------------------------------------
+
+def test_an_untouched_allowlist_row_is_not_stale(tmp_path):
+    """Spec E: a row is stale when its key is ABSENT FROM THE HEAD TREE, not
+    when "nothing in this range matches it". A PR that does not touch an
+    accepted row must not report that row as stale -- under the old rule every
+    PR that does not touch a row reported EVERY row as stale, so the note
+    cried wolf on every pull request.
+
+    Red before the fix: the old rule reported ``collect_report_rows`` stale
+    here because the comment-only range produced nothing, even though the
+    definition sits in the head tree untouched.
+    """
+    root, base, head = _comment_only_repo(tmp_path)
+    _allow(root, {"collect_report_rows": "the fixture's accepted mechanism"})
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    joined = "\n".join(lines)
+    assert "stale" not in joined, (
+        "an untouched allowlist row must not be reported stale: "
+        f"{lines}")
+
+
+def test_a_row_whose_definition_left_the_tree_is_stale(tmp_path):
+    """The other direction of spec E: a row whose key the head tree no longer
+    holds IS stale, and the note must name it. Failing input: base defines
+    ``obsolete_helper``; head deletes the file that holds it. The row names
+    the deleted definition, so it is reported stale."""
+    root = _repo(tmp_path, {
+        "delfin/gone.py": "def obsolete_helper(x):\n    return x\n",
+        "delfin/quiet.py": '"""A module with no definitions of its own."""\n',
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/quiet.py": '"""still here."""\n'},
+                   "delete the file")
+    # the delete: git rm the file in the head commit
+    _git(root, "rm", "-q", "delfin/gone.py")
+    _git(root, "commit", "-q", "-m", "remove obsolete_helper")
+    head = _git(root, "rev-parse", "HEAD")
+    _allow(root, {"obsolete_helper": "it was accepted once"})
+    code, lines = _check(root, base, head)
+    stale = [line for line in lines if "stale" in line]
+    assert stale, f"the deleted definition's row was not reported stale: {lines}"
+    assert any("obsolete_helper" in line for line in stale), lines
+
+
+def test_a_flag_mention_of_a_longer_name_does_not_explain_it(tmp_path):
+    """The explained-flag gate matches the NEW flag's name as a whole word,
+    not as a substring: a section that mentions ``DELFIN_CACHE_TTL_MILLIS``
+    must NOT "explain" an unrelated new ``DELFIN_CACHE_TTL`` twin, or the
+    explanation rule is satisfied by a mention of a different setting.
+
+    Red before the fix: ``flag not in explained`` was a substring test on the
+    section text, so the longer name's mention explained the shorter one and
+    the twin passed.
+    """
+    root = _repo(tmp_path, {
+        "delfin/settings.py": textwrap.dedent('''\
+            import os
+
+            def cache_ttl_seconds():
+                return int(os.environ.get("DELFIN_CACHE_TTL_SECONDS", "10"))
+            '''),
+        "delfin/quiet.py": '"""A module with no definitions of its own."""\n',
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/more.py": textwrap.dedent('''\
+        import os
+
+        def cache_ttl():
+            return int(os.environ.get("DELFIN_CACHE_TTL", "10"))
+        ''')}, "add the twin")
+    # The section names the LONGER flag only -- a substring test would call
+    # DELFIN_CACHE_TTL explained by this mention; a whole-word match must not.
+    body = textwrap.dedent("""\
+        # A pull request
+
+        ## Prior art
+
+        ``DELFIN_CACHE_TTL_MILLIS`` is a deliberate twin of the existing
+        ``DELFIN_CACHE_TTL_SECONDS``; mentioned here so the substring trap
+        has its mention.
+
+        ## Tests
+
+        see tests/test_x.py
+        """)
+    code, lines = _check(root, base, head, body)
+    assert code == 1, (
+        "a longer name's mention must not explain the shorter twin: "
+        f"{lines}")
+    joined = "\n".join(lines)
+    assert "DELFIN_CACHE_TTL" in joined and "FAIL" in joined, lines
