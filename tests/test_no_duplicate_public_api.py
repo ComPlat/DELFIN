@@ -157,6 +157,7 @@ def test_reporting_collect_gibbs_energies_delegates_to_helper():
 
 _DELETED_DEAD_MODULES = [
     "delfin/safe.py",  # 1838 LOC, 4 _safe variants of OCCUPIER summary
+    "delfin/reporting/occupier_selection.py",  # OccupierSelector, a copy of the selection nothing called
 ]
 
 

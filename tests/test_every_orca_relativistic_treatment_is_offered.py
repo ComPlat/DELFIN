@@ -607,4 +607,4 @@ def test_the_occupier_report_names_the_hamiltonian_the_writers_chose():
     source = (Path(utils.__file__).parent / "reporting" / "occupier_reports.py").read_text(
         encoding="utf-8")
     assert 'rel == "zora"' not in source
-    assert source.count("select_rel_and_aux(metals, config)") == 2
+    assert source.count("select_rel_and_aux(metals, config)") == 1
