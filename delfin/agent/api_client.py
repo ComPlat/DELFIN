@@ -36539,7 +36539,6 @@ class OpenAIClient(_BaseClient):
                                           _redacted, cap=_cap_here, label="tool_result"))
                     # The cut is judged on the result itself, before the
                     # fence adds its lines.
-                    _cut_len = len(context_result)
                     _seen_text = context_result
                     if _fence_this:
                         context_result = _result_fence.fence(
@@ -36577,8 +36576,8 @@ class OpenAIClient(_BaseClient):
                         # is why nobody would notice, and written verbatim
                         # to a group-readable file that gets shipped.
                         tool_output=_ui_preview,
-                        output_truncated=(_cut_len != len(_redacted)
-                                          or _tool_cut),
+                        output_truncated=_tool_cut or _result_fence.was_cut(
+                            _seen_text, _redacted, _cap_here if _fence_this else None),
                         output_chars=len(_redacted),
                         output_notes=_result_notes,
                         seen_text=_seen_text,

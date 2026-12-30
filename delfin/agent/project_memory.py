@@ -145,12 +145,14 @@ def _fence_nonce(body: str) -> str:
                     hashlib.sha256).hexdigest()[:16]
 
 
-def fence_project_text(body: str, sources: Iterable[str]) -> str:
+def fence_project_text(body: str, sources: Iterable[str],
+                       cap: int | None = None) -> str:
     """Wrap repository instruction text as reference, not as the user.
 
     Input: the concatenated file blocks and the names they came from.
     Output: one ``untrusted.wrap_reference`` fence, byte-stable within a
-    process for the same content. "" for empty input.
+    process for the same content. "" for empty input. ``cap`` is the
+    budget the body was cut to; the fence holds the spelt-out body to it.
     """
     if not (body or "").strip():
         return ""
@@ -158,7 +160,34 @@ def fence_project_text(body: str, sources: Iterable[str]) -> str:
     names = ", ".join(dict.fromkeys(sources)) or "project files"
     return untrusted.wrap_reference(
         f"project instructions: {names}", body.strip(),
-        nonce=_fence_nonce(body.strip()))
+        nonce=_fence_nonce(body.strip()), cap=cap)
+
+
+#: The most of the git orientation (branch, status, commit subjects) the
+#: system prompt carries, counted on the fenced body.
+GIT_ORIENTATION_CAP = 2000
+#: The status line the harness writes when ``git status`` lists nothing.
+GIT_CLEAN = "status: clean"
+
+
+def fence_git_orientation(text: str) -> str:
+    """The git lines of the session environment (``PromptLoader.
+    _build_session_env_block``) inside an ``untrusted`` output fence.
+
+    A branch name, a file name in ``git status`` and a commit subject are
+    written by whoever wrote the repository -- in a cloned one, others --
+    and the block sits in the system prompt. Cut to
+    :data:`GIT_ORIENTATION_CAP` on the fenced body; the nonce is keyed on
+    the content (:func:`_fence_nonce`), so the prompt stays byte-stable
+    between builds. "" for empty input; the harness's own line alone
+    (:data:`GIT_CLEAN`, also said where git answered nothing) as it is."""
+    if not (text or "").strip() or text == GIT_CLEAN:
+        return text or ""
+    from . import untrusted
+    return untrusted.wrap_as(
+        "output", "git: branch, status, recent commits",
+        text[:GIT_ORIENTATION_CAP], nonce=_fence_nonce(text),
+        cap=GIT_ORIENTATION_CAP)
 
 
 def load_project_memory(
@@ -250,8 +279,9 @@ def load_project_memory(
         parts.append(block)
         names.append(p.name)
         used += len(block)
-    return fence_project_text("\n".join(parts), names)
+    return fence_project_text("\n".join(parts), names, cap=max_chars)
 
 
-__all__ = ["discover_project_memory_files", "fence_project_text",
+__all__ = ["discover_project_memory_files", "fence_git_orientation",
+           "fence_project_text",
            "load_project_memory", "recognised_context_files"]
