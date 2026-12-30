@@ -177,9 +177,11 @@ def ucum_grammar_error(code: object) -> str:
         return error
     if len(slashes) == 2:
         denominator, error = _ucum_terms(slashes[1])
-        if error or len(denominator) != 1:
-            return error or ("the denominator after '/' is one term, written "
-                             "without any '.' or space inside it")
+        if error:
+            return error
+        if len(denominator) != 1:
+            return ("the denominator after '/' is one term, written without "
+                    "any '.' or space inside it")
     return ""
 
 

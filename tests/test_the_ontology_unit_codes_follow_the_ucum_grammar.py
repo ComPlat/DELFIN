@@ -91,6 +91,7 @@ _REJECTED = (
     ("J 3", "a bare number is not a term; exponents follow a unit"),
     ("J/3", "the denominator must be a unit term, not a bare number"),
     ("3", "a code that is only a bare number is not a unit"),
+    ("C/mol.K", "the denominator after a / is one term, not a product"),
 )
 
 
