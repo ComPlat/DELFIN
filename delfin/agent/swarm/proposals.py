@@ -164,7 +164,12 @@ def _merge(rows: list[dict]) -> list[dict]:
     merged: list[dict] = []
     for key, rs in groups.items():
         first = dict(rs[0])
-        if len(rs) > 1 and rs[0]["kind"] in KINDS:
+        # The key already separates known-kind proposals (merged, counted)
+        # from per-member outcomes (never folded), so len(rs) > 1 is the
+        # whole gate here: a known-kind group with one row carries no merge
+        # fields, and no unreadable/empty group ever reaches this branch
+        # with more than one row.
+        if len(rs) > 1:
             first["count"] = len(rs)
             first["members"] = sorted({f"{r['run']}/{r['id']}" for r in rs})
             # The shape is recorded across a merge: when any copy came from

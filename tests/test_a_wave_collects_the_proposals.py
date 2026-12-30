@@ -159,6 +159,20 @@ def test_an_unreadable_file_is_a_row_not_a_drop(wave_run, capsys):
     assert bad[0]["id"] == "p1-a1"
     assert "not JSON" in bad[0]["what"], bad[0]
 
+    # The never-merge rule, both members: a second member whose file broke
+    # THE SAME WAY stays its own row -- one member's error must not be
+    # hidden behind another's (the mutant keys unreadable rows by
+    # (kind, what) instead of per member, folding them into one).
+    (root / run / "zz-land" / "scratch" / "proposals.json").write_text(
+        "{oops the same way")
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    bad = [r for r in rep["proposals"] if r["kind"] == "unreadable"]
+    assert len(bad) == 2, f"two members' errors must stay separate: {bad}"
+    assert {b["id"] for b in bad} == {"p1-a1", "zz-land"}
+    assert not any("count" in b for b in bad), "unreadable rows never merge"
+
 
 # -- point C: the pipeline health per run -----------------------------------
 
@@ -228,6 +242,24 @@ def test_a_single_row_carries_no_merge_fields(wave_run, capsys):
     single = [r for r in rep["proposals"] if r["what"] == "odd kind stays"][0]
     assert "count" not in single, "a single row was stamped as merged"
     assert "members" not in single, "a single row got a member list"
+
+    # The KINDS half of the gate: a row whose kind is one of the three is
+    # mergeable in principle, but a SINGLE row still carries no merge
+    # fields -- the mutant drops the ``len(rs) > 1`` half of the ``and``
+    # and stamps count/members onto every row of a known kind, merged or
+    # not. zz-land's "brief without the duty" member wrote nothing, so
+    # p1-a1's second proposal ("odd kind stays" is a foreign kind; use a
+    # new one) -- write a lone defect row with no twin.
+    (root / run / "zz-land" / "scratch" / "proposals.json").write_text(
+        json.dumps([{"kind": "friction", "file": "solo.py", "line": 3,
+                     "what": "lone friction row"}]))
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    lone = [r for r in rep["proposals"] if r["what"] == "lone friction row"]
+    assert len(lone) == 1, lone
+    assert "count" not in lone[0], "a lone known-kind row was stamped"
+    assert "members" not in lone[0], "a lone known-kind row got members"
 
 
 def test_a_friction_kind_passes_through_unrenamed(wave_run, capsys):
