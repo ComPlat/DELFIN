@@ -341,7 +341,11 @@ def test_the_judge_itself_supplies_the_hard_flag_when_asked():
     crushed = pts.copy()
     heavy = [k for k, s in enumerate(syms) if s not in ("H", "Cu")]
     crushed[heavy[1]] = crushed[heavy[0]] + np.array([0.45, 0.0, 0.0])      # two atoms on top of each other
-    got = fq.pick([(syms, pts), (syms, crushed)], "clean", judge=True, config="default")
+    # A real verdict needs the molecular graph: without SMILES the judge is
+    # geometry-only and clean/hard/n_hard are "cannot judge" (P1), so this test
+    # -- whose point is that the judge itself supplies the hard flag -- passes a
+    # SMILES.  The geometry-only branch has its own test in test_weddell_pick_command.py.
+    got = fq.pick([(syms, pts), (syms, crushed)], "clean", smiles="CCO", judge=True, config="default")
     assert got["records"][0]["n_hard"] == 0 and got["records"][1]["n_hard"] >= 1
     assert got["picked"] == [0]
     assert got["rejected"][1].startswith("clean")

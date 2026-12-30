@@ -19,6 +19,7 @@ Conditions (``where``): terms joined by ``;`` -- all must hold.
     CN            = != < <= > >=  integer
     M             = !=            element of the centre
     shape         = !=            polyhedron label of the eye, e.g. OC-6, SP-4, T-4, TBP-5
+    tau           < <= > >=       tau4 (CN4) / tau5 (CN5) of the centre; see the Rules below
     donors        = !=            donor set as a formula, e.g. N4Cl2 (sigma donors, order free)
     n(E)          = != < <= > >=  number of donor atoms of element E
     ML(E)         < <= > >=       EVERY M-E distance of the centre, in Angstrom; ML alone: every donor
@@ -26,14 +27,18 @@ Conditions (``where``): terms joined by ``;`` -- all must hold.
 
 example:  "CN=6; ML(N)<2.10; clean; F<1.3"
 
-Rules.  Conditions on a centre (CN, M, shape, donors, n, ML, hapto) must all
+Rules.  Conditions on a centre (CN, M, shape, donors, n, ML, hapto, tau) must all
 hold at the SAME metal centre; a frame with several centres matches when one
 of them does.  A condition that cannot be judged (no table for F, no reading
 for clean, no metal, a coordination number without a reference polyhedron)
-is "cannot judge" and never a hit.  A query without a hit returns nothing
-and says which condition excluded every frame; it never returns the next
-best frame.  Isomer labels (cis/trans, fac/mer, Delta/Lambda) are not offered:
-every field here is the same for a frame and its mirror image.
+is "cannot judge" and never a hit.  The shape field is the best-fit label of
+``metric_coord_shape.coord_shape``, whose CShM is computed with the metal NOT
+as a vertex (a switch is coming); for CN4 a ``tau4`` condition is more reliable
+than the shape label.  ``tau`` is tau4 for CN4 and tau5 for CN5 (None for any
+other CN, which a condition reads as "cannot judge").  A query without a hit
+returns nothing and says which condition excluded every frame; it never returns
+the next best frame.  Isomer labels (cis/trans, fac/mer, Delta/Lambda) are not
+offered: every field here is the same for a frame and its mirror image.
 
 One frame per isomer (switch WEDDELL2_ISOKEY2, off by default).  With the
 switch on, ``pick(..., one_per_isomer=True)`` and ``--one-per-isomer`` keep,
@@ -60,6 +65,7 @@ import numpy as np
 
 from delfin.weddell.bench import fine_order as _fine
 from delfin.weddell.detectors import metric_coord_shape as _shape
+from delfin.agent.repl_render import strip_control
 
 try:                                   # the member may not be installed yet: F then cannot judge
     from delfin.weddell.detectors import cod_coord_likelihood as _ccl
@@ -89,7 +95,7 @@ FIELDS = {
     "CN": ("centre", "int", _ALL, "never"), "M": ("centre", "element", _SAME, "never"),
     "shape": ("centre", "label", _SAME, "never"), "donors": ("centre", "formula", _SAME, "never"),
     "n": ("centre", "int", _ALL, "must"), "ML": ("centre", "float", _WINDOW, "may"),
-    "hapto": ("centre", "int", _ALL, "never"),
+    "hapto": ("centre", "int", _ALL, "never"), "tau": ("centre", "float", _WINDOW, "never"),
 }
 _VERDICT_FIELDS = ("n_hard", "clean", "hard")
 _FINE_FIELDS = ("F", "F_met", "F_lig", "Z", "max_s")
@@ -187,6 +193,7 @@ def describe(symbols: Sequence[str], coords: Any, smiles: Optional[str] = None, 
     judged = bool(score.get("judged"))
     return {
         "nat": len(syms), "n_centers": len(centres), "centers": centres,
+        "shape_asked": bool(shape),
         "n_hard": n_hard,
         "n_findings": reading.get("n_findings") if n_hard is not None else None,
         "clean": (n_hard == 0) if n_hard is not None else None,
@@ -239,13 +246,13 @@ def _fq_parse_formula(text: str) -> Dict[str, int]:
 def _fq_parse_term(text: str) -> Dict[str, Any]:
     raw = text.strip()
     if raw in ("clean", "hard"):
-        return {"text": raw, "field": raw, "level": "frame", "arg": None, "op": None, "value": None}
+        return {"text": strip_control(raw), "field": raw, "level": "frame", "arg": None, "op": None, "value": None}
     mt = _TERM.match(raw)
     if not mt:
-        raise ValueError(f"cannot read the condition {raw!r}: write FIELD OP VALUE, e.g. CN=6 or ML(N)<2.10")
+        raise ValueError(f"cannot read the condition {strip_control(raw)!r}: write FIELD OP VALUE, e.g. CN=6 or ML(N)<2.10")
     field, arg, op, value = mt.group(1), mt.group(2), mt.group(3), mt.group(4).strip()
     if field not in FIELDS:
-        raise ValueError(f"unknown field {field!r} in {raw!r}; known: clean, hard, {', '.join(FIELDS)}")
+        raise ValueError(f"unknown field {field!r} in {strip_control(raw)!r}; known: clean, hard, {', '.join(FIELDS)}")
     level, kind, ops, takes = FIELDS[field]
     if op not in ops:
         raise ValueError(f"{field} cannot be compared with {op!r} in {raw!r}; allowed: {' '.join(ops)}")
@@ -267,7 +274,7 @@ def _fq_parse_term(text: str) -> Dict[str, Any]:
             parsed = value
     except ValueError:
         raise ValueError(f"{raw!r}: {value!r} is not a valid value for {field}") from None
-    return {"text": raw, "field": field, "level": level,
+    return {"text": strip_control(raw), "field": field, "level": level,
             "arg": _fine._fine_symbol(arg) if arg else None, "op": op, "value": parsed}
 
 
@@ -287,9 +294,13 @@ def parse_where(where: Union[str, Sequence[str]]) -> List[Dict[str, Any]]:
 def _fq_frame_term(term: Dict[str, Any], rec: Dict[str, Any]) -> Tuple[Optional[bool], str]:
     """(True / False / None = cannot judge, why) of a frame-level term."""
     field = term["field"]
-    if field in ("clean", "hard"):
+    if field in ("clean", "hard", "n_hard"):
+        if rec.get("verdict_geometry_only"):
+            return None, "cannot judge (no SMILES: geometry-only judge)"
         if rec["n_hard"] is None:
             return None, NOT_JUDGED
+        if field == "n_hard":
+            return bool(_OPS[term["op"]](rec["n_hard"], term["value"])), f"n_hard {rec['n_hard']}"
         return (rec["n_hard"] == 0) == (field == "clean"), f"n_hard {rec['n_hard']}"
     value = rec.get(field)
     if value is None:
@@ -322,6 +333,12 @@ def _fq_centre_term(term: Dict[str, Any], centre: Dict[str, Any]) -> Tuple[Optio
         if not dist:
             return False, f"no {term['arg'] or 'sigma'} donor"
         return all(op(x, want) for x in dist), "ML " + " ".join(f"{x:.3f}" for x in dist)
+    if field == "tau":
+        # tau is tau4 for CN4, tau5 for CN5 (metric_coord_shape.coord_shape); None
+        # for any other CN, which a condition reads as "cannot judge".
+        if centre["tau"] is None:
+            return None, f"no tau for CN {centre['CN']} (tau4 is CN4, tau5 is CN5)"
+        return bool(op(centre["tau"], want)), f"tau {centre['tau']:.3f}"
     faces = centre["hapto"] or [0]                                   # hapto
     if term["op"] == "!=":
         return want not in faces, f"hapto {faces}"
@@ -395,13 +412,23 @@ def pick(frames: Sequence[Frame], where: Union[str, Sequence[str]], smiles: Opti
     terms = parse_where(where)
     fields = {t["field"] for t in terms}
     need_verdict = bool(fields & set(_VERDICT_FIELDS))
-    if readings is None and (judge or (judge is None and need_verdict)) and len(frames):
+    ran_judge = readings is None and (judge or (judge is None and need_verdict)) and len(frames)
+    if ran_judge:
         readings = judge_frames(frames, smiles, config)
+    # P1: a judge without SMILES is geometry-only -- it cannot see graph-dependent
+    # problems, so its verdict must never certify a frame as clean (or hard).
+    geometry_only = ran_judge and not (smiles or "").strip()
     tab = _fine.resolve_table(table) if (sort == "fine" or fields & set(_FINE_FIELDS)) else None
     records = [describe(s, p, smiles, table=tab,
                         reading=(readings[k] if readings is not None else None),
-                        shape="shape" in fields, fine=tab is not None)
+                        shape=("shape" in fields or "tau" in fields), fine=tab is not None)
                for k, (s, p) in enumerate(frames)]
+    # P1: the flag is always present so a consumer never has to guess whether the
+    # verdict was geometry-only: True when pick() itself ran the judge without a
+    # SMILES, False otherwise (a SMILES was given, or readings were supplied, or
+    # the judge was off -- then clean/hard/n_hard are judged as usual).
+    for rec in records:
+        rec["verdict_geometry_only"] = geometry_only
     for rec in records:
         if rec["fine_reason"] == "not asked":
             rec["fine_reason"] = _fine.no_table_reason()
@@ -492,9 +519,11 @@ def isomer_groups(frames: Sequence[Frame],
 def format_record(index: int, rec: Dict[str, Any]) -> str:
     """One printed line of a frame record."""
     parts = [str(index)]
+    asked = rec.get("shape_asked", True)
     for c in rec["centers"]:
         ml = ",".join(f"{e}:" + "/".join(f"{x:.3f}" for x in v) for e, v in c["ML"].items())
-        parts.append(f"[{c['M']} CN={c['CN']} shape={c['shape'] or '-'} donors={c['donors'] or '-'} "
+        shape = c["shape"] or ("-" if asked else "?")
+        parts.append(f"[{c['M']} CN={c['CN']} shape={shape} donors={c['donors'] or '-'} "
                      f"ML={ml or '-'} hapto={'+'.join(str(h) for h in c['hapto']) or '0'}]")
     if not rec["centers"]:
         parts.append("[no metal centre]")

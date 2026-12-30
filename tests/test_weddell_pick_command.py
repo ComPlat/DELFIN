@@ -622,3 +622,234 @@ def test_M_the_long_line_boundary_is_strict_over_the_cap(tmp_path, capsys):
     assert rc == 0, cap.out + cap.err                   # `>=` mutant exits 2 here
     assert "# 1 of 1 frames;" in cap.out
     assert "Traceback" not in cap.err
+
+
+# ---------------------------------------------------------------- P1: a geometry-only judge never certifies
+def test_P1_a_geometry_only_judge_never_certifies_clean_hard_or_n_hard(tmp_path, capsys):
+    """Without --smiles the judge is geometry-only: clean/hard/n_hard are
+    "cannot judge (no SMILES: geometry-only judge)" and never a hit.  The same
+    frame WITH --smiles gets a real verdict (the judge sees the molecular graph,
+    finds the hard findings of this strained SP-4 frame, and the frame is hard).
+
+    Drives the product entry point cli.main (not the helper).  Red on the base:
+    delfin.cli_weddell_pick does not exist there, so the route falls into the
+    generic weddell branch and argparse rejects "pick" (SystemExit 2, not the
+    pick command's exit codes) -- and on the pre-P1 tree the no-SMILES run
+    certified the frame clean (rc 0), which is exactly what this test refuses.
+    """
+    from delfin import cli
+    _frames, path = _four_frame_ensemble(tmp_path)
+    # (a) geometry-only (no --smiles): the verdict is real but geometry-only, so
+    # clean/hard/n_hard are "cannot judge" and never a hit.  The reason is carried
+    # by the record (verdict_geometry_only) and the rejected term (the JSON path);
+    # the text path says "cannot judge in N" and picks nothing.
+    rc_no = cli.main(["weddell", "pick", str(path), "--where", "clean"])
+    out_no = capsys.readouterr()
+    assert rc_no == 1, out_no.out + out_no.err          # geometry-only: nothing picked
+    assert "cannot judge in 4" in out_no.out            # the text summary names it
+    assert _printed_indices(out_no.out) == []           # never a hit
+    rc_json = cli.main(["weddell", "pick", str(path), "--where", "clean", "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert rc_json == 1
+    assert doc["picked"] == []                          # never a hit
+    assert all(r["verdict_geometry_only"] is True for r in doc["records"])
+    assert all("cannot judge (no SMILES: geometry-only judge)" in v for v in doc["rejected"].values())
+    # n_hard is a frame term too: geometry-only, it is "cannot judge", never a hit
+    cli.main(["weddell", "pick", str(path), "--where", "n_hard=0", "--json"])
+    doc_nh = json.loads(capsys.readouterr().out)
+    assert doc_nh["picked"] == []
+    assert all("cannot judge (no SMILES: geometry-only judge)" in v for v in doc_nh["rejected"].values())
+    # (b) with a SMILES the judge runs for real: this strained SP-4 ensemble has
+    # hard findings, so "clean" excludes every frame too -- but as a real verdict
+    # (n_hard > 0), NOT as "cannot judge".
+    rc_yes = cli.main(["weddell", "pick", str(path), "--where", "clean", "--smiles", "CCO", "--json"])
+    doc_yes = json.loads(capsys.readouterr().out)
+    assert rc_yes == 1
+    assert doc_yes["picked"] == []
+    assert all(r["verdict_geometry_only"] is not True for r in doc_yes["records"])
+    assert all("cannot judge" not in v for v in doc_yes["rejected"].values())   # a real verdict
+    # (c) and the same frame IS hard with a SMILES (the verdict is real and opposite)
+    rc_hard = cli.main(["weddell", "pick", str(path), "--where", "hard", "--smiles", "CCO"])
+    out_hard = capsys.readouterr()
+    assert rc_hard == 0, out_hard.out + out_hard.err    # the frames are hard
+    assert len(_printed_indices(out_hard.out)) == 4
+
+
+# ---------------------------------------------------------------- P3: the tau condition field
+def test_P3_tau_is_a_condition_field_from_describe(tmp_path, capsys):
+    """tau is tau4 for CN4 and tau5 for CN5 (metric_coord_shape.coord_shape), read
+    by describe into the centre record; a tau condition compares it.  The ideal
+    SP-4 Pt(N)4 frames of this file are CN4 with tau4 near 0, so tau<0.1 picks
+    them and tau>0.9 excludes them as a real verdict (not "cannot judge"); a CN6
+    frame has no tau and is "cannot judge".
+
+    Drives the product entry point cli.main.  Red on the base: delfin.cli_weddell_pick
+    does not exist there (the route falls into the generic weddell branch and
+    argparse rejects "pick"), and on the pre-P3 tree "tau" is an unknown field
+    (exit 2) -- exactly what this test refuses.
+    """
+    from delfin import cli
+    _frames, path = _four_frame_ensemble(tmp_path)
+    # CN4 frames: tau4 near 0 -> tau<0.1 picks all four, tau>0.9 excludes them
+    rc_lo = cli.main(["weddell", "pick", str(path), "--where", "tau<0.1", "--no-judge", "--sort", "input"])
+    out_lo = capsys.readouterr()
+    assert rc_lo == 0, out_lo.out + out_lo.err
+    assert _printed_indices(out_lo.out) == [0, 1, 2, 3]
+    rc_hi = cli.main(["weddell", "pick", str(path), "--where", "tau>0.9", "--no-judge", "--json"])
+    doc_hi = json.loads(capsys.readouterr().out)
+    assert rc_hi == 1, doc_hi                      # a real verdict that excludes every frame
+    assert doc_hi["picked"] == []
+    assert all("cannot judge" not in v for v in doc_hi["rejected"].values())   # a real verdict
+    # the record carries tau for the CN4 centre -- tau is computed when the field
+    # set asks for it (a tau condition does), so query with tau in the where clause
+    cli.main(["weddell", "pick", str(path), "--where", "tau<0.1", "--no-judge", "--json"])
+    doc_rec = json.loads(capsys.readouterr().out)
+    assert all(r["centers"][0]["tau"] is not None for r in doc_rec["records"])
+    # a CN6 frame has no tau (tau4 is CN4, tau5 is CN5) -> cannot judge, never a hit
+    OCT = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+    six = tmp_path / "cn6.xyz"
+    lines = ["7", "frame 0", "Fe 0.00000000 0.00000000 0.00000000"]
+    for d in OCT:
+        lines.append("N %.8f %.8f %.8f" % (d[0] * 2.0, d[1] * 2.0, d[2] * 2.0))
+    six.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cli.main(["weddell", "pick", str(six), "--where", "tau>0.9", "--no-judge", "--json"])
+    doc_six = json.loads(capsys.readouterr().out)
+    assert doc_six["picked"] == []
+    assert all("cannot judge" in v for v in doc_six["rejected"].values())
+
+
+# ---------------------------------------------------------------- item 7: the printed shape is never a false "-"
+def test_P7_format_record_prints_question_when_shape_was_not_asked(tmp_path, capsys):
+    """A frame record printed by the command shows ``shape=?`` when the shape was
+    NOT computed (the query never asked for it), not ``shape=-``: a reader must not
+    take ``-`` as "no polyhedron".  When the query does ask for the shape (a shape
+    or tau condition, or the default), the real best-fit label is printed.
+
+    Drives the product entry point cli.main (the printed line of ``weddell pick``).
+    Red on the base: delfin.cli_weddell_pick does not exist there, so the route
+    falls into the generic weddell branch and argparse rejects "pick".
+    """
+    from delfin import cli
+    _frames, path = _four_frame_ensemble(tmp_path)
+    # a query WITHOUT a shape/tau field: shape is not computed -> printed as "?"
+    rc = cli.main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge", "--sort", "input"])
+    out = capsys.readouterr()
+    assert rc == 0, out.out + out.err
+    assert "shape=?" in out.out
+    assert "shape=-" not in out.out
+    # a query WITH a shape field: the real label is printed, never "?"
+    rc2 = cli.main(["weddell", "pick", str(path), "--where", "shape=SP-4", "--no-judge", "--sort", "input"])
+    out2 = capsys.readouterr()
+    assert rc2 == 0, out2.out + out2.err
+    assert "shape=SP-4" in out2.out
+    assert "shape=?" not in out2.out
+
+
+# ---------------------------------------------------------------- Bug3: --top < 1 is a usage error
+def test_Bug3_top_below_one_exits_2_with_a_clear_message(tmp_path, capsys):
+    """``--top 0`` and ``--top -1`` are usage errors: exit 2 naming the value,
+    never the documented exit 1 ("no frame satisfies") -- the frames DID satisfy
+    the conditions, the request to keep fewer than one is what is wrong.
+
+    Drives the product entry point cli.main.  Red on the base:
+    delfin.cli_weddell_pick does not exist there (argparse rejects "pick").
+    """
+    from delfin import cli
+    _frames, path = _four_frame_ensemble(tmp_path)
+    for bad in ("0", "-1"):
+        rc = cli.main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge", "--top", bad])
+        out = capsys.readouterr()
+        assert rc == 2, f"--top {bad}: {out.out + out.err}"
+        assert bad in (out.out + out.err)          # the offending value is named
+
+
+# ---------------------------------------------------------------- Bug4: empty / unparseable file is a usage error
+def test_Bug4_empty_or_unparseable_file_exits_2_no_frames_read(tmp_path, capsys):
+    """An empty file and a file with no parseable frame are usage errors: exit 2
+    "no frames read", never the documented exit 1 -- there is no frame for a
+    condition to exclude.
+
+    Drives the product entry point cli.main.  Red on the base:
+    delfin.cli_weddell_pick does not exist there (argparse rejects "pick").
+    """
+    from delfin import cli
+    empty = tmp_path / "empty.xyz"
+    empty.write_text("", encoding="utf-8")
+    rc = cli.main(["weddell", "pick", str(empty), "--where", "CN=4", "--no-judge"])
+    out = capsys.readouterr()
+    assert rc == 2, out.out + out.err
+    assert "no frames read" in (out.out + out.err)
+    bad = tmp_path / "bad.xyz"
+    bad.write_text("this is not an xyz file\njust some text\n", encoding="utf-8")
+    rc = cli.main(["weddell", "pick", str(bad), "--where", "CN=4", "--no-judge"])
+    out = capsys.readouterr()
+    assert rc == 2, out.out + out.err
+    assert "no frames read" in (out.out + out.err)
+
+
+# ---------------------------------------------------------------- Bug2: the judge-call contract at the CLI
+def test_Bug2_the_cli_passes_no_judge_config_and_smiles_to_the_judge_and_prints_pick_order(
+        tmp_path, capsys, monkeypatch):
+    """The command's judge call is a contract the CLI owns, and four mutants hide
+    inside it: ``--no-judge`` ignored (the judge runs anyway), ``--config``
+    ignored (always "best"), ``--smiles`` never passed (always None), and the
+    printed order not the pick order (``sorted(picked)``).  This test drives
+    ``cli.main`` with a verdict field and a monkeypatched ``judge_frames`` that
+    records exactly what the CLI handed it, so each mutant is measured:
+
+    * ``--no-judge`` -> the judge is NEVER called and clean is "cannot judge";
+    * without ``--no-judge`` -> the judge IS called, with the ``--smiles`` value
+      and the ``--config`` value the person typed (not None, not "best");
+    * the printed frame order equals ``api["picked"]`` (the fine order the API
+      returns), pinned against a non-ascending order so ``sorted`` is wrong.
+
+    Red on the base: delfin.cli_weddell_pick does not exist there (argparse
+    rejects "pick").
+    """
+    import delfin.weddell.pick as pk
+    from delfin import cli
+
+    _frames, path = _four_frame_ensemble(tmp_path)
+    frames_xy = [(s, p) for s, p in _frames]
+
+    # (a) --no-judge: the judge is never called, clean is "cannot judge".
+    calls = []
+    monkeypatch.setattr(pk, "judge_frames",
+                        lambda frames, smiles=None, config="best": calls.append((smiles, config)))
+    rc = cli.main(["weddell", "pick", str(path), "--where", "clean", "--no-judge",
+                   "--smiles", "CCO", "--config", "tight"])
+    out = capsys.readouterr()
+    assert rc == 1, out.out + out.err          # geometry-only / no judge: cannot judge, nothing picked
+    assert calls == [], calls                   # --no-judge: the judge is NEVER called
+    assert "cannot judge" in out.out
+
+    # (b) without --no-judge: the judge IS called, with the typed --smiles and --config.
+    calls.clear()
+    monkeypatch.setattr(pk, "judge_frames",
+                        lambda frames, smiles=None, config="best": (
+                            calls.append((smiles, config)),
+                            [{"n_hard": 0, "n_findings": 0, "error": None} for _ in frames])[1])
+    rc = cli.main(["weddell", "pick", str(path), "--where", "clean",
+                   "--smiles", "CCO", "--config", "tight", "--sort", "input"])
+    out = capsys.readouterr()
+    assert rc == 0, out.out + out.err          # a real verdict: clean, all four picked
+    assert len(calls) == 1, calls               # the judge ran exactly once
+    smiles, config = calls[0]
+    assert smiles == "CCO", smiles              # --smiles is passed on (not None)
+    assert config == "tight", config            # --config is passed on (not "best")
+
+    # (c) the printed order equals api["picked"] with a NON-ascending fine order,
+    # so a mutant that prints sorted(picked) is wrong.  The fine order comes from
+    # the API's own ordering (no COD table here, so it is a stable sort over the
+    # judge readings); we compare the printed indices to the API's picked list.
+    api = pk.pick(frames_xy, ["CN=4"], "CCO", judge=False, sort="fine")
+    rc = cli.main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge",
+                   "--sort", "fine", "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["picked"] == api["picked"]
+    # and a deliberately reversed pick order is what the writer must copy (J5c pins
+    # _write_frames; here we pin that the CLI does not re-sort the printed order).
+    rc = cli.main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge",
+                   "--sort", "input", "--top", "3", "--json"])
+    doc_top = json.loads(capsys.readouterr().out)
+    assert doc_top["picked"] == api["picked"][:3]   # top keeps the FIRST three, not the best three

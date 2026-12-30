@@ -24,9 +24,13 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-#: Bytes a single line of an xyz ensemble may hold before it is refused (the
-#: reader of bench/fine_order.frames_of_xyz is line based; this bounds the
-#: memory one hostile line can cost).
+from delfin.agent.repl_render import strip_control
+
+#: Bytes a single line of an xyz ensemble may hold before it is refused.  The
+#: file is read whole first (path.read_text), so this is NOT a memory bound --
+#: it is a format guard: a line longer than this is malformed xyz, and the
+#: line-based reader of bench/fine_order.frames_of_xyz is refused before it
+#: runs rather than fed a runaway line.
 MAX_LINE_BYTES = 1 << 20
 
 
@@ -70,12 +74,14 @@ def _read_frames(path: Path):
 
 
 def _write_frames(path: Path, frames, comments, picked) -> None:
-    """The picked frames in pick order, each with its original comment line."""
+    """The picked frames in pick order, each comment line stripped of control
+    characters (an input comment is reader data, and the file is displayed in
+    terminals -- a live OSC 52 payload must not survive the round trip)."""
     lines = []
     for k in picked:
         syms, pts = frames[k]
         lines.append(str(len(syms)))
-        lines.append(comments[k])
+        lines.append(strip_control(comments[k]))
         for s, p in zip(syms, pts):
             lines.append(f"{s} {p[0]:.8f} {p[1]:.8f} {p[2]:.8f}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -85,19 +91,50 @@ def main(argv: Optional[List[str]] = None) -> int:
     from delfin.weddell.pick import format_record, pick
 
     args = pick_parser().parse_args(argv)
+    if args.top is not None and args.top < 1:
+        print(f"--top must be at least 1, got {args.top}", file=sys.stderr)
+        return 2
     path = Path(args.xyz).expanduser()
     if not path.is_file():
         print(f"no such file: {args.xyz}", file=sys.stderr)
         return 2
     try:
         frames = _read_frames(path)
+    except ValueError as exc:                      # a usage error: the reason is named in the text
+        print(f"# {exc}", file=sys.stderr)
+        return 2
+    if not frames:
+        print(f"# no frames read from {args.xyz}", file=sys.stderr)
+        return 2
+    try:
         got = pick([(s, p) for s, p, _c in frames], args.where, args.smiles.strip() or None,
-                   config=args.config, sort=args.sort, top=args.top,
-                   judge=False if args.no_judge else None)
+                    config=args.config, sort=args.sort, top=args.top,
+                    judge=False if args.no_judge else None)
     except ValueError as exc:                      # a usage error: the term is named in the text
         print(f"# {exc}", file=sys.stderr)
         return 2
+
+    def _write_out(json_quiet: bool = False) -> Optional[int]:
+        """The picked frames to ``--out``, or a usage error naming the path.
+        ``json_quiet`` sends the confirmation to stderr, so stdout stays one
+        JSON document.  With zero picks nothing is written: the text path writes
+        no file then, so ``--out`` must not either (an empty write would be a
+        1-byte file that is not valid xyz and would overwrite an existing one)."""
+        if not args.out or not got["picked"]:
+            return None
+        try:
+            _write_frames(Path(args.out).expanduser(), [(s, p) for s, p, _c in frames],
+                          [c for _s, _p, c in frames], got["picked"])
+        except OSError as exc:
+            print(f"# cannot write {args.out}: {exc}", file=sys.stderr)
+            return 2
+        msg = f"# wrote {len(got['picked'])} frame(s) to {args.out}"
+        print(msg, file=sys.stderr if json_quiet else sys.stdout)
+        return 0
+
     if args.json:
+        if _write_out(json_quiet=True) == 2:
+            return 2                      # the write failed; no JSON is printed
         print(json.dumps({"picked": got["picked"], "records": got["records"],
                           "rejected": {str(k): v for k, v in got["rejected"].items()},
                           "conditions": got["conditions"], "note": got["note"]},
@@ -107,14 +144,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"# 0 of {len(frames)} frames picked: {got['note']}")
         return 1
     print(f"# {len(got['picked'])} of {len(frames)} frames; "
-          + "; ".join(f"{c['text']}: {c['n_pass']}" for c in got["conditions"]))
+          + "; ".join(f"{strip_control(c['text'])}: {c['n_pass']}" for c in got["conditions"]))
     for k in got["picked"]:
         print(format_record(k, got["records"][k]))
-    if args.out:
-        _write_frames(Path(args.out).expanduser(), [(s, p) for s, p, _c in frames],
-                      [c for _s, _p, c in frames], got["picked"])
-        print(f"# wrote {len(got['picked'])} frame(s) to {args.out}")
-    return 0
+    _rc = _write_out()
+    return _rc if _rc is not None else 0
 
 
 if __name__ == "__main__":
