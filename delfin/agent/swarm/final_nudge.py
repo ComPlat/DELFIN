@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import final_guard, stages, wave
+from . import final_guard, wave
 
 #: The endings a session ran to a natural end. These fall through the
 #: ladder's ``else`` to ``_mark_final`` exactly as they did before the nudge
@@ -82,6 +82,9 @@ def stage_final_nudge(run: str, tid: str, d: Path, res: dict,
     ``member_needs_manager``, one per member. ``wave.WaitTimeout`` or a
     queued resume unlinks the marker (the one-shot rule).
     """
+    # stages imports this module at import time; the import back is
+    # deferred to the call so the two modules form no import-time cycle.
+    from . import stages
     if (d / f"{tid}.final").exists():
         return None
     fresh = wave.load_state(run)["agents"].get(tid) or {}

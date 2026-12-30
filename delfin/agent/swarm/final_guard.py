@@ -417,7 +417,12 @@ def final_guard(run: str, tid: str) -> dict | None:
         ahead = [x for x in arms if x["commits"]]
         unknown = any(x["commits"] is None for x in arms)
 
-        if n == 0 and ahead:
+        # The stage's own hand-on (``stages._integrator_empty``: resumed
+        # once, then recorded with ``<tid>.integrator_empty`` and the best arm
+        # named for the lander) is the answer to this very shape; its final
+        # passes. The refusal is for every other path to a final.
+        handed_on = (wave.run_dir(run) / f"{tid}.integrator_empty").exists()
+        if n == 0 and ahead and not handed_on:
             reason = _no_merge_reason(wt)
             msg = "needs manager: empty integrator branch while arms have commits"
             if reason:
