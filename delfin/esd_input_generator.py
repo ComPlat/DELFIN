@@ -16,7 +16,7 @@ from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
-from delfin.utils import def2_ecp_tag, resolve_level_of_theory
+from delfin.utils import def2_ecp_tag, metal_basis_for_element, resolve_level_of_theory
 
 logger = get_logger(__name__)
 
@@ -523,8 +523,10 @@ def _format_basis_block_for_metals(
 
     lines = ["%basis"]
     for metal in unique_metals:
-        lines.append(f'  NewGTO {metal} "{metal_basisset}" end')
-        if def2_ecp_tag(metal, metal_basisset, list(metals), config or {}):
+        # a basis that exists for this metal (SARC from Rb on only)
+        basis = metal_basis_for_element(metal, metal_basisset, list(metals), config or {})
+        lines.append(f'  NewGTO {metal} "{basis}" end')
+        if def2_ecp_tag(metal, basis, list(metals), config or {}):
             lines.append(f'  NewECP {metal} "def2-ECP" end')
     lines.append("end")
 
@@ -2610,8 +2612,9 @@ def append_properties_of_interest_jobs(
             if metals and metal_basis:
                 f.write("\n%basis\n")
                 for metal in metals:
-                    f.write(f'  NewGTO {metal} "{metal_basis}" end\n')
-                    if def2_ecp_tag(metal, metal_basis, list(metals), config):
+                    basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                    f.write(f'  NewGTO {metal} "{basis}" end\n')
+                    if def2_ecp_tag(metal, basis, list(metals), config):
                         f.write(f'  NewECP {metal} "def2-ECP" end\n')
                 f.write("end\n")
 
@@ -2692,8 +2695,9 @@ def append_reorganisation_energy_jobs(
         if metals and metal_basis:
             handle.write("\n%basis\n")
             for metal in metals:
-                handle.write(f'  NewGTO {metal} "{metal_basis}" end\n')
-                if def2_ecp_tag(metal, metal_basis, list(metals), config):
+                basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                handle.write(f'  NewGTO {metal} "{basis}" end\n')
+                if def2_ecp_tag(metal, basis, list(metals), config):
                     handle.write(f'  NewECP {metal} "def2-ECP" end\n')
             handle.write("end\n")
 
