@@ -840,6 +840,56 @@ def test_the_ci_step_runs_the_script_on_every_pull_request():
     assert "fetch-depth: 2" in lint
 
 
+
+#: Import name -> the package the CI step installs for it.
+_PIP_NAME = {"yaml": "pyyaml"}
+
+
+def test_the_ci_step_installs_what_the_script_imports(tmp_path):
+    """The lint job runs the step right after ``setup-python``: an interpreter
+    with the standard library and nothing else. The script imports
+    ``delfin.agent.ci_prior_art`` and with it the ``delfin.agent.swarm``
+    package, whose ``__init__`` imports ``yaml``. Failing input: a step that
+    installs nothing (ModuleNotFoundError, exit 1, on every pull request).
+
+    Measured with ``python -S`` (no site-packages: the runner's shape), each
+    missing module stubbed in turn so every one is named, not only the first.
+    """
+    import os
+    import re
+    import sys
+    root = Path(__file__).resolve().parents[1]
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    lint = ci[ci.index("\n  lint:"):]
+    lint = lint[:lint.index("\n  coverage-shard:")]
+    step = lint[lint.index("- name: Prior art and twin flags"):]
+    step = step[:step.index("\n      - name:")]
+    run = step[:step.index("prior_art_check.py")]
+    installed = set()
+    for line in re.findall(r"pip install ([^\n]+)", run):
+        installed |= {w.lower() for w in line.split() if not w.startswith("-")
+                      and not w.endswith(".txt")}
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    missing = []
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    env["PYTHONPATH"] = str(stubs)
+    for _ in range(20):
+        r = subprocess.run([sys.executable, "-S", "-c",
+                            "import sys; sys.path.insert(1, sys.argv[1]); "
+                            "import delfin.agent.ci_prior_art", str(root)],
+                           capture_output=True, text=True, env=env, timeout=120)
+        m = re.search(r"No module named '([^'.]+)", r.stderr)
+        if r.returncode == 0 or not m:
+            assert r.returncode == 0, r.stderr[-800:]
+            break
+        missing.append(m.group(1))
+        (stubs / f"{m.group(1)}.py").write_text("")
+    need = {_PIP_NAME.get(m, m) for m in missing}
+    assert need <= installed, (
+        f"the prior-art step imports {sorted(need)} but installs "
+        f"{sorted(installed)} before it runs")
+
 def test_the_build_rules_name_the_look_first_step():
     """Builders see the same question before they write: the swarm build
     rules (``compose`` rule L, the prior-art rule every builder brief carries)

@@ -24,7 +24,7 @@ What it fails on
     Underscore helpers and second readers of an existing flag are printed,
     never failed.
 
-The logic lives in ``delfin/agent/ci_prior_art.py`` (stdlib only, tested
+The logic lives in ``delfin/agent/ci_prior_art.py`` (stdlib and pyyaml, tested
 against fixture repositories with real git revisions); this file is the
 parser over its answer, the place and style of ``pr_hygiene.py``.
 """
