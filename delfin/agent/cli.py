@@ -5704,46 +5704,6 @@ def cmd_quality(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_debrief(args: argparse.Namespace) -> int:
-    """What a finished session cost the person, as findings, and that is
-    what a person does by hand today.
-
-    Reads the session's own records (its durable event log, its live
-    background runs) through ``delfin.agent.debrief`` and writes
-    ``~/.delfin/debriefs/<id>.json``. A session with nothing to report is
-    still a debrief; a session whose records could not be read is a
-    REFUSAL (exit 2), never an empty finding list.
-
-    ``--json`` prints the debrief object itself; without it the same
-    content is one line per finding. ``--no-write`` measures without
-    keeping a file, which is what a person checking one thing wants.
-    """
-    import json as _json
-
-    from . import debrief as _deb
-
-    ref = (getattr(args, "session", "") or "latest").strip() or "latest"
-    data = _deb.debrief(ref)
-    if not data.get("ok"):
-        print(f"debrief: {data.get('reason') or 'unreadable'}",
-              file=sys.stderr)
-        return 2
-    written = ""
-    if not getattr(args, "no_write", False):
-        path = _deb.write_debrief(data)
-        if path is None:
-            print("debrief: the debrief could not be written to "
-                  f"{_deb.debrief_dir()}", file=sys.stderr)
-            return 2
-        written = str(path)
-    data["written"] = written
-    if getattr(args, "json", False):
-        print(_json.dumps(data, ensure_ascii=False, default=str))
-    else:
-        print(_deb.render(data))
-    return 0
-
-
 def cmd_report(args: argparse.Namespace) -> int:
     """What one agent session actually did: tools, files, commands,
     tests, denials, cost. `--json` prints the SessionReport itself,
@@ -7180,35 +7140,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "the terminal rendering")
     report.set_defaults(func=cmd_report)
 
-    # debrief — what a finished session cost the person, as findings
-    deb = sub.add_parser(
-        "debrief",
-        help="What a finished session cost the person: repeated approval "
-             "dialogs, dialogs answered for refused calls, false blocks, "
-             "argument-name retries, stale background runs, sleep polling, "
-             "invented URLs, loops (default: the most recent session)",
-    )
-    deb.add_argument("session", nargs="?", default="latest",
-                     help="Session id, an id prefix, or 'latest' "
-                          "(the default)")
-    deb.add_argument("--json", action="store_true",
-                     help="Print the debrief object as JSON")
-    deb.add_argument("--no-write", action="store_true",
-                     help="Do not keep ~/.delfin/debriefs/<id>.json")
-    deb.set_defaults(func=cmd_debrief)
-
-    # prompt-size — where the tokens of the system prompt live
-    psize = sub.add_parser(
-        "prompt-size",
-        help="Per-section chars/estimated tokens of the composed system "
-             "prompt, split into the cacheable stable prefix and the "
-             "per-turn volatile tail",
-    )
-    psize.add_argument("--role", default="solo_agent",
-                       help="Role id to compose for (default: solo_agent)")
-    psize.add_argument("--mode", default="solo",
-                       help="Mode id to compose for (default: solo)")
-    psize.set_defaults(func=cmd_prompt_size)
+    # debrief — what a finished session cost the person, as findings; the
+    # verb, parser and handler live in cli_debrief.py (the audit_cmd pattern).
+    from .cli_debrief import configure_parser as _debrief_configure
+    from .cli_debrief import add_prompt_size_parser as _psize_add
+    _debrief_configure(sub)
+    _psize_add(sub, handler=cmd_prompt_size)
 
     # metrics — one row of numbers per commit: reachability, what each agent
     # is offered, and quality with its spread. `compare` is the half that

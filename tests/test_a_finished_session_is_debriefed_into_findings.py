@@ -632,6 +632,13 @@ def test_an_over_long_excerpt_is_cut_and_says_so(home: Path):
     quoted = _deb.redact_evidence(long_text)
     assert len(quoted) <= _deb.EVIDENCE_MAX, len(quoted)
     assert quoted.endswith("…"), quoted[-20:]
+    # The cap is EXACT, not merely an upper bound: the slice is
+    # ``max_len - 1`` and the ellipsis is one character, so a truncated
+    # evidence string is exactly ``max_len`` long. This kills the
+    # swap_operator mutant on the cap line (a slice offset or comparison
+    # operator swap makes the result one character off, which ``<=`` alone
+    # let through).
+    assert len(quoted) == _deb.EVIDENCE_MAX, len(quoted)
     # A short one is untouched -- the cap is a cap, not a rewrite.
     assert _deb.redact_evidence("refused: short") == "refused: short"
 

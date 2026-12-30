@@ -106,6 +106,14 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     "wave rework": ("precondition", "arguments", "twice"),
     "wave review-record": ("arguments", "bad-findings", "twice"),
     "wave land-pcov": _PRECOND,
+    # `wave from-findings` reads debrief files and answers the spec or a
+    # refusal as JSON on STDOUT (the wave-verb convention), so a misuse case
+    # driven through the harness would be judged on an empty stderr and fail
+    # for the wrong reason; its refusals are measured by
+    # tests/test_a_debrief_becomes_a_queued_wave_of_findings.py instead.
+    "wave from-findings": "answers the spec or a refusal as JSON on stdout, not "
+                          "stderr, so the stderr-driven misuse judge cannot read "
+                          "it; its refusals are measured by the debrief suite",
     "wave mcp": "serves the verbs over stdio and never returns; driving it "
                 "would block the suite",
     # -- verbs main's parser declares and this integration drives ------------
