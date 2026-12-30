@@ -362,18 +362,17 @@ def test_every_hold_marker_blocks_the_waiting_slot_it_blocks(tmp_path, monkeypat
 # side effect, because this module is read-only by construction.
 
 def test_a_run_waiting_on_a_proof_held_arm_is_an_orphan(tmp_path, monkeypatch):
-    """The lander waits on ``a1/r1.final`` and ``a1/r2.final``; ``a1`` holds an
-    arm on its proof (``r1.proof_held``). ``wave.ready`` is False (proof_held_in
-    names it), so no tick starts the lander: it is an ORPHAN, not waiting-slot.
-    ``_could_start`` says True (``r1.final``... no: the ref is a1/r1.final, a
-    file that does not exist, and a1/r2.final exists -> any() True) and called
-    the run waiting-slot. RED on the unfixed code, green after."""
+    """The lander waits on ``a1/r1.final`` and ``a1/r2.final``; BOTH finals
+    exist, so every ref ended and only ``a1``'s proof hold
+    (``r1.proof_held``) keeps ``wave.ready`` False: no tick starts the lander,
+    it is an ORPHAN, not waiting-slot. Every ref ended is what makes this the
+    proof-hold case and not the undelivered-final one below: RED with the
+    proof-hold check in ``_ready_without_observation`` removed."""
     root = _fake_root(tmp_path, monkeypatch)
-    # a1: one member ended done, one arm held on its proof.
     _run(root, "a1", tasks=[], agents={}, events=[
+        {"t": NOW - 200, "kind": "ended", "id": "r1", "stop_reason": "done"},
         {"t": NOW - 200, "kind": "ended", "id": "r2", "stop_reason": "done"},
-    ], **{"r2.final": None, "r1.proof_held": None})
-    # The lander waits on both arms; r2.final exists, r1.proof_held holds a1.
+    ], **{"r1.final": None, "r2.final": None, "r1.proof_held": None})
     _run(root, "int", tasks=[
         {"id": "zz-land", "after": ["a1/r1.final", "a1/r2.final"],
          "provider": "p", "model": "m"},
@@ -381,9 +380,80 @@ def test_a_run_waiting_on_a_proof_held_arm_is_an_orphan(tmp_path, monkeypatch):
 
     verdict = run_orphans.classify("int")
     assert verdict["verdict"] == "orphan", verdict
-    # The control: wave.ready is False for the lander's task (the proof hold).
+    # The control: every ref ended, and wave.ready is False for the proof hold.
     task = {"after": ["a1/r1.final", "a1/r2.final"]}
+    assert all(wave.ended(r) for r in task["after"])
+    monkeypatch.setattr(wave, "moved_dependencies", lambda task: [])
     assert wave.ready(task) is False
+
+
+@pytest.mark.parametrize("wait_s, expected", [(0, "waiting-slot"), (1e9, "orphan")])
+def test_after_min_met_waits_only_as_long_as_after_wait_s(tmp_path, monkeypatch,
+                                                         wait_s, expected):
+    """``after_min``: one of two refs ended. With ``after_wait_s`` 0 the task
+    may start now (waiting-slot); with a wait nobody will live to see, no
+    tick starts it (orphan). RED with the ``after_min`` branch never firing
+    (wait 0 case) and with the wait ignored (wait 1e9 case)."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "a1", tasks=[], agents={}, events=[
+        {"t": NOW - 200, "kind": "ended", "id": "r1", "stop_reason": "done"},
+    ], **{"r1.final": None})
+    task = {"id": "zz-land", "after": ["a1/r1.final", "a1/r2.final"],
+            "after_min": 1, "after_wait_s": wait_s, "provider": "p", "model": "m"}
+    _run(root, "int", tasks=[task], agents={},
+         events=[{"t": NOW - 100, "kind": "started", "id": "i1"}])
+    verdict = run_orphans.classify("int")
+    assert verdict["verdict"] == expected, verdict
+
+
+def test_a_closed_land_stage_skips_its_run(tmp_path, monkeypatch):
+    """A person closed the run's land stage (``zz-land.closed``): the run is
+    not waiting on anything and is skipped. RED with the land_closed skip
+    dropped."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "zc1", tasks=[{"id": "zz-land", "after": ["zc1/r9.final"],
+                              "provider": "p", "model": "m"}], agents={},
+         events=[{"t": NOW - 100, "kind": "started", "id": "r9"}],
+         **{"zz-land.closed": None})
+    verdict = run_orphans.classify("zc1")
+    assert verdict["verdict"] == "skipped", verdict
+
+
+def _parity_cases():
+    """The branches of ``wave.ready``: no after, proof hold, all ended,
+    after_min met with the wait passed, after_min met with the wait pending,
+    and too few ended."""
+    two = ["a1/r1.final", "a1/r2.final"]
+    return [
+        ("no after", {}, {}),
+        ("proof hold", {"after": two}, {"r1.final": None, "r2.final": None,
+                                         "r1.proof_held": None}),
+        ("all ended", {"after": two}, {"r1.final": None, "r2.final": None}),
+        ("after_min met", {"after": two, "after_min": 1, "after_wait_s": 0},
+         {"r1.final": None}),
+        ("after_min wait pending", {"after": two, "after_min": 1,
+                                    "after_wait_s": 1e9}, {"r1.final": None}),
+        ("too few ended", {"after": two, "after_min": 2}, {"r1.final": None}),
+    ]
+
+
+@pytest.mark.parametrize("name, task, files", _parity_cases(),
+                         ids=[c[0] for c in _parity_cases()])
+def test_the_pure_gate_answers_what_wave_ready_answers(tmp_path, monkeypatch,
+                                                       name, task, files):
+    """``startable._ready_without_observation`` is a copy of ``wave.ready``'s
+    decision half (wave.py is not edited here): for every branch the two
+    answer the same, with ``ready``'s observation (``moved_dependencies``)
+    stubbed. If either side changes alone, this goes red."""
+    from delfin.agent.swarm import startable
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "a1", tasks=[], agents={}, events=[], **files)
+    monkeypatch.setattr(wave, "moved_dependencies", lambda task: [])
+    expected = {"no after": True, "proof hold": False, "all ended": True,
+                "after_min met": True, "after_min wait pending": False,
+                "too few ended": False}[name]
+    assert wave.ready(dict(task)) is expected
+    assert startable._ready_without_observation(dict(task)) is expected
 
 
 def test_a_run_waiting_on_an_undelivered_final_ref_is_an_orphan(tmp_path, monkeypatch):
