@@ -148,7 +148,9 @@ def _served_models(client: Any) -> list[dict[str, str]]:
         # Only a dict ``info``/``meta`` can carry ``id``/``description``; a
         # non-dict (a string, a list) would raise AttributeError on ``.get``
         # and take the whole picker down.  The same isinstance guard #1635
-        # added in model_capabilities._remember_served, applied here.
+        # added in model_capabilities._remember_served, applied here: fall
+        # back to the empty dict and keep the entry, whose top-level ``id``
+        # still names the model below.
         info = entry.get("info")
         if not isinstance(info, dict):
             info = {}

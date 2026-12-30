@@ -1005,7 +1005,8 @@ def tool_list_ssh_transfer_jobs(limit: int = 8) -> str:
     Returns up to ``limit`` most-recently-updated entries. The actual
     ``run_transfer_job`` step is dashboard-only, started from the
     Calculations tab's SSH Transfer button — there is no slash command
-    for it, so do not emit an ACTION line to drive one.
+    that starts one, so do not emit an ACTION line to drive it. Reading
+    a job's folder afterwards: ``ACTION: /calc info <folder>``.
 
     Args:
         limit: max entries (default 8, most recent first).
