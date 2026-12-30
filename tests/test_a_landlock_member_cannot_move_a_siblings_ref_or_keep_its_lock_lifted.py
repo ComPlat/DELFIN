@@ -436,6 +436,7 @@ def test_the_names_parse_in_both_forms():
     assert not member_refs.covers("wave/r/a/head", "wave/r/b/head")
     assert not member_refs.covers("wave/r/a/head", "wave/r/a2/head")
     assert member_refs.covers("wave/r/a/head", "wave/r/a/head")
+    assert not member_refs.covers("", "wave/r/b"), "a record without a branch"
 
 
 def test_a_composed_brief_names_the_landers_branch_in_its_runs_layout(waves):

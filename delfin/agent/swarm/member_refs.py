@@ -71,7 +71,10 @@ def ref_dir(branch: str) -> str:
 
 def covers(writer_branch: str, branch: str) -> bool:
     """Whether a member on ``writer_branch`` can write ``branch``'s ref: the
-    directory its cage grants holds that ref (directly or beneath it)."""
+    directory its cage grants holds that ref (directly or beneath it). A
+    writer that is not on a member branch is no member's cage: False."""
+    if not member_of(writer_branch):
+        return False
     mine = ref_dir(writer_branch) + "/"
     ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
     return ref.startswith(mine)

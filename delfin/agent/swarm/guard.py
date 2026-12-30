@@ -1250,8 +1250,8 @@ def _tick(start_tasks: bool) -> dict:
         # What the Landlock cage cannot hold, checked outside it (ref_guard):
         # before the stage, so a held member is neither resumed nor final.
         try:
-            rd["ref_holds"] = ref_guard.check_run(
-                run, state=state, live={m["id"] for m in everyone if m["run"] == run})
+            rd["ref_holds"] = ref_guard.check_run(     # state re-read: a start just ran
+                run, live={m["id"] for m in everyone if m["run"] == run})
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if state.get("stages"):
