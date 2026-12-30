@@ -88,7 +88,12 @@ def _rows_of(doc, member: str) -> list[dict]:
         # for (the triage's collector silently flattened it instead).
         row["shape"] = "object-wrapped" if isinstance(doc, dict) else "list"
         out.append(row)
-    if not items:
+    if not items and not isinstance(doc, list):
+        # Only a NON-list document is malformed: an empty list is the
+        # duty's own "nothing to say" answer (compose.py rule P), health
+        # counts it under empty_lists, and a member who wrote one is not
+        # unreadable -- measured on a real run 2026-12-30, where the
+        # empty-list row read "proposals.json is a list, not a list".
         kind = type(doc).__name__
         out.append({"run": member["run"], "id": member["id"], "model": member["model"],
                     "kind": "unreadable", "kind_raw": None, "file": "", "line": None,
