@@ -22,7 +22,7 @@ Yamaguchi). An archive audit (30.12.2026, 2584 OCCUPIER steps) found two misfire
 
 These tests run the LIVE selection on synthetic candidates; the deviations are
 handed in through the module's reader. Everything outside the two conditions is
-pinned byte for byte against reports written by the base commit 4423b0334
+pinned byte for byte against reports written by the base commit 6a571ec0b (regenerated after main gained the spin-coupling report line)
 (tests/fixtures/occupier_selection_pins/).
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ import pytest
 from delfin.reporting import occupier_reports
 
 _PINS = (Path(__file__).parent / "fixtures" / "occupier_selection_pins"
-         / "reports_base_4423b0334.json")
+         / "reports_base_6a571ec0b.json")
 
 
 def _occupier_txt(tmp_path, monkeypatch, sequence, energies, devs, **cfg) -> str:
