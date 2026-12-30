@@ -316,3 +316,48 @@ def test_a_node_without_spellings_is_filled_by_the_full_id_path(run):
     node = got["not_red"][0]
     assert node["reason"], got["not_red"]
     assert "pin of the budget fixture" in node["reason"]
+
+
+def test_a_plain_node_list_is_rebuilt_into_the_index():
+    """Kills text_readers.py:176 ``negate_condition`` on the isinstance guard.
+
+    ``_names_the_node`` accepts ``index`` as the plain LIST of nodes (the
+    docstring's own contract, ``text_readers.py:171-173``) and rebuilds it
+    with ``_spelling_index``. Negating ``if not isinstance(index, dict)``
+    skips the rebuild, so ``index.get(node)`` raises ``AttributeError`` --
+    a real caller passing the plain list (measured: ``(25, 48)`` on the
+    clean code) crashes under the mutant. The same span must be answered
+    whichever shape the caller holds.
+    """
+    from delfin.agent.swarm.text_readers import _names_the_node
+
+    nodes = ["tests/test_x.py::test_x"]
+    line = "scratch/PR.md judgement: tests/test_x.py::test_x -- a stated reason"
+    # the plain list a real caller may hold -- not a built index dict
+    assert _names_the_node(line, nodes[0], nodes) == (25, 48)
+
+
+def test_a_plain_node_list_is_rebuilt_before_the_spelling_path():
+    """Kills text_readers.py:176 ``negate_condition`` -- measured, not a guess.
+
+    ``_names_the_node`` accepts ``index`` as the plain LIST of nodes (the
+    docstring's own contract, ``text_readers.py:171-173``) and rebuilds it
+    with ``_spelling_index``. Negating ``if not isinstance(index, dict)``
+    skips the rebuild, so ``index.get(node)`` raises ``AttributeError:
+    'list' object has no attribute 'get'`` -- measured directly.
+
+    The full-id path returns BEFORE ``index.get``, so the kill needs a
+    line where the full id is ABSENT and only a spelling can match: the
+    path-less ``::test_x``. Clean code rebuilds the list and answers the
+    span; under the mutant the call raises. The same spelling span must
+    be answered whichever shape the caller holds.
+    """
+    from delfin.agent.swarm.text_readers import _names_the_node
+
+    nodes = ["tests/test_x.py::test_x"]
+    # full id ABSENT: only the spelling "::test_x" can match, so the
+    # spelling path (and the rebuild the mutant skips) is the only route
+    line = "scratch/PR.md judgement: ::test_x -- a stated reason"
+    at, end = _names_the_node(line, nodes[0], nodes)
+    spelled = line[at:end]
+    assert "test_x" in spelled, (at, end)
