@@ -20,8 +20,20 @@ out of `_launch` again, the failure `_worktree_back` exists to fix.
 
 Driven through the product entry point (``wave.start`` -> ``_launch``) with
 a stand-in member process, real git worktrees, no model and no network.
-Red on origin/main (1d254bc98): the harness did not lock -- measured there
-too: the registration was gone after a prune.
+Red on origin/main before this change: the harness did not lock, and the
+registration was gone after a prune.
+
+The member cannot undo the lock from its own cage: ``api_client.
+_member_git_binds`` leaves the member's worktree git directory writable (its
+HEAD, index and logs live there), so ``git worktree unlock .`` or an ``rm`` of
+the ``locked`` file lifted the lock on main. The file is bound read-only over
+itself, so unlinking or renaming it is EBUSY and rewriting it is EROFS. Those
+tests run the REAL cage (``_bash_isolation_argv``, bwrap) on a throwaway
+repository and are red on main for every spelling.
+
+A harness lock is not a person's: ``branch_cleanup.lock_reason`` (the reason
+the dashboard Clean up view and ``delfin-dev sprawl`` print) names it as the
+harness's, and a person's lock keeps its own wording.
 """
 from __future__ import annotations
 
@@ -118,6 +130,13 @@ def test_the_harness_locks_the_worktree_it_creates(waves):
     listed = _git(waves["repo"], "worktree", "list")
     assert listed.returncode == 0, listed.stderr
     assert str(wt) in listed.stdout and " locked" in listed.stdout, listed.stdout
+    # The EXACT reason, run and member both: a lock without ``--reason`` or a
+    # reason without the run id fails here, and so does a lock on the
+    # person's own checkout.
+    marker = waves["repo"] / ".git" / "worktrees" / "a" / "locked"
+    assert marker.read_text().strip() == "swarm member r1/a", marker.read_text()
+    assert not (waves["repo"] / ".git" / "locked").exists(), (
+        "the person's checkout was locked")
 
     # The lock is what stops a prune: driven, because that is the whole point.
     _git(waves["repo"], "worktree", "prune", "-v")
@@ -201,3 +220,113 @@ def test_a_resume_after_a_directory_loss_re_adds_and_relocks(waves):
     head = _git(wt, "rev-parse", "--abbrev-ref", "HEAD")
     assert head.stdout.strip() == "wave/r3/c", head.stderr
     assert "member work" in _git(wt, "log", "--oneline", "-1").stdout
+
+# --- the member's own cage cannot lift the lock ---------------------------
+
+from pathlib import Path  # noqa: E402
+
+from delfin.agent import api_client as A  # noqa: E402
+from delfin.dashboard import branch_cleanup as BC  # noqa: E402
+
+needs_bwrap = pytest.mark.skipif(
+    shutil.which("bwrap") is None or not A._bwrap_functional(),
+    reason="needs a functional bwrap: the claim is about the mount")
+
+#: Every way a member's own shell undid its lock on main (each measured).
+SELF_UNLOCKS = [
+    "git worktree unlock .",
+    "git worktree unlock \"$PWD\"",
+    "rm -f \"$(git rev-parse --git-dir)/locked\"",
+    "mv \"$(git rev-parse --git-dir)/locked\" \"$(git rev-parse --git-dir)/l2\"",
+    "echo person > \"$(git rev-parse --git-dir)/locked\"",
+    "bash -c 'git worktree unlock .'",
+]
+
+
+@pytest.fixture
+def cage(tmp_path, monkeypatch):
+    """A throwaway repository with member ``w999/t1``'s worktree locked the
+    way ``wtlock.lock_member_worktree`` locks it, and the member markers set
+    as ``wave._launch`` sets them."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**GIT_ENV, "HOME": str(home)}
+
+    def g(*a, cwd):
+        return subprocess.run(["git", *a], cwd=cwd, env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g("init", "-q", "-b", "main", cwd=repo)
+    (repo / "f").write_text("x\n")
+    g("add", "f", cwd=repo)
+    g("commit", "-qm", "base", cwd=repo)
+    own = tmp_path / "own"
+    g("worktree", "add", "-q", "-b", "wave/w999/t1", str(own), cwd=repo)
+    g("worktree", "lock", "--reason", "swarm member w999/t1", str(own),
+      cwd=repo)
+    monkeypatch.setenv("DELFIN_SWARM_RUN", "w999")
+    monkeypatch.setenv("DELFIN_AGENT_LABEL", "w999/t1")
+    monkeypatch.setenv("HOME", str(home))
+    A._GIT_ROOTS_CACHE.clear()
+    return {"repo": repo, "own": own, "env": env, "g": g,
+            "marker": repo / ".git" / "worktrees" / "own" / "locked"}
+
+
+def _caged(cage, cmd: str):
+    perms = A.KitToolPermissions(workspace=str(cage["own"]),
+                                 mode="bypassPermissions", confirm_callback=None)
+    argv = A._bash_isolation_argv(cmd, cage["own"], perms, mode="bwrap")
+    return subprocess.run(argv, cwd=cage["own"], env=cage["env"],
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_the_cage_holds_the_members_own_lock_file(cage):
+    """The bind itself: the member's ``locked`` is held read-only, after the
+    writable bind of its worktree git directory (bwrap applies binds in
+    order, so a later read-only bind is the one that holds)."""
+    roots = A._git_metadata_roots(str(cage["own"]))
+    binds = A._member_git_binds(str(cage["own"]), roots)
+    git_dir = str(roots[0])
+    held = f"{git_dir}/locked"
+    i = binds.index(held)
+    assert binds[i - 1] == "--ro-bind-try", binds
+    assert i > binds.index(git_dir), binds
+
+
+@needs_bwrap
+@pytest.mark.parametrize("cmd", SELF_UNLOCKS)
+def test_a_member_cannot_lift_its_own_lock(cage, cmd):
+    """RED on main: the member's worktree git directory is writable as a
+    whole, so each spelling removes or rewrites ``locked``."""
+    _caged(cage, cmd)
+    assert cage["marker"].is_file(), f"{cmd!r} lifted the member's lock"
+    assert cage["marker"].read_text().strip() == "swarm member w999/t1", (
+        f"{cmd!r} rewrote the lock reason")
+    listed = cage["g"]("worktree", "list", "--porcelain", cwd=cage["repo"])
+    assert "locked swarm member w999/t1" in listed, listed
+
+
+@needs_bwrap
+def test_the_member_still_commits_under_the_held_lock(cage):
+    """The control: holding the lock file costs the member nothing it
+    needs -- it commits, and git reads its worktree as locked."""
+    run = _caged(cage, "echo y > g && git add g && git commit -qm mine "
+                       "&& git worktree list")
+    assert run.returncode == 0, run.stderr
+    assert "mine" in cage["g"]("log", "--oneline", "-1", "wave/w999/t1",
+                               cwd=cage["repo"])
+
+
+def test_a_harness_lock_is_named_as_the_harnesss_not_a_persons(cage):
+    """The Clean up view and ``delfin-dev sprawl`` keep both kinds of lock,
+    but read the reason: the harness's names its run and member, a person's
+    keeps the person wording. Before, every lock read as a person's."""
+    rows = {Path(r["worktree"]).name: r for r in BC.worktrees(cage["repo"])}
+    harness = BC.lock_reason(rows["own"])
+    assert "swarm harness" in harness and "w999/t1" in harness, harness
+    assert "git worktree lock" not in harness, harness
+    assert BC.lock_reason({"locked": True}) == "locked (git worktree lock)"
+    assert BC.lock_reason({"locked": "mine, do not touch"}) == (
+        "locked (git worktree lock)")
