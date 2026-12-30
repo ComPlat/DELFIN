@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from delfin import installer as _installer
+from delfin.orca_knowledge.versions import BANNER_RE as ORCA_BANNER_RE
 
 try:
     import resource
@@ -130,7 +131,9 @@ PROBES: Dict[str, Dict[str, Any]] = {
         # calculation; qm_runtime.orca_version_output is DELFIN's one way to
         # ask, so it is asked there. The job below still proves it runs.
         'version_output': 'orca',
-        'version_re': re.compile(r'Program Version\s+([0-9][0-9.]*)'),
+        # Group 1 is the version as written; read where every ORCA
+        # version is read (delfin.orca_knowledge.versions).
+        'version_re': ORCA_BANNER_RE,
         'answers': [
             {'args': ['h2.inp'], 'energy': -1.1168,
              'what': 'HF/STO-3G on H2', 'marker': 'ORCA TERMINATED NORMALLY'},
