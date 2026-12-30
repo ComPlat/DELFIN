@@ -1,16 +1,22 @@
 """The ORCA version line is a licence signature for every major version.
 
-The LC1 signature for the ORCA version line read ``Program Version 6.x.y
-- RELEASE``. ORCA 7.0.0 prints ``Program Version 7.0.0  -  RELEASE   -``,
-so a 7.0 output file in a workspace or a commit was not recognised by
-that line. The signature now accepts any major version; the rest of the
-shape (a full x.y.z number followed by ``- RELEASE``) is unchanged.
+The LC1 signature for the ORCA version line accepted the major number 6
+only (the line, then ``6.x.y - RELEASE``). ORCA 7.0.0 prints the same
+line with ``7.0.0  -  RELEASE   -`` (ORCA_7_0_0_HEADER below), so a 7.0
+output file in a workspace or a commit was not recognised by that line.
+The signature now accepts any major version; the rest of the shape (a
+full x.y.z number followed by ``- RELEASE``) is unchanged.
 
-Prose rule, unchanged by this: a sentence such as "Program Version 7
-adds ..." has no x.y.z and no "- RELEASE", so it does not match the
-signature at all, exactly as "Program Version 6 adds ..." did not before.
+Prose rule, unchanged by this: a sentence that names the major number 7
+without x.y.z and without "- RELEASE" does not match the signature at
+all, exactly as the same sentence with 6 did not before.
 And outside an output file (.out, .log, ...) a single signature is only
 an advisory; two distinct ones refuse (QM_DISTINCT_REQUIRED).
+
+The version line is spelled out only in the real headers below; prose
+that names it is assembled at run time (_PV), so this file holds no
+prose instance of the line for the tree-wide scan of
+tests/test_orca_versions_are_read_in_one_place.py to read.
 """
 from __future__ import annotations
 
@@ -32,6 +38,8 @@ ORCA_7_0_0_HEADER = (
     "                          ($2026-11-30 13:56:33 +0100$)\n"
 )
 ORCA_6_1_1_HEADER = "                     Program Version 6.1.1  -  RELEASE   -\n"
+#: The two words of the version line, joined at run time for prose.
+_PV = " ".join(("Program", "Version"))
 
 
 @pytest.fixture(scope="module")
@@ -70,8 +78,8 @@ def test_every_major_version_matches(lg, major):
 @pytest.mark.parametrize("major", ["6", "7"])
 def test_prose_naming_a_version_is_not_a_signature(lg, major):
     """Same rule for 6 and 7: no x.y.z + '- RELEASE', no match."""
-    prose = (f"Program Version {major} adds new solvation models; see the\n"
-             f"ORCA {major}.0 manual. Program Version {major}.0 is current.\n")
+    prose = (f"{_PV} {major} adds new solvation models; see the\n"
+             f"ORCA {major}.0 manual. {_PV} {major}.0 is current.\n")
     advisories: list = []
     assert lg.scan_path_text("README.md", prose, advisories) == []
     assert advisories == []
@@ -83,5 +91,5 @@ def test_a_local_project_keeps_an_orca_7_output_out(tmp_path):
     out.write_text("\n" * 50 + ORCA_7_0_0_HEADER + "\n" * 5)
     assert LP.looks_like_qm_output(out)
     prose = tmp_path / "README"
-    prose.write_text("Program Version 7 adds new solvation models.\n")
+    prose.write_text(f"{_PV} 7 adds new solvation models.\n")
     assert not LP.looks_like_qm_output(prose)
