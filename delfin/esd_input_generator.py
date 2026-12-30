@@ -2641,8 +2641,15 @@ def append_reorganisation_energy_jobs(
     main_basisset: str,
     metal_basisset: str,
     mode: str,
+    neutral_broken_sym: str = "",
 ) -> None:
-    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file."""
+    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file.
+
+    The appended job is the neutral species at the charged geometry, so it
+    carries the neutral's spin state: ``neutral_multiplicity`` and, when the
+    neutral is a broken-symmetry solution, ``neutral_broken_sym`` (an
+    ``%scf BrokenSym a,b end`` line, as the main inputs carry it).
+    """
     if not reorganisation_energy:
         return
 
@@ -2696,6 +2703,9 @@ def append_reorganisation_energy_jobs(
         handle.write(f"%pal nprocs {pal} end\n")
         handle.write(f"%maxcore {maxcore}\n")
         handle.write(f"%scf maxiter {maxiter} end\n")
+        broken_sym_line = str(neutral_broken_sym or "").strip()
+        if broken_sym_line:
+            handle.write(f"{broken_sym_line}\n")
 
         if metals and metal_basis:
             handle.write("\n%basis\n")
