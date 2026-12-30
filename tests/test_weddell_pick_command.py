@@ -857,3 +857,44 @@ def test_Bug2_the_cli_passes_no_judge_config_and_smiles_to_the_judge_and_prints_
     # --sort input --top 3 keeps the FIRST three in input order (the API's own
     # input-order list cut to three), not the best three of the fine order.
     assert doc_top["picked"] == api_in["picked"][:3] == [0, 1, 2]
+
+# ---------------------------------------------------------------- rebuild 30.12: the two survivors
+def test_R1_the_text_lines_follow_the_api_pick_order_not_ascending(tmp_path, capsys, monkeypatch):
+    """The text path prints one line per picked frame in the order the API
+    returned, never re-sorted.  The API's own list is reversed here, so the
+    order under test is non-ascending whatever the fine order of the four
+    frames is; a CLI that prints ``sorted(picked)`` prints 0 1 2 3 instead."""
+    import delfin.weddell.pick as pk
+
+    _frames, path = _four_frame_ensemble(tmp_path)
+    real = pk.pick
+
+    def reversed_pick(*args, **kwargs):
+        got = real(*args, **kwargs)
+        return {**got, "picked": list(got["picked"])[::-1]}
+
+    monkeypatch.setattr(pk, "pick", reversed_pick)
+    rc = _cli_main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge", "--sort", "input"])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _printed_indices(out) == [3, 2, 1, 0], out
+
+
+def test_R2_json_out_with_zero_picks_writes_no_file_and_keeps_an_old_one(tmp_path, capsys):
+    """``--json --out`` with nothing picked: exit 1, valid JSON with an empty
+    pick list, and no file written -- neither a new one nor over an existing
+    file (an empty write would be a 1-byte non-xyz file over the old one)."""
+    _frames, path = _four_frame_ensemble(tmp_path)
+    fresh = tmp_path / "fresh.xyz"
+    rc = _cli_main(["weddell", "pick", str(path), "--where", "CN=6", "--no-judge",
+                    "--json", "--out", str(fresh)])
+    doc = json.loads(capsys.readouterr().out)
+    assert rc == 1 and doc["picked"] == [] and doc["note"]
+    assert not fresh.exists()
+    old = tmp_path / "old.xyz"
+    old.write_text("1\nkeep me\nPt 0 0 0\n", encoding="utf-8")
+    rc = _cli_main(["weddell", "pick", str(path), "--where", "CN=6", "--no-judge",
+                    "--json", "--out", str(old)])
+    capsys.readouterr()
+    assert rc == 1
+    assert old.read_text(encoding="utf-8") == "1\nkeep me\nPt 0 0 0\n"
