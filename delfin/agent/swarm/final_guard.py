@@ -260,6 +260,65 @@ def undelivered(run: str, tid: str, why: str) -> dict:
     return {"id": tid, "did": "held as undelivered", "why": why[:120]}
 
 
+def stages_arm_commits(run: str, task: dict) -> list[dict]:
+    """The integrator's arms with how many commits each branch is ahead —
+    the SAME read ``stages._arm_commits`` makes (stages.py:1114), moved here
+    so the door can compare the integrator's branch with its arms without
+    the stage module growing (the ratchet: stages.py is at its ceiling).
+    Arms of other runs are skipped: their worktrees are not this run's to
+    read (the same rule ``stages._arm_commits`` applies)."""
+    from . import gitrefs
+    try:
+        state = wave.load_state(run)
+    except wave.WaveError:
+        return []
+    repo = Path(state.get("repo") or ".")
+    out = []
+    for ref in task.get("collect") or []:
+        orun, _, otid = str(ref).partition("/")
+        if orun != run:
+            continue
+        a = (state.get("agents") or {}).get(otid)
+        if not a:
+            continue
+        base = str((a.get("task") or {}).get("base") or gitrefs.DEFAULT_BASE)
+        try:
+            n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
+        except gitrefs.GIT_ERRORS:
+            n = 0
+        out.append({"id": otid, "branch": a["branch"], "commits": n})
+    return out
+
+
+#: The one line an integrator may write to merge nothing. The reason must be
+#: NON-empty: ``nothing to merge because`` with nothing after it names no
+#: reason, and the empty-branch final F1 measured carried exactly that shape.
+NO_MERGE_LINE = "nothing to merge because"
+
+
+def _no_merge_reason(wt: str) -> str | None:
+    """The reason in the member's ``scratch/PR.md``, read through
+    ``member_files`` (no link is followed: the file is the member's to
+    write), or None when no line names a reason. A line
+    ``nothing to merge because <non-empty reason>`` is the documented way an
+    integrator says its empty branch is intentional."""
+    from . import member_files
+    if not wt:
+        return None
+    try:
+        text = member_files.read_text(wt, "scratch/PR.md")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(NO_MERGE_LINE):
+            reason = line[len(NO_MERGE_LINE):].strip()
+            if reason:
+                return reason
+            return None
+    return None
+
+
 def final_guard(run: str, tid: str) -> dict | None:
     """Why ``tid`` may NOT be marked final at its current ending; None when
     the ending may close it.
@@ -319,4 +378,26 @@ def final_guard(run: str, tid: str) -> dict | None:
         held = claim_gate.integrator_end(run, tid, wt)
         if held:
             return held
+    # No final on a LIVE member (the F1 race, t-tui-p0 2026-12-27): the pass
+    # that called ``_mark_final`` may hold a state snapshot taken before a
+    # resume brought the member back — ``stages.advance`` skips members by
+    # the snapshot's liveness (stages.py:1266) and never re-examines a
+    # ``.final`` (stages.py:1263). THIS door re-reads the state FRESH, so a
+    # running session is never marked final mid-turn.
+    fresh = wave.load_state(run)["agents"].get(tid) or {}
+    if wave.member_alive(fresh):
+        return undelivered(run, tid,
+                           "final deferred: member is live")
+    # No empty-integrator final (F1: ``pkg-int`` final, 0 commits, arms
+    # ahead). ``branch_commits`` answers None when git cannot — unknown,
+    # which reads as "may have delivered" and does not refuse.
+    n = branch_commits(run, a.get("task") or {}, a)
+    if claim_gate.is_integrator(tid) and n == 0:
+        ahead = [x for x in stages_arm_commits(run, a.get("task") or {}) if x["commits"]]
+        if ahead:
+            reason = _no_merge_reason(wt)
+            if not reason:
+                return undelivered(run, tid,
+                                    "needs manager: empty integrator branch "
+                                    "while arms have commits")
     return None

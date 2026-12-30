@@ -770,6 +770,7 @@ from .final_guard import (  # noqa: F401
     branch_commits as _branch_commits,
     undelivered as _undelivered,
     final_guard as _final_guard)
+from . import final_nudge
 
 
 #: The note a member is resumed with when its worktree still carries work it
@@ -1650,6 +1651,8 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
                 continue
             done.append({"id": tid, "did": "asked for a real run"})
         else:
+            nudged = final_nudge.stage_final_nudge(run, tid, d, task, a, res, busy)
+            if nudged is not None: done.append(nudged); continue  # one line: the ratchet
             # P5: EVERY lander final mark goes through the hold. Before this,
             # "land-test findings" -> "asked for a real run" -> "final: ended
             # twice without asking" reached final with no clean result at all:
