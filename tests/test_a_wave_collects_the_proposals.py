@@ -97,7 +97,7 @@ def wave_run(tmp_path, monkeypatch):
         "p1-a1": {"worktree": str(wt_a), "log": str(root / run / "p1-a1.log"),
                   "started": time.time(),
                   "task": {"model": "m1",
-                           "brief": compose.LANDING_RULES["P"]}},
+                           "brief": "PROPOSALS DUTY"}},
         "zz-land": {"worktree": str(wt_l), "log": str(root / run / "zz-land.log"),
                     "started": time.time(),
                     "task": {"model": "m2",
@@ -133,7 +133,7 @@ def test_identical_rows_merge_with_their_members(wave_run, capsys):
                                  "line": 10, "what": "guard skips empty"}]}))
     state_path = root / run / "state.json"
     state = json.loads(state_path.read_text())
-    state["agents"]["zz-land"]["task"]["brief"] = compose.LANDING_RULES["P"]
+    state["agents"]["zz-land"]["task"]["brief"] = "PROPOSALS DUTY"
     state_path.write_text(json.dumps(state))
     code = cli.main(["swarm", "wave", "proposals", run, "--json"])
     assert code == 0
