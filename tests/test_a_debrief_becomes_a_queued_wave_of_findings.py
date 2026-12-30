@@ -80,15 +80,16 @@ def _debrief(tmp_path: Path, name: str, findings: list[dict]) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _roster_and_families(monkeypatch):
-    """The operator's roster, in a temporary setting, and its families."""
+def _roster_and_families(monkeypatch, tmp_path):
+    """The operator's roster, in a temporary setting, and its families. The
+    waves root is this test's own: a staged run is a directory under it, and
+    a root shared between tests would carry one test's staging into the next."""
     from delfin.agent.swarm import rework
     monkeypatch.setattr(rework.land, "MODEL_FAMILY",
                         dict(rework.land.MODEL_FAMILY, **_FAMILIES))
     monkeypatch.setattr(wave, "settings",
                         lambda: dict(wave._DEFAULTS, rework_roster=_ROSTER,
-                                     waves_root=str(Path(os.environ.get(
-                                         "PYTEST_TMPDIR", "/tmp")) / "wff-waves"),
+                                     waves_root=str(tmp_path / "waves"),
                                      min_available_gb=0, max_load_per_core=1e9,
                                      max_parallel=1,
                                      slice=f"delfin-test-{os.getpid()}.slice"))
@@ -222,38 +223,95 @@ def test_an_unreadable_forge_refuses_and_queues_nothing(repo, tmp_path, capsys):
 
 # -- 3. --queue writes the queue atomically --------------------------------
 
-def test_queue_appends_an_entry_and_records_the_signatures(repo, tmp_path, capsys):
-    """``--queue`` writes the spec, the entry and the seen file.
+def test_queue_stages_the_wave_and_starts_nothing(repo, tmp_path, capsys):
+    """``--queue`` STAGES the wave for a person's approval; nothing starts it.
 
-    Fails if the entry is not appended, if the spec it names is absent, or if
-    the signature is not recorded -- a second run would then re-queue it.
+    Fails (RED on the base) if ``--queue`` writes an ``ops/queue/queue.json``
+    entry: the operator's starter starts every ``state == "queued"`` swarm
+    entry whose ``when`` all hold, and ``all([])`` is True, so the base's
+    ``{"when": [], "state": "queued"}`` entry started on the starter's next
+    loop with no person involved. Fails as well if the staged run is not held
+    by the approval gate, or if the signature is not recorded.
     """
+    from delfin.agent.swarm import approval
     d = _debrief(tmp_path, "pi.json", [_finding()])
     assert _cli("from-findings", str(d), "--repo", str(repo),
                 "--queue", "--name", "w900") == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["queued"] is True and out["name"] == "w900"
-    qdir = repo / "ops" / "queue"
-    spec = json.loads((qdir / "w900-spec.json").read_text())
-    assert spec["packages"] and spec["arms"] and spec["reviewer"] and spec["lander"]
-    assert spec["base"] == "origin/main"
-    entry = json.loads((qdir / "queue.json").read_text())["entries"][0]
-    assert entry == {"name": "w900", "when": [], "owner": "swarm",
-                     "why": spec["why"], "spec": "w900-spec.json",
-                     "state": "queued"}
-    seen = json.loads((qdir / "findings_seen.json").read_text())["signatures"]
-    assert seen == spec["findings"]
-    # The second run finds its own signature and queues nothing new.
+    assert out["staged"] is True and out["started"] is False, out
+    assert out["name"] == "w900" and "approve w900" in out["awaiting"], out
+    # Nothing a starter reads: no queue file, so no entry it would start.
+    queue = repo / "ops" / "queue" / "queue.json"
+    assert not queue.exists(), queue.read_text()
+    # Staged the way a rework wave is: tasks + marker, no state, held.
+    run = wave.run_dir("w900")
+    tasks = json.loads((run / "tasks.json").read_text())
+    assert tasks and any(t["id"].startswith("fd-1-") for t in tasks), tasks
+    marker = json.loads((run / "staged.json").read_text())
+    assert marker["origin"] == "findings" and marker["findings"], marker
+    assert "pr" not in marker, marker
+    assert not (run / "state.json").exists(), "the staged wave was started"
+    held = approval.hold_reason("w900")
+    assert "awaits a person's approval" in held, held
+    assert "swarm wave approve w900" in held, held
+    seen = json.loads((repo / "ops" / "queue" / "findings_seen.json")
+                      .read_text())["signatures"]
+    assert seen == marker["findings"]
+    # The second run finds its own signature and stages nothing new.
     assert _cli("from-findings", str(d), "--repo", str(repo),
                 "--queue", "--name", "w901") == 1
     assert "nothing left to queue" in capsys.readouterr().out
-    assert len(json.loads((qdir / "queue.json").read_text())["entries"]) == 1
+    assert not wave.run_dir("w901").exists()
 
 
-def test_the_same_name_is_refused_rather_than_queued_twice(repo, tmp_path, capsys):
-    """A second entry of one name is refused: the tick would start it twice.
+def test_a_staged_findings_wave_needs_a_persons_approval(repo, tmp_path, capsys):
+    """The approval gate is the rework gate, unchanged: no terminal, no
+    approval; an approval binds the task file's bytes; an edit after it makes
+    the approval stale and holds the run again. ``start_approved`` refuses
+    while the run is held -- no other path starts it.
 
-    Fails if enqueue appends unconditionally.
+    Fails if a findings marker is let through without an approval record, or
+    if the approval is not bound to the staged task file.
+    """
+    from delfin.agent.swarm import approval, rework
+    d = _debrief(tmp_path, "pi.json", [_finding()])
+    assert _cli("from-findings", str(d), "--repo", str(repo),
+                "--queue", "--name", "w903") == 0
+    capsys.readouterr()
+    with pytest.raises(rework.RecordError, match="awaits a person's approval"):
+        rework.start_approved("w903")
+    with pytest.raises(approval.ApprovalError, match="no terminal"):
+        approval.approve("w903", tty=False)
+    rec = approval.approve("w903", tty=True)
+    assert rec["pr"] is None and rec["tasks_sha256"], rec
+    assert approval.hold_reason("w903") == ""
+    tasks = wave.run_dir("w903") / "tasks.json"
+    tasks.write_text(tasks.read_text() + " ")
+    assert "stale" in approval.hold_reason("w903")
+    # A run name that is a PR number is still the rework wave of that PR.
+    assert rework.staged_run_name("1042") == "rework-1042"
+    assert rework.staged_run_name("w903") == "w903"
+
+
+def test_a_marker_that_only_claims_findings_holds_the_run(repo, tmp_path):
+    """``origin: findings`` without a signature list is not a findings marker:
+    the run is held for the marker's defect, as a marker naming no pr is."""
+    from delfin.agent.swarm import approval
+    run = wave.run_dir("w904")
+    run.mkdir(parents=True)
+    (run / "tasks.json").write_text("[]")
+    (run / "staged.json").write_text(json.dumps({"origin": "findings"}))
+    assert "names no pr" in approval.hold_reason("w904")
+    with pytest.raises(approval.ApprovalError):
+        approval.approve("w904", tty=True)
+    assert not approval.record_path("w904").exists()
+
+
+def test_the_same_name_is_refused_rather_than_staged_twice(repo, tmp_path, capsys):
+    """A second staging of one name is refused: it would replace a task file
+    a person may already have read.
+
+    Fails if ``stage`` writes over an existing run directory.
     """
     a = _debrief(tmp_path, "pi-a.json", [_finding()])
     b = _debrief(tmp_path, "pi-b.json", [_finding(kind="another refusal",
@@ -261,9 +319,25 @@ def test_the_same_name_is_refused_rather_than_queued_twice(repo, tmp_path, capsy
     assert _cli("from-findings", str(a), "--repo", str(repo),
                 "--queue", "--name", "w902") == 0
     capsys.readouterr()
+    before = (wave.run_dir("w902") / "tasks.json").read_bytes()
     assert _cli("from-findings", str(b), "--repo", str(repo),
                 "--queue", "--name", "w902") == 1
-    assert "already holds an entry named" in capsys.readouterr().out
+    assert "already exists under the waves root" in capsys.readouterr().out
+    assert (wave.run_dir("w902") / "tasks.json").read_bytes() == before
+
+
+def test_a_refusal_is_said_on_stderr_too(repo, tmp_path, capsys):
+    """A refusal reaches a person who reads stderr: the JSON stays on stdout
+    for the orchestrator, the reason is mirrored to stderr. Fails if the
+    handler prints the refusal on stdout only (the misuse invariant judges
+    stderr)."""
+    assert _cli("from-findings", str(tmp_path / "absent.json"),
+                "--repo", str(repo)) == 1
+    captured = capsys.readouterr()
+    assert "cannot read the debrief" in captured.out, captured.out
+    assert captured.err.startswith("ERROR: "), captured.err
+    assert "cannot read the debrief" in captured.err, captured.err
+    assert "Traceback" not in captured.err
 
 
 # -- 4. a debrief holding a secret-looking string is refused ----------------
@@ -368,40 +442,48 @@ def test_a_debrief_row_keeps_its_evidence_and_its_own_signature(
     assert "approved twice" in bodies, bodies
 
 
-def test_a_queued_spec_is_seen_even_with_the_seen_file_wiped(
+def test_a_staged_wave_is_seen_even_with_the_seen_file_wiped(
         repo, tmp_path, capsys):
-    """The dedupe backstop reads the SPEC a queue entry names.
+    """The dedupe backstop reads the STAGED marker under the waves root.
 
-    ``queue_entry`` holds ``{name, when, why, owner, spec, state}`` -- the
-    signature is in the spec file, never in the entry, so grepping the entry
-    matched nothing and ``queued_signatures`` answered an empty set while a
-    wave sat queued. With ``findings_seen.json`` lost (the case the docstring
-    names as the reason this backstop exists) every signature re-queued.
-
-    Fails if the spec file is not read: the second ``--queue`` succeeds and
-    the same finding is queued twice.
+    With ``findings_seen.json`` lost, the marker of the staged run still
+    names the signature. Fails if the markers are not read: the second
+    ``--queue`` succeeds and the same finding is staged twice.
     """
     from delfin.agent.swarm import findings as F
     d = _debrief(tmp_path, "pi.json", [_finding()])
     assert _cli("from-findings", str(d), "--repo", str(repo), "--queue",
                 "--name", "run-a") == 0
     capsys.readouterr()
-    spec_path = repo / "ops" / "queue" / "run-a-spec.json"
-    assert spec_path.is_file(), sorted((repo / "ops" / "queue").iterdir())
-    # The signature is in the spec, not in the entry.
-    assert F._SIG_TOKEN.findall(spec_path.read_text()), "no sig in the spec"
-    assert F.queued_signatures(repo), "a queued spec has no signature"
-    # The seen file -- the other dedupe path -- is gone.
+    assert F.staged_signatures(), "a staged marker has no signature"
     (repo / "ops" / "queue" / "findings_seen.json").unlink()
     assert _cli("from-findings", str(d), "--repo", str(repo), "--queue",
                 "--name", "run-b") == 1
     out = capsys.readouterr().out
-    assert "already named" in out, out
-    assert not (repo / "ops" / "queue" / "run-b-spec.json").exists()
+    assert "a staged wave" in out, out
+    assert not wave.run_dir("run-b").exists()
+
+
+def test_a_spec_in_the_operators_queue_is_still_seen(repo, tmp_path, capsys):
+    """A signature in a spec the operator's queue names is not staged again
+    (``queued_signatures``): this module no longer writes that queue, but a
+    person's hand-written entry is still an "already asked for"."""
+    from delfin.agent.swarm import findings as F
+    f = _finding()
+    sig = F.signature(f)
+    q = repo / "ops" / "queue"
+    (q / "hand-spec.json").write_text(json.dumps({"findings": [sig]}))
+    (q / "queue.json").write_text(json.dumps(
+        {"entries": [{"name": "hand", "spec": "hand-spec.json",
+                      "state": "queued", "when": ["merged:1"]}]}))
+    d = _debrief(tmp_path, "pi.json", [f])
+    assert _cli("from-findings", str(d), "--repo", str(repo), "--queue",
+                "--name", "run-c") == 1
+    assert "a queued wave spec" in capsys.readouterr().out
 
 
 def test_a_run_name_that_is_a_path_is_refused(repo, tmp_path, capsys):
-    """``--name`` becomes ``ops/queue/<name>-spec.json``: it must BE a name.
+    """``--name`` becomes a run directory under the waves root: it must BE a name.
 
     ``wave.run_dir`` has always refused a run name that is not letters,
     digits, ``.``, ``_`` and ``-``; the queue verb joined its ``--name`` into
@@ -420,3 +502,32 @@ def test_a_run_name_that_is_a_path_is_refused(repo, tmp_path, capsys):
     assert sorted(p.name for p in queue.iterdir()) == [], \
         sorted(p.name for p in queue.iterdir())
     assert not (repo / "escaped-spec.json").exists()
+    assert not wave.root().exists() or not any(wave.root().iterdir())
+
+
+def test_a_package_brief_names_no_pr_and_carries_the_target(repo, tmp_path,
+                                                            capsys):
+    """A finding has no PR: its brief must not say "REWORK of draft PR" nor
+    "keep the PR's scope" (the rework preamble), must carry where the finding
+    was met (redacted), and must not print "in 0 file(s)" for a debrief row
+    that names no file.
+
+    Fails on the reused rework preamble, on a lost target, on an unredacted
+    home path in the target, and on the zero-file sighting line.
+    """
+    rows = [{"kind": "repeat_refusal", "count": 3, "gate": "sandbox",
+             "signature": "repeat_refusal|sandbox|read_file|x",
+             "tools": ["read_file"],
+             "target": "/home/alice-private/notes/diagnosis.txt",
+             "turns": [], "lines": [],
+             "evidence": "the same read was refused three times",
+             "suggestion": "a refused read is not retried unchanged"}]
+    d = _debrief(tmp_path, "pi.json", rows)
+    assert _cli("from-findings", str(d), "--repo", str(repo)) == 0
+    spec = json.loads(capsys.readouterr().out)
+    body = spec["packages"][0]["body"]
+    assert body.startswith("FINDING from a session debrief"), body[:200]
+    assert "REWORK of draft PR" not in body and "PR's scope" not in body, body
+    assert "It was met on: " in body, body
+    assert "alice-private" not in body and "diagnosis" not in body, body
+    assert "in 0 file(s)" not in body, body

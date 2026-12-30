@@ -2,8 +2,7 @@
 
 The Pi runs its own DELFIN sessions and writes debriefs of what those
 sessions ran into. This module turns one or more debriefs into the wave spec a
-person (or the tick) can start, and refuses to re-queue anything already asked
-for:
+person can approve, and refuses to re-queue anything already asked for:
 
   `group`          findings are grouped by SIGNATURE across files, so the same
                    refusal met in two modules is one package with two
@@ -18,11 +17,14 @@ for:
                    at most ``MAX_PACKAGES`` of them: a wave larger than that
                    cannot be reviewed, and the rest wait for the next one.
 
-Nothing here starts or merges anything. ``--queue`` appends one entry
-``{name, when: [], why, owner: swarm, spec, state: queued}`` to
-``ops/queue/queue.json`` atomically and records the signatures it queued; the
-wave it describes lands through the same draft-PR and person's-merge gate as
-every other wave (``swarm/land.py``).
+Nothing here starts or merges anything. ``--queue`` STAGES the wave
+(:func:`stage`): the composed ``tasks.json`` and a ``staged.json`` marker in
+the run directory, the shape ``rework.stage_from_record`` writes, so the run
+starts only on ``delfin-agent swarm wave approve <name>`` at a terminal
+(``swarm/approval.py``). It never writes ``ops/queue/queue.json``, whose
+starter would start an entry with an empty ``when`` on its own. The wave then
+lands through the same draft-PR and person's-merge gate as every other wave
+(``swarm/land.py``).
 
 PRIVACY. A debrief never carries what the person wrote, file contents, tool
 output, a URL's query string, a token, a private host name or an account name.
@@ -287,7 +289,8 @@ def sightings(findings: Iterable[dict]) -> dict[str, dict]:
         g = groups.setdefault(sig, {
             "signature": sig, "kind": str(f.get("kind") or ""),
             "tool": str(f.get("tool") or ""), "codes": [], "gates": [],
-            "files": [], "excerpts": [], "suggestion": str(f.get("suggestion") or ""),
+            "files": [], "targets": [], "excerpts": [],
+            "suggestion": str(f.get("suggestion") or ""),
             "count": 0, "sightings": 0, "_seen": set(),
         })
         seen = (f.get("_debrief") or "", str(f.get("file") or ""))
@@ -295,7 +298,8 @@ def sightings(findings: Iterable[dict]) -> dict[str, dict]:
             g["_seen"].add(seen)
             g["sightings"] += 1
         g["count"] += int(f.get("count") or 1)
-        for key, into in (("code", "codes"), ("gate", "gates"), ("file", "files")):
+        for key, into in (("code", "codes"), ("gate", "gates"), ("file", "files"),
+                          ("target", "targets")):
             value = str(f.get(key) or "").strip()
             if value and value not in g[into]:
                 g[into].append(value)
@@ -455,7 +459,9 @@ def named_before(groups: dict[str, dict], *, repo: str | Path = ".",
     text = pr_bodies(repo) if bodies is None else bodies
     named_in_text = set(_SIG_TOKEN.findall(text))
     known = set(already) if already is not None else set()
-    known |= seen_signatures(repo) | queued_signatures(repo) | named_in_text
+    staged = staged_signatures()
+    known |= (seen_signatures(repo) | queued_signatures(repo) | staged
+              | named_in_text)
     todo: dict[str, dict] = {}
     named: dict[str, str] = {}
     for sig, g in groups.items():
@@ -467,6 +473,8 @@ def named_before(groups: dict[str, dict], *, repo: str | Path = ".",
                 where.append(SEEN_FILE)
             if sig in queued_signatures(repo):
                 where.append("a queued wave spec")
+            if sig in staged:
+                where.append("a staged wave")
             named[sig] = "already named in " + (", ".join(dict.fromkeys(where))
                                                 or "a signature a caller passed")
             continue
@@ -490,7 +498,8 @@ def _package_id(index: int, g: dict) -> str:
 
 def _evidence(g: dict) -> str:
     """The measured part of a package brief: counts and codes, redacted."""
-    lines = [f"- sightings: {g['sightings']} (in {len(g['files'])} file(s))",
+    where = f" (in {len(g['files'])} file(s))" if g["files"] else ""
+    lines = [f"- sightings: {g['sightings']}{where}",
              f"- occurrences: {g['count']}"]
     if g["tool"]:
         lines.append(f"- tool: {redacted(g['tool'])}")
@@ -500,9 +509,31 @@ def _evidence(g: dict) -> str:
         lines.append("- the gate that spoke: " + ", ".join(redacted(x) for x in g["gates"]))
     if g["files"]:
         lines.append("- seen in: " + ", ".join(redacted(f) for f in g["files"][:8]))
+    if g.get("targets"):
+        lines.append("- target(s): " + ", ".join(redacted(t) for t in g["targets"][:4]))
     for excerpt in g["excerpts"][:3]:
         lines.append(f"- DELFIN's own words: \"{redacted(excerpt)}\"")
     return "\n".join(lines)
+
+
+#: The first paragraph of a from-findings package brief. Its own text, not
+#: ``rework.BRIEF_PREAMBLE``: that one starts "REWORK of draft PR #..." and
+#: tells the member to keep a PR's scope, and a finding has no PR yet.
+FINDING_PREAMBLE = (
+    "FINDING from a session debrief: no pull request exists for it yet "
+    "(branch {branch} = your base). {target} Fix the behaviour the finding "
+    "names, with a test RED on the base for the stated reason and GREEN "
+    "after; tests machine-independent; keep to this one finding.")
+
+
+def _target_line(g: dict) -> str:
+    """Where the finding was met, redacted -- or that it names no target, so
+    the member knows the tool and the evidence are all that was measured."""
+    targets = [redacted(t) for t in g.get("targets") or [] if redacted(t)]
+    if targets:
+        return "It was met on: " + ", ".join(targets[:4]) + "."
+    return ("The finding names no target: the tool and the evidence below are "
+            "all that was measured.")
 
 
 def package(index: int, g: dict, *, base: str) -> dict:
@@ -511,7 +542,7 @@ def package(index: int, g: dict, *, base: str) -> dict:
     rules = compose._rules_text(compose.COMMIT_RULES + compose.BUILD_RULES,
                                land_ref=land_ref, base=base)
     body = "\n".join([
-        rework.BRIEF_PREAMBLE.format(pr="(a debrief finding)", branch=base),
+        FINDING_PREAMBLE.format(branch=base, target=_target_line(g)),
         "",
         f"FINDING {g['signature']} of kind {redacted(g['kind'])}.",
         "",
@@ -588,13 +619,13 @@ def spec(todo: dict[str, dict], *, name: str, roster: dict | None = None,
     }
 
 
-# -- the queue ----------------------------------------------------------------
+# -- staging ------------------------------------------------------------------
 
 def _run_name(name: str) -> str:
     """The run name, refused unless it is one.
 
-    ``enqueue`` joins it into ``ops/queue/<name>-spec.json``, so an
-    unvalidated ``--name`` writes wherever it points: measured
+    ``stage`` joins it into the waves root, so an unvalidated ``--name``
+    writes wherever it points: measured (when it named a queue spec file)
     ``--name ../../escaped`` created ``ops/escaped-spec.json`` and
     ``--name /tmp/x`` created ``/tmp/x-spec.json``. ``wave.run_dir`` already
     refuses a run name that is not letters, digits, ``.``, ``_`` and ``-``
@@ -607,64 +638,96 @@ def _run_name(name: str) -> str:
     if got and not wave._ID.match(got):
         raise DebriefError(
             f"a run name is letters, digits, '.', '_' and '-' and at most 64 "
-            f"characters (got {name!r}): it names a spec file inside "
-            "ops/queue, so a path here would write outside the queue")
+            f"characters (got {name!r}): it names a run directory under the "
+            "waves root, so a path here would write outside it")
     return got
 
 
-def queue_entry(the_spec: dict, *, name: str) -> dict:
-    """One ``ops/queue/queue.json`` entry, in the shape already there."""
-    return {"name": name, "when": [], "why": the_spec.get("why") or "",
-            "owner": "swarm", "spec": f"{name}-spec.json", "state": "queued"}
+def stage(repo: str | Path, the_spec: dict, *, name: str) -> dict:
+    """Compose the wave and STAGE it for a person's approval; start nothing.
 
+    The same path a rework wave takes (``rework.stage_from_record``): the
+    composed ``tasks.json`` and a ``staged.json`` marker are written into the
+    run directory under the waves root, and the run starts only when a person
+    runs ``delfin-agent swarm wave approve <name>`` at a terminal
+    (``swarm/approval.py``), the approval bound to that task file by sha256 and
+    re-checked at every member launch. No entry is written to the operator's
+    ``ops/queue/queue.json``: its starter starts every ``queued`` swarm entry
+    whose ``when`` holds, and an empty ``when`` always holds.
 
-def enqueue(repo: str | Path, the_spec: dict, *, name: str) -> dict:
-    """Write the spec and append the queue entry, atomically, under one lock.
-
-    The queue is read, one entry appended and the whole file replaced by a
-    rename (``state_file.write_json_atomic``), while ``wave._flock`` holds the
-    queue's lock: the read-modify-write is the whole point, and two ticks that
-    each read the file, appended, and wrote it back would drop one another's
-    entry. The spec is written FIRST, so an entry never names a spec that does
-    not exist; the seen file is written LAST, so a crash between them re-queues
-    (visible) rather than losing a finding (invisible).
+    The run directory must not exist yet: a second staging of one name would
+    replace a task file a person may already have read. The seen file is
+    written LAST, so a crash before it re-stages (visible) rather than losing a
+    finding (invisible).
     """
     repo = Path(repo)
-    d, queue_path, seen_path = _queue_paths(repo)
-    # BEFORE the directory is created or any path is joined: `name` becomes
-    # `<name>-spec.json` inside the queue, and an unchecked one writes outside
-    # it (see _run_name).
+    _, _, seen_path = _queue_paths(repo)
+    # BEFORE any path is joined: an unchecked name writes outside the root.
     name = _run_name(name)
-    d.mkdir(parents=True, exist_ok=True)
-    spec_path = d / f"{name}-spec.json"
-    with wave._flock(d / ".queue.lock"):
-        body = _read_json(queue_path, "the wave queue")
-        entries = (body.get("entries") if isinstance(body, dict) else body) or []
-        if not isinstance(entries, list):
-            raise DebriefError(f"the wave queue at {queue_path} holds no list "
-                               "of entries and nothing is appended to it")
-        for entry in entries:
-            if isinstance(entry, dict) and str(entry.get("name") or "") == name:
-                raise DebriefError(
-                    f"the queue already holds an entry named {name!r}; a second "
-                    "one would name the same run twice and the tick would start "
-                    "it twice. Choose another --name")
-        write_json_atomic(spec_path, the_spec, mode=0o644, indent=1, newline=True)
-        rows = list(entries) + [queue_entry(the_spec, name=name)]
-        write_json_atomic(queue_path, {"entries": rows}, mode=0o644, indent=1,
-                          newline=True)
-        seen = _read_json(seen_path, "the findings seen file")
-        got = (seen.get("signatures") if isinstance(seen, dict) else seen) or []
-        if not isinstance(got, list):
-            raise DebriefError(f"the findings seen file at {seen_path} holds no "
-                               "list of signatures")
-        merged = list(dict.fromkeys([str(s) for s in got]
-                                    + list(the_spec.get("findings") or [])))
-        write_json_atomic(seen_path, {"signatures": merged}, mode=0o600,
-                          indent=1, newline=True)
-    return {"queued": True, "name": name, "spec": str(spec_path),
-            "queue": str(queue_path), "entries": len(rows),
-            "signatures": len(the_spec.get("findings") or [])}
+    try:
+        d = wave.run_dir(name)
+    except wave.WaveError as exc:
+        raise DebriefError(str(exc)) from exc
+    if d.exists():
+        raise DebriefError(
+            f"a run named {name!r} already exists under the waves root; staging "
+            "it again would replace a wave a person may already have read. "
+            "Choose another --name")
+    try:
+        tasks = compose.compose(
+            name, the_spec["packages"], arms=the_spec["arms"],
+            integrator=the_spec["integrator"], lander=the_spec["lander"],
+            reviewer=the_spec["reviewer"], fixer=the_spec["fixer"],
+            base=the_spec["base"], stages=STAGES)
+    except wave.WaveError as exc:
+        raise DebriefError(f"the wave cannot be composed: {exc}") from exc
+    d.mkdir(parents=True)
+    wave._write_task_list(d, tasks)
+    write_json_atomic(d / "staged.json",
+                      {"origin": "findings", "findings": the_spec["findings"],
+                       "repo": str(repo.resolve()), "tasks": len(tasks),
+                       "priority": rework.REWORK_PRIORITY},
+                      mode=0o644, ensure_ascii=True)
+    try:
+        wave.record(name, "findings_staged", "", tasks=len(tasks),
+                    findings=the_spec["findings"],
+                    next_step=f"`delfin-agent swarm wave approve {name}`")
+    except OSError:
+        pass
+    seen = _read_json(seen_path, "the findings seen file")
+    got = (seen.get("signatures") if isinstance(seen, dict) else seen) or []
+    if not isinstance(got, list):
+        raise DebriefError(f"the findings seen file at {seen_path} holds no "
+                           "list of signatures")
+    merged = list(dict.fromkeys([str(s) for s in got]
+                                + list(the_spec.get("findings") or [])))
+    seen_path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(seen_path, {"signatures": merged}, mode=0o600,
+                      indent=1, newline=True)
+    return {"staged": True, "started": False, "name": name,
+            "tasks": len(tasks), "signatures": len(the_spec["findings"]),
+            "awaiting": ("a person's approval: delfin-agent swarm wave "
+                         f"approve {name}")}
+
+
+def staged_signatures() -> set[str]:
+    """The signatures of every from-findings wave staged under the waves root.
+
+    The dedupe backstop for a lost seen file: a staged marker names the
+    signatures it was composed from. An unreadable marker REFUSES -- a dedupe
+    that cannot see what is staged re-stages it.
+    """
+    out: set[str] = set()
+    try:
+        markers = sorted(wave.root().glob("*/staged.json"))
+    except (OSError, wave.WaveError):
+        return out
+    for marker in markers:
+        body = _read_json(marker, "a staged wave marker")
+        if isinstance(body, dict) and body.get("origin") == "findings":
+            out.update(str(s) for s in body.get("findings") or []
+                       if _SIG_TOKEN.fullmatch(str(s or "")))
+    return out
 
 
 # -- the verb -----------------------------------------------------------------
@@ -674,9 +737,9 @@ def from_findings(paths: list[str], *, name: str = "", queue: bool = False,
                   base: str = "origin/main", bodies: str | None = None) -> dict:
     """Read the debriefs, drop what is already asked for, and answer the spec.
 
-    The one function the CLI and the MCP tool call. With ``queue`` it also
-    writes the spec, the queue entry and the seen signatures, and answers
-    :func:`enqueue`'s record instead of the bare spec.
+    The one function the CLI calls. With ``queue`` it also STAGES the wave
+    for a person's approval and records the seen signatures, and answers
+    :func:`stage`'s record instead of the bare spec.
     """
     if not paths:
         raise DebriefError("name at least one debrief file")
@@ -696,14 +759,12 @@ def from_findings(paths: list[str], *, name: str = "", queue: bool = False,
                 "queued": False, "groups": len(groups),
                 "dropped": len(split["named"])}
     if not the_spec.get("findings"):
+        where = "; ".join(f"{sig} {why}" for sig, why in
+                          list(split["named"].items())[:4])
         raise DebriefError(
             "every signature in these debriefs is already named in an open "
-            "pull request, a queued spec or the seen file: there is nothing "
-            "left to queue")
-    if name:
-        out = enqueue(repo, the_spec, name=run)
-        out["dropped"] = len(split["named"])
-        return out
-    # Without --name the run name is derived from the signatures, and a run
-    # whose name came from a random suffix would be a new run every night.
-    return enqueue(repo, the_spec, name=run)
+            "pull request, a queued spec, a staged wave or the seen file: "
+            f"there is nothing left to queue ({where})")
+    out = stage(repo, the_spec, name=run)
+    out["dropped"] = len(split["named"])
+    return out

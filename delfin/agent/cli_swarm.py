@@ -136,13 +136,15 @@ def _add_approve_parser(wsub) -> None:
              "until a person does this",
         description="delfin/agent/swarm/approval.py: the tick composes and "
                     "STAGES a rework wave from a review record and never "
-                    "starts it. This command writes the person's approval "
+                    "starts it (`wave from-findings --queue` stages its "
+                    "wave the same way). This command writes the person's approval "
                     "under <waves_root>/.operator/approvals/ (outside every "
                     "member tree, 0600), bound to the staged tasks.json by "
                     "sha256 -- a task file edited afterwards is refused as "
                     "stale -- then starts the wave it approved. It refuses "
                     "without a terminal: the terminal is the person.")
-    w.add_argument("target", help="The PR number, or the run name (rework-<pr>)")
+    w.add_argument("target", help="The PR number, or the staged run's name "
+                                  "(rework-<pr>, or a from-findings run)")
     w.add_argument("--repo", default="",
                    help="Repository to start the wave in "
                         "(default: the one recorded when it was staged)")
@@ -747,8 +749,7 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         from .swarm import wave as _wave
         run = ""
         try:
-            run = (args.target if str(args.target).startswith("rework-")
-                   else rework._rework_run(args.target))
+            run = rework.staged_run_name(args.target)
             rec = approval.approve(run)      # refuses without a terminal
             out = rework.start_approved(run, repo=args.repo or None)
         except (approval.ApprovalError, rework.RecordError, _wave.WaveError) as exc:
