@@ -4833,51 +4833,6 @@ def cmd_scheduler(args: argparse.Namespace) -> int:
     return 0
 
 
-def _doctor_repair(results: list) -> int:
-    """The `--repair` ask-loop: one approval per fixable step, in order.
-
-    Refuses to repair at all unless stdin is a terminal -- a piped or
-    scripted call must never click through an approval the user did not
-    give. Every step carries what it changes and how to undo it; the user
-    approves each before it runs, and a declined step changes nothing.
-    Returns the doctor's non-zero-exit convention for repair failures.
-    """
-    from . import repair as _repair
-
-    steps = _repair.plan(results)
-    if not steps:
-        print("Nothing machine-actionable to repair "
-              "(the failing checks need a human fix).")
-        return 0
-    if not sys.stdin.isatty():
-        print("Repair needs a terminal to ask about each step; refusing. "
-              "Run `doctor --repair` in a terminal to approve repairs one "
-              "at a time.", file=sys.stderr)
-        return 1
-    failed = False
-    for step in steps:
-        print(f"[{step['id']}] {step['what']}")
-        print(f"    undo: {step['undo']}")
-        try:
-            answer = input("Apply this repair step? [y/N] ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print(file=sys.stderr)
-            print("Aborted; no further steps were applied.", file=sys.stderr)
-            return 1
-        if answer not in ("y", "yes"):
-            print("Skipped.")
-            continue
-        outcome = _repair.apply(step, approved=True)
-        if outcome.get("ok"):
-            print(f"Applied ({outcome.get('status', 'ok')}); "
-                  f"undo: {outcome.get('undo', '')}")
-        else:
-            failed = True
-            status = outcome.get("status", "failed")
-            print(f"Failed to apply: {status}", file=sys.stderr)
-    return 1 if failed else 0
-
-
 def cmd_audit(args: argparse.Namespace) -> int:
     """``delfin-agent audit verify|last|rotate``.
 
@@ -4888,32 +4843,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
     """
     from .audit_cmd import run
     return run(args)
-
-
-def cmd_doctor(args: argparse.Namespace) -> int:
-    """One-surface prerequisite report: docs index, credentials,
-    binaries, Python deps, MCP servers, scheduler, attention inbox,
-    benchmark ground truth, memory store, disk space.
-
-    Exit code 1 when any check FAILs (warnings alone exit 0), so the
-    command is scriptable as a pre-flight gate. With `--repair`, prompts
-    in a terminal about each fixable step and applies those approved; the
-    exit code is the repair's own (0 = nothing to repair or all steps
-    applied/skipped, 1 = refusal or a failed step).
-    """
-    from . import doctor as _doc
-
-    workspace = getattr(args, "workspace", "") or None
-    # fast=False is the doctor's network path. No caller reached it before
-    # --live: MCP reachability and the live key checks existed and nothing
-    # in the product could run them.
-    results = _doc.run_doctor(
-        workspace, fast=not getattr(args, "live", False))
-    if not getattr(args, "repair", False):
-        print(_doc.format_doctor(results))
-        return 1 if any(r.get("status") == "FAIL" for r in results) else 0
-    print(_doc.format_doctor(results))
-    return _doctor_repair(results)
 
 
 def _load_limits() -> dict:
@@ -5270,40 +5199,6 @@ def _add_boundary_flags(p: argparse.ArgumentParser) -> None:
                         "member, a schedule or the door is)")
 
 
-def cmd_jobs(args: argparse.Namespace) -> int:
-    """The cluster's jobs from a terminal: read-only, answer when asked.
-
-    `jobs watch --on|--off|--status` manages the monitor daemon's
-    setting; the listing itself never starts or signals anything. A host
-    without squeue gets one line and exit 0 — missing is not failing.
-    """
-    import json as _json
-
-    from . import cli_jobs as _cj
-
-    action = getattr(args, "jobs_action", None)
-    if action == "watch":
-        if getattr(args, "on", False):
-            print(_cj.watch_set("on"))
-            return 0
-        if getattr(args, "off", False):
-            print(_cj.watch_set("off"))
-            return 0
-        print(_cj.watch_report())
-        return 0
-
-    try:
-        rows = _cj.collect_job_rows()
-    except _cj.SchedulerUnavailable as exc:
-        print(_cj.scheduler_note(0, exc))
-        return 0
-    if getattr(args, "json", False):
-        print(_json.dumps(rows, indent=2))
-    else:
-        print(_cj.render_jobs(rows))
-    return 0
-
-
 def _presence_key_for(name: str, session_id: str) -> str:
     """The address this session is known by, to a person and to a peer.
 
@@ -5507,200 +5402,6 @@ def cmd_prompt_size(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     print(format_prompt_size_report(report))
-    return 0
-
-
-def cmd_metrics(args: argparse.Namespace) -> int:
-    """Record, show or compare one commit's row of numbers, per agent.
-
-    Input: the tree to measure (``--tree``, default the current directory),
-    ``--history`` for where rows are kept, and ``--bench-history`` for the
-    kept benchmark rounds (default: the ``bench history`` store). Output: one line of the kept
-    history, or the JSON row on stdout with ``--json``; exit 0.
-
-    Why this command exists: the three numbers it writes -- unreached
-    capabilities, the surface each agent is offered, and quality with its
-    spread -- were each computable and none of them was written down for a
-    commit, so "did the agents get better" had no data. ``compare`` is the
-    other half: it calls a difference better or worse ONLY when it is larger
-    than the spread of the repeats says it could be by chance.
-    """
-    from . import commit_metrics as _cm
-
-    tree = Path(getattr(args, "tree", "") or ".")
-    action = getattr(args, "metrics_action", "") or ""
-    history = getattr(args, "history", "") or ""
-
-    if not action:
-        # Bare `metrics`: answer the question that was asked. `metrics record`
-        # is the only action that could be meant by default, but running it
-        # here would spend a minute measuring a tree for someone who wanted
-        # to see the options, so the options are what is printed.
-        _print_metrics_usage()
-        return 0
-
-    if action == "record":
-        row = _cm.build_row(tree, commit=getattr(args, "commit", "") or "")
-        if getattr(args, "json", False):
-            print(_cm.to_json(row))
-        else:
-            summary = _metrics_summary_line(row)
-            print(summary)
-        try:
-            path = _cm.record_row(row, Path(history) if history else None)
-        except OSError as exc:
-            # A round that was measured and not kept is the defect, so this
-            # is a failure rather than a warning: exiting 0 would let CI log
-            # a successful record that left nothing behind.
-            print(f"ERROR: measured but could not keep the row: {exc}",
-                  file=sys.stderr)
-            return 4
-        print(f"kept in {path}", file=sys.stderr)
-        return 0
-
-    path = _cm.history_path(Path(history) if history else None)
-    bench_root = getattr(args, "bench_history", "") or None
-
-    if action == "show":
-        rows = _cm.read_rows(path)
-        if not rows:
-            print(f"no rows in {path} -- run `delfin-agent metrics record` "
-                  f"first", file=sys.stderr)
-            return 1
-        commit = getattr(args, "commit", "") or ""
-        row = _cm.latest_for(rows, commit) if commit else rows[-1]
-        if row is None:
-            print(f"no kept row for commit {commit!r} in {path}",
-                  file=sys.stderr)
-            return 1
-        row = dict(row, quality=_cm.quality_for(row.get("commit", ""),
-                                                bench_root))
-        print(_cm.to_json(row) if getattr(args, "json", False)
-              else _metrics_summary_line(row))
-        return 0
-
-    if action == "compare":
-        rows = _cm.read_rows(path)
-        if not rows:
-            print(f"no rows in {path} -- nothing to compare", file=sys.stderr)
-            return 1
-        old_commit = getattr(args, "old", "") or ""
-        new_commit = getattr(args, "new", "") or ""
-        old = _cm.latest_for(rows, old_commit) if old_commit else rows[0]
-        new = _cm.latest_for(rows, new_commit) if new_commit else rows[-1]
-        missing = [c for c, r in ((old_commit, old), (new_commit, new)) if r is None]
-        if missing:
-            print(f"no kept row for {', '.join(repr(m) for m in missing)}",
-                  file=sys.stderr)
-            return 1
-        result = _cm.compare_rows(old, new, bench_history_root=bench_root)
-        print(_cm.to_json(result) if getattr(args, "json", False)
-              else _cm.format_comparison(result))
-        return 0
-
-    print(f"ERROR: unknown metrics action {action!r}", file=sys.stderr)
-    return 2
-
-
-def _print_metrics_usage() -> None:
-    """What `metrics` can do, printed when it is asked with no action."""
-    print(
-        "delfin-agent metrics -- one row of numbers per commit, per agent\n"
-        "\n"
-        "  metrics record   [--tree DIR] [--history DIR] [--commit LABEL] [--json]\n"
-        "      Measure a tree and append one row: how many capabilities the\n"
-        "      product does not reach, and what the generalist and every agent\n"
-        "      is offered. No model call, no key.\n"
-        "\n"
-        "  metrics show     [--commit PREFIX] [--history DIR] [--json]\n"
-        "      Print a kept row (default: the newest), with quality from the\n"
-        "      kept `bench nightly` rounds of that commit, per capability tag.\n"
-        "\n"
-        "  metrics compare  [--old PREFIX] [--new PREFIX] [--history DIR]\n"
-        "                   [--json]\n"
-        "      Two commits side by side: better / worse / within noise per\n"
-        "      number; quality from the kept benchmark rounds of each commit,\n"
-        "      within noise when the interval on the difference contains 0.\n"
-        "      --bench-history DIR reads another round store (show/compare).\n"
-        "\n"
-        "  metrics report   [--root DIR] [--coverage FILE] [--bench-history DIR]\n"
-        "      One tree, per NAME: which callables the product reaches, which\n"
-        "      it does not, which nothing anywhere names, the measured\n"
-        "      coverage (the nightly CI's coverage.xml, or a coverage.py JSON\n"
-        "      report) and the last graded benchmark round per model.\n"
-        "\n"
-        "  metrics diff BASE HEAD [--root DIR] [--coverage FILE]\n"
-        "      The same report at the merge base of BASE and HEAD and at\n"
-        "      HEAD, with what improved, what regressed and which dead names\n"
-        "      went away named. Both revisions are resolved to commits first.")
-
-
-def _metrics_summary_line(row: dict) -> str:
-    """One line: what the row is about, before the detail is asked for."""
-    reach = row.get("reachability") or {}
-    quality = row.get("quality") or {}
-    agents = row.get("agents") or {}
-    unreached = reach.get("unmounted")
-    ceiling = reach.get("ceiling")
-    repeats = quality.get("rounds") or 0
-    return (
-        f"commit {row.get('commit', '?')}: "
-        f"{unreached} unreached capabilit"
-        f"{'y' if unreached == 1 else 'ies'} (ceiling {ceiling}), "
-        f"{len(agents)} agent surface{'s' if len(agents) != 1 else ''}, "
-        f"quality {'not measured' if not repeats else f'from {repeats} kept rounds'}"
-    )
-
-
-def cmd_quality(args: argparse.Namespace) -> int:
-    """One read-only report: reachable / dead / measured-better.
-
-    ``metrics report`` scans one tree; ``metrics diff BASE HEAD`` extracts
-    the merge base of the two revisions and HEAD with ``git archive`` (the
-    working tree's uncommitted files must not leak into a BASE side) and
-    names what improved and what regressed. The scan itself is
-    :mod:`delfin.agent.quality`, which consumes the same
-    ``commit_metrics`` instrument the caller ratchet measures with.
-
-    Exit code: 0 only when the scan read a population AND every artifact
-    the operator named could be read. A root that is not that population,
-    a ``--coverage`` file that does not parse, and a revision that does not
-    resolve are all NOT measured -- each says so on stdout/stderr and exits
-    non-zero, because a zero for something that was never read reads as a
-    clean bill of health.
-    """
-    from pathlib import Path as _P
-
-    from . import quality as _q
-
-    root = _P(getattr(args, "root", "") or getattr(args, "tree", "") or
-              ".").resolve()
-    cov = getattr(args, "coverage", "") or None
-    bh = getattr(args, "bench_history", "") or None
-    action = getattr(args, "quality_action", "report")
-    if action == "report":
-        snap = _q.snapshot(root, coverage_json=cov, bench_history_root=bh)
-        print(_q.render_report(snap))
-        if not snap.measured:
-            print(f"ERROR: {root} was not measured", file=sys.stderr)
-            return 2
-        if snap.coverage_given and snap.coverage is None:
-            print(f"ERROR: {snap.coverage_note}", file=sys.stderr)
-            return 2
-        return 0
-    # diff
-    try:
-        text, measured = _q.diff_revs_text(
-            root, args.base, args.head,
-            coverage_json=cov, bench_history_root=bh)
-    except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-    print(text)
-    if not measured:
-        print("ERROR: a side of this diff was not measured (see above)",
-              file=sys.stderr)
-        return 2
     return 0
 
 
@@ -5945,6 +5646,27 @@ def cmd_watchpost(args: argparse.Namespace) -> int:
         import json as _json
         print(_json.dumps([f.as_dict() for f in findings], indent=2))
     return 0
+
+
+# The jobs, doctor and metrics leaves of this CLI live in cli_jobs.py,
+# cli_doctor.py and cli_metrics.py (the swarm/cli_swarm pattern: the owner
+# module holds the body and a configure_parser hook, cli.py holds one hook
+# call where the block was). These re-exports keep every old path working:
+# ``from delfin.agent.cli import cmd_doctor``, ``agent_cli.cmd_metrics`` and
+# main()'s ``refuses_agent(args, (..., cmd_doctor, ...))`` all see the same
+# objects as before the move. A patch on a name a moved body calls goes on
+# the module that now defines it (dev_map_docs.py, rule 1).
+from .cli_doctor import (  # noqa: F401  re-exported: old import paths
+    _doctor_repair,
+    cmd_doctor,
+)
+from .cli_jobs import cmd_jobs  # noqa: F401  re-exported: old import paths
+from .cli_metrics import (  # noqa: F401  re-exported: old import paths
+    _metrics_summary_line,
+    _print_metrics_usage,
+    cmd_metrics,
+    cmd_quality,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -7010,25 +6732,10 @@ def build_parser() -> argparse.ArgumentParser:
                           help="One tool (default: every waiting one)")
     pins_p.set_defaults(func=cmd_mcp_pins)
 
-    # doctor — aggregate prerequisite health report
-    doctor = sub.add_parser(
-        "doctor",
-        help="Check all prerequisites in one report (docs index, "
-             "credentials, binaries, deps, MCP, scheduler, inbox, "
-             "benchmark truth, memory store, disk); exit 1 on any FAIL",
-    )
-    doctor.add_argument("--workspace", default="",
-                        help="Workspace directory (default: current dir)")
-    doctor.add_argument("--live", action="store_true",
-                        help="Also ask the network: probe the MCP servers, "
-                             "check each stored provider key with its "
-                             "endpoint, and send the configured model one "
-                             "short prompt to see that it answers")
-    doctor.add_argument("--repair", action="store_true",
-                        help="Ask about, and apply with approval, every "
-                             "step that fixes a WARN/FAIL; refuses when stdin "
-                             "is not a terminal")
-    doctor.set_defaults(func=cmd_doctor)
+    # doctor — aggregate prerequisite health report; the parser block and the
+    # command live in cli_doctor.py (the swarm/cli_swarm pattern).
+    from .cli_doctor import configure_parser as _doctor_configure
+    _doctor_configure(sub)
 
     # audit verify|last|rotate|restart -- the audit log's hash chain; the
     # parser and the command live with the audit family (audit_cmd).
@@ -7154,96 +6861,10 @@ def build_parser() -> argparse.ArgumentParser:
     psize.set_defaults(func=cmd_prompt_size)
 
     # metrics — one row of numbers per commit: reachability, what each agent
-    # is offered, and quality with its spread. `compare` is the half that
-    # decides better / worse / within noise.
-    met = sub.add_parser(
-        "metrics",
-        help="Record, show or compare a commit's numbers per agent: unreached "
-             "capabilities, the tool surface and prompt size of the "
-             "generalist and every specialist, and quality with its spread",
-    )
-    met_sub = met.add_subparsers(dest="metrics_action", required=False)
-    met_rec = met_sub.add_parser(
-        "record", help="Measure this tree and append one row to the history")
-    met_rec.add_argument("--tree", default="",
-                         help="Tree to measure (default: the current directory)")
-    met_rec.add_argument("--history", default="",
-                         help="History directory or .jsonl file (default: "
-                              "~/.delfin/metrics_history)")
-    met_rec.add_argument("--commit", default="",
-                         help="Commit label for the row (default: read from "
-                              "the tree, with -dirty when it has changes)")
-    met_rec.add_argument("--json", action="store_true",
-                         help="Print the row as JSON")
-    met_rec.set_defaults(func=cmd_metrics)
-    met_show = met_sub.add_parser("show", help="Print a kept row")
-    met_show.add_argument("--commit", default="",
-                          help="Commit prefix to look up (default: the newest)")
-    met_show.add_argument("--history", default="", help="History to read")
-    met_show.add_argument("--json", action="store_true",
-                          help="Print the row as JSON")
-    met_show.add_argument("--bench-history", default="",
-                         help="Kept benchmark rounds to read quality from "
-                              "(default: the `bench history` store)")
-    met_show.set_defaults(func=cmd_metrics)
-    met_cmp = met_sub.add_parser(
-        "compare",
-        help="Two commits side by side: better / worse / within noise, "
-             "quality from the kept benchmark rounds")
-    met_cmp.add_argument("--old", default="",
-                         help="Older commit prefix (default: the oldest row)")
-    met_cmp.add_argument("--new", default="",
-                         help="Newer commit prefix (default: the newest row)")
-    met_cmp.add_argument("--history", default="", help="History to read")
-    met_cmp.add_argument("--json", action="store_true",
-                         help="Print the comparison as JSON")
-    met_cmp.add_argument("--bench-history", default="",
-                         help="Kept benchmark rounds to read quality from "
-                              "(default: the `bench history` store)")
-    met_cmp.set_defaults(func=cmd_metrics)
-    # The reachability/dead-name/coverage half LIVES beside record/show/
-    # compare rather than in a second command: `metrics` and the quality
-    # report ask the same instrument about the same commit, and two verbs
-    # for one question is how two answers drift apart. `report` names the
-    # rows for one tree, `diff` compares two revisions.
-    q_rep = met_sub.add_parser(
-        "report",
-        help="Per-name reachability, dead-code candidates, measured coverage "
-             "and the last benchmark per model for one tree (read only)",
-    )
-    q_rep.add_argument("--root", default="",
-                       help="Tree to scan (default: the current directory)")
-    q_rep.add_argument("--tree", default="",
-                       help="Same as --root (metrics' own spelling)")
-    q_rep.add_argument("--coverage", default="",
-                       help="Measured coverage: the nightly CI's "
-                            "coverage.xml (Cobertura) or a coverage.py "
-                            "JSON report; without it the coverage section "
-                            "says 'not measured'")
-    q_rep.add_argument("--bench-history", default="",
-                       help="Benchmark history root (default: the setting)")
-    q_rep.set_defaults(func=cmd_quality, quality_action="report")
-    q_diff = met_sub.add_parser(
-        "diff", help="Same report for two revisions, with better/worse named")
-    q_diff.add_argument("base", help="Base revision (commit, tag, HEAD~3)")
-    q_diff.add_argument("head", help="Head revision")
-    q_diff.add_argument("--root", default="",
-                        help="Repository to read (default: current directory)")
-    q_diff.add_argument("--tree", default="",
-                        help="Same as --root (metrics' own spelling)")
-    q_diff.add_argument("--coverage", default="",
-                        help="Measured coverage for the touched files: the "
-                             "nightly CI's coverage.xml or a coverage.py "
-                             "JSON report")
-    q_diff.add_argument("--bench-history", default="",
-                        help="Benchmark history root (default: the setting)")
-    q_diff.set_defaults(func=cmd_quality, quality_action="diff")
-    # A bare `metrics` must print what it can do. Without this the subparser
-    # leaves no `func` and main() raises `AttributeError: 'Namespace' object
-    # has no attribute 'func'` -- measured 2026-11-25. Defaulting the action
-    # to `record` instead would make the bare command spend 60 s measuring a
-    # tree for someone who asked what the options were.
-    met.set_defaults(func=cmd_metrics, metrics_action="")
+    # is offered, and quality with its spread; the parser block (record /
+    # show / compare / report / diff) and the handlers live in cli_metrics.py.
+    from .cli_metrics import configure_parser as _metrics_configure
+    _metrics_configure(sub)
 
     # friction — ranked refusals, slow turns and silent exits, with tasks
     fric = sub.add_parser(
@@ -7486,33 +7107,10 @@ def build_parser() -> argparse.ArgumentParser:
              "and the contract moved without a CONTRACT_VERSION bump")
     plugins_snapshot_p.set_defaults(func=_cmd_plugins)
 
-    # jobs — the cluster's jobs, read-only, without starting a session.
-    # Same query and watch files the monitor daemon uses (cli_jobs is
-    # the surface, job_monitor the mechanism).
-    jobs_p = sub.add_parser(
-        "jobs",
-        help="Your watched cluster jobs: id, state, elapsed, workspace "
-             "(read-only); `jobs watch` manages the monitor daemon",
-    )
-    jobs_p.add_argument("--json", action="store_true",
-                        help="Print the rows as JSON instead of the table")
-    jobs_p.set_defaults(func=cmd_jobs)
-
-    jobs_sub = jobs_p.add_subparsers(dest="jobs_action")
-    jobs_watch = jobs_sub.add_parser(
-        "watch",
-        help="Start, stop or report the job-monitor daemon (its setting "
-             "agent.job_monitor.enabled; the watch loop is LLM-free)",
-    )
-    jobs_watch.add_argument("--on", action="store_true",
-                            help="Enable job monitoring (persists the "
-                                 "setting; starts nothing)")
-    jobs_watch.add_argument("--off", action="store_true",
-                            help="Disable job monitoring (a running daemon "
-                                 "exits on its next pass)")
-    jobs_watch.add_argument("--status", action="store_true",
-                            help="Report daemon, setting and watched count "
-                                 "(default)")
+    # jobs — the cluster's jobs, read-only, without starting a session; the
+    # parser block and the command live in cli_jobs.py.
+    from .cli_jobs import configure_parser as _jobs_configure
+    _jobs_configure(sub)
 
     # ops status -- checkouts, dashboard servers, sessions and leftovers in
     # one read-only view (delfin/agent/ops_status.py). Every flag reads:
