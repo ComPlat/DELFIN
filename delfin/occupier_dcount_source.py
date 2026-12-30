@@ -1,6 +1,6 @@
 """Where OCCUPIER_candidates=dcount gets the parent d count, and how its candidates are kept.
 
-OCCUPIER_candidates=auto or manually (auto is the default) never reaches this module: every
+OCCUPIER_candidates=auto or custom (auto is the default) never reaches this module: every
 caller asks :func:`dcount_mode` first, so a run without the key writes the same
 inputs, names and OCCUPIER.txt as before.
 

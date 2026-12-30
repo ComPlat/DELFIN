@@ -80,7 +80,7 @@ def test_an_unknown_value_warns_with_did_you_mean_and_runs_as_auto(typo, guess, 
     validated = validate_control_config(parse_control_text(_control_text() + f"\nOCCUPIER_candidates={typo}\n"))
     assert validated["OCCUPIER_candidates"] == "auto"
     hint = f" (did you mean {guess}?)" if guess else ";"
-    assert any(f"OCCUPIER_candidates={typo} is not auto, manually, dcount or dcount_all" in r.getMessage()
+    assert any(f"OCCUPIER_candidates={typo} is not auto, custom, dcount or dcount_all" in r.getMessage()
                and hint in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
 
 

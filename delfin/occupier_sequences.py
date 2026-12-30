@@ -496,7 +496,7 @@ def _control_text_runs_auto(text: str) -> bool:
     """Whether a CONTROL text runs the auto workflow (its sequence blocks are generated, not the user's).
 
     With OCCUPIER_candidates set, resolve_occupier_candidates decides (auto and
-    dcount generate, manually keeps the user's blocks) -- the same answer every
+    dcount generate, custom keeps the user's blocks for every step) -- the same answer every
     other reader gets.  Without it the historical text check stands unchanged
     (a literal OCCUPIER_method=auto line), so older CONTROL files strip exactly
     what they always did.
@@ -510,10 +510,12 @@ def _control_text_runs_auto(text: str) -> bool:
     except Exception:  # noqa: BLE001 - unreadable text: the historical answer
         return legacy
     value = str(parsed.get("OCCUPIER_candidates") or "").strip()
+    if value.startswith("[") and value.endswith("]") and "OCCUPIER_method" not in parsed:
+        return True   # NEW_TEMPLATE's untouched choice list of the four modes: auto
     if not value or (value.startswith("[") and value.endswith("]")):
         return legacy
     from delfin.common.control_validator import resolve_occupier_candidates
-    return resolve_occupier_candidates(parsed) != "manually"
+    return resolve_occupier_candidates(parsed) != "custom"
 
 
 def remove_existing_sequence_blocks(

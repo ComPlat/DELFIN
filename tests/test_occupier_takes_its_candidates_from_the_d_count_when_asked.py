@@ -165,7 +165,7 @@ def test_the_keys_are_validated_and_default_to_auto():
 
 def test_the_older_occupier_method_is_still_read():
     validated = validate_control_config(_config(OCCUPIER_method="manually"))
-    assert (validated["OCCUPIER_candidates"], validated["OCCUPIER_method"]) == ("manually", "manually")
+    assert (validated["OCCUPIER_candidates"], validated["OCCUPIER_method"]) == ("custom", "manually")   # manually is custom since 30.12.2026
     assert not dcount_mode(validated)
 
 
@@ -182,8 +182,14 @@ def test_occupier_candidates_wins_over_a_contradicting_occupier_method(caplog):
     assert validated["OCCUPIER_method"] == "manually"
 
 
-def test_the_template_is_unchanged():
-    assert "OCCUPIER_candidates" not in TEMPLATE and "metal_oxidation_state" not in TEMPLATE
+def test_the_template_writes_the_four_modes_as_a_choice_list_and_nothing_else():
+    # user decision 30.12.2026: the shipped head offers the four modes in place of OCCUPIER_method=auto;
+    # OLD_TEMPLATE (the source of the defaults) still writes OCCUPIER_method=auto and no new key
+    from delfin.define import OLD_TEMPLATE
+    assert "\nOCCUPIER_candidates=[auto|custom|dcount|dcount_all]\n" in TEMPLATE
+    assert "OCCUPIER_method" not in TEMPLATE and "metal_oxidation_state" not in TEMPLATE
+    assert "OCCUPIER_initial_bs" not in TEMPLATE
+    assert "\nOCCUPIER_method=auto\n" in OLD_TEMPLATE and "OCCUPIER_candidates" not in OLD_TEMPLATE
 
 
 # ------------------------------------------------- the record belongs to its run

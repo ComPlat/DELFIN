@@ -2284,9 +2284,10 @@ def _as_occupier_method(value: Any) -> str:
 
 OCCUPIER_CANDIDATES_HELP = (
     "Where OCCUPIER's spin candidates come from; one switch, four modes. "
-    "auto (default): the start takes the ladder of OCCUPIER_sequence_profiles, each oxidation and "
+    "auto (default): the start takes the CONTROL's own ladder (OCCUPIER_sequence_profiles; without "
+    "one, the template's), each oxidation and "
     "reduction follows the winner rules. "
-    "manually: the CONTROL ladder for every step. "
+    "custom: the CONTROL ladder for every step (manually is read as custom). "
     "dcount: the start takes the full d-count list (the spin ladder of the metal's d count read "
     "from the SMILES, metal- and ligand-centred states, see OCCUPIER_initial_bs), each oxidation "
     "and reduction keeps the d-count candidates the winner rules give around the preceding winner, "
@@ -2295,7 +2296,7 @@ OCCUPIER_CANDIDATES_HELP = (
     "Both d-count modes need no ladder of their own and fall back to it, with the reason in "
     "OCCUPIER.txt, without a SMILES (and without metal_oxidation_state), with several metals, an "
     "implausible oxidation state or a high one without an oxo, imido, nitrido or fluoride donor. "
-    "The older key OCCUPIER_method=auto|manually is still read; where both are set and disagree, "
+    "The older key OCCUPIER_method=auto|manually (manually = custom) is still read; where both are set and disagree, "
     "OCCUPIER_candidates wins. An unknown value warns and runs as auto."
 )
 METAL_OXIDATION_STATE_HELP = (
@@ -2340,10 +2341,22 @@ DCOUNT_CANDIDATES = ("dcount", "dcount_all")
 
 
 def _occupier_candidates_token(value: Any) -> str:
-    """auto, manually, dcount or dcount_all for a written value, "" for anything else."""
+    """auto, custom, dcount or dcount_all for a written value, "" for anything else.
+
+    manually (the older name, as in OCCUPIER_method=manually) is custom, read
+    without a warning (user decision 30.12.2026: "manually" already names a
+    method=[classic|manually|OCCUPIER] value).
+
+    The template's untouched choice list ([auto|custom|dcount|dcount_all],
+    NEW_TEMPLATE since 30.12.2026) is auto, read without a warning.
+    """
     text = str(value or "auto").strip().lower() or "auto"
-    if text in {"manual", "manually"}:
-        return "manually"
+    if text.startswith("[") and text.endswith("]"):
+        options = [t.strip() for t in text[1:-1].split("|") if t.strip()]
+        if options and all(o in {"auto", "custom", "manually", *DCOUNT_CANDIDATES} for o in options):
+            return "auto"
+    if text in {"custom", "manually"}:
+        return "custom"
     if text in {"auto", *DCOUNT_CANDIDATES}:
         return text
     return ""
@@ -2358,11 +2371,13 @@ def _as_occupier_candidates(value: Any) -> str:
     near = text.replace("-", "_").replace(" ", "_")
     if near in {"dcount_all", "dcountall", "dcount_full", "dcountfull", "dcount_every"}:
         guess = ["dcount_all"]
+    elif near in {"manual", "own"}:
+        guess = ["custom"]
     else:
-        guess = difflib.get_close_matches(near, ["auto", "manually", *DCOUNT_CANDIDATES], n=1, cutoff=0.6)
+        guess = difflib.get_close_matches(near, ["auto", "custom", *DCOUNT_CANDIDATES], n=1, cutoff=0.6)
     if text not in _CANDIDATES_WARNED:
         _CANDIDATES_WARNED.add(text)
-        logger.warning("OCCUPIER_candidates=%s is not auto, manually, dcount or dcount_all%s; running as auto",
+        logger.warning("OCCUPIER_candidates=%s is not auto, custom, dcount or dcount_all%s; running as auto",
                        value, f" (did you mean {guess[0]}?)" if guess else "")
     return "auto"
 
@@ -2370,10 +2385,15 @@ def _as_occupier_candidates(value: Any) -> str:
 _CANDIDATES_WARNED: set = set()
 
 
-def resolve_occupier_candidates(config) -> str:
-    """auto, manually, dcount or dcount_all: OCCUPIER_candidates, else the older OCCUPIER_method.
+def _from_method(method: str) -> str:
+    """The mode the older OCCUPIER_method names: manually is custom, anything else auto."""
+    return "custom" if method == "manually" else "auto"
 
-    OCCUPIER_candidates replaced OCCUPIER_method (auto|manually) and adds
+
+def resolve_occupier_candidates(config) -> str:
+    """auto, custom, dcount or dcount_all: OCCUPIER_candidates, else the older OCCUPIER_method.
+
+    OCCUPIER_candidates replaced OCCUPIER_method (auto|manually; manually is custom) and adds
     dcount.  A CONTROL with only the older key reads as before.  Where both
     are set and disagree, the new key wins and the run says so (dcount and
     auto agree: dcount builds on the auto workflow).
@@ -2384,12 +2404,12 @@ def resolve_occupier_candidates(config) -> str:
     except ValueError:
         method = ""
     explicit = str(config.get("OCCUPIER_candidates", "") or "").strip()
-    if not explicit:
-        return method or "auto"
+    if not explicit or _unset_control_value(explicit):   # an untouched choice list: not set
+        return _from_method(method)
     resolved = _occupier_candidates_token(explicit)
     if not resolved:
-        return method or "auto"
-    implied = "manually" if resolved == "manually" else "auto"
+        return _from_method(method)
+    implied = "manually" if resolved == "custom" else "auto"
     if method and method != implied and (resolved, method_raw) not in _CANDIDATES_WARNED:
         _CANDIDATES_WARNED.add((resolved, method_raw))
         logger.warning(
@@ -3187,10 +3207,10 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("deltaSCF_SOSCFHESSUP", _as_soscfhessup, default="LSR1",
              help="Hessian update for the SOSCF optimiser in deltaSCF excited-state jobs: LSR1 (default), LBFGS, LPOWELL, or LBOFILL."),
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
-             help="Older name of OCCUPIER_candidates (auto or manually), still read: how OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures). OCCUPIER_candidates wins where both are set."),
+             help="Older name of OCCUPIER_candidates, still read: auto, or manually (OCCUPIER_candidates=custom: the CONTROL ladder for every step). OCCUPIER_candidates wins where both are set."),
     FieldSpec("OCCUPIER_candidates", _as_occupier_candidates, default="auto",
              help=OCCUPIER_CANDIDATES_HELP,
-             allowed="one of: auto, manually, dcount, dcount_all (empty = auto, or what OCCUPIER_method says)"),
+             allowed="one of: auto, custom, dcount, dcount_all (empty or the untouched choice list = auto, or what OCCUPIER_method says; manually = custom)"),
     FieldSpec("metal_oxidation_state", _as_metal_oxidation_state, default="",
              help=METAL_OXIDATION_STATE_HELP,
              allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
@@ -4101,7 +4121,7 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     derived: dict[str, Any] = {}
     if not _unset_control_value(config.get("OCCUPIER_candidates")):
         validated["OCCUPIER_candidates"] = candidates
-        method = "manually" if candidates == "manually" else "auto"
+        method = "manually" if candidates == "custom" else "auto"
         validated["OCCUPIER_method"] = method
         if _unset_control_value(config.get("OCCUPIER_method")) and method != "auto":
             derived["OCCUPIER_method"] = method
