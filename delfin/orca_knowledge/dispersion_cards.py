@@ -26,43 +26,40 @@ from delfin.common.control_validator import (
     ORCA_FUNCTIONALS,
 )
 
-# The curated tables lag behind ORCA: a pairing hint stays advisory. These
-# are the functionals DELFIN's curated tables omit for each dispersion
-# keyword -- a card fires when the input's functional is a member. Each
-# table is the exact complement of the matching shipped card's
-# ``check.forbids_keyword`` list (card_drift refuses on drift).
-UNPARAMETRIZED_D4 = frozenset({
-    "B2K-PLYP", "B2T-PLYP", "B3LYP/G", "B3P", "B97", "B97-3C", "B97M-V",
-    "BHLYP", "BNULL", "BP", "BVWN", "DSD-BLYP", "DSD-PBEB95", "DSD-PBEP86",
-    "G1LYP", "G1P", "G3LYP", "G3P", "GP", "HF-3C", "HFS", "LC-PBE", "LDA",
-    "LSD", "M062X", "PBE-QIDH", "PBE0-2", "PBE0-DH", "PBEH-3C", "PW91_0",
-    "PWLDA", "PWP", "R2SCAN-3C", "RI-B2PLYP", "RSX-0DH", "RSX-QIDH",
-    "SCANFUNC", "VWN", "VWN3", "VWN5", "WB97M-V", "WB97X-2", "WB97X-V",
-})
-
 # One data source: the complement is DERIVED at runtime from the curated
 # tables in ``delfin.common.control_validator`` -- the same tables the
 # cards' ``check.forbids_keyword`` lists were derived from -- so the two
 # cannot disagree and the hand copy is gone. ORCA spelling aliases are
 # canonicalised to the curated tables' spelling before the complement
 # (BP is BP86 in ORCA; BP86-D3(BJ)/-D4 parameters are published, so BP
-# must not be flagged).
+# must not be flagged). The curated tables lag behind ORCA, so a pairing
+# hint stays advisory. One row per curated table, keyed by the spelling
+# each card's ``applies`` names first; ORCA's other spellings of the same
+# correction are mapped onto it by ``_KEYWORD_SPELLINGS``.
 CURATED_TABLES = {
     "D4": D4_FUNCTIONALS,
     "D3": D3BJ_FUNCTIONALS,
-    "D3BJ": D3BJ_FUNCTIONALS,
     "D3ZERO": D3ZERO_FUNCTIONALS,
-    "D30": D3ZERO_FUNCTIONALS,
 }
+
+#: ORCA's alternative spellings of one dispersion correction: ``D3BJ`` is
+#: the same BJ-damped D3 as ``D3``, ``D30`` the same zero-damped D3 as
+#: ``D3ZERO``.
+_KEYWORD_SPELLINGS = {"D3BJ": "D3", "D30": "D3ZERO"}
+
+
+def _table_keyword(dispersion_keyword: str) -> str:
+    """The CURATED_TABLES key for one ORCA dispersion keyword spelling."""
+    name = str(dispersion_keyword).strip().upper()
+    return _KEYWORD_SPELLINGS.get(name, name)
 
 
 def _canonical(functional: str) -> str:
     """The curated tables' spelling for one ORCA functional name.
 
-    ``_FUNCTIONALS_NOSEP`` from the curated module maps separator-free
-    lower-case spellings to the canonical ORCA spelling; a small alias
-    map covers the spellings where the curated tables use a different
-    form than ORCA's own (BP -> BP86, PBE0-DH -> PBE0DH, PBE0-2 -> PBE02).
+    Upper-cased and stripped; a small alias map covers the spellings where
+    the curated tables use a different form than ORCA's own (BP -> BP86,
+    PBE0-DH -> PBE0DH, PBE0-2 -> PBE02).
     """
     aliases = {"BP": "BP86", "PBE0-DH": "PBE0DH", "PBE0-2": "PBE02"}
     name = str(functional).strip().upper()
@@ -106,10 +103,11 @@ TABLE_FOR_KEYWORD = COMPLEMENT_FOR_KEYWORD
 def is_unparametrized(functional: str, dispersion_keyword: str) -> bool:
     """Whether the curated tables omit ``functional`` for this dispersion.
 
-    Case-folded exact match against the keyword's table; an unknown
-    dispersion keyword refuses (fails closed) instead of answering.
+    Case-folded exact match against the keyword's table (``D3BJ`` reads
+    the ``D3`` table, ``D30`` the ``D3ZERO`` table); an unknown dispersion
+    keyword refuses (fails closed) instead of answering.
     """
-    table = TABLE_FOR_KEYWORD.get(str(dispersion_keyword).strip().upper())
+    table = TABLE_FOR_KEYWORD.get(_table_keyword(dispersion_keyword))
     if table is None:
         raise ValueError(f"unknown dispersion keyword {dispersion_keyword!r}")
     return str(functional).strip().upper() in {t.upper() for t in table}
@@ -126,8 +124,8 @@ def pairing_finding(functional: str, dispersion_keyword: str) -> str | None:
     if not is_unparametrized(functional, dispersion_keyword):
         return None
     return (
-        f"{dispersion_keyword} is not in DELFIN's curated table for "
-        f"{functional}; ORCA decides whether the pairing carries published "
+        f"{functional} is not in DELFIN's curated {dispersion_keyword} "
+        f"table; ORCA decides whether the pairing carries published "
         f"parameters. Check the ORCA manual before trusting this pairing."
     )
 

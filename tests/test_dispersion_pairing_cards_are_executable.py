@@ -16,7 +16,12 @@ API's use of them:
   curated tables on disk (no drift in either direction);
 * every dispersion card names its source and licence;
 * the CONTROL validator's dispersion warning stays NON-BLOCKING (pinned, the
-  file itself is untouched).
+  file itself is untouched);
+* the executable decisions in ``delfin/orca_knowledge/dispersion_cards.py``
+  answer exact values when called directly, and ``check_store`` refuses a
+  card whose list drifts from them.
+
+Red on origin/main: neither the cards nor ``dispersion_cards`` exist there.
 """
 
 from __future__ import annotations
@@ -27,6 +32,8 @@ import re
 from pathlib import Path
 
 import pytest
+
+from delfin.orca_knowledge import dispersion_cards
 
 DISPERSION_CARDS = (Path(__file__).resolve().parents[1]
                     / "delfin" / "orca_knowledge" / "cards" / "dispersion.json")
@@ -69,7 +76,8 @@ def test_orca_check_input_reports_d4_unparametrised_functional():
     # forbids_detail's guards (the dispersion branch and the empty-applies
     # branch) to the generic text must fail here, so assert the
     # curated-table wording only the decision has
-    assert any("curated table" in str(f.get("detail", "")) for f in found), (
+    assert any("is not in DELFIN's curated D4 table" in str(f.get("detail", ""))
+               for f in found), (
         "detail lost the executable pairing decision — forbids_detail "
         f"took the generic branch: {[f.get('detail') for f in found]}")
     # the finding is advisory: no error severity, ok stays true
@@ -96,6 +104,33 @@ def test_orca_check_input_reports_d3bj_and_d3zero_unparametrised_functional():
         _desc(keywords=["B3P", "D30"])))
     assert [f["id"] for f in d30] == ["dispersion.d3zero-unparametrized-functional"], d30
 
+    # M06L carries zero-damping parameters, not BJ (manual 3.4.1: the
+    # Minnesota family wants D3ZERO).
+    m06l = _dispersion_findings(api.orca_check_input(
+        _desc(keywords=["M06L", "D3BJ", "def2-SVP"])))
+    assert [f["id"] for f in m06l] == ["dispersion.d3bj-unparametrized-functional"], m06l
+
+
+@pytest.mark.parametrize("kws", [
+    ["BP", "D3BJ"], ["BP", "D4"], ["PBE0DH", "D3BJ"], ["PBE02", "D3ZERO"],
+    ["PBE0-DH", "D3BJ"], ["PBE0-2", "D3ZERO"],
+])
+def test_an_orca_alias_of_a_curated_functional_is_not_accused(kws):
+    """The four pairings the first review found falsely flagged.
+
+    BP is BP86 in ORCA, PBE0DH/PBE02 are the curated spellings of
+    PBE0-DH/PBE0-2; all carry published parameters. Both layers are
+    asked: the shipped card data (through orca_check_input; red if a card
+    lists the alias again) and the executable decision (red with the
+    alias map in ``dispersion_cards._canonical`` emptied).
+    """
+    from delfin import api
+
+    out = api.orca_check_input(_desc(keywords=kws))
+    assert _dispersion_findings(out) == [], (kws, out["findings"])
+    functional, keyword = kws
+    assert dispersion_cards.pairing_finding(functional, keyword) is None, kws
+
 
 def test_a_parametrized_pairing_has_no_dispersion_finding():
     """RED on origin/main: no dispersion card existed, so the control had
@@ -111,7 +146,8 @@ def test_a_parametrized_pairing_has_no_dispersion_finding():
     assert "PBE0" not in cards["dispersion.d3bj-unparametrized-functional"]["check"]["forbids_keyword"]
     assert "PBE0" not in cards["dispersion.d3zero-unparametrized-functional"]["check"]["forbids_keyword"]
     for kws in (["B3LYP", "D4", "def2-SVP"], ["PBE0", "D4"],
-                ["PBE0", "D3BJ"], ["PBE0", "D3ZERO"]):
+                ["PBE0", "D3BJ"], ["PBE0", "D3ZERO"], ["B3LYP", "D3BJ"],
+                ["M062X", "D3ZERO"]):
         out = api.orca_check_input(_desc(keywords=kws))
         assert _dispersion_findings(out) == [], (kws, out["findings"])
 
@@ -291,3 +327,77 @@ def test_the_separator_variant_fires_through_the_agent_tool(tmp_path, monkeypatc
     out = json.loads(raw) if isinstance(raw, str) else raw
     assert any(f.get("id", "").startswith("dispersion.d4-")
                for f in out.get("findings", [])), out.get("findings")
+
+
+# ------------------------------------------ the executable decisions, directly
+
+def test_m062x_is_unparametrized_for_d4():
+    assert dispersion_cards.is_unparametrized("M062X", "D4") is True
+
+
+def test_b3lyp_is_parametrized_for_d4():
+    assert dispersion_cards.is_unparametrized("B3LYP", "D4") is False
+
+
+def test_m062x_pairing_finding_names_the_functional():
+    detail = dispersion_cards.pairing_finding("M062X", "D4")
+    # The wording claims only what the derivation supports: the curated
+    # table omits the functional; ORCA decides the parameters.
+    assert detail.startswith("M062X is not in DELFIN's curated D4 table")
+    assert "ORCA decides" in detail
+    assert "forbidden keyword" not in detail
+
+
+def test_b3lyp_pairing_finding_is_none():
+    assert dispersion_cards.pairing_finding("B3LYP", "D4") is None
+
+
+def test_unknown_dispersion_keyword_refuses():
+    with pytest.raises(ValueError, match="unknown dispersion keyword"):
+        dispersion_cards.is_unparametrized("B3LYP", "D4XYZ")
+
+
+@pytest.mark.parametrize("spelling, table, other", [
+    ("D3BJ", "D3", "D3ZERO"), ("D30", "D3ZERO", "D3"),
+])
+def test_each_orca_spelling_reads_its_own_curated_table(spelling, table, other):
+    """D3BJ is the BJ-damped D3, D30 the zero-damped D3: each spelling
+    answers exactly like its table's key, and the two damping tables
+    disagree somewhere, so a spelling mapped onto the wrong table fails.
+    """
+    from delfin.common import control_validator as cv
+
+    names = sorted(set(cv.ORCA_FUNCTIONALS))
+    mine = [dispersion_cards.is_unparametrized(f, spelling) for f in names]
+    assert mine == [dispersion_cards.is_unparametrized(f, table) for f in names]
+    assert mine != [dispersion_cards.is_unparametrized(f, other) for f in names]
+    assert set(dispersion_cards.CURATED_TABLES) == {"D4", "D3", "D3ZERO"}
+
+
+def test_card_drift_is_empty_on_the_shipped_store():
+    assert dispersion_cards.card_drift() == []
+
+
+def test_check_store_covers_drift(monkeypatch):
+    """check_store refuses a card whose list drifts from the executable
+    table: one card is fed through the loader card_drift reads
+    (``delfin.orca_knowledge.cards``) with a list far shorter than the
+    table, and check_store must name the drift."""
+    import delfin.orca_knowledge as store
+
+    real = store.cards(topic="dispersion")
+    drifting = dict(next(c for c in real
+                         if c["id"] == "dispersion.d4-unparametrized-functional"))
+    drifting["check"] = {"forbids_keyword": ["M062X"]}
+
+    def drifting_cards(*, include_unverified=False, topic=None):
+        rows = real if topic is None else [
+            c for c in real if c.get("topic") == topic]
+        return [drifting if c["id"] == drifting["id"] else c for c in rows]
+
+    monkeypatch.setattr(store, "cards", drifting_cards)
+    problems = store.check_store()
+    assert any(
+        "executable table" in p.lower() and "does not forbid" in p.lower()
+        for p in problems
+    ), f"check_store refused nothing on a drifting card: {problems}"
