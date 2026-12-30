@@ -57,6 +57,11 @@ _B32 = re.compile(r"[A-Z2-7]+=*")
 _SPACED = re.compile(r"[!-~\s]+")
 #: A line that is one run and nothing else (a quote or list marker aside).
 _WRAPPED = re.compile(r"[>*\s-]*([!-~]{%d,}={0,6})\s*" % WRAP_CHARS)
+#: The sentinel line that ends a run in ``_spaced``: a character the widened
+#: ``[!-~\s]`` alphabet class cannot match, so the final block still flushes
+#: (on the base the sentinel was ``"."``, which the old class refused and the
+#: widened class reads -- the flush never fired and split-by-blanks was missed).
+_SENTINEL = "\x00"
 
 
 def _is_text(raw: bytes) -> bool:
@@ -133,7 +138,7 @@ def _spaced(lines: list[str]):
     encoded word split up. Prose is such a line too, so only the decoding
     rule judges these -- prose decodes to noise."""
     start, parts = 0, []
-    for no, line in enumerate(lines + ["."], 1):
+    for no, line in enumerate(lines + [_SENTINEL], 1):
         if _SPACED.fullmatch(line) and line.strip():
             start = start or no
             parts.append(re.sub(r"\s+", "", line))
