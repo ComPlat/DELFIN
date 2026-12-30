@@ -33,7 +33,6 @@ except ImportError:
 import logging as _logging
 
 _logger = _logging.getLogger(__name__)
-_ORCA_VERSION_RE = re.compile(r"orca[_-]?(\d+(?:[_\.-]\d+)*)", re.IGNORECASE)
 _XTB4STDA_RUNTIME_FILES = (".xtb4stdarc", ".param_stda1.xtb", ".param_stda2.xtb")
 _TURBOMOLE_COMMAND_NAMES = ("ridft", "dscf", "define")
 
@@ -213,9 +212,10 @@ def describe_orca_installation(path_value: str | Path | None) -> str:
     if not normalized:
         return "ORCA"
     name = Path(normalized).name
-    match = _ORCA_VERSION_RE.search(name)
-    if match:
-        version = match.group(1).replace("_", ".").replace("-", ".")
+    from delfin.orca_knowledge.versions import install_name_version
+
+    version = install_name_version(name)
+    if version:
         return f"ORCA {version}"
     return f"ORCA ({name})"
 
@@ -286,9 +286,11 @@ def discover_orca_installations(
         key was equal and the settings tab listed the versions in the order
         the directory happened to list them.
         """
-        match = _ORCA_VERSION_RE.search(Path(value).name)
-        if match:
-            parts = match.group(1).replace("_", ".").replace("-", ".").split(".")
+        from delfin.orca_knowledge.versions import install_name_version
+
+        named = install_name_version(Path(value).name)
+        if named:
+            parts = named.split(".")
             nums = []
             for p in parts:
                 try:
@@ -406,6 +408,32 @@ def chosen_orca_base(
         backend,
         auto_candidates=[found] if found else [],
     )
+
+
+def chosen_orca_version(
+    runtime_settings: dict | None,
+    backend: str,
+    *,
+    explicit_orca_base: str | None = None,
+    extra_roots: list[str | Path] | None = None,
+) -> tuple[str, tuple | None]:
+    """``(orca_base, version)``: the directory :func:`chosen_orca_base`
+    picks, unchanged, and the version that ORCA states in its header
+    (:func:`delfin.qm_runtime.orca_version`, e.g. ``(6, 1, 1)``; ``None``
+    when there is no ORCA or it does not answer).
+
+    The version is asked of the binary, not read from the directory name:
+    ``/opt/orca`` names none. A version-dependent choice takes it to
+    :func:`delfin.orca_knowledge.versions.feature`.
+    """
+    base = chosen_orca_base(runtime_settings, backend,
+                            explicit_orca_base=explicit_orca_base,
+                            extra_roots=extra_roots)
+    if not base:
+        return base, None
+    from delfin.qm_runtime import orca_version
+
+    return base, orca_version(base)
 
 
 def describe_installation_source(path_value: str | Path | None) -> str:
