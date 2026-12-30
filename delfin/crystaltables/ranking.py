@@ -139,7 +139,7 @@ def order_key(table: RankingTable, pattern: str, arrangement: Optional[str], cle
 # ------------------------------------------------------------------------------- the selection's table
 #: Frames per key child; the children run side by side.
 KEY_CHUNK = 250
-#: Seconds one key child may take per frame it holds.
+#: CPU seconds one key child may use per frame it holds (see _run_key_child).
 KEY_SECONDS_PER_FRAME = 20.0
 _KEY_MARKER = "__DELFIN_R2_KEYS__"
 #: The judge configuration the keys are defined under (the table's ``key_version``).
@@ -159,23 +159,55 @@ def _rows_to_atoms(rows) -> list:
     return atoms
 
 
+def _key_child_command() -> list:
+    import sys
+    return [sys.executable, "-m", "delfin.crystaltables.ranking"]
+
+
 def _run_key_child(smiles: str, frames, timeout: float) -> Tuple[Optional[str], list, Optional[str]]:
-    """One child: ``(pattern, keys, error)`` for ``frames`` (lists of coordinate rows)."""
+    """One child: ``(pattern, keys, error)`` for ``frames`` (lists of coordinate rows).
+
+    *timeout* counts the CPU seconds of the child's process tree
+    (:func:`delfin.common.manta_build.process_tree_cpu_seconds`), as the judge's
+    idle limit does: a child that only waits -- for a disk that stalls, for a
+    core on a loaded machine -- uses none, so the machine's load cannot take
+    the keys away.  :data:`delfin.common.weddell_judge.WALL_BACKSTOP_FACTOR`
+    times *timeout* in wall-clock seconds stops a child blocked for good, and
+    says so; without ``/proc`` *timeout* is wall-clock seconds, as before.
+    """
     import json
     import subprocess
-    import sys
-    from delfin.common.manta_build import kill_process_group
-    from delfin.common.weddell_judge import _judge_child_env
+    import time
+    from delfin.common.manta_build import kill_process_group, process_tree_cpu_seconds
+    from delfin.common.weddell_judge import CPU_POLL_SECONDS, WALL_BACKSTOP_FACTOR, _judge_child_env
     env = _judge_child_env(KEY_CONFIG)
-    proc = subprocess.Popen([sys.executable, "-m", "delfin.crystaltables.ranking"],
+    proc = subprocess.Popen(_key_child_command(),
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, env=env, start_new_session=True)
-    try:
-        out, err = proc.communicate(input=json.dumps({"smiles": smiles, "frames": frames}),
-                                    timeout=timeout)
-    except subprocess.TimeoutExpired:
-        kill_process_group(proc)
-        return None, [None] * len(frames), f"the key child was stopped after {timeout:g} s"
+    start = time.monotonic()
+    cpu0 = process_tree_cpu_seconds(proc.pid)
+    payload: Optional[str] = json.dumps({"smiles": smiles, "frames": frames})
+    while True:
+        try:
+            out, err = proc.communicate(input=payload, timeout=CPU_POLL_SECONDS)
+            break
+        except subprocess.TimeoutExpired:
+            payload = None                     # written already; communicate goes on reading
+        cpu = process_tree_cpu_seconds(proc.pid) if cpu0 is not None else None
+        wall = time.monotonic() - start
+        why = ""
+        if cpu0 is None:
+            if wall >= float(timeout):
+                why = f"the key child was stopped after {timeout:g} s"
+        elif cpu is not None and cpu - cpu0 >= float(timeout):
+            why = f"the key child was stopped after {timeout:g} s of CPU time"
+        elif wall >= float(timeout) * WALL_BACKSTOP_FACTOR:
+            why = (f"the key child was stopped by the wall-clock backstop after "
+                   f"{float(timeout) * WALL_BACKSTOP_FACTOR:g} s, having used less than "
+                   f"{timeout:g} s of CPU time (blocked or deadlocked)")
+        if why:
+            kill_process_group(proc)
+            return None, [None] * len(frames), why
     for line in (out or "").splitlines():
         idx = line.find(_KEY_MARKER)
         if idx >= 0:

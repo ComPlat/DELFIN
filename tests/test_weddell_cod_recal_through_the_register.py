@@ -296,7 +296,8 @@ def _rr_licensee_folder(tmp_path, with_document):
             if s.name == SW.TABLE and not with_document:
                 continue
             (folder / s.area / s.name).write_text("placeholder\n", encoding="utf-8")
-            n += 1
+            # the COD coordinate table is recorded only with WEDDELL2_COD_LIKELIHOOD=1 (off here)
+            n += s.name != CT.COD_COORD_SLOT
     (folder / CT.MANIFEST_NAME).write_text(json.dumps({"schema": 1, "csd_version": "2026.1", "mode": "replace"}),
                                            encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DELFIN_TABLE_", "WEDDELL_"))}
