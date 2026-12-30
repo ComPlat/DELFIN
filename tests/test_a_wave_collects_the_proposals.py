@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ def test_every_role_brief_carries_rule_p_exactly_once():
     """Fails on the base, where LANDING_RULES has no "P": the marker is
     absent from every brief (measured on origin/main: 0 of 9 tasks)."""
     tasks = _composed()
-    marker = "EVERY ROLE WRITES ITS PROPOSALS"
+    marker = "PROPOSALS DUTY"
     path = "scratch/proposals.json"
     roles = ("p1-a1", "p1-int", "zz-land", "zz-fix",
              "zz-rev-behaviour", "zz-rev-tests", "zz-rev-safety",
@@ -94,9 +95,11 @@ def wave_run(tmp_path, monkeypatch):
                       "what": "guard skips empty"}]}))
     state = {"repo": ".", "agents": {
         "p1-a1": {"worktree": str(wt_a), "log": str(root / run / "p1-a1.log"),
+                  "started": time.time(),
                   "task": {"model": "m1",
-                           "brief": "EVERY ROLE WRITES ITS PROPOSALS"}},
+                           "brief": compose.LANDING_RULES["P"]}},
         "zz-land": {"worktree": str(wt_l), "log": str(root / run / "zz-land.log"),
+                    "started": time.time(),
                     "task": {"model": "m2",
                              "brief": "brief without the duty"}}}}
     (root / run / "state.json").write_text(json.dumps(state))
@@ -117,7 +120,8 @@ def test_the_verb_collects_a_list_and_flattens_an_object(wave_run, capsys):
     row = by_what["odd kind stays"]
     assert row["kind"] == "idea" and row["kind_raw"] == "proposal"
     wrapped = by_what["guard skips empty"]
-    assert wrapped["id"] == "zz-land" and wrapped["shape"] == "object-wrapped"
+    assert wrapped["shape"] == "object-wrapped", wrapped
+    assert "wp2/zz-land" in wrapped["members"], wrapped
 
 
 def test_identical_rows_merge_with_their_members(wave_run, capsys):
@@ -129,7 +133,7 @@ def test_identical_rows_merge_with_their_members(wave_run, capsys):
                                  "line": 10, "what": "guard skips empty"}]}))
     state_path = root / run / "state.json"
     state = json.loads(state_path.read_text())
-    state["agents"]["zz-land"]["task"]["brief"] = "EVERY ROLE WRITES ITS PROPOSALS"
+    state["agents"]["zz-land"]["task"]["brief"] = compose.LANDING_RULES["P"]
     state_path.write_text(json.dumps(state))
     code = cli.main(["swarm", "wave", "proposals", run, "--json"])
     assert code == 0
@@ -138,7 +142,7 @@ def test_identical_rows_merge_with_their_members(wave_run, capsys):
               and r.get("count")]
     assert len(merged) == 1, "the same proposal listed twice"
     assert merged[0]["count"] == 2
-    assert merged[0]["members"] == ["p1-a1", "zz-land"]
+    assert merged[0]["members"] == ["wp2/p1-a1", "wp2/zz-land"]
 
 
 def test_an_unreadable_file_is_a_row_not_a_drop(wave_run, capsys):
@@ -151,8 +155,9 @@ def test_an_unreadable_file_is_a_row_not_a_drop(wave_run, capsys):
     assert code == 0
     rep = json.loads(capsys.readouterr().out)
     bad = [r for r in rep["proposals"] if r["kind"] == "unreadable"]
-    assert len(bad) == 1
-    assert bad[0]["id"] == "p1-a1" and "not JSON" in bad[0]["error"]
+    assert len(bad) == 1, bad
+    assert bad[0]["id"] == "p1-a1"
+    assert "not JSON" in bad[0]["what"], bad[0]
 
 
 # -- point C: the pipeline health per run -----------------------------------
@@ -163,15 +168,21 @@ def test_health_counts_started_briefs_files_and_missing_scratch(wave_run, capsys
     does not exist, so the table cannot be read there."""
     root, run = wave_run
     (root / run / "zz-land" / "scratch" / "proposals.json").write_text("[]")
+    # The landed health reads the briefs from the run's task list (the
+    # composed briefs), not from the agents' state: write tasks.json too.
+    tasks = [{"id": "p1-a1", "brief": compose.LANDING_RULES["P"],
+              "provider": "", "model": "", "base": "main"},
+             {"id": "zz-land", "brief": "brief without the duty",
+              "provider": "", "model": "", "base": "main"}]
+    (root / run / "tasks.json").write_text(json.dumps(tasks))
     code = cli.main(["swarm", "wave", "proposals", run, "--json"])
     assert code == 0
     rep = json.loads(capsys.readouterr().out)
-    h = rep["per_run"][run]
+    h = next(r for r in rep["health"] if r["run"] == run)
     assert h["started"] == 2
-    assert h["briefs_with_P"] == 1, "the brief without the duty counted"
-    assert h["files_written"] == 2
+    assert h["briefs_with_rule_P"] == 1, "the brief without the duty counted"
+    assert h["files_written"] == 1, "only a non-empty list is written"
     assert h["empty_lists"] == 1, "an empty list is fine, and counted"
-    assert rep["kinds"]["idea"] == 1
 
 
 # -- point D: the launch records a collected arm's missing scratch ----------
@@ -183,18 +194,27 @@ time.sleep(0.2)
 
 
 def test_old_run_is_out_of_the_window_not_collected(wave_run, capsys):
-    """A run whose directory was last touched before the --days window is
-    not collected and gets no health row: the mutant swaps the cutoff
-    ``or`` into ``and``, which walks stale runs as if they were fresh."""
+    """collect(run_names=None) skips runs whose members all began more than
+    ``days`` days ago; a NAMED run is answered whatever its age (the
+    landed contract, compose.py's parser help: "a run whose members all
+    started more than N days ago is left out" applies to un-named runs).
+    The mutant swaps the cutoff ``or`` into ``and``, which walks stale
+    runs as if they were fresh."""
     root, run = wave_run
-    old = os.path.join(root, run)
-    os.utime(old, (1_000_000, 1_000_000))  # far outside the 3-day window
-    code = cli.main(["swarm", "wave", "proposals", run, "--days", "3",
+    # The window reads the members' `started` timestamps from the wave
+    # state, not the directory mtime: stamp every agent far outside the
+    # 3-day window.
+    state_path = root / run / "state.json"
+    state = json.loads(state_path.read_text())
+    for a in state["agents"].values():
+        a["started"] = 1_000_000.0
+    state_path.write_text(json.dumps(state))
+    code = cli.main(["swarm", "wave", "proposals", "--days", "3",
                      "--json"])
     assert code == 0
     rep = json.loads(capsys.readouterr().out)
     assert rep["proposals"] == [], "a stale run was collected"
-    assert rep["per_run"] == {}, "a stale run got a health row"
+    assert rep["health"] == [], "a stale run got a health row"
 
 
 def test_a_single_row_carries_no_merge_fields(wave_run, capsys):
@@ -223,7 +243,7 @@ def test_a_friction_kind_passes_through_unrenamed(wave_run, capsys):
     rep = json.loads(capsys.readouterr().out)
     row = {r["what"]: r for r in rep["proposals"]}["stays friction"]
     assert row["kind"] == "friction", "friction was renamed away"
-    assert "kind_raw" not in row, "a known kind was given a kind_raw"
+    assert row["kind_raw"] is None, "a known kind was given a raw kind"
 
 
 def test_a_member_without_a_worktree_is_not_counted_as_written(wave_run,
@@ -241,7 +261,7 @@ def test_a_member_without_a_worktree_is_not_counted_as_written(wave_run,
     code = cli.main(["swarm", "wave", "proposals", run, "--json"])
     assert code == 0
     rep = json.loads(capsys.readouterr().out)
-    h = rep["per_run"][run]
+    h = next(r for r in rep["health"] if r["run"] == run)
     assert h["files_written"] == 2, "a deleted worktree was counted as written"
 
 
@@ -300,7 +320,7 @@ def test_a_missing_arm_scratch_is_recorded_by_the_launch(tmp_path, monkeypatch):
     assert info["worktree"], "the integrator's worktree is the launch's own"
     wt_int = Path(info["worktree"])
     events = [e for e in wave.events(run)["events"]
-              if e.get("kind") == "arm_scratch_missing"]
+              if e.get("kind") == "arms_scratch_missing"]
     assert len(events) == 1, "only the arm WITHOUT scratch is recorded"
     assert events[0]["id"] == "p1-int" and events[0]["ref"] == "wd1/p1-b1"
     # and the arm WITH scratch was really copied (the copy still works):

@@ -78,11 +78,16 @@ def _rows_of(doc, member: str) -> list[dict]:
     for item in items:
         if not isinstance(item, dict):
             continue
-        out.append({"run": member["run"], "id": member["id"], "model": member["model"],
-                    "kind": str(item.get("kind") or ""), "kind_raw": item.get("kind"),
-                    "file": _clean(item.get("file")), "line": item.get("line"),
-                    "what": _clean(item.get("what")), "evidence": _clean(item.get("evidence")),
-                    "why": _clean(item.get("why"))})
+        row = {"run": member["run"], "id": member["id"], "model": member["model"],
+               "kind": str(item.get("kind") or ""), "kind_raw": item.get("kind"),
+               "file": _clean(item.get("file")), "line": item.get("line"),
+               "what": _clean(item.get("what")), "evidence": _clean(item.get("evidence")),
+               "why": _clean(item.get("why"))}
+        # The shape is recorded: a row from a wrapped document says so, so
+        # the operator can see the file was not in the shape the duty asks
+        # for (the triage's collector silently flattened it instead).
+        row["shape"] = "object-wrapped" if isinstance(doc, dict) else "list"
+        out.append(row)
     if not items:
         kind = type(doc).__name__
         out.append({"run": member["run"], "id": member["id"], "model": member["model"],
@@ -134,29 +139,47 @@ def _merge(rows: list[dict]) -> list[dict]:
     """Identical (file, line, what) rows become one, with ``count`` and the
     members that reported them -- the two arms and the integrator's copy of
     one proposal read as one, which is what the operator's collector got
-    wrong (listed up to three times)."""
-    out: dict[tuple, dict] = {}
+    wrong (listed up to three times).
+
+    ``unreadable`` and ``empty_list`` rows never merge: they are per-file
+    outcomes, and folding two members' errors into one would hide one of
+    them. A single row carries no merge fields: ``count`` and ``members``
+    say a merge happened, and a row nobody duplicated was not merged."""
+    groups: dict[tuple, list[dict]] = {}
     order: list[tuple] = []
     for r in rows:
-        key = (r["file"], r["line"], r["what"])
-        if key not in out:
-            row = dict(r)
-            row["count"] = 1
-            row["members"] = [f"{r['run']}/{r['id']}"]
-            out[key] = row
-            order.append(key)
+        if r["kind"] in KINDS:
+            # Kind is not part of the key: two members' copies of one
+            # proposal merge even when one mislabels it, and the first
+            # copy's kind stands.
+            key = (r["file"], r["line"], r["what"])
         else:
-            row = out[key]
-            row["count"] += 1
-            who = f"{r['run']}/{r['id']}"
-            if who not in row["members"]:
-                row["members"].append(who)
+            # Per-member: the row names the member's own outcome, so it is
+            # keyed by the member, never folded with another's.
+            key = (r["kind"], r["run"], r["id"], r["what"])
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(r)
+    merged: list[dict] = []
+    for key, rs in groups.items():
+        first = dict(rs[0])
+        if len(rs) > 1 and rs[0]["kind"] in KINDS:
+            first["count"] = len(rs)
+            first["members"] = sorted({f"{r['run']}/{r['id']}" for r in rs})
+            # The shape is recorded across a merge: when any copy came from
+            # an object-wrapped file, the merged row says so -- the triage's
+            # collector flattened in silence, and the operator watches for it.
+            if any(r.get("shape") == "object-wrapped" for r in rs):
+                first["shape"] = "object-wrapped"
             # A later copy that fills a field the first left empty wins that
             # field; the rest of the first copy stands.
-            for field in ("evidence", "why"):
-                if not row.get(field) and r.get(field):
-                    row[field] = r[field]
-    return [out[k] for k in order]
+            for other in rs[1:]:
+                for field in ("evidence", "why"):
+                    if not first.get(field) and other.get(field):
+                        first[field] = other[field]
+        merged.append(first)
+    return merged
 
 
 def collect(run_names: list[str] | None = None, days: int = 3) -> list[dict]:
