@@ -129,7 +129,10 @@ _ASSIGNMENT = re.compile(
 # A password inside a URL (``scheme://user:password@host``) and a .netrc
 # line (``machine h login u password p``). Neither has a key name the
 # assignment rule anchors on; both were missed (security review 2026-09-16).
-_URL_PASSWORD = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@")
+# The scheme is bounded (RFC 3986 sets no limit; registered schemes are
+# far shorter than 32): unbounded, a long run of ``a.a.a.`` was rescanned
+# from every word start, 40 s for 100 KB of tool output.
+_URL_PASSWORD = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{0,31}://[^/\s:@]+:([^@\s/]{3,})@")
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
 
 # A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.
@@ -648,6 +651,13 @@ def run_output_guards(text: str, *, config: dict | None = None) -> GuardResult:
                        changed=guarded != text)
 
 
+#: Home directory names that name nobody: the placeholders a document
+#: uses on purpose (``user``, ``you``, ``username``, ``me``), the CI runner's
+#: account (``runner``) and the Pi's service account (``delfin``). The one
+#: list: ``.github/ci/pr_hygiene.py`` reads it from this file, and the
+#: ``~<name>/`` rule below skips it.
+HOME_PLACEHOLDERS = ("user", "you", "runner", "username", "me", "delfin")
+
 #: A path that points inside somebody's home directory. Three layouts:
 #: Linux, macOS, and the parallel filesystems that put a site prefix in
 #: front of it (``/pfs/<store>/home/<group>/<account>``).
@@ -659,7 +669,8 @@ _HOME_PATH_RE = re.compile(
     # The name starts with a word character (``C:\Users\...`` is a
     # placeholder), and ``~chars/4`` -- prose for "about" -- is not a home.
     r"|\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)\w[\w.\-]*(?:(?:\\{1,2}|/)[\w.\-]+)*"
-    r"|(?<![\w~/.\-])~[A-Za-z_][\w.\-]*(?=/(?!\d+\b))(?:/[\w.\-]+)*"
+    r"|(?<![\w~/.\-])~(?!(?:" + "|".join(HOME_PLACEHOLDERS) + r")/)"
+    r"[A-Za-z_][\w.\-]*(?=/(?!\d+\b))(?:/[\w.\-]+)*"
     r"|(?i:%2F(?:home|Users)%2F)\w[\w.\-]*(?:(?i:%2F)[\w.\-]+)*"
 )
 
