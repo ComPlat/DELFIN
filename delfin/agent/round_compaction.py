@@ -198,7 +198,7 @@ def compact_after_overflow(api_messages: list, turn_rows_base: int,
                     whole, tool, kind="in_turn_overflow",
                     turn_rows_base=turn_rows_base, session_id=session_id,
                     workspace=workspace)
-    except Exception:
+    except Exception:  # best-effort: no cut, so the caller ends the turn as before (max_context)
         return ""
     if n is None:
         return ""
