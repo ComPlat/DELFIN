@@ -505,6 +505,25 @@ def test_a_run_name_that_is_a_path_is_refused(repo, tmp_path, capsys):
     assert not wave.root().exists() or not any(wave.root().iterdir())
 
 
+def test_a_run_name_of_a_prs_rework_wave_is_refused(repo, tmp_path, capsys):
+    """A findings wave may not take a PR's rework run name.
+
+    ``swarm wave approve 1042`` names ``rework-1042``, and the tick's rework
+    staging writes into ``rework-<pr>`` (``exist_ok``). Fails if ``--name
+    rework-1042`` stages (approving PR 1042's rework would approve the
+    findings wave, and the tick would overwrite its task file) or if
+    ``--name 1042`` stages (a run ``approve`` can never name).
+    """
+    d = _debrief(tmp_path, "pi.json", [_finding()])
+    for bad in ("rework-1042", "1042"):
+        assert _cli("from-findings", str(d), "--repo", str(repo), "--queue",
+                    "--name", bad) == 1, bad
+        assert "rework wave" in capsys.readouterr().out
+        assert not wave.run_dir(bad).exists(), bad
+    assert _cli("from-findings", str(d), "--repo", str(repo), "--queue",
+                "--name", "rework-notes") == 0
+
+
 def test_a_package_brief_names_no_pr_and_carries_the_target(repo, tmp_path,
                                                             capsys):
     """A finding has no PR: its brief must not say "REWORK of draft PR" nor

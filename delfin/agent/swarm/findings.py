@@ -640,6 +640,14 @@ def _run_name(name: str) -> str:
             f"a run name is letters, digits, '.', '_' and '-' and at most 64 "
             f"characters (got {name!r}): it names a run directory under the "
             "waves root, so a path here would write outside it")
+    # ``rework-<pr>`` is the tick's run for that PR (its staging overwrites
+    # the directory), and ``swarm wave approve <digits>`` names that run, so
+    # a findings wave under either name would be approved as the other.
+    if got and (rework.staged_run_name(got) != got
+                or re.fullmatch(r"rework-[0-9]+", got)):
+        raise DebriefError(
+            f"the run name {got!r} belongs to a PR's rework wave "
+            "(`swarm wave approve <pr>` names rework-<pr>); choose another")
     return got
 
 
