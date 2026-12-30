@@ -29,7 +29,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import friction, guard, landing_state, resume_refusal, run_gate, wave
+from . import (friction, guard, landing_state, resume_refusal, run_gate,
+               run_orphans, wave)
 
 
 def _dumps(obj: Any) -> str:
@@ -60,6 +61,11 @@ def h_runs() -> str:
             out.append({"run": run, "priority": wave.priority(run),
                         "members": len(members), "states": states,
                         "final": sum("final" in m["marks"] for m in members),
+                        # The orphan rule's verdict for this run (run_orphans
+                        # is the one place that rule lives): a jam reader sees
+                        # here which runs the tick will start when a slot
+                        # frees, and which it will never touch.
+                        "flow": run_orphans.classify(run)["verdict"],
                         "landing": {k: land[k] for k in (
                             "refused", "classes", "oldest_refusal_age_min")}})
         return {"root": str(wave.root()), "runs": out,
