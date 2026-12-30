@@ -177,14 +177,10 @@ def test_dropping_the_guppy_lines_did_not_drop_their_values(tmp_path):
 def test_occupier_selection_resolves_the_same_as_the_old_pipe_list():
     """The template used to ship `tolerance|truncation|rounding`; every reader
     split on the pipe, so shipping plain `tolerance` must decide identically."""
-    from delfin.reporting.occupier_selection import OccupierSelector
+    from delfin.common.control_validator import resolve_occupier_selection
 
-    def selector(value):
-        return OccupierSelector({"occupier_selection": value}, sequence=[], dev_cache={})
-
-    old = selector("tolerance|truncation|rounding")
-    new = selector("tolerance")
-    assert old.method == new.method == "tolerance"
+    assert resolve_occupier_selection("tolerance|truncation|rounding") == ("tolerance", True)
+    assert resolve_occupier_selection("tolerance") == ("tolerance", True)
 
 
 def _auto_control(tmp_path, head=None, **overrides):

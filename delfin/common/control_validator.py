@@ -2267,6 +2267,47 @@ def resolve_occupier_compare(config) -> str:
     return resolved
 
 
+#: The occupier_selection words the OCCUPIER selection knows, per mode
+#: (delfin/reporting/occupier_reports.py, generate_summary_report_OCCUPIER).
+_OCCUPIER_SELECTION_WORDS = {
+    "rounding": frozenset({"rounding", "round", "gerundet", "runden"}),
+    "tolerance": frozenset({"tolerance", "toleranz", "toleranzband", "epsilon"}),
+    "truncation": frozenset({"truncation", "truncate"}),
+}
+
+
+def resolve_occupier_selection(value: Any) -> tuple[str, bool]:
+    """The selection mode an occupier_selection value runs, and whether the word is known.
+
+    Only the text before the first ``|`` is read, so the old template list
+    ``tolerance|truncation|rounding`` runs as tolerance. Every word that is not
+    a rounding or tolerance word has always run as truncation, and still does:
+    an old CONTROL file has to reproduce. A word that is not a truncation word
+    either (a typo such as ``tolerence``) returns ``known=False`` so the caller
+    can say that the run fell back to truncation.
+    """
+    word = str(value).lower().split("|")[0].strip()
+    for method, words in _OCCUPIER_SELECTION_WORDS.items():
+        if word in words:
+            return method, True
+    return "truncation", False
+
+
+def occupier_selection_note(value: Any) -> str:
+    """The warning for an occupier_selection word the selection does not know, else ""."""
+    if value is None or str(value).strip() == "":
+        return ""
+    _method, known = resolve_occupier_selection(value)
+    if known:
+        return ""
+    return (
+        f"occupier_selection={value} is not a known mode (tolerance, rounding, "
+        f"truncation): the OCCUPIER selection falls back to truncation at "
+        f"occupier_precision decimals, as it always has. Write tolerance for the "
+        f"default tie band."
+    )
+
+
 def _as_occupier_method(value: Any) -> str:
     text = str(value or "auto").strip().lower()
     if "|" in text:
@@ -3900,6 +3941,7 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     inert = inert_keys(config)
     notes = [_advisory_note(spec, config.get(spec.name)) for spec in CONTROL_FIELD_SPECS
              if spec.advisory and spec.name not in inert]
+    notes.append(occupier_selection_note(config.get("occupier_selection")))
     return [n for n in notes if n] + _aux_ri_findings(config)[1] + _orca_value_notes(config)
 
 
