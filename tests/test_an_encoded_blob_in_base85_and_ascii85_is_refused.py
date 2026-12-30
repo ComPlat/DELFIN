@@ -50,21 +50,34 @@ def test_ascii85_wrapped_at_76_is_refused():
 
 
 def test_random_bytes_in_each_alphabet_never_read_as_text():
-    # Control: random bytes in each alphabet decode to noise. The refusal
-    # reason must never claim "decodes to text" -- the run rule may refuse a
-    # long mixed run, but the decoding rule (this package's change) must not
-    # read noise as text, on base and branch alike.
+    # Control: random bytes in each alphabet decode to noise, and the
+    # b85/a85 decoders must skip invalid decodings instead of raising:
+    # a decoder that raises or a decoder that "finds text" in noise flips
+    # this assertion. Exact per-alphabet behaviour pins the decoder branch:
+    # b85/a85/b64 of noise land in the block rule with a run length, and
+    # b32 noise is refused by no rule at all.
     raw = bytes((i * 7919 + 13) % 256 for i in range(4096))
     for enc in (base64.b85encode, base64.a85encode,
                 base64.b64encode, base64.b32encode):
         blob = enc(raw).decode()
         why = encoded_blob(_wrap(blob))
         assert "decodes to text" not in why, (enc.__name__, why)
+        if enc is base64.b32encode:
+            assert why == "", (enc.__name__, why)
+        else:
+            assert why.startswith("a base64-like block of "), (enc.__name__, why)
+            assert ", from line 1" in why, (enc.__name__, why)
 
 
 def test_a_sha512_hex_digest_is_not_refused():
     # A real digest of arbitrary bytes: hex-decodes to noise, so neither the
-    # hex rule nor any decoding refuses it, on base and branch alike.
+    # hex rule nor any decoding refuses it -- but its b85/alphabet image must
+    # be refused like any other readable run (RED ON BASE: the base alphabet
+    # class cannot see ``!#$%&*;<=>?@^_`{|}~`` and returns "" below).
     import hashlib
     digest = hashlib.sha512(REPORT.encode()).hexdigest()
     assert encoded_blob(digest) == ""
+    assert encoded_blob(_wrap(base64.b85encode(digest.encode()).decode())) \
+        == "an encoded block that decodes to text (152 characters), from line 1"
+    assert encoded_blob(_wrap(base64.a85encode(digest.encode()).decode())) \
+        == "an encoded block that decodes to text (152 characters), from line 1"

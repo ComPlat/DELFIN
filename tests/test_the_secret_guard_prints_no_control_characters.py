@@ -36,9 +36,16 @@ def test_osc_and_cr_are_stripped():
 
 def test_tab_is_kept_and_plain_samples_pass_through():
     # Control: a sample without control characters is byte-identical on
-    # base and branch, and a tab inside it survives.
+    # base and branch, and a tab inside it survives. Exact strings pin the
+    # sanitiser's per-character decision: a mutant that drops the tab
+    # exception, strips printable characters, or truncates the sample
+    # flips one of these.
     plain = "tok value here"
     assert sg._fmt("x.txt", [(2, "high_entropy", plain)]
                    ) == ["x.txt:2: rule high_entropy: " + plain]
     out = sg._fmt("x.txt", [(2, "high_entropy", "a\tb")])
-    assert out[0].endswith("a\tb")
+    assert out[0] == "x.txt:2: rule high_entropy: a\tb"
+    # C0 NUL, ESC, DEL and BEL dropped; printable space and letters kept,
+    # in order, no truncation: the whole per-character branch in one line.
+    assert sg._fmt("x.txt", [(1, "r", "\x00\x1b\x7f ab\x08z\x07")]
+                   ) == ["x.txt:1: rule r:  abz"]

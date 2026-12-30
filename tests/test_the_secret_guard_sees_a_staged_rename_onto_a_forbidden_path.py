@@ -71,6 +71,8 @@ def test_a_staged_rename_to_a_plain_name_is_clean(tmp_path):
     assert _git(repo, "mv", "note.txt", "note2.txt").returncode == 0
     out = _run(repo, "--staged")
     assert out.returncode == 0, out.stdout + out.stderr
+    assert "BLOCKED" not in out.stdout
+    assert "note2.txt" not in out.stdout  # a clean rename is not printed
 
 
 def test_a_staged_add_is_still_refused(tmp_path):
@@ -81,3 +83,4 @@ def test_a_staged_add_is_still_refused(tmp_path):
     out = _run(repo, "--staged")
     assert out.returncode == 1, out.stdout + out.stderr
     assert ".env.dev" in out.stdout
+    assert "BLOCKED" in out.stdout  # the banner still names the block

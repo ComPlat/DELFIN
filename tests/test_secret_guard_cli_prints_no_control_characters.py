@@ -38,7 +38,10 @@ def test_cli_printed_finding_carries_no_escape_bytes(tmp_path: Path) -> None:
 
 def test_cli_still_blocks_and_names_the_file(tmp_path: Path) -> None:
     # Control on both sides: a real finding still blocks (exit 1) and the
-    # guard banner still prints -- the strip must not mute the guard.
+    # guard banner still prints -- the strip must not mute the guard. The
+    # exact banner and the finding line are pinned: a mutant that mutes the
+    # print, drops the finding list, or breaks the exit path flips one of
+    # these three assertions.
     target = tmp_path / "leak.txt"
     tok = "sk-proj-" + "abc123def456ghi789jkl012"
     target.write_text("token = " + tok + chr(10), encoding="utf-8")
@@ -47,5 +50,8 @@ def test_cli_still_blocks_and_names_the_file(tmp_path: Path) -> None:
         capture_output=True, text=True,
     )
     assert proc.returncode == 1
-    assert "BLOCKED" in proc.stdout
-    assert "leak.txt" in proc.stdout
+    assert "🚫 SECRET GUARD: possible secret(s) — BLOCKED" in proc.stdout
+    printed = [l for l in proc.stdout.splitlines() if "leak.txt" in l]
+    assert printed, proc.stdout
+    assert printed[0].startswith("   leak.txt:")  # the indented finding line
+    assert "api_key_shape" in printed[0]          # the rule that fired
