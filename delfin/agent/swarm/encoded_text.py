@@ -21,6 +21,12 @@ What it refuses, and why legitimate text is not caught:
   or a blank: a path or a URL breaks into short runs at those characters.
 * a single hex run longer than :data:`HEX_CHARS`: the longest hash in use
   (SHA-512) has 128 hex digits.
+* a run or a wrapped block of the base85 (``base64.b85encode``) or ascii85
+  (``base64.a85encode``) alphabet that DECODES to readable text, by the same
+  :data:`TEXT_BYTES` rule. These alphabets carry punctuation (``!#$%&*;<=>``
+  and more), so they are read as runs of their OWN alphabet, beside the
+  base64 runs and never instead of them: a base64 run in quotes, a hex run
+  after ``sha=`` and a URL still break at the characters they broke at.
 
 A block is a series of lines that each hold nothing but one run of at least
 :data:`WRAP_CHARS` characters: base64 is written wrapped at 64 or 76 columns,
@@ -47,21 +53,21 @@ HEX_CHARS = 128
 #: The shortest line that can be part of a wrapped block.
 WRAP_CHARS = 40
 
-#: Every alphabet the detector reads (base64, URL-safe base64, base32,
-#: base85 and ascii85 -- hex is in it): printable ASCII without a blank,
-#: because the base85 and ascii85 alphabets carry ``!#$%&*;<=>?@^_`{|}~``.
-_RUN = re.compile(r"[!-~]{16,}")
+#: The base64, URL-safe base64 and base32 alphabets together (hex is in it).
+_RUN = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,6}")
 _HEX = re.compile(r"[0-9a-fA-F]+")
 _B32 = re.compile(r"[A-Z2-7]+=*")
 #: A line of the alphabet and blanks only (see :func:`_spaced`).
-_SPACED = re.compile(r"[!-~\s]+")
+_SPACED = re.compile(r"[A-Za-z0-9+/=_\s-]+")
 #: A line that is one run and nothing else (a quote or list marker aside).
-_WRAPPED = re.compile(r"[>*\s-]*([!-~]{%d,}={0,6})\s*" % WRAP_CHARS)
-#: The sentinel line that ends a run in ``_spaced``: a character the widened
-#: ``[!-~\s]`` alphabet class cannot match, so the final block still flushes
-#: (on the base the sentinel was ``"."``, which the old class refused and the
-#: widened class reads -- the flush never fired and split-by-blanks was missed).
-_SENTINEL = "\x00"
+_WRAPPED = re.compile(r"[>*\s-]*([A-Za-z0-9+/_-]{%d,}={0,6})\s*" % WRAP_CHARS)
+#: The base85 alphabet (RFC 1924, ``base64.b85encode``) and the ascii85 one
+#: (``!`` to ``u`` plus ``z``, ``base64.a85encode``), each with its decoder.
+_RUNS_85 = (
+    ("a base85", re.compile(r"[0-9A-Za-z!#$%&()*+\-;<=>?@^_`{|}~]{20,}"),
+     base64.b85decode),
+    ("an ascii85", re.compile(r"[!-uz]{20,}"), base64.a85decode),
+)
 
 
 def _is_text(raw: bytes) -> bool:
@@ -91,13 +97,6 @@ def _decodings(run: str):
         part = body[:len(body) - len(body) % 8]
         try:
             yield base64.b32decode(part)
-        except (binascii.Error, ValueError):
-            pass
-    # base85 and ascii85 behind the same threshold: an invalid decoding for
-    # the alphabet raises and is skipped like every other decoding.
-    for decoder in (base64.b85decode, base64.a85decode):
-        try:
-            yield decoder(body)
         except (binascii.Error, ValueError):
             pass
 
@@ -138,7 +137,7 @@ def _spaced(lines: list[str]):
     encoded word split up. Prose is such a line too, so only the decoding
     rule judges these -- prose decodes to noise."""
     start, parts = 0, []
-    for no, line in enumerate(lines + [_SENTINEL], 1):
+    for no, line in enumerate(lines + ["."], 1):
         if _SPACED.fullmatch(line) and line.strip():
             start = start or no
             parts.append(re.sub(r"\s+", "", line))
@@ -168,4 +167,37 @@ def encoded_blob(text: str) -> str:
             why = _judge(m.group(0), joined=False)
             if why:
                 return f"{why}, on line {no}"
+    return _encoded_85(lines)
+
+
+def _encoded_85(lines: list[str]) -> str:
+    """The base85/ascii85 finding of :func:`encoded_blob`, or "".
+
+    A wrapped block is a series of lines that are each one run of the
+    alphabet (``a85encode(wrapcol=...)`` writes those), joined before they
+    are judged; a single run is judged on its own line. Only a decoding to
+    readable text is refused: random bytes in these alphabets decode to noise.
+    """
+    for name, rx, decode in _RUNS_85:
+        runs: list[tuple[str, str]] = []
+        start, parts = 0, []
+        for no, line in enumerate(lines + [""], 1):
+            bare = line.strip()
+            if len(bare) >= WRAP_CHARS and rx.fullmatch(bare):
+                start = start or no
+                parts.append(bare)
+                continue
+            if len(parts) > 1:
+                runs.append((f"from line {start}", "".join(parts)))
+            start, parts = 0, []
+        runs += [(f"on line {no}", m.group(0))
+                 for no, line in enumerate(lines, 1) for m in rx.finditer(line)]
+        for where, run in runs:
+            try:
+                raw = decode(run)
+            except (binascii.Error, ValueError):
+                continue
+            if _is_text(raw):
+                return (f"{name} block that decodes to text "
+                        f"({len(run)} characters), {where}")
     return ""

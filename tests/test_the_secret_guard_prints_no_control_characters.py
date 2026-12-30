@@ -49,3 +49,11 @@ def test_tab_is_kept_and_plain_samples_pass_through():
     # in order, no truncation: the whole per-character branch in one line.
     assert sg._fmt("x.txt", [(1, "r", "\x00\x1b\x7f ab\x08z\x07")]
                    ) == ["x.txt:1: rule r:  abz"]
+
+
+def test_a_path_with_control_characters_is_printed_without_them():
+    # ``staged_files`` reads ``-z`` output, where git hands a name over
+    # unquoted: a staged file named with an ESC sequence reaches ``_fmt`` as
+    # it is, and the path is printed before the sample.
+    out = sg._fmt("a\x1b[2Kb.txt", [(1, "secret_path", "tok")])
+    assert out == ["a[2Kb.txt:1: rule secret_path: tok"]

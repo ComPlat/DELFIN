@@ -38,10 +38,10 @@ from __future__ import annotations
 import argparse
 import math
 import os
-import unicodedata
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 ALLOW_COMMENT = "secret-guard: allow"
@@ -465,11 +465,14 @@ def _strip_controls(sample: str) -> str:
     line ending in ESC/OSC/CR must not reach the terminal (ESC [3D moves the
     cursor, OSC 52 reads the clipboard, a bare CR forges the line)."""
     return "".join(c for c in sample
-                   if c == "\t" or not (unicodedata.category(c) == "Cc"))
+                   if c == "\t" or unicodedata.category(c) != "Cc")
 
 
 def _fmt(rel: str, findings: list[tuple[int, str, str]]) -> list[str]:
-    return [f"{rel}:{lineno}: rule {name}: {_strip_controls(sample)}"
+    # The path too: ``-z`` hands git's names over unquoted, so a staged file
+    # named with an ESC sequence would otherwise reach the terminal here.
+    return [f"{_strip_controls(rel)}:{lineno}: rule {name}: "
+            f"{_strip_controls(sample)}"
             for lineno, name, sample in findings]
 
 
