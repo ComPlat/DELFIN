@@ -105,9 +105,22 @@ def _discover_builtin_adapters() -> None:
             _import_module_once(mod_name)
     # Re-populate from the record: covers a registry that was cleared in a
     # process whose adapter modules are already imported (the wave-20
-    # batch-order leak) without re-executing any module body.
+    # batch-order leak) without re-executing any module body.  A recorded
+    # adapter is re-served ONLY if it lives in a shipped adapters/<stem>.py
+    # file: a test-registered fake (whose __module__ is spoofed into the
+    # delfin.tools.adapters namespace, e.g. test_one_step_name_one_adapter's
+    # "_collision_probe") must not be resurrected as a shipped adapter, or a
+    # later discovery inflates the shipped count and reports an uncategorized
+    # entry (the measured defect: the count and contract guards went red under
+    # the full-suite order once _RECORDED existed).
+    shipped_mods = {
+        f"{__name__.rsplit('.', 1)[0]}.adapters.{path.stem}"
+        for path in (adapters_dir.glob("*.py") if adapters_dir.is_dir() else [])
+        if path.stem != "__init__"
+    }
     for name, adapter in _RECORDED.items():
-        _REGISTRY.setdefault(name, adapter)
+        if adapter.__class__.__module__ in shipped_mods:
+            _REGISTRY.setdefault(name, adapter)
     for mod in _LEGACY_ADAPTER_MODULES:
         _try_import(mod)
     _load_user_adapters()
