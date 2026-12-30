@@ -979,6 +979,7 @@ def parse_orbitals(
         homo_index = None
         somo_index = None
         spin_polarized = any("spin" in entry for entry in orbital_list)
+        per_spin: Dict[str, Any] = {}
         occupation_scheme = "RKS"
 
         for entry in orbital_list:
@@ -999,6 +1000,18 @@ def parse_orbitals(
 
         if spin_polarized:
             occupation_scheme = "UKS"
+            # Open shell: the alpha and the beta ladder share one block, alpha
+            # first.  The frontier levels are the highest occupied and the
+            # lowest unoccupied spin orbital over BOTH channels, not the last
+            # occupied (beta) and the first virtual (alpha) in file order.
+            occupied = [e["energy_eV"] for e in orbital_list if e["occupancy"] > 1e-3]
+            virtual = [e["energy_eV"] for e in orbital_list if e["occupancy"] <= 1e-3]
+            homo_energy = max(occupied) if occupied else None
+            lumo_energy = min(virtual) if virtual else None
+            # The spin-conserving frontier levels of each channel as well
+            # (user decision 2026-12-26: report the gap across both spins
+            # and the alpha and beta gaps).
+            per_spin = _per_spin_frontier(orbital_list)
 
         center_index = somo_index if (spin_polarized and somo_index is not None) else homo_index
         mo_window = []
@@ -1045,7 +1058,7 @@ def parse_orbitals(
                         )
 
         if homo_energy is not None and lumo_energy is not None:
-            return {
+            result = {
                 "homo_eV": homo_energy,
                 "lumo_eV": lumo_energy,
                 "gap_eV": lumo_energy - homo_energy,
@@ -1056,11 +1069,34 @@ def parse_orbitals(
                 "somo_index": somo_index,
                 "mo_window": mo_window,
             }
+            result.update(per_spin)
+            return result
 
     except Exception as e:
         logger.error(f"Error parsing orbitals from {output_file}: {e}")
 
     return None
+
+
+def _per_spin_frontier(orbital_list: list) -> Dict[str, Any]:
+    """HOMO, LUMO and gap of each spin channel of an open-shell block.
+
+    ``gap_alpha_eV`` / ``gap_beta_eV`` are the spin-conserving gaps
+    (LUMO - HOMO within one channel); ``gap_eV`` stays the gap across both
+    channels.  A channel without an occupied or a virtual level is left out.
+    """
+    out: Dict[str, Any] = {}
+    for spin in ("alpha", "beta"):
+        levels = [e for e in orbital_list if e.get("spin") == spin]
+        occupied = [e["energy_eV"] for e in levels if e["occupancy"] > 1e-3]
+        virtual = [e["energy_eV"] for e in levels if e["occupancy"] <= 1e-3]
+        if not occupied or not virtual:
+            continue
+        homo, lumo = max(occupied), min(virtual)
+        out[f"homo_{spin}_eV"] = homo
+        out[f"lumo_{spin}_eV"] = lumo
+        out[f"gap_{spin}_eV"] = lumo - homo
+    return out
 
 
 def parse_properties_of_interest_jobs(
