@@ -2283,25 +2283,28 @@ def _as_occupier_method(value: Any) -> str:
     raise ValueError("must be auto or manually")
 
 OCCUPIER_CANDIDATES_HELP = (
-    "Where OCCUPIER's spin candidates come from. auto (default): the fixed even/odd ladder of "
-    "OCCUPIER_sequence_profiles, later stages derived from the previous winner. manually: you give "
-    "every sequence yourself. dcount: built per charge from the metal's d-electron count in the "
-    "starting SMILES -- the spin ladder from low to high spin, at every oxidation and reduction both "
-    "the metal-centred and the ligand-centred states (one, two or three ligand radicals, at the start "
-    "only with redox-active ligands on the metal, see OCCUPIER_initial_bs; broken symmetry only between "
-    "real spin centres). Without a SMILES (and without metal_oxidation_state), with "
-    "several metals, an implausible oxidation state or a high one without an oxo, imido, nitrido or "
-    "fluoride donor (e.g. Mn(V), Fe(IV)) dcount uses the fixed ladder and OCCUPIER.txt "
-    "says why. The older key OCCUPIER_method=auto|manually is still read; where both are set and "
-    "disagree, OCCUPIER_candidates wins."
+    "Where OCCUPIER's spin candidates come from; one switch, four modes. "
+    "auto (default): the start takes the ladder of OCCUPIER_sequence_profiles, each oxidation and "
+    "reduction follows the winner rules. "
+    "manually: the CONTROL ladder for every step. "
+    "dcount: the start takes the full d-count list (the spin ladder of the metal's d count read "
+    "from the SMILES, metal- and ligand-centred states, see OCCUPIER_initial_bs), each oxidation "
+    "and reduction keeps the d-count candidates the winner rules give around the preceding winner, "
+    "plus the ligand radicals a closed-shell drawing hides (the full list where no winner is recorded). "
+    "dcount_all: the full d-count list at every step. "
+    "Both d-count modes need no ladder of their own and fall back to it, with the reason in "
+    "OCCUPIER.txt, without a SMILES (and without metal_oxidation_state), with several metals, an "
+    "implausible oxidation state or a high one without an oxo, imido, nitrido or fluoride donor. "
+    "The older key OCCUPIER_method=auto|manually is still read; where both are set and disagree, "
+    "OCCUPIER_candidates wins. An unknown value warns and runs as auto."
 )
 METAL_OXIDATION_STATE_HELP = (
-    "With OCCUPIER_candidates=dcount: the oxidation state of the metal in the starting structure "
+    "With OCCUPIER_candidates=dcount or dcount_all: the oxidation state of the metal in the starting structure "
     "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES. With a "
     "start geometry and no SMILES, setting it lets dcount run (the metal is taken from the geometry)."
 )
 OCCUPIER_INITIAL_BS_HELP = (
-    "Expert key, read only with OCCUPIER_candidates=dcount: whether the starting structure (initial "
+    "Expert key, read only with OCCUPIER_candidates=dcount or dcount_all: whether the starting structure (initial "
     "stage, no charge change) also gets ligand-radical and broken-symmetry candidates. auto (default, "
     "nothing to set): only with redox-active ligand units on the metal (catecholate, iminosemiquinone, "
     "phenylenediamide, dithiolene, formazanate, an N^N diimine such as bpy, phen, terpy, bipyrimidine, "
@@ -2330,20 +2333,45 @@ def _as_occupier_initial_bs(value: Any) -> str:
     return "auto"
 
 
-def _as_occupier_candidates(value: Any) -> str:
+#: The two d-count sub-modes (user decision 30.12.2026): dcount derives each
+#: oxidation and reduction from the preceding step's winner, dcount_all takes
+#: the full d-count list at every step.
+DCOUNT_CANDIDATES = ("dcount", "dcount_all")
+
+
+def _occupier_candidates_token(value: Any) -> str:
+    """auto, manually, dcount or dcount_all for a written value, "" for anything else."""
     text = str(value or "auto").strip().lower() or "auto"
     if text in {"manual", "manually"}:
         return "manually"
-    if text in {"auto", "dcount"}:
+    if text in {"auto", *DCOUNT_CANDIDATES}:
         return text
-    raise ValueError("must be auto, manually or dcount")
+    return ""
+
+
+def _as_occupier_candidates(value: Any) -> str:
+    """One of the four modes; an unknown value warns (with a did-you-mean) and runs as auto."""
+    token = _occupier_candidates_token(value)
+    if token:
+        return token
+    text = str(value).strip().lower()
+    near = text.replace("-", "_").replace(" ", "_")
+    if near in {"dcount_all", "dcountall", "dcount_full", "dcountfull", "dcount_every"}:
+        guess = ["dcount_all"]
+    else:
+        guess = difflib.get_close_matches(near, ["auto", "manually", *DCOUNT_CANDIDATES], n=1, cutoff=0.6)
+    if text not in _CANDIDATES_WARNED:
+        _CANDIDATES_WARNED.add(text)
+        logger.warning("OCCUPIER_candidates=%s is not auto, manually, dcount or dcount_all%s; running as auto",
+                       value, f" (did you mean {guess[0]}?)" if guess else "")
+    return "auto"
 
 
 _CANDIDATES_WARNED: set = set()
 
 
 def resolve_occupier_candidates(config) -> str:
-    """auto, manually or dcount: OCCUPIER_candidates, else the older OCCUPIER_method.
+    """auto, manually, dcount or dcount_all: OCCUPIER_candidates, else the older OCCUPIER_method.
 
     OCCUPIER_candidates replaced OCCUPIER_method (auto|manually) and adds
     dcount.  A CONTROL with only the older key reads as before.  Where both
@@ -2358,9 +2386,8 @@ def resolve_occupier_candidates(config) -> str:
     explicit = str(config.get("OCCUPIER_candidates", "") or "").strip()
     if not explicit:
         return method or "auto"
-    try:
-        resolved = _as_occupier_candidates(explicit)
-    except ValueError:
+    resolved = _occupier_candidates_token(explicit)
+    if not resolved:
         return method or "auto"
     implied = "manually" if resolved == "manually" else "auto"
     if method and method != implied and (resolved, method_raw) not in _CANDIDATES_WARNED:
@@ -3163,7 +3190,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Older name of OCCUPIER_candidates (auto or manually), still read: how OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures). OCCUPIER_candidates wins where both are set."),
     FieldSpec("OCCUPIER_candidates", _as_occupier_candidates, default="auto",
              help=OCCUPIER_CANDIDATES_HELP,
-             allowed="one of: auto, manually, dcount (empty = auto, or what OCCUPIER_method says)"),
+             allowed="one of: auto, manually, dcount, dcount_all (empty = auto, or what OCCUPIER_method says)"),
     FieldSpec("metal_oxidation_state", _as_metal_oxidation_state, default="",
              help=METAL_OXIDATION_STATE_HELP,
              allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
@@ -3629,9 +3656,9 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
 
     # 5. OCCUPIER_initial_bs only shapes the d-count candidates.
     initial_bs = str(config.get("OCCUPIER_initial_bs", "") or "").strip().lower()
-    if initial_bs in ("yes", "no") and resolve_occupier_candidates(config) != "dcount":
+    if initial_bs in ("yes", "no") and resolve_occupier_candidates(config) not in DCOUNT_CANDIDATES:
         notes.append(
-            f"OCCUPIER_initial_bs={initial_bs} is read only with OCCUPIER_candidates=dcount; "
+            f"OCCUPIER_initial_bs={initial_bs} is read only with OCCUPIER_candidates=dcount or dcount_all; "
             f"ignored here (OCCUPIER_candidates={resolve_occupier_candidates(config)})."
         )
 

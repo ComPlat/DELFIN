@@ -149,12 +149,13 @@ def test_the_values_are_read(value, expected):
 def test_the_key_is_ignored_with_a_note_outside_dcount(candidates):
     validated = validate_control_config(_config(OCCUPIER_candidates=candidates, OCCUPIER_initial_bs="yes"))
     notes = cross_key_consistency_notes(validated)
-    assert any("OCCUPIER_initial_bs=yes is read only with OCCUPIER_candidates=dcount; ignored here" in n
+    assert any("OCCUPIER_initial_bs=yes is read only with OCCUPIER_candidates=dcount or dcount_all; ignored here" in n
                for n in notes), notes
 
 
 def test_no_note_with_dcount_or_the_default():
     for values in ({"OCCUPIER_candidates": "dcount", "OCCUPIER_initial_bs": "no"},
+                   {"OCCUPIER_candidates": "dcount_all", "OCCUPIER_initial_bs": "yes"},
                    {"OCCUPIER_candidates": "auto"}):
         notes = cross_key_consistency_notes(validate_control_config(_config(**values)))
         assert not any("OCCUPIER_initial_bs" in n for n in notes)

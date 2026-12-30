@@ -79,11 +79,17 @@ _NOTED: set = set()
 
 
 def dcount_mode(config: Optional[Dict[str, Any]]) -> bool:
-    """Whether the CONTROL asks for d-count candidates (OCCUPIER_candidates=dcount)."""
+    """Whether the CONTROL asks for d-count candidates (OCCUPIER_candidates=dcount or dcount_all)."""
+    return bool(dcount_submode(config))
+
+
+def dcount_submode(config: Optional[Dict[str, Any]]) -> str:
+    """The d-count sub-mode: dcount (redox steps from the preceding winner), dcount_all (full list), or empty."""
     if not config:
-        return False
-    from delfin.common.control_validator import resolve_occupier_candidates
-    return resolve_occupier_candidates(config) == "dcount"
+        return ""
+    from delfin.common.control_validator import DCOUNT_CANDIDATES, resolve_occupier_candidates
+    value = resolve_occupier_candidates(config)
+    return value if value in DCOUNT_CANDIDATES else ""
 
 
 # ----------------------------------------------------------------- the parent
@@ -808,11 +814,76 @@ def dcount_resolution(config: Dict[str, Any], delta: int,
     shifted = "" if not shift else (
         f"; the CONTROL charge differs from the SMILES charge by {shift:+d}, taken as {abs(shift)} more "
         f"redox step(s) of the SMILES species")
+    sequence = result.sequence
+    submode = dcount_submode(config) or "dcount"
+    if int(delta) == 0:
+        how = "the full list at the start"
+    elif submode == "dcount_all":
+        how = "the full list"
+    else:
+        sequence, how = _near_the_preceding_winner(config, int(delta), result)
     note = (f"d count: {'SMILES species' if shift else 'parent'} {info['metal']}({_ROMAN[int(info['os'])]}) "
             f"d{info['d']} from the {info['source']}{read}{shifted}; charge {int(delta):+d}; "
-            f"{len(result.sequence)} candidates, metal- and ligand-centred"
-            + (f"; {initial_note}" if initial_note else ""))
-    return result.sequence, note
+            f"{len(sequence)} candidates, metal- and ligand-centred"
+            + (f"; {initial_note}" if initial_note else "")
+            + f"; OCCUPIER_candidates={submode}: {how}")
+    return sequence, note
+
+
+#: Origins of the ligand radicals a closed-shell drawing hides (review C2): kept
+#: by OCCUPIER_candidates=dcount whatever the preceding winner was.
+_HIDDEN_ORIGINS = ("redox-ligand-", "parent-ligand-")
+
+
+def _near_the_preceding_winner(config: Dict[str, Any], delta: int, result) -> Tuple[List[Dict[str, Any]], str]:
+    """OCCUPIER_candidates=dcount at a redox step: (kept candidates, how they were chosen).
+
+    The d-count candidates the auto rules give around the preceding step's
+    winner (occupier_auto.winner_rule_neighbourhood: its pure window and
+    broken-symmetry rules, every thermally populated configuration, with the
+    CONTROL's OWN_* settings; OWN_progressive_from only shapes "from" there,
+    as in auto), plus the hidden ligand-radical states of the step
+    (user decision 30.12.2026).  The full list where no winner of the
+    preceding step is recorded (first step, failed step, recalc without a
+    record) or nothing would be left.
+    """
+    from delfin.occupier_auto import winner_rule_neighbourhood
+    from delfin.occupier_sequences import _get_custom_baseline_sequences
+    full = result.sequence
+    parity = "even" if int(full[0]["m"]) % 2 == 1 else "odd"
+    try:
+        found = winner_rule_neighbourhood(delta, _get_custom_baseline_sequences(config) or {}, parity,
+                                          config=config)
+    except Exception as exc:  # noqa: BLE001 - a damaged state: the full list, said so
+        logger.debug("dcount: the preceding winner could not be read: %s", exc)
+        found = None
+    if found is None:
+        return full, "no winner of the preceding step recorded, so the full list"
+    near, winner = found
+    pairs = {(int(e["m"]), str(e.get("BS") or "")) for e in near}
+    kept = [dict(entry) for entry, origin in zip(full, result.origins)
+            if (int(entry["m"]), str(entry.get("BS") or "")) in pairs
+            or any(str(o).startswith(_HIDDEN_ORIGINS) for o in origin)]
+    if not kept:
+        return full, "nothing near the preceding winner, so the full list"
+    _repoint_sources(kept)
+    bs = f" BrokenSym {winner['BS']}" if winner.get("BS") else ""
+    return kept, (f"near the preceding winner (m {winner['m']}{bs}), {len(kept)} of {len(full)} "
+                  "d-count candidates")
+
+
+def _repoint_sources(sequence: List[Dict[str, Any]]) -> None:
+    """Point every "from" at a candidate still in ``sequence`` (as dcount_candidates does), else 0."""
+    plain = {int(e["m"]): int(e["index"]) for e in sequence if not e.get("BS")}
+    previous = 0
+    for entry in sequence:
+        if entry.get("BS"):
+            na, nb = (int(x) for x in str(entry["BS"]).split(","))
+            entry["from"] = plain.get(na + nb + 1, 0)
+        else:
+            m = int(entry["m"])
+            entry["from"] = plain.get(m - 2, previous)
+            previous = int(entry["index"])
 
 
 INITIAL_BS_KEY = "OCCUPIER_initial_bs"
@@ -923,7 +994,8 @@ def sequence_note(config: Dict[str, Any], delta: int, sequence, is_even: Optiona
     if is_dcount_sequence(sequence) and found is not None:
         return f"Sequence source: {text}"
     ladder = "; built-in ladder of the CONTROL template" if _builtin_ladder(config) else ""
-    return f"Sequence source: fixed sequence (OCCUPIER_candidates=dcount fell back: {text}{ladder})"
+    return (f"Sequence source: fixed sequence (OCCUPIER_candidates={dcount_submode(config)} fell back: "
+            f"{text}{ladder})")
 
 
 # --------------------------------------------------------------- smart recalc

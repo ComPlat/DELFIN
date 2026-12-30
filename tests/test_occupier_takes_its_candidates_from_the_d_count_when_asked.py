@@ -157,8 +157,8 @@ def test_the_keys_are_validated_and_default_to_auto():
     assert validated["metal_oxidation_state"] == ""
     validated = validate_control_config(_config(OCCUPIER_candidates="DCOUNT", metal_oxidation_state="+3"))
     assert validated["OCCUPIER_candidates"] == "dcount" and validated["OCCUPIER_method"] == "auto"
-    with pytest.raises(Exception):
-        validate_control_config(_config(OCCUPIER_candidates="maybe"))
+    # an unknown value warns and runs as auto (user decision 30.12.2026; before: refused)
+    assert validate_control_config(_config(OCCUPIER_candidates="maybe"))["OCCUPIER_candidates"] == "auto"
     with pytest.raises(Exception):
         validate_control_config(_config(metal_oxidation_state="+12"))
 
