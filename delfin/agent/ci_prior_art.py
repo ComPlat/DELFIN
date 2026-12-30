@@ -169,13 +169,19 @@ def prior_art_findings(root: Path, base: str, head: str, pr_body: str,
     gone: set[str] = set()
     produced: set[str] = set()
     for path in changed:
-        now = {q: rec for q, rec in head_defs.items() if rec["path"] == path}
+        # ``head_defs``' keys are qualified (``path::qualname``) while
+        # ``pa.definitions`` returns bare qualnames; compare LIKE keys, or
+        # ``q not in was`` is always true and every head definition of a
+        # changed file is counted as added (and every base one as gone).
+        now = {key.rsplit("::", 1)[-1]: rec
+               for key, rec in head_defs.items() if rec["path"] == path}
         was = pa.definitions(path, base_at_changed.get(path, ""))
-        added.update({f"{path}::{q}": rec for q, rec in now.items() if q not in was})
-        gone.update(f"{path}::{q}" for q in was if q not in now)
-        for q in now:
-            if q not in was:
-                produced.add(q.split("::")[-1].split(".")[-1])
+        added.update({f"{path}::{name}": rec
+                      for name, rec in now.items() if name not in was})
+        gone.update(f"{path}::{name}" for name in was if name not in now)
+        for name, rec in now.items():
+            if name not in was:
+                produced.add(name.split(".")[-1])
 
     found = pa.candidates(added, existing, frozenset(gone), per_def=99)
     # ``pa.unexplained`` returns the candidates the body does NOT name -- the

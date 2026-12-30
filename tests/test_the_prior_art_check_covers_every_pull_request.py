@@ -329,12 +329,24 @@ def test_a_second_reader_of_an_existing_flag_informs(tmp_path: Path):
 # The control and the fail-closed rules
 # ---------------------------------------------------------------------------
 
-def test_a_range_that_adds_nothing_resembling_is_clean(twin_repo):
+def test_a_range_that_adds_nothing_resembling_is_clean(tmp_path):
     """Control: a range whose only change is a docstring edit adds no
     definition and reads no flag; the check answers clean (exit 0). Passes on
     both sides of the change once the module exists -- it asserts the clean
-    answer, not the module's presence."""
-    root, base, _ = twin_repo
+    answer, not the module's presence.
+
+    The range carries ONLY the comment edit: the base holds no other commit.
+    (Before the qualified-vs-bare fix this test used a fixture whose range
+    also added a twin in ``delfin/beta.py``; the defect marked the base
+    definition moved and the twin escaped, so exit 0 was the bug's answer,
+    not the check's. Measuring the stated intent needs a range that truly
+    adds nothing.)
+    """
+    root = _repo(tmp_path, {
+        "delfin/alpha.py": _TWIN_B,
+        "delfin/quiet.py": '"""A module with no definitions of its own."""\n',
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
     head = _commit(root, {"delfin/alpha.py": _TWIN_B + "\n# a comment\n"},
                    "touch a comment")
     code, lines = _check(root, base, head)
@@ -567,3 +579,58 @@ def test_flag_reads_ignores_non_flag_names():
     assert "HOME" not in flags, (
         "HOME is not a DELFIN/WEDDELL/LOOP flag: the subscript read must be "
         "excluded by the same gate")
+
+
+# ---------------------------------------------------------------------------
+# Pinning: the added/produced comparison compares like keys
+# ---------------------------------------------------------------------------
+
+#: A range that CHANGES a file without adding its definition. ``now``'s keys
+#: are qualified (``path::qualname``) while ``pa.definitions`` returns bare
+#: qualnames; pinning that both sides compare BARE, so a comment-only edit
+#: produces nothing and fails nothing.
+def _comment_only_repo(tmp_path: Path):
+    """Base has a public definition; head changes only a comment in that file."""
+    root = _repo(tmp_path, {
+        "delfin/alpha.py": _TWIN_B,
+        "delfin/gamma.py": _TWIN_B,
+    }, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/alpha.py": _TWIN_B + "\n# touched\n"},
+                   "comment only")
+    return root, base, head
+
+
+def test_a_comment_only_edit_produces_nothing(tmp_path):
+    """A range that edits only a comment adds no definition.
+
+    Red on the base-for-the-reason-stated: before the fix, ``now``'s qualified
+    keys never matched ``was``'s bare names, so the unchanged definition was
+    counted as added and ``produced`` named it -- a FAIL for code the range
+    did not touch.
+    """
+    root, base, head = _comment_only_repo(tmp_path)
+    failures, info, produced = _ci().prior_art_findings(
+        root, base, head, "", {})
+    assert produced == set(), (
+        "a comment-only edit must produce no definition: "
+        f"got {sorted(produced)}")
+    assert failures == [], (
+        "a comment-only edit must fail nothing: the definition is main's, "
+        f"not the range's: {failures}")
+
+
+def test_a_stale_allowlist_row_in_a_changed_file_fires(tmp_path):
+    """An allowlist row for a definition the range does NOT add is stale.
+
+    ``produced`` collects only what the range adds; a row whose definition
+    merely sits in a changed file must be reported stale, else the exemption
+    survives the report that exists to surface it.
+    """
+    root, base, head = _comment_only_repo(tmp_path)
+    allowed = {"collect_report_rows": "reason for the fixture"}
+    failures, info, produced = _ci().prior_art_findings(
+        root, base, head, "", allowed)
+    assert "collect_report_rows" not in produced, (
+        "the row's definition was not added by this range, so it is not "
+        f"produced: produced was {sorted(produced)}")
