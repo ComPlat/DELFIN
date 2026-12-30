@@ -97,31 +97,24 @@ def daemon_status(
 def _default_engine_factory(workspace: str, settings: dict | None = None):
     """Headless engine rooted at the entry's workspace.
 
-    Minimal replica of the ``cli run`` construction (AgentEngine with the
-    general agent defaults for backend/provider/model), with the API key
-    resolved exactly like the dashboard/job monitor do (env var first,
-    then ``~/.delfin/credentials.json``).
+    Same construction as the watcher and the monitor through the shared
+    keeper (:func:`delfin.agent.job_monitor.headless_engine`): settings
+    resolved when absent (env var first, then the user settings file),
+    provider/key through the job-monitor resolver. The deliberate
+    differences: no dedicated settings section — the model, provider and
+    backend come straight from ``agent``; the workspace is persisted in
+    the schedule entry, so it is expanduser'd and resolved; the
+    permission mode is this daemon's own opt-in
+    (:func:`scheduled_permission_mode`), not the read-only ``plan`` of the
+    analysis helpers; and after construction the isolation posture check
+    runs, exactly as ``delfin-agent run`` does at start.
     """
-    from .engine import AgentEngine
-    if settings is None:
-        try:
-            from delfin.user_settings import load_settings
-            settings = load_settings()
-        except Exception:
-            settings = {}
-    agent_cfg = (settings or {}).get("agent") or {}
-    model = str(agent_cfg.get("model", "") or "")
-    provider, api_key = _jm._resolve_provider_and_key(
-        model, str(agent_cfg.get("provider", "") or ""))
-    engine = AgentEngine(
-        repo_dir=Path(workspace).expanduser().resolve(),
-        backend=str(agent_cfg.get("backend", "api") or "api"),
-        provider=provider,
-        api_key=api_key,
-        model=model,
-        mode="solo",
+    settings = _jm._settings_or_empty(settings)
+    engine = _jm.headless_engine(
+        workspace, settings=settings,
+        section_cfg=(settings.get("agent") or {}),
         permission_mode=scheduled_permission_mode(settings),
-    )
+        resolve_root=True)
     # The start check `delfin-agent run` makes (isolation_posture): bypass
     # on a host where no layer isolates a command is lowered to default,
     # since nobody can confirm it here.
