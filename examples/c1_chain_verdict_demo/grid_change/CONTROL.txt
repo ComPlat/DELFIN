@@ -1,4 +1,5 @@
 name=c1_chain_verdict_demo_grid
+SMILES=CCO
 smiles_converter=QUICK
 charge=0
 multiplicity_0=1

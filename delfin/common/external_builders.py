@@ -1003,9 +1003,14 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
     # budget used' -- it is never attempted.
     deadline = (time.time() + float(options["wall_s"])
                 if options.get("wall_s") else None)
+    # What the wall budget cut: geometries never started, and geometries whose
+    # last attempt the budget (not the per-attempt cap) stopped.
+    n_geo, not_started, stopped = 0, 0, 0
     for geo, d in molsimplify_inputs(spec):
+        n_geo += 1
         if deadline is not None and time.time() >= deadline:
             per_geo[geo] = "not started: wall budget used"
+            not_started += 1
             continue
         rd = os.path.join(work, geo)
         name = f"delfin_{geo}"
@@ -1071,6 +1076,8 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                 # what the child tried to say, the signal is how it ended.
                 if rtimeout:
                     per_geo[geo] = f"timed out after {timed_out_text(rbound)}"
+                    if deadline is not None and rbound < DEFAULT_TIMEOUT:
+                        stopped += 1
                 elif rerr is not None:
                     # The exception the child left in its rundir, with how the
                     # attempt ended: by signal, or with its exit code.  An
@@ -1099,7 +1106,20 @@ def _run_molsimplify(spec: dict, work: str, options: dict) -> tuple:
                 syms.append(p[0])
                 xyz.append([float(p[1]), float(p[2]), float(p[3])])
             frames.append({"label": geo, "symbols": syms, "coords": xyz, "energy": None})
-    return frames, {"per_geometry": per_geo}
+    extra = {"per_geometry": per_geo}
+    if not_started or stopped:
+        # Only a cut run carries this key.
+        extra["deadline_cut"] = {
+            "unit": "geometries",
+            "cut_by": "wall budget of the build deadline",
+            "wall_budget_s": round(float(options["wall_s"]), 1),
+            "geometries_built": sum(1 for v in per_geo.values() if v == "ok"),
+            "geometries_total": n_geo,
+            "geometries_not_started": not_started,
+            "geometries_stopped": stopped,
+            "frames_returned": len(frames),
+        }
+    return frames, extra
 
 
 def _run_mace(spec: dict, work: str, options: dict) -> tuple:
@@ -1340,6 +1360,27 @@ def _wait_watching(proc, timeout):
                 raise
 
 
+def _deadline_report(report, key, timeout, frames, cut=None):
+    """Fill *report* (a caller's dict, or None) with what a time limit cut off.
+
+    The frames still come back as they are (none, when the limit left none);
+    the report only says the ensemble is incomplete: the builder, its limit in
+    seconds, the frames returned and the builder's own counts of what it
+    reached (``cut``: Molassembler's isomers embedded of those enumerated in
+    the shapes its time shares stopped, molSimplify's geometries built of
+    those it had).  Nothing is written when no limit cut the build.
+    """
+    if report is None:
+        return
+    # Without the builder's counts the outer limit killed the build process:
+    # only the frames it had finished are known, not how many it would have built.
+    entry = {"stage": "build", "tool": key, "deadline_s": int(timeout),
+             **(cut or {"unit": "frames",
+                        "cut_by": "outer time limit (build process stopped)"}),
+             "frames_returned": len(frames)}
+    report.update({"deadline_truncated": True, **entry})
+
+
 def _in_process_frames(info, frames, result):
     """An in-process build's frames as ``(xyz_body, n_atoms, label)``, every
     label carrying what the subprocess builders' labels carry (the energy
@@ -1383,7 +1424,7 @@ def partial_ensemble_note(labels):
 
 
 def build_frames(tool: str, smiles: str, *, options=None, python=None,
-                 timeout=None, workdir=None, environ=None):
+                 timeout=None, workdir=None, environ=None, report=None):
     """Build *smiles* with *tool*; ``([(xyz_body, n_atoms, label), ...], error)``.
 
     Frames come back lowest energy first when the tool gives energies (it is
@@ -1400,10 +1441,12 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
     ``num_confs``, ``max_attempts``).  For rxembed, Molassembler and MetalloGen:
     ``RXEMBED_DEFAULTS`` / ``MOLASSEMBLER_DEFAULTS`` / ``METALLOGEN_DEFAULTS``
     of :mod:`delfin.cluster_bench.tool_workers.smiles_tools`; MetalloGen gets
-    the ORCA that DELFIN finds (``orca`` overrides it).
+    the ORCA that DELFIN finds (``orca`` overrides it).  *report*, when a dict is
+    given, receives ``deadline_truncated`` and the counts when a time limit cut
+    the ensemble short (:func:`_deadline_report`); it stays empty otherwise.
     """
     kwargs = dict(options=options, python=python, timeout=timeout,
-                  workdir=workdir, environ=environ)
+                  workdir=workdir, environ=environ, report=report)
     if not TOOLS[tool_key(tool)].get("in_process"):
         return _build_frames_with_token(tool, smiles, **kwargs)
     # An in-process build registers before any work, so a new build's cancel
@@ -1419,7 +1462,8 @@ def build_frames(tool: str, smiles: str, *, options=None, python=None,
 
 
 def _build_frames_with_token(tool: str, smiles: str, *, options=None, python=None,
-                             timeout=None, workdir=None, environ=None, token=None):
+                             timeout=None, workdir=None, environ=None, token=None,
+                             report=None):
     """:func:`build_frames`' work; *token* is the in-process build's cancel
     token, registered by it."""
     key = tool_key(tool)
@@ -1523,6 +1567,15 @@ def _build_frames_with_token(tool: str, smiles: str, *, options=None, python=Non
         try:
             result = _worker(key, request_path, None, environ=environ, stop=cancelled)
             frames = result.get("frames") or []
+            if result.get("timed_out"):
+                # Its own time limit (wall_s = the build limit) stopped the
+                # ensemble: the conformers optimised of those asked for.
+                _deadline_report(report, key, timeout, frames, cut={
+                    "unit": "conformers",
+                    "cut_by": "the builder's own time limit",
+                    "conformers_embedded": result.get("n_confs"),
+                    "conformers_optimised": result.get("n_optimised"),
+                    "conformers_requested": result.get("n_conformers_requested")})
             if result.get("error") and not frames:
                 return [], f"{info['display']}: {result['error']}"
             return _in_process_frames(info, frames, result), None
@@ -1571,10 +1624,15 @@ def _build_frames_with_token(tool: str, smiles: str, *, options=None, python=Non
                         for _c, syms, coords in st_read_xyz_frames(partial_path):
                             lbl = "%s frame %d" % (info['display'], len(out) + 1)
                             out.append((_xyz_body(syms, coords), len(syms), lbl))
+                        _deadline_report(report, key, timeout, out)
                         return out, (f"partial: deadline; {info['display']} did not finish "
                                      f"within {int(timeout)} s; finished frames read from "
                                      f"{partial_path}")
+                    _deadline_report(report, key, timeout, [])
                     return [], f"{info['display']} did not finish within {int(timeout)} s"
+                # No frame comes back, but the time limit, not the molecule,
+                # ended the build: the caller's report says so.
+                _deadline_report(report, key, timeout, [])
                 if os.path.exists(partial_path) and os.path.getsize(partial_path):
                     keep = True
                     return [], (f"{info['display']} did not finish within {int(timeout)} s; "
@@ -1591,7 +1649,13 @@ def _build_frames_with_token(tool: str, smiles: str, *, options=None, python=Non
         frames = res.get("frames") or []
         if res.get("traceback"):
             keep = True
+        cut = res.get("deadline_cut")
         if res.get("error") and not frames:
+            if cut:
+                # No frame, and the time limit cut at least one shape or
+                # geometry (the others may have failed for other reasons):
+                # the build failed, and the report says the limit had a part.
+                _deadline_report(report, key, timeout, [], cut=cut)
             return [], f"{info['display']}: {res['error']}"
         if (frames and not info.get("keep_order")
                 and any(f.get("energy") is not None for f in frames)):
@@ -1606,6 +1670,8 @@ def _build_frames_with_token(tool: str, smiles: str, *, options=None, python=Non
                 # MetalloGen: GFN2-xTB through ORCA, Hartree.
                 label += f" (E = {e:.4f} {info.get('energy_unit', 'eV')})"
             out.append((_xyz_body(f["symbols"], f["coords"]), len(f["symbols"]), label))
+        if cut:
+            _deadline_report(report, key, timeout, out, cut=cut)
         return out, None
     finally:
         lock.close()

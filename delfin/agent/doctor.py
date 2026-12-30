@@ -32,6 +32,8 @@ from typing import Any, Callable
 
 from . import provider_table as _provider_table
 from . import safe_git
+from .doctor_cluster import check_cluster_install as _check_cluster_install
+from .office_parts.formats import OFFICE_INSTALL_COMMAND
 
 PASS = "PASS"
 WARN = "WARN"
@@ -1073,7 +1075,7 @@ def _check_document_backends(ctx: dict) -> list[dict]:
                 label, WARN,
                 f"{dist} not importable ({type(exc).__name__}) — "
                 f"{capability} unavailable",
-                "pip install 'delfin-complat[office]'",
+                OFFICE_INSTALL_COMMAND,
             ))
         else:
             out.append(_row(label, PASS, f"{dist} available"))
@@ -1372,6 +1374,7 @@ _CHECK_ATTRS: tuple[tuple[str, str], ...] = (
     ("terminal window", "_check_tui"),
     ("MLIP", "_check_mlip"),
     ("provider live", "_check_provider_live"),
+    ("cluster install", "_check_cluster_install"),
 )
 
 

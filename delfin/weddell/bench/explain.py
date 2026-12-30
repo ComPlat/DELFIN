@@ -22,6 +22,7 @@ tables and nothing writes.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 __all__ = ["explain_enabled", "explain_finding", "why_summary"]
@@ -34,6 +35,16 @@ _ENV = "WEDDELL2_EXPLAIN"
 #: TYPE -> phrase; this maps the detector's own numeric fields -> the sentence.
 #: Each entry names where the observed value and the comparison band live.
 _BONDS = ("ml-too-long", "ml-too-short")
+
+#: find_ml_bond_length's detail: "<M>-<D> <kind> bond <build>A vs <crystal|prior> ..."
+_ML_DETAIL = re.compile(r"^\s*\S+-\S+\s+(\S+)\s+bond\s+[-\d.]+A\s+vs\s+(crystal|prior)\b")
+
+#: The band sources find_ml_bond_length writes into 'source' ("crystal",
+#: "pair-floor", or prior_band's "pair"/"row"/"dk"/"radii").  Any other
+#: value (the battery's detector key, e.g. "ml_bond_length") is not a band
+#: source and is ignored in favour of the detail text.
+_BAND_SOURCES = frozenset({"crystal", "prior", "pair", "row", "dk", "radii",
+                           "pair-floor"})
 
 
 def explain_enabled() -> bool:
@@ -71,8 +82,19 @@ def explain_finding(f: Dict[str, Any], names: List[str]) -> Optional[Dict[str, A
     if typ in _BONDS and f.get("build") is not None and f.get("expected") is not None:
         build, expected = _f(f["build"]), _f(f["expected"])
         delta = _f(f.get("delta"))
-        kind = f.get("kind") or "bond"
-        src = f.get("source") or "crystal"
+        # _dedup keeps the numbers but not 'kind' and the band source (and
+        # the battery renames 'source' to the detector key), so read them
+        # off the detector's own detail text when the finding lacks them:
+        # "Ni-N sigma bond 2.65A vs prior 2.05A ...".  An unread source stays
+        # unknown -- it used to default to "crystal" and call every prior
+        # band a crystal band.
+        m_detail = _ML_DETAIL.match(detail)
+        kind = f.get("kind") or (m_detail.group(1) if m_detail else None) or "bond"
+        # 'source' is read only when it is a band source the detector
+        # writes; otherwise (a detector key after the battery) the detail
+        src = f.get("source")
+        if src not in _BAND_SOURCES:
+            src = m_detail.group(2) if m_detail else None
         band_lo, band_hi = _f(f.get("band_lo")), _f(f.get("band_hi"))
         if build is None or expected is None:
             return None
@@ -88,13 +110,22 @@ def explain_finding(f: Dict[str, Any], names: List[str]) -> Optional[Dict[str, A
             sentence = (f"{pair} is {_fmt(build, 'A')}: {_fmt(abs(delta or 0.0), 'A')} "
                         f"{direction} (the detector does not give a band for this bond).")
             band_txt = {"reference": round(expected, 3)}
-            basis = f"M-L {kind} reference from the detector ({src}), no band"
+            basis = f"M-L {kind} reference from the detector ({src or 'source not named'}), no band"
             return {
                 "sentence": sentence, "observed": build, "expected": band_txt,
                 "unit": "A", "deviation": round(delta or 0.0, 3),
                 "basis": basis, "atoms": atoms}
-        sentence = (f"{pair} is {_fmt(build, 'A')}; {kind} bonds in crystals "
-                    f"lie between {_fmt(band_lo, 'A')} and {_fmt(band_hi, 'A')}: "
+        if src == "crystal":
+            band_words, basis = (f"{kind} bonds in crystals lie between",
+                                 f"M-L crystal band, {kind}, source crystal")
+        elif src:
+            band_words, basis = (f"the prior band for {kind} bonds lies between",
+                                 f"M-L prior band, {kind}, source {src}")
+        else:
+            band_words, basis = (f"the detector's band for {kind} bonds lies between",
+                                 f"M-L band, {kind}, source not named")
+        sentence = (f"{pair} is {_fmt(build, 'A')}; {band_words} "
+                    f"{_fmt(band_lo, 'A')} and {_fmt(band_hi, 'A')}: "
                     f"{_fmt(abs(delta or 0.0), 'A')} {direction}.")
         return {
             "sentence": sentence,
@@ -103,8 +134,7 @@ def explain_finding(f: Dict[str, Any], names: List[str]) -> Optional[Dict[str, A
                          "reference": round(expected, 3)},
             "unit": "A",
             "deviation": round(delta or 0.0, 3),
-            "basis": f"M-L {'crystal band' if src == 'crystal' else 'prior band'}, "
-                     f"{kind}, source {src}",
+            "basis": basis,
             "atoms": atoms,
         }
 

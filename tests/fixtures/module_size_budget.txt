@@ -4,17 +4,17 @@
 # 300 lines needs a row; every number may only go DOWN. Lower a row when its
 # item shrinks; never raise one -- extract code instead.
 # Columns are TAB-separated: kind, lines, name.
-module	38540	delfin/agent/api_client.py
-module	9270	delfin/agent/engine.py
-module	8392	delfin/agent/cli.py
+module	38417	delfin/agent/api_client.py
+module	8190	delfin/agent/engine.py
+module	8225	delfin/agent/cli.py
 module	6974	delfin/agent/office.py
-module	5746	delfin/agent/subagents.py
+module	5269	delfin/agent/subagents.py
 module	4500	delfin/agent/swarm/land.py
 module	3741	delfin/agent/repl.py
 module	4326	delfin/agent/benchmark.py
-module	3607	delfin/agent/prompt_loader.py
+module	3220	delfin/agent/prompt_loader.py
 module	2544	delfin/agent/swarm/landcheck.py
-module	2963	delfin/agent/service/supervisor.py
+module	2928	delfin/agent/service/supervisor.py
 module	2864	delfin/agent/tool_catalog.py
 module	2611	delfin/agent/bash_jobs.py
 module	2556	delfin/agent/repl_commands.py
@@ -42,7 +42,7 @@ module	1512	delfin/agent/repl_render.py
 module	1511	delfin/agent/bench_gate.py
 module	1510	delfin/agent/model_capabilities.py
 function	3460	delfin/agent/api_client.py::OpenAIClient.stream_message
-function	2198	delfin/agent/cli.py::build_parser
+function	2032	delfin/agent/cli.py::build_parser
 function	1793	delfin/agent/engine.py::AgentEngine.stream_response
 function	1372	delfin/agent/api_client.py::_DocToolExecutor._run_permission_gate
 function	729	delfin/agent/prompt_loader.py::PromptLoader.compose_sections
@@ -83,20 +83,20 @@ function	401	delfin/dashboard/molecule_forcefield.py::export_forcefield_terms
 function	368	delfin/dashboard/resume_server.py::resume_kernel_manager_class
 function	320	delfin/dashboard/saddle.py::neb_to_saddle
 function	344	delfin/dashboard/saddle.py::optimise_to_saddle
-function	21586	delfin/dashboard/structure_editor.py::build
+function	21505	delfin/dashboard/structure_editor.py::build
 function	386	delfin/dashboard/structure_editor.py::build._climb_now
 function	1343	delfin/dashboard/structure_editor.py::build._gfn_follow_step
 function	1259	delfin/dashboard/structure_editor.py::build._gfn_follow_step._work
 function	742	delfin/dashboard/structure_editor.py::build._install_gfn_frame_watcher
 function	365	delfin/dashboard/structure_editor.py::build.on_submit_cmd
 function	316	delfin/dashboard/structure_editor.py::build.on_submit_manip_sync
-function	585	delfin/dashboard/structure_editor.py::build.on_submit_optimize
-function	416	delfin/dashboard/structure_editor.py::build.on_submit_optimize._work
-function	1291	delfin/dashboard/structure_editor.py::build.on_submit_scan_run
+function	584	delfin/dashboard/structure_editor.py::build.on_submit_optimize
+function	415	delfin/dashboard/structure_editor.py::build.on_submit_optimize._work
+function	1261	delfin/dashboard/structure_editor.py::build.on_submit_scan_run
 function	1067	delfin/dashboard/structure_editor.py::build.on_submit_scan_run._work
-function	17800	delfin/dashboard/tab_agent.py::create_tab
+function	17777	delfin/dashboard/tab_agent.py::create_tab
 function	333	delfin/dashboard/tab_agent.py::create_tab._ensure_engine
-function	4867	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
+function	4855	delfin/dashboard/tab_agent.py::create_tab._handle_slash_command
 function	351	delfin/dashboard/tab_agent.py::create_tab._load_saved_session
 function	3161	delfin/dashboard/tab_agent.py::create_tab._on_send
 function	2581	delfin/dashboard/tab_agent.py::create_tab._on_send._worker
@@ -119,7 +119,7 @@ module	1571	delfin/dashboard/agent_tab/style.py
 module	2940	delfin/dashboard/climb.py
 module	1542	delfin/dashboard/docx_view.py
 module	1554	delfin/dashboard/editor_journal.py
-module	4843	delfin/dashboard/gfn_optimize.py
+module	4760	delfin/dashboard/gfn_optimize.py
 module	1720	delfin/dashboard/ketcher.py
 module	2864	delfin/dashboard/molecule_forcefield.py
 module	1569	delfin/dashboard/molecule_forcefield_js.py
@@ -127,7 +127,7 @@ module	6843	delfin/dashboard/molecule_viewer.py
 module	1916	delfin/dashboard/pdf_view.py
 module	1559	delfin/dashboard/saddle.py
 module	3618	delfin/dashboard/spreadsheet_view.py
-module	22786	delfin/dashboard/structure_editor.py
+module	22735	delfin/dashboard/structure_editor.py
 module	23563	delfin/dashboard/tab_agent.py
 module	15296	delfin/dashboard/tab_calculations_browser.py
 module	1671	delfin/dashboard/tab_chemdarwin.py

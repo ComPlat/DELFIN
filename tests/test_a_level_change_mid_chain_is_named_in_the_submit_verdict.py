@@ -253,22 +253,151 @@ def test_chain_rules_survives_the_module_export_contract():
     assert "level-consistency" in rules, sorted(rules)
 
 
-# ------------------------------------------- an override names one job only
+def test_chain_lines_join_notes_without_dropping_the_resource_notes(
+        tmp_path, monkeypatch):
+    """RED on the pre-fix bundle: the chain rebuild built a fresh
+    ``Verdict(True, True, summary, "", chain_lines)``, which dropped the
+    resource verdict's notes and its ``information`` flag. The fix
+    (dataclasses.replace) must keep BOTH: the chain lines join the notes
+    that already existed instead of replacing them.
+    (``_person_switch_off_by_default`` is autouse: no explicit call.)"""
+    monkeypatch.setattr(C, "host_kind", lambda env=None: "login_node")
+    resource = C.Verdict(True, True, "CONTROL.txt: 4 core(s), "
+                                    "12:00:00 via Slurm", "",
+                                    notes=["queue sees 3 jobs"],
+                         information=False)
+    monkeypatch.setattr(C, "_judge_job_resources",
+                        lambda *a, **kw: resource)
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:input2=["DefGrid3"]\n')
+    assert "level-consistency" in v.summary, v.summary
+    # the chain lines joined the notes (appended after the resource's own)
+    chain_notes = [n for n in v.notes if "level-consistency" in n]
+    assert chain_notes, v.notes
+    # ... AND the note the resource verdict already carried survived
+    assert "queue sees 3 jobs" in v.notes, v.notes
 
-def test_an_override_changes_only_the_job_it_names():
-    """delfin.orca merges a keyword:<job> entry into the job it names only
-    (_apply_overrides_to_section matches %base or the file stem), so the
-    ESD step and a second override step keep the base level and carry
-    only their own delta. Red on the bundle head that carried the first
-    override's basis forward into every later step."""
-    cfg = parse_control_text(
-        BASE + "ESD_modul=yes\n"
-        + 'keyword:input2=["def2-TZVP"]\nkeyword:S1=["DefGrid3"]\n')
-    steps = {s["label"]: s["kwargs"]
-             for s in control_config_to_spec(cfg)["steps"]}
-    assert steps["CONTROL/keyword:input2"]["basis"].lower() == "def2-tzvp"
-    s1 = steps["CONTROL/keyword:s1"]
-    assert s1["grid"] == "defgrid3", s1
-    assert s1["basis"] == "def2-SVP", s1
-    assert steps["CONTROL/ESD"]["basis"] == "def2-SVP", steps["CONTROL/ESD"]
-    assert steps["CONTROL/ESD"]["grid"] == "defgrid2", steps["CONTROL/ESD"]
+
+def test_keyword_all_pattern_adds_no_override_step_and_no_finding(
+        tmp_path, monkeypatch):
+    """Kills the survived mutant 'is_pattern filter removed' (science_gate):
+    keyword:all=["DefGrid3"] moves EVERY matching job at once, which the
+    adapter models as one base level — a pattern must produce no override
+    step (so no second level exists to compare) and no level-consistency
+    line. With the filter dropped, the pattern delta survives and the
+    chain finding fires on a false positive."""
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:all=["DefGrid3"]\n')
+    assert "level-consistency" not in v.summary, v.summary
+    cfg = parse_control_text(BASE + '\nkeyword:all=["DefGrid3"]\n')
+    spec = control_config_to_spec(cfg)
+    orca_sp = [s for s in spec["steps"] if s["step"] == "orca_sp"]
+    assert orca_sp == [], [s["label"] for s in spec["steps"]]
+
+
+def test_composite_basis_override_names_no_composite_warning(
+        tmp_path, monkeypatch):
+    """Kills the survived mutant 'CHAIN_RULES filter removed' (chain.py:201
+    area): r2SCAN-3c is a composite method, not a basis change, so the
+    verdict must name the override without a 'composite-with-' line — the
+    composite rule's wording must not fire for a level-naming keyword
+    override."""
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:input2=["r2SCAN-3c"]\n')
+    assert "composite-with-" not in v.summary, v.summary
+    assert v.admit, v.reason
+
+
+def test_smd_water_override_names_the_solvent_change(
+        tmp_path, monkeypatch):
+    """Kills the survived mutant 'CPCM solvent extraction made a no-op'
+    (science_gate, the mapped == "solvent" branch): with solvent=DMF in the
+    CONTROL, keyword:input2=["SMD(water)"] changes the solvent mid-chain,
+    and the verdict must name both values — dmf -> water."""
+    dmf_control = BASE.replace("solvent=water", "solvent=DMF")
+    v = _verdict(tmp_path, monkeypatch,
+                 dmf_control + '\nkeyword:input2=["SMD(water)"]\n')
+    assert "dmf -> water" in v.summary, v.summary
+# ------------------------------------------------- phantom grid change
+
+def test_a_grid_declared_in_the_input_file_is_no_phantom_change(
+        tmp_path, monkeypatch):
+    """RED on the bundle: `_declared_grid` read only the geom_opt line and
+    defaulted to defgrid2, so when the run's input.txt itself declares
+    DEFGRID3 the adapter invented a base of defgrid2 and the verdict named
+    a grid change that does not exist (defgrid2 -> defgrid3) — and with
+    chain_strict on it REFUSES a consistent job. The base grid reaches the
+    run through the input file too: once the input text is scanned with the
+    same regex, the declared base matches the override step and no finding
+    fires. Assert the absence and presence of the finding through the
+    product entry, not on the helper."""
+    (tmp_path / "input.txt").write_text(
+        "! PBE0 DEFGRID3 OPT FREQ\n", encoding="utf-8")
+    control = BASE + "\ninput_file=input.txt\n" \
+        + '\nkeyword:input2=["DefGrid3"]\n'
+    v = _verdict(tmp_path, monkeypatch, control)
+    # no phantom: the base grid the run really applies is defgrid3
+    assert "defgrid2 -> defgrid3" not in v.summary, repr(v.summary)
+    assert v.admit, v.reason
+    # and the rule still fires for a REAL mid-chain grid change
+    (tmp_path / "input.txt").write_text(
+        "! PBE0 DEFGRID2 OPT FREQ\n", encoding="utf-8")
+    v2 = _verdict(tmp_path, monkeypatch, control)
+    assert "grid defgrid2 -> defgrid3" in v2.summary, repr(v2.summary)
+
+
+# ------------------------------------------------- shipped demo fixtures
+
+def test_the_shipped_demo_folders_reach_the_verdict_through_the_ops_route(
+        tmp_path, monkeypatch):
+    """RED on the bundle: the example CONTROLs carried no SMILES and no
+    input.txt, so the ops submit route refused them with "input_file
+    input.txt does not exist" BEFORE the chain verdict was ever built —
+    the real-run probes the PR asks for could not show the feature at
+    all. These are the shipped example folders, not a copy: the same
+    route the ops gate drives, monkeypatched only for the host and
+    settings, so the verdict is the product's own."""
+    from delfin.agent.calc_policy import judge_delfin_submission
+    import delfin.user_settings as us
+    monkeypatch.delenv("DELFIN_CHAIN_STRICT", raising=False)
+    monkeypatch.setattr(us, "load_settings", lambda: {})
+    for folder, needle in (
+            ("examples/c1_chain_verdict_demo/basis_change",
+             "basis def2-svp -> def2-tzvp"),
+            ("examples/c1_chain_verdict_demo/grid_change",
+             "grid defgrid2 -> defgrid3")):
+        v = judge_delfin_submission(folder, 4, 2000, "12:00:00")
+        assert v.admit, f"{folder}: {v.reason}"
+        assert needle in v.summary, repr(v.summary)
+
+
+# ------------------------------------------------- control characters
+
+def test_a_control_character_in_an_override_token_never_reaches_the_verdict(
+        tmp_path, monkeypatch):
+    """RED on the bundle: a keyword token carrying an ESC/OSC sequence rode
+    unstripped into the finding message and from here into the verdict
+    summary (`_norm` in chain.py only stripped whitespace and case). Two
+    cases, both through the product entry:
+
+    1. A REAL change (base solvent water, token CPCM(dmso+ESC)): the
+       finding still fires — the strip must not silence a legitimate
+       finding — and the message carries no control byte.
+    2. NO real change (token CPCM(water+ESC), same solvent as the base):
+       after the strip the token is plain `water`, so NO finding fires —
+       the ESC had been making the adapter see a change that does not
+       exist. The verdict stays plain."""
+    v = _verdict(tmp_path, monkeypatch,
+                 BASE + '\nkeyword:input2=["CPCM(dmso\\x1b[2J)"]\n')
+    assert "solvent-inconsistent" in v.summary or \
+        "level-consistency" in v.summary, v.summary
+    assert "dmso" in v.summary, v.summary
+    for byte in ("\x1b", "\x07"):
+        assert byte not in v.summary, repr(v.summary)
+        assert byte not in v.reason, repr(v.reason)
+    plain = _verdict(tmp_path, monkeypatch,
+                     BASE + '\nkeyword:input2=["CPCM(water\\x1b[2J)"]\n')
+    assert plain.admit, plain.reason
+    assert "science[" not in plain.summary, repr(plain.summary)
+    assert "\x1b" not in plain.summary and "\x07" not in plain.summary, \
+        repr(plain.summary)

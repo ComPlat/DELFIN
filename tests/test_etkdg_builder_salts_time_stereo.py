@@ -218,7 +218,7 @@ def test_the_organic_route_takes_a_salt_to_the_fragment_placement():
     from delfin.workflows import constructor_funnel as funnel
     plan = funnel.funnel_plan({"AUTO_ORGANIC_ROUTE": "yes"}, "AUTO", SALTS[0])
     assert plan.tools[0] == "etkdg", plan.tools
-    frames, error = funnel._build_one("etkdg", SALTS[0], {}, {}, None)
+    frames, error, _cut = funnel._build_one("etkdg", SALTS[0], {}, {}, None)
     assert error is None and frames, error
     # the routed build is the placed one: the ion pair keeps the vdW floor
     frags = [sorted(f) for f in _etkdg_fragment_atoms_of(SALTS[0])]

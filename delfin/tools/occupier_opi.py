@@ -445,6 +445,19 @@ def _qmmm_block(qmmm_range):
 # The '!' line — mirrored token assembly (occupier.py:508-540)
 # ---------------------------------------------------------------------------
 
+def _occupier_fob_level_of_theory(found_metals: Sequence[str], config: Mapping[str, Any]):
+    """(main, metal, relativity token, aux) of one FoB job, as run_OCCUPIER resolves them.
+
+    run_OCCUPIER asks resolve_level_of_theory for the bases and hands them to
+    the classic writer (occupier.py). Resolving from the raw main_basisset /
+    metal_basisset instead gave a 4d/5d/4f metal under ZORA def2 bases next
+    to the ZORA keyword, without its main_basisset_rel / metal_basisset_rel.
+    """
+    from delfin.utils import resolve_level_of_theory
+
+    return resolve_level_of_theory(list(found_metals), dict(config))
+
+
 def _bang_tokens(
     config: Mapping[str, Any],
     *,
@@ -465,13 +478,10 @@ def _bang_tokens(
     from delfin.common.solvation import build_solvation_keyword
     from delfin.common.control_validator import resolve_occupier_compare
     from delfin.occupier import _is_composite_3c
-    from delfin.utils import resolve_level_of_theory
 
     found_metals = list(config.get("_found_metals") or [])
-    main_basis, _metal_basis, rel_token, aux_jk_token = resolve_level_of_theory(
-        found_metals, dict(config),
-        config.get("main_basisset"), config.get("metal_basisset"),
-    )
+    main_basis, _metal_basis, rel_token, aux_jk_token = _occupier_fob_level_of_theory(
+        found_metals, config)
     implicit = build_solvation_keyword(
         config.get("implicit_solvation_model"), config.get("solvent")
     )
@@ -662,7 +672,6 @@ def write_occupier_fob_opi_input(
             "write_occupier_fob_opi_input needs either atoms= or xyz_path="
         )
     opi = _import_opi()
-    from delfin.utils import resolve_level_of_theory
 
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -689,10 +698,7 @@ def write_occupier_fob_opi_input(
     # ---- level of theory / solvation, the classic writer's own helpers -
     cfg = dict(config)
     cfg["_found_metals"] = list(found_metals)
-    main_basis, metal_basis, _rel, _aux = resolve_level_of_theory(
-        list(found_metals), cfg,
-        cfg.get("main_basisset"), cfg.get("metal_basisset"),
-    )
+    main_basis, metal_basis, _rel, _aux = _occupier_fob_level_of_theory(list(found_metals), cfg)
 
     newgto = _fob_newgto_from_control(atoms, found_metals, metal_basis, cfg)
 

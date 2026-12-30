@@ -1837,7 +1837,7 @@ def create_tab(ctx):
                 clear_output(wait=True)
                 print('No coordinates available to copy.')
             return
-        text_payload = json.dumps(str(xyz_text))
+        text_payload = js_string_literal(xyz_text)
         ctx.run_js(
             "(function(){"
             f"const text={text_payload};"
@@ -3056,7 +3056,7 @@ def create_tab(ctx):
               orca_editor.rxembed_button,
               orca_editor.molassembler_button,
               orca_editor.metallogen_button,
-              orca_editor.mecobi_button]),
+              orca_editor.mecobi_button, orca_editor.etkdg_button]),
         orca_editor.weddell_check_row,
         _row([orca_editor.submit_draw_get_btn,
               orca_editor.submit_draw_update_btn]),

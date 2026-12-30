@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import datetime
 import json
 import os
 import sys
@@ -3159,8 +3158,6 @@ def _run_oracle_subcommand(args: argparse.Namespace) -> int:
     return 1 if report.of(reference_oracle.DIFFERS) else 0
 
 
-
-
 def _measure_with_wall_limit(oracle, workspace, geometry, *, timeout_s: int):
     """``oracle.measure`` under a wall-time ceiling.
 
@@ -3357,7 +3354,7 @@ def _run_usage_subcommand(args: argparse.Namespace) -> int:
     since_s = report_costs.RECENT_WINDOW_S
     raw = getattr(args, "since", "") or ""
     if raw:
-        parsed = _parse_since(raw)
+        parsed = report_costs.parse_since(raw)
         if parsed is None:
             print(f"usage: --since {raw!r} is not a date "
                   f"(expected YYYY-MM-DD or YYYY-MM-DDTHH:MM)",
@@ -3406,26 +3403,6 @@ def _run_scoreboard_subcommand(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parse_since(raw: str) -> float | None:
-    """Seconds-since-epoch window for a ``--since`` value, or None.
-
-    A bare date means midnight local time; a stamp with a time is taken as
-    given. None is "not a date", never "0 seconds" -- a typo must not
-    silently report the last instant of history as if it were the window.
-    """
-    text = (raw or "").strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M",
-                "%Y-%m-%d"):
-        try:
-            when = datetime.datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-        return max(0.0, time.time() - when.timestamp())
-    return None
-
-
 def cmd_init(args: argparse.Namespace) -> int:
     from .project_init import init_project
     target = Path(args.path or os.getcwd()).expanduser().resolve()
@@ -3457,6 +3434,8 @@ from .cli_bench import (  # noqa: F401  re-exported: old import paths
     _BENCH_SCHEDULE_HINT,
     _bench_schedule_hint,
     _cmd_bench_ab,
+    _configure_bench_ab_parser,
+    _configure_bench_grounding_parser,
     _cmd_bench_baseline,
     _cmd_bench_compare_history,
     _cmd_bench_nightly,
@@ -6537,129 +6516,17 @@ def build_parser() -> argparse.ArgumentParser:
                              help="systemd OnCalendar (default daily 03:00)")
     bench_sched.set_defaults(bench_action="schedule")
 
-    bench_ab = bench_sub.add_parser(
-        "ab",
-        help=("A before/after measurement with its own error bar: run the same "
-              "tasks N times on each of two refs, each side in its own "
-              "worktree and a fresh HOME, and report the pass-rate difference "
-              "with an interval — saying 'no measurable difference' when the "
-              "interval contains zero"),
-        description=(
-            "Paired comparison. The same task set is run --repeat times on "
-            "--base and on --head; the sides differ in the code and in nothing "
-            "else. For each task the report gives the pass rate per side, the "
-            "difference, and a Newcombe (method 10) interval on that "
-            "difference built from the two Wilson intervals, with the reason "
-            "it was chosen. A task is called improved or regressed only when "
-            "the interval EXCLUDES zero; otherwise it says 'no measurable "
-            "difference'.\n\n"
-            "Refused (exit 2, nothing measured) when the sides did not use "
-            "the same model, when a task's text differs between the refs, or "
-            "when a side's attempt could not be attributed to that side's "
-            "tree. Budget-gated by the nightly round's own daily core-hour "
-            "limit."),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    bench_ab.add_argument("--base", default="origin/main",
-                          help="The ref the change is measured against "
-                               "(default: origin/main)")
-    bench_ab.add_argument("--head", default="HEAD",
-                          help="The ref carrying the change (default: HEAD)")
-    bench_ab.add_argument("--model", required=True,
-                          help=("The model BOTH sides run (required: two "
-                                "models measured against each other is not an "
-                                "A/B of the code)"))
-    bench_ab.add_argument("--provider", default="",
-                          help="claude / openai / kit / blablador")
-    bench_ab.add_argument("--backend", default="", choices=["", "api", "cli"])
-    bench_ab.add_argument(
-        "--repeat", type=int, default=3,
-        help=("Samples per task PER SIDE (default: 3). The interval is built "
-              "from these, so this is the noise knob: 1 cannot separate an "
-              "improvement from noise at all"))
-    bench_ab.add_argument(
-        "--task", default=[], action="append", dest="ab_task",
-        help=("Task ids or globs. Comma-separated and repeatable, like "
-              "`bench run --task`"))
-    bench_ab.add_argument(
-        "--tags", default=[], action="append",
-        help=("Select by capability word: a task's `behavior` tag (verify, "
-              "plan, scout, ask, act) or its `task_class` (chemistry, office, "
-              "generalist, ...). Comma-separated, repeatable"))
-    bench_ab.add_argument(
-        "--changes", default="",
-        help=("Select by the files a ref changed against --base: each file is "
-              "mapped to the capabilities whose tools/specialists/skills it "
-              "implements, and the report names the rule that selected each "
-              "task. e.g. --changes HEAD~3"))
-    bench_ab.add_argument(
-        "--budget", type=float, default=None,
-        help=("Daily core-hour limit (default: the nightly round's own "
-              "DEFAULT_DAILY_BUDGET_CORE_HOURS). An attempt that would push "
-              "the day past it is refused and named"))
-    bench_ab.add_argument(
-        "--seed", default="",
-        help=("Sampling seed asked of BOTH sides (default: the session's "
-              "configured seed, else the provider's default — the report says "
-              "which)"))
-    bench_ab.add_argument(
-        "--temperature", default="",
-        help="Sampling temperature asked of BOTH sides")
-    bench_ab.add_argument(
-        "--noise-from", default="", dest="noise_from",
-        help=("JSON report of a prior SAME-COMMIT run (bench ab --base X "
-              "--head X --json > noise.json): its measured flip rate is "
-              "reported beside the verdict, and the file is refused unless it "
-              "matches this run's model, repeat, seed, temperature and task "
-              "set"))
-    bench_ab.add_argument(
-        "--switch", default=[], action="append", dest="ab_switch",
-        help=("Declared axis KEY=VALUE: the pair runs on the SAME commit "
-              "with this environment key set (e.g. --switch "
-              "agent.compaction.candidate=1 vs no switch). Repeatable. The "
-              "sides differ in the switch and in nothing else, so both sides "
-              "must resolve to ONE commit. The name must be a behaviour "
-              "switch the agent reads (agent.compaction.candidate, "
-              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
-              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
-              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
-              "are refused"))
-    bench_ab.add_argument(
-        "--profile", default="", dest="ab_profile",
-        help=("Declared harness PROFILE: NAME=KEY=VALUE[,KEY=VALUE...]. The "
-              "same-commit pair runs this named set of agent settings on the "
-              "head side and none of them on the base side, so the sides "
-              "differ in the profile and in nothing else. Several settings "
-              "move together under ONE name, and the report credits the "
-              "difference to that name; --switch is the single-key form, and "
-              "the two cannot be combined. Every setting must be a behaviour "
-              "switch the agent reads (agent.compaction.candidate, "
-              "DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, "
-              "DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, "
-              "PYTHONPATH, PATH, XDG_*, the state roots) and any credential "
-              "are refused. Example: --profile "
-              "\"classifier-off=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE=off\""))
-    bench_ab.add_argument("--json", action="store_true",
-                          help=("Print ONLY the raw measurement as JSON on "
-                                "stdout: the human report is suppressed and the "
-                                "progress log goes to stderr, so `bench ab ... "
-                                "--json > noise.json` saves a file "
-                                "--noise-from can read"))
-    bench_ab.add_argument("--gate", action="store_true",
-                          help=("Let the acceptance DECISION drive the exit "
-                                "code: a measured 'worse' exits 3, 'better' "
-                                "and 'not shown' stay 0, and a same-commit run "
-                                "refuses with 2 (it cannot decide). Without "
-                                "this flag the exit codes are 0/1/2 and the "
-                                "decision is a report line only"))
-    bench_ab.set_defaults(bench_action="ab")
+    from .cli_bench_lh import configure_parser as _lh_configure
+    _lh_configure(bench_sub)
+
+    _configure_bench_ab_parser(bench_sub)
+    _configure_bench_grounding_parser(bench_sub)
 
 
     # The full-vs-baseline arm pair report (bench_arms).
     from . import bench_arms as _barm2
     _barm2.install_arms_verb(bench_sub)
     bench.set_defaults(func=cmd_bench, bench_action="run")
-
 
     # credentials — secure key management
     cred = sub.add_parser(
@@ -6879,6 +6746,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", dest="scoreboard_json",
         help="Print the report as JSON instead of a table")
     sb_p.set_defaults(func=_run_scoreboard_subcommand)
+
+    # compaction — read-only report on what survives a compaction, the
+    # context budget it ran against, and the turns a full context ended.
+    from .compaction_report import configure_parser as _compaction_configure
+    _compaction_configure(sub)
 
     # approvals — the other side of a supervised headless session
     appr = sub.add_parser(
@@ -8039,33 +7911,11 @@ def build_parser() -> argparse.ArgumentParser:
     dur.set_defaults(func=_cmd_durable)
 
     def _cmd_chemdarwin(args):
-        from delfin.agent.chemdarwin import benchmark as _bench
-        action = getattr(args, "chemdarwin_action", "") or ""
-        if action != "bench":
-            print("usage: delfin-agent chemdarwin bench [options]",
-                  file=sys.stderr)
-            return 2
-        # `--seed` is repeatable and defaults to None, so an absent flag means
-        # the declared default list rather than an empty sweep that would
-        # print a header and no rows.
-        seeds = tuple(args.seed) if args.seed else (1, 2, 3, 4, 5, 6,
-                                                    7, 8, 9, 10, 11, 12)
-        report = _bench.run_benchmark(
-            budget=args.budget,
-            seeds=seeds,
-            problem=_bench.Onemax(length=args.length),
-        )
-        if args.json:
-            import json as _json
-            print(_json.dumps({
-                "problem": report.problem,
-                "budget": report.budget,
-                "seeds": list(report.seeds),
-                "records": [r.as_dict() for r in report.records],
-            }, indent=2))
-        else:
-            print(_bench.format_report(report))
-        return 0
+        # The body lives in delfin/agent/chemdarwin/bench_cli.py beside the
+        # seam it drives: build_parser is under a line budget, and this verb
+        # grew (the four-arm mode), so the growth went there, not here.
+        from delfin.agent.chemdarwin.bench_cli import bench_command
+        return bench_command(args)
 
     # chemdarwin — the seams another team's swarm extends (package cf2).
     # One subcommand, two actions: `oracle` measures one candidate with xTB
@@ -8115,7 +7965,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="A seed to run; repeatable. Default: 1..12")
     chem_bench.add_argument(
         "--length", type=int, default=20,
-        help="onemax bit length (default 20)")
+        help="onemax bit length (default 20; pair mode only)")
+    chem_bench.add_argument(
+        "--arms", choices=("pair", "four"), default="pair",
+        help="'pair': the built-in GA-vs-random onemax comparison "
+             "(default). 'four': the four comparison arms (archive-driven, "
+             "its matched ablation, random neighbourhood, the GB_GA port) "
+             "interleaved at equal budget on one chemical domain, with "
+             "paired per-seed differences (default pair)")
     chem_bench.add_argument(
         "--json", action="store_true",
         help="Print the records as JSON")

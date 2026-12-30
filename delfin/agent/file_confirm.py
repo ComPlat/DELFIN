@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import approval_code as _code
+from . import state_file as _state_file
 
 #: The one value that approves. Anything else -- including True, 1, "yes"
 #: and a missing field -- does not.
@@ -518,10 +519,14 @@ def _own_dir(room: Path) -> Path:
 
 
 def _read_json(path: Path) -> dict:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    """One exchange file, leniently: an unreadable or damaged question or
+    answer reads as "nothing there", which every caller here already
+    treats as "skip / fail closed" -- this module never rebuilds a file
+    it could not read: each writer here writes a WHOLE record it just
+    composed to its own new path. ``state_file.read_json`` is the owner
+    of the lenient answer.
+    """
+    data = _state_file.read_json(path, default={})
     return data if isinstance(data, dict) else {}
 
 
