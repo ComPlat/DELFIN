@@ -164,7 +164,7 @@ def _xyz_frame_count(text: str) -> int:
 
 
 def _mol3d_card_html(path, name_html: str,
-                     isovalue: float | None = None) -> str | None:
+                     isovalue: float | None = None, bio=None) -> str | None:
     """An interactive 3D card for a structure, trajectory or orbital.
 
     Input: a path and its escaped display name. Output: HTML for the
@@ -200,7 +200,7 @@ def _mol3d_card_html(path, name_html: str,
     except Exception:
         pass                       # settings unreadable: draw it anyway
 
-    payload = _mol3d_payload(path, isovalue)
+    payload = _mol3d_payload(path, isovalue, bio=bio)
     if payload is None:
         return None
 
@@ -229,7 +229,10 @@ def _mol3d_card_html(path, name_html: str,
     # frame buttons are only emitted for trajectories; the JS already
     # guards on their absence, so a single structure keeps the card minimal.
     nav = ('<div class="delfin-mol3d-nav" '
-           'style="display:flex;align-items:center;gap:6px;padding:6px 0 0 0;">')
+           'style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 0 0 0;">')
+    if payload.get("bio"):
+        from delfin.dashboard.bio_viewer import controls_html
+        nav += controls_html(payload["bio"])
     if is_traj:
         nav += (
             '<button type="button" class="delfin-mol3d-play" '
@@ -260,8 +263,14 @@ def _mol3d_card_html(path, name_html: str,
         'margin-left:auto;">&#9732; Fullscreen</button>'
         '</div>'
     )
+    import json
+    bio_attribute = (
+        'data-mol3d-bio="' + _html.escape(json.dumps(payload["bio"]), quote=True) + '" '
+        if payload.get("bio") else ""
+    )
     return (
         f'<div class="delfin-artifact delfin-chat-mol3d" '
+        f'{bio_attribute}'
         f'data-mol3d-fmt="{payload["fmt"]}" '
         f'data-mol3d-frames="{payload["frames"]}" '
         f'data-mol3d-iso="{payload["iso"]:g}" '
@@ -299,7 +308,7 @@ def _mol3d_iso(isovalue) -> float:
     return 0.02
 
 
-def _mol3d_payload(path, isovalue: float | None = None) -> dict | None:
+def _mol3d_payload(path, isovalue: float | None = None, bio=None) -> dict | None:
     """What a 3D card would show for this file, or None for no card.
 
     Input: a path, and the cube isosurface magnitude (None or not a
@@ -320,7 +329,8 @@ def _mol3d_payload(path, isovalue: float | None = None) -> dict | None:
     p = Path(path)
     suffix = p.suffix.lower()
     fmt = {".xyz": "xyz", ".trj": "xyz", ".traj": "xyz",
-           ".cube": "cube", ".pdb": "pdb"}.get(suffix)
+           ".cube": "cube", ".pdb": "pdb", ".ent": "pdb", ".pdb1": "pdb",
+           ".cif": "cif", ".mmcif": "cif", ".pdbx": "cif"}.get(suffix)
     if fmt is None:
         return None
     try:
@@ -348,8 +358,22 @@ def _mol3d_payload(path, isovalue: float | None = None) -> dict | None:
     iso = _mol3d_iso(isovalue)
     if fmt == "cube":
         label = f"volumetric data · two isosurfaces at ±{iso:g}"
-    return {"fmt": fmt, "text": text, "frames": frames, "label": label,
-            "iso": iso}
+    payload = {"fmt": fmt, "text": text, "frames": frames, "label": label, "iso": iso}
+    if fmt in ("pdb", "cif"):
+        from delfin.dashboard import chat_viewer
+        try:
+            facts = chat_viewer._bio_facts(
+                p, None, binding_site=(bio or {}).get("binding_site"),
+            )
+        except (ValueError, OSError):
+            return None
+        payload["bio"] = facts
+        payload["label"] = (
+            f"{len(facts['chains'])} chains · {facts['n_polymer_residues']} residues · "
+            f"{facts['n_waters']} waters · "
+            + (", ".join(facts["hetero_components"]) or "no hetero groups")
+        )
+    return payload
 def _render_xyz_summary(path) -> tuple[int, str] | None:
     """Parse an XYZ file and return ``(atom_count, summary_string)``.
 

@@ -76,7 +76,7 @@ def _show_molecule_card_html(tool_output) -> str | None:
         if card is not None:
             return card
     card = _mol3d_card_html(Path(payload["path"]), name_html,
-                            isovalue=payload.get("isovalue"))
+                            isovalue=payload.get("isovalue"), bio=payload.get("bio"))
     if card is not None:
         return card
     return (
