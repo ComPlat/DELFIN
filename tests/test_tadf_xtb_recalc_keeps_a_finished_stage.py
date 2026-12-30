@@ -240,3 +240,51 @@ def test_recalc_recomputes_when_the_recorded_log_is_gone(workspace):
         "a stage whose log is missing must be computed again, "
         f"got {tools.calls}"
     )
+
+
+# The same real xTB 6.7.1 --opt log as above, ending the way xTB ends a run
+# that failed: its "#ERROR!" line and "abnormal termination of xtb" in place of
+# the normal end (the form tests/fixtures/science_workspace/run_d.out carries).
+_REAL_XTB_OPT_ABNORMAL_EXCERPT = _REAL_XTB_OPT_EXCERPT.replace(
+    "normal termination of xtb\n",
+    "          #ERROR! SCF not converged\n"
+    "          abnormal termination of xtb\n",
+)
+
+
+def _end_the_opt_log_with(run_dir: Path, text: str) -> None:
+    opt_log = run_dir / "mol" / "s0_xtb_opt" / "xtb_opt.out"
+    assert opt_log.exists()
+    opt_log.write_text(text, encoding="utf-8")
+
+
+def test_recalc_recomputes_a_stage_whose_log_ended_abnormally(workspace):
+    """Red on main: "abnormal termination of xtb" contains the normal phrase,
+    so a stamped stage whose xTB run failed counted as finished and was kept."""
+    run_dir, source, tools = workspace
+
+    assert _run(run_dir, source) == 0
+    assert "abnormal termination of xtb" in _REAL_XTB_OPT_ABNORMAL_EXCERPT
+    _end_the_opt_log_with(run_dir, _REAL_XTB_OPT_ABNORMAL_EXCERPT)
+
+    tools.calls.clear()
+    assert _run(run_dir, source, "--recalc") == 0
+
+    assert [name for name, _ in tools.calls].count("xtb") == 1, (
+        "a stage whose xTB log ended abnormally must be computed again, "
+        f"got {tools.calls}"
+    )
+
+
+def test_recalc_still_keeps_a_stage_whose_log_ended_normally(workspace):
+    """Control (green on main and on the branch): the same log rewritten with
+    its normal end is still a finished stage."""
+    run_dir, source, tools = workspace
+
+    assert _run(run_dir, source) == 0
+    _end_the_opt_log_with(run_dir, _REAL_XTB_OPT_EXCERPT)
+
+    tools.calls.clear()
+    assert _run(run_dir, source, "--recalc") == 0
+
+    assert [name for name, _ in tools.calls].count("xtb") == 0, tools.calls
