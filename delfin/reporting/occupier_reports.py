@@ -260,7 +260,8 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
 
     Selection logic (revised):
       1) Energy is the primary criterion; in tolerance mode include all candidates within epsilon.
-      2) If there is only a single energy winner, apply the *clean override* and add significantly
+      2) If there is only a single energy winner and its spin quality is worse than
+         clean_quality_good, apply the *clean override* and add significantly
          "cleaner" candidates (better spin quality) within a small Hartree window around the minimum.
       3) Tie breaks:
          • Prefer lower spin contamination ("quality"): non-BS uses the effective deviation,
@@ -651,10 +652,21 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
                     decision.append(f"AF override (+{len(extra)} BS states as contaminated as the lowest, within {EPS_AF:g} Eh)")
 
         # --- Clean override: pull in cleaner candidates that are close in energy ----
+        # It acts only when the lowest state is itself spin-contaminated
+        # (q_best > clean_quality_good). q is the distance of <S2> from the value
+        # the determinant should have: S(S+1) for a pure state, Ms(Ms+1) + N for
+        # a broken-symmetry BS(M,N) determinant (hence |dev - N|). A lowest state
+        # within clean_quality_good of that value has no contamination to correct.
+        # Pulling cleaner states in anyway let the tie-break below (spin quality
+        # before energy) trade up to the whole window (2 mEh = 1.25 kcal/mol) for
+        # a <S2> difference of a few hundredths, which says nothing about which
+        # spin state is lower, and changed the reported spin state.
+        q_best = float("inf")
         if len(cands) == 1:
             best_idx, _ = cands[0]
             q_best = (abs(effective_dev(best_idx) - bs_pair_count(best_idx))
                       if entry_is_bs(best_idx) else effective_dev(best_idx))
+        if len(cands) == 1 and q_best > CLEAN_Q_GOOD:
             extra = []
             for i, f in valid:
                 if i == best_idx:
@@ -764,20 +776,29 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
             min_fspe_index = pick_i
             min_fspe_value = pick_E
 
-        # ----------------------- raw spin contamination override -------------------
+        # ----------------------- spin contamination override -----------------------
+        # Measured with the same spin quality as the rules above (_qual_metric),
+        # not with ORCA's raw deviation. ORCA prints <S2> - S(S+1) with S = Ms of
+        # the determinant, i.e. S = (M-N)/2 for BrokenSym M,N. A genuine BS
+        # determinant with M alpha and N beta magnetic electrons on separate sites
+        # has <S2> = Ms(Ms+1) + N = S_HS(S_HS+1) - 4*S_A*S_B (Noodleman 1981;
+        # Yamaguchi), so its deviation is about N by construction, not
+        # contamination: an open-shell singlet BS(1,1) has <S2> close to 1. With
+        # the raw deviation such a state was replaced by a pure state of higher
+        # energy. For pure states _qual_metric is the raw deviation, unchanged.
         if min_fspe_index is not None:
-            base_dev = effective_dev(min_fspe_index)
+            base_dev = _qual_metric(min_fspe_index)
             if (base_dev is not None) and (base_dev >= SPIN_BIAS_TRIGGER):
                 base_E = energies_by_idx.get(min_fspe_index, float("inf"))
                 fallback_idx = min_fspe_index
                 fallback_E = base_E
-                best_tuple: Optional[tuple[float, float, int]] = None  # (dev, energy, idx)
+                best_tuple: Optional[tuple[float, float, int]] = None  # (quality, energy, idx)
                 for idx, energy in valid_all:
                     if idx == min_fspe_index:
                         continue
                     if abs(energy - base_E) > SPIN_BIAS_WINDOW + 1e-12:
                         continue
-                    cand_dev = effective_dev(idx)
+                    cand_dev = _qual_metric(idx)
                     if not cand_dev < float("inf"):
                         continue
                     if (base_dev - cand_dev) < SPIN_BIAS_GAIN:
@@ -788,7 +809,7 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
                 if best_tuple is not None:
                     best_dev, best_energy, best_idx = best_tuple
                     _info(
-                        "OCCUPIER spin-contamination bias: replacing index %s (dev %.4f) with %s (dev %.4f, ΔE %.6f)",
+                        "OCCUPIER spin-contamination bias: replacing index %s (spin quality %.4f) with %s (spin quality %.4f, ΔE %.6f)",
                         fallback_idx,
                         base_dev,
                         best_idx,
