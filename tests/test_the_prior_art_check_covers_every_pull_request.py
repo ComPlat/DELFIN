@@ -407,3 +407,85 @@ def test_a_stale_allowlist_row_is_reported(twin_repo):
     code, lines = _check(root, base, head)
     joined = "\n".join(lines)
     assert "stale" in joined and "never_produced_name" in joined
+
+
+def test_flag_reads_counts_all_three_read_spellings():
+    """The census counts every environment read spelling: ``os.environ.get``,
+    ``os.getenv`` and ``os.environ["KEY"]`` (the subscript). A census that
+    misses the subscript would report a flag read that way as NEW, and the
+    twin check would fail a change that only read an existing setting the
+    way ``delfin/agent/api_client.py`` reads it. Mutant-killing: dropping the
+    subscript branch of ``flag_reads_tree`` fails this test."""
+    from delfin.agent.env_flags import flag_reads
+
+    source = textwrap.dedent("""\
+        import os
+
+        def alpha():
+            return os.environ.get("DELFIN_ALPHA_MODE", "a")
+
+        def beta():
+            return os.getenv("DELFIN_ALPHA_FALLBACK", "b")
+
+        def gamma():
+            return os.environ["DELFIN_ALPHA_SUBSCRIPT"]
+        """)
+    found = flag_reads("delfin/agent/alpha.py", source)
+    flags = {name for name, _ in found}
+    assert "DELFIN_ALPHA_MODE" in flags, "os.environ.get read missed"
+    assert "DELFIN_ALPHA_FALLBACK" in flags, "os.getenv read missed"
+    assert "DELFIN_ALPHA_SUBSCRIPT" in flags, (
+        "os.environ[...] subscript read missed — the census reports a read "
+        "of an existing flag as new when the file reads it by subscript")
+    assert len(flags) == 3, flags
+
+
+def test_multi_module_excludes_single_reader_flags():
+    """``env_flags.multi_module`` answers "which flags does MORE THAN ONE
+    module read" -- the frozen census's question. A census that returned
+    every flag (the exclusion dropped, ``> 1`` -> ``>= 1``) would fail the
+    ratchet for every new single-module flag and freeze a meaningless
+    number. Mutant-killing: the mutant returns single-reader flags too."""
+    from delfin.agent.env_flags import multi_module
+
+    census = {
+        "DELFIN_SHARED_SETTING": [("delfin/a.py", 10), ("delfin/b.py", 20)],
+        "DELFIN_ONE_MODULE_ONLY": [("delfin/a.py", 30)],
+    }
+    result = multi_module(census)
+    assert "DELFIN_SHARED_SETTING" in result, (
+        "a genuinely two-module flag must be in the census")
+    assert "DELFIN_ONE_MODULE_ONLY" not in result, (
+        "a flag one module reads must NOT be in the census -- the mutant "
+        "counted it, which would freeze every flag as multi-module")
+
+
+def test_flag_reads_ignores_non_flag_names():
+    """``flag_reads_tree`` counts only reads whose key matches ``FLAG_NAME``
+    (``DELFIN_*``, ``WEDDELL_``, ``LOOP_``). A census without that gate
+    counts ``PATH``, ``HOME`` and every other environment variable as a
+    flag, and the twin check would then compare a PR's ``PATH`` read with
+    an existing DELFIN_ flag and freeze a census of settings DELFIN does
+    not own. Mutant-killing: dropping the ``FLAG_NAME`` gate fails this
+    test."""
+    from delfin.agent.env_flags import flag_reads
+
+    source = textwrap.dedent("""\
+        import os
+
+        def paths_and_settings():
+            return (
+                os.environ.get("PATH", "/usr/bin"),
+                os.environ["HOME"],
+                os.getenv("DELFIN_ALPHA_OWN", "x"),
+            )
+        """)
+    found = flag_reads("delfin/agent/alpha.py", source)
+    flags = {name for name, _ in found}
+    assert "DELFIN_ALPHA_OWN" in flags, "the DELFIN_ flag itself must be counted"
+    assert "PATH" not in flags, (
+        "PATH is not a DELFIN/WEDDELL/LOOP flag: without the FLAG_NAME gate "
+        "the census counts every environment variable as a flag")
+    assert "HOME" not in flags, (
+        "HOME is not a DELFIN/WEDDELL/LOOP flag: the subscript read must be "
+        "excluded by the same gate")

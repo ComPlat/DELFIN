@@ -284,9 +284,10 @@ def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
 
     Returns ``(exit_code, lines)``: 0 clean, 1 a finding, 2 could not run.
     The lines are the report -- INFO first, then the failures -- ready for the
-    CLI to print or a test to assert on. A parse error, a git refusal or a
-    malformed allowlist is exit 2 with the reason: the check never reports
-    clean when it could not run.
+    CLI to print or a test to assert on. A malformed allowlist is exit 1, a
+    finding: the PR fails until the row carries its reason. A parse error or
+    a git refusal is exit 2 with the reason: the check never reports clean
+    when it could not run.
     """
     base, _, head = rev_range.partition("..")
     if not base or not head:
