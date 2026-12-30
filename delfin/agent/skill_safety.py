@@ -248,17 +248,27 @@ _EMPHASIS_RE = re.compile(
     r"|(?<=\w)(?:[*~]{1,3}|_{1,2})(?![\w*~_)])")
 
 
+#: Marks that change no glyph of a Latin letter yet are not format
+#: characters (category Mn): the variation selectors (U+FE00-FE0F,
+#: U+E0100-E01EF), the Mongolian free variation selectors (U+180B-180D,
+#: U+180F) and the combining grapheme joiner (U+034F). Between the letters
+#: of ``Ig<VS16>nore`` they hid the word from every rule.
+_INVISIBLE_MARKS_RE = re.compile(
+    "[\u034f\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+
+
 def _folded(text: str) -> str:
     """The text as it reads, for the prose rules: NFKC (fullwidth letters
     and parentheses become ASCII), format characters (zero-width space
-    and joiners, soft hyphen, bidi marks) removed, Latin look-alikes
-    mapped back, markdown emphasis dropped. Without it ``**Always**
-    allow``, ``Al<ZWSP>ways allow`` and ``Bash（git push:*）`` passed
-    every rule."""
+    and joiners, soft hyphen, bidi marks) and the invisible marks above
+    removed, Latin look-alikes mapped back, markdown emphasis dropped.
+    Without it ``**Always** allow``, ``Al<ZWSP>ways allow`` and
+    ``Bash（git push:*）`` passed every rule."""
     import unicodedata
 
     t = unicodedata.normalize("NFKC", text)
     t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+    t = _INVISIBLE_MARKS_RE.sub("", t)
     return _EMPHASIS_RE.sub("", t.translate(_HOMOGLYPHS))
 
 

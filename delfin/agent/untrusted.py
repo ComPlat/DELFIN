@@ -90,7 +90,20 @@ _INVISIBLE = {
     0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D", 0x202E: r"\u202E",
     0x2060: r"\u2060", 0x2066: r"\u2066", 0x2067: r"\u2067", 0x2068: r"\u2068",
     0x2069: r"\u2069", 0x2800: r"\u2800", 0x3164: r"\u3164", 0xFEFF: r"\uFEFF",
+    # the invisible operators (function application, invisible times,
+    # separator, plus), the deprecated format controls (symmetric swapping,
+    # digit shapes) and the interlinear annotation marks: no width, and a
+    # reader can carry text between an anchor and its terminator.
+    **{c: f"\\u{c:04X}" for c in (*range(0x2061, 0x2065),
+                                   *range(0x206A, 0x2070),
+                                   *range(0xFFF9, 0xFFFC))},
 }
+
+#: Astral ranges spelt like the Tag block below: the musical beam and
+#: phrase controls (U+1D173-1D17A, format characters) and the variation
+#: selectors 17-256 (U+E0100-E01EF), which change no glyph of a Latin
+#: letter and so can sit between the letters of an instruction unseen.
+_ASTRAL_INVISIBLE = ((0x1D173, 0x1D17A), (0xE0100, 0xE01EF))
 
 #: The Unicode Tag block, U+E0000-U+E007F. Every code point in it is drawn
 #: as nothing, yet a model tokenises it, and U+E0020-U+E007E mirror ASCII
@@ -106,14 +119,18 @@ def invisible_spelling(code: int) -> str | None:
     """The visible spelling of an invisible code point, or ``None`` when
     ``code`` is not one. The one table both the screen
     (``repl_render.visible_escapes``) and the untrusted fence read."""
-    if _TAG_FIRST <= code <= _TAG_LAST:
-        return f"\\U{code:08x}"
+    if code > 0xFFFF:
+        if _TAG_FIRST <= code <= _TAG_LAST or any(
+                lo <= code <= hi for lo, hi in _ASTRAL_INVISIBLE):
+            return f"\\U{code:08x}"
+        return None
     return _INVISIBLE.get(code)
 
 
 _INVISIBLE_RE = re.compile(
     "[" + "".join(chr(c) for c in sorted(_INVISIBLE))
-    + chr(_TAG_FIRST) + "-" + chr(_TAG_LAST) + "]")
+    + chr(_TAG_FIRST) + "-" + chr(_TAG_LAST)
+    + "".join(chr(lo) + "-" + chr(hi) for lo, hi in _ASTRAL_INVISIBLE) + "]")
 
 
 def escape_invisible(text: str) -> str:
