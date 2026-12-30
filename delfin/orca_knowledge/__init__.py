@@ -454,7 +454,8 @@ def cards(*, include_unverified: bool = False, topic: str | None = None) -> list
 
 def check_store() -> list[str]:
     """Every problem of the shipped store: unreadable files, invalid cards,
-    duplicate ids."""
+    duplicate ids, and drift between the executable dispersion tables and
+    the shipped card data."""
     problems: list[str] = []
     seen: dict[str, str] = {}
     for path in _files():
@@ -470,6 +471,8 @@ def check_store() -> list[str]:
             if cid in seen:
                 problems.append(f"{path.name} {cid}: duplicate id (also in {seen[cid]})")
             seen[cid] = path.name
+    from .dispersion_cards import card_drift
+    problems.extend(card_drift())
     return problems
 
 

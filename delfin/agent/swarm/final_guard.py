@@ -219,12 +219,20 @@ def branch_commits(run: str, task: dict, a: dict) -> int | None:
     """How many commits ``a``'s branch is ahead of its base, or None when git
     cannot answer. None means UNKNOWN, and the caller reads it as "may have
     delivered": the hold refuses a member it can PROVE left nothing, and a
-    git that cannot answer proves nothing."""
+    git that cannot answer proves nothing.
+
+    The read runs in the member's WORKTREE -- where the branch it counts
+    actually lives -- falling back to the run state's ``repo``. Measured: a
+    run state with no ``repo`` key made the old read run from the cwd, fail
+    (exit 128), answer None, and -- fail-closed -- hold a member whose real
+    branch had commits, shadowing the builder proof's hold at the same door.
+    """
     try:
         state = wave.load_state(run)
     except wave.WaveError:
         return None
-    repo = Path(state.get("repo") or ".")
+    wt = str(a.get("worktree") or "")
+    repo = wt or str(state.get("repo") or ".")
     base = str(task.get("base") or gitrefs.DEFAULT_BASE)
     try:
         # wave._git keeps its own cwd/env handling; the range is gitrefs'.
@@ -260,6 +268,70 @@ def undelivered(run: str, tid: str, why: str) -> dict:
     return {"id": tid, "did": "held as undelivered", "why": why[:120]}
 
 
+def arm_commits(run: str, task: dict, state: dict | None = None, *,
+                git_error: int | None = None) -> list[dict]:
+    """The integrator's arms (its ``collect`` refs) with how many commits
+    each branch is ahead of its base -- the ONE read of the arms, used by
+    this door and by ``stages._arm_commits``. Refs of other runs are
+    skipped: their worktrees are not this run's to read.
+
+    ``state`` is the run state the caller already holds (loaded here when
+    None). A git error counts as ``git_error``: None for the door, which
+    reads it as UNKNOWN and fails closed; ``stages._integrator_empty``
+    passes 0, its long-standing reading."""
+    from . import gitrefs
+    if state is None:
+        try:
+            state = wave.load_state(run)
+        except wave.WaveError:
+            return []
+    repo = Path(state.get("repo") or ".")
+    out = []
+    for ref in task.get("collect") or []:
+        orun, _, otid = str(ref).partition("/")
+        if orun != run:
+            continue
+        a = (state.get("agents") or {}).get(otid)
+        if not a:
+            continue
+        base = str((a.get("task") or {}).get("base") or gitrefs.DEFAULT_BASE)
+        try:
+            n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
+        except gitrefs.GIT_ERRORS:
+            n = git_error
+        out.append({"id": otid, "branch": a["branch"], "commits": n})
+    return out
+
+
+#: The one line an integrator may write to merge nothing. The reason must be
+#: NON-empty: ``nothing to merge because`` with nothing after it names no
+#: reason, and the empty-branch final F1 measured carried exactly that shape.
+NO_MERGE_LINE = "nothing to merge because"
+
+
+def _no_merge_reason(wt: str) -> str | None:
+    """The reason in the member's ``scratch/PR.md``, read through
+    ``member_files`` (no link is followed: the file is the member's to
+    write), or None when no line names a reason. A line
+    ``nothing to merge because <non-empty reason>`` is the documented way an
+    integrator says its empty branch is intentional."""
+    from . import member_files
+    if not wt:
+        return None
+    try:
+        text = member_files.read_text(wt, "scratch/PR.md")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(NO_MERGE_LINE):
+            reason = line[len(NO_MERGE_LINE):].strip()
+            if reason:
+                return reason
+            return None
+    return None
+
+
 def final_guard(run: str, tid: str) -> dict | None:
     """Why ``tid`` may NOT be marked final at its current ending; None when
     the ending may close it.
@@ -289,6 +361,18 @@ def final_guard(run: str, tid: str) -> dict | None:
         return None
     if not a:
         return None
+    # No final on a LIVE member (the F1 race, t-tui-p0 2026-12-27): the pass
+    # that called ``_mark_final`` may hold a state snapshot taken before a
+    # resume brought the member back -- ``stages.advance`` skips members by
+    # the snapshot's liveness and never re-examines a ``.final``. ``a`` is
+    # read FRESH above, and the check comes FIRST: every hold below has side
+    # effects (``undelivered`` writes ``<tid>.undelivered``, a
+    # ``wave.HOLD_MARKERS`` member; ``ceiling_resume`` and
+    # ``claim_gate.integrator_end`` RESUME the member), and none of them may
+    # act on a running session. A DEFERRAL, not a hold: a plain row, so the
+    # caller retries when the session ends.
+    if wave.member_alive(a):
+        return {"id": tid, "did": "final deferred", "why": "member is live"}
     res = wave._last_result(Path(a["log"]))
     stop = str(res.get("stop_reason") or "")
     task = a.get("task") or {}
@@ -319,4 +403,30 @@ def final_guard(run: str, tid: str) -> dict | None:
         held = claim_gate.integrator_end(run, tid, wt)
         if held:
             return held
-    return None
+    # No empty-integrator final (F1: ``pkg-int`` final, 0 commits, arms
+    # ahead). The git read is the INTEGRATOR's: a non-integrator's branch
+    # count decides nothing here, so it pays no git call per final (review
+    # point 4). ``branch_commits`` answers None when git cannot -- and an
+    # unknown branch FAILS CLOSED for an integrator: a guard that cannot
+    # answer refuses, never passes (the arms
+    # read above follows the same rule). The member's own ``scratch/PR.md``
+    # reason does not pass the door: a person decides.
+    if claim_gate.is_integrator(tid):
+        n = branch_commits(run, a.get("task") or {}, a)
+        arms = arm_commits(run, a.get("task") or {})
+        ahead = [x for x in arms if x["commits"]]
+        unknown = any(x["commits"] is None for x in arms)
+
+        # The stage's own hand-on (``stages._integrator_empty``: resumed
+        # once, then recorded with ``<tid>.integrator_empty`` and the best arm
+        # named for the lander) is the answer to this very shape; its final
+        # passes. The refusal is for every other path to a final.
+        handed_on = (wave.run_dir(run) / f"{tid}.integrator_empty").exists()
+        if n == 0 and ahead and not handed_on:
+            reason = _no_merge_reason(wt)
+            msg = "needs manager: empty integrator branch while arms have commits"
+            if reason:
+                msg += "; the member says: " + reason[:80]
+            return undelivered(run, tid, msg)
+        elif n is None or unknown:
+            return undelivered(run, tid, "needs manager: cannot read the branch or the arms")
