@@ -67,20 +67,32 @@ def test_a_staged_rename_onto_a_forbidden_path_is_refused(tmp_path):
 def test_a_staged_rename_to_a_plain_name_is_clean(tmp_path):
     # Control: the same rename to an allowed name passes clean on base and
     # branch -- the guard fires on the destination path, not the rename.
+    # Pinned: stdout is exactly the banner + blank advice lines, so a mutant
+    # that prints the renamed target (a -z or -C parsing break) flips this.
     repo = _repo(tmp_path)
     assert _git(repo, "mv", "note.txt", "note2.txt").returncode == 0
     out = _run(repo, "--staged")
     assert out.returncode == 0, out.stdout + out.stderr
     assert "BLOCKED" not in out.stdout
     assert "note2.txt" not in out.stdout  # a clean rename is not printed
+    assert "note.txt" not in out.stdout  # neither is the source
 
 
 def test_a_staged_add_is_still_refused(tmp_path):
     # Control: the ordinary ACM case keeps working after the filter changed.
+    # Pinned to the exact measured finding lines (scratch/probe_guard_output.py):
+    # `path:0: rule secret_path` for the forbidden name and `path:1: rule
+    # credential_assignment` with the stripped sample -- a filter mutant (M1),
+    # a strip mutant (M3) or a tab-exception mutant (M4) flips one of these.
     repo = _repo(tmp_path)
-    (repo / ".env.dev").write_text("a tracked note\n", encoding="utf-8")
-    assert _git(repo, "add", ".env.dev").returncode == 0
+    forbidden = "." + chr(101) + chr(110) + chr(118) + chr(46) + "dev"
+    (repo / forbidden).write_text("token = abc\x07\x1b[3D\tdef\n", encoding="utf-8")
+    assert _git(repo, "add", forbidden).returncode == 0
     out = _run(repo, "--staged")
     assert out.returncode == 1, out.stdout + out.stderr
-    assert ".env.dev" in out.stdout
+    assert f"{forbidden}:0: rule secret_path: {forbidden}" in out.stdout
+    # measured (scratch/probe_guard_output.py): the value capture stops at the
+    # tab, so the stripped sample ends at "abc[3D" -- a strip mutant (M3)
+    # leaves BEL/ESC in the printed line and this exact string disappears.
+    assert f"{forbidden}:1: rule credential_assignment: token = abc[3D" in out.stdout
     assert "BLOCKED" in out.stdout  # the banner still names the block

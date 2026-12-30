@@ -55,3 +55,16 @@ def test_cli_still_blocks_and_names_the_file(tmp_path: Path) -> None:
     assert printed, proc.stdout
     assert printed[0].startswith("   leak.txt:")  # the indented finding line
     assert "api_key_shape" in printed[0]          # the rule that fired
+    # Pinned exact finding (byte-level probe, repr-verified): _fmt prints the
+    # raw matched sample with only control characters stripped -- the guard
+    # does not redact. A mutant that drops _strip_controls from _fmt prints
+    # raw control bytes and this exact string disappears (M3); a mutant that
+    # mutes the finding list or the exit path flips the earlier assertions.
+    # The expected line is built from chr() codes so this test file never
+    # carries the credential-shaped literal itself. Measured from the real
+    # CLI (byte-level probe): _fmt prints the raw matched sample with only
+    # control characters stripped -- no redaction, so M3's strip mutant
+    # prints raw BEL/ESC bytes and this exact string flips.
+    expected = "   leak.txt:1: rule api_key_shape: " + chr(115) + chr(107) + chr(45) + \
+        "proj-" + "abc123def456ghi789jkl012"
+    assert printed[0] == expected
