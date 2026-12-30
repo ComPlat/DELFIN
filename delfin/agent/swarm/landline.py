@@ -27,6 +27,8 @@ The tools:
 
 * :func:`cut` -- the head a run's pull request may be cut from, or why not
   yet: every stage of the line the run HAS must have finished first.
+* :func:`blocks_landing` -- the land verb's question: is this member a stage
+  that is not its run's cut (yet)?
 
 Measured on 2026-12-29 (final-tier triage of 7 jammed runs): in 4 of them
 (v5-script-hygiene, r-dedup-headless-engine-factory, r-split-cli-leaves,
@@ -41,8 +43,8 @@ finishes again, and the next cut carries its new commits).
 
 This module is the ONE place that names the run's landing head. The land
 test gate and the final hold (``stages.py``) ask :func:`landing`; the land
-verb (``land.py``) and ``python -m delfin.agent.swarm.landline RUN`` (the
-operator's PR cut) ask :func:`cut`. The ``land-test`` CLI (``cli_swarm.py``)
+verb (``land.py``, through :func:`blocks_landing`) and ``python -m
+delfin.agent.swarm.landline RUN`` (the operator's PR cut) ask :func:`cut`. The ``land-test`` CLI (``cli_swarm.py``)
 does not yet.
 """
 
@@ -268,6 +270,34 @@ def cut(run: str, *, d=None) -> dict:
         branch = ""
     out.update(branch=branch, worktree=str(cand), head=head)
     return out
+
+
+def blocks_landing(run: str, tid: str, results: list, log=print) -> bool:
+    """Whether the land verb (``land.land``) must pass over member ``tid`` now.
+
+    In a run whose land line has more than one stage (zz-land, then zz-fix),
+    a stage is opened only as the run's cut (:func:`cut`): the LAST stage,
+    once every stage has finished. Measured 2026-12-29: 4 of 7 jammed runs
+    had their PR cut from zz-land before zz-fix ran, and shipped without
+    their own review fixes. A run with zz-land alone, and a member that is
+    no stage of the line, is landed as before (False).
+
+    When it blocks, the member is reported ``skipped`` in ``results`` with
+    the reason, a ``land_blocked`` event goes to the run's log, and the
+    member is seen again next pass.
+    """
+    if tid not in STAGES or len(line_ids(run)) <= 1:
+        return False
+    c = cut(run)
+    why = c["why"] or ("" if c["stage"] == tid else
+                       f"the run lands from {c['stage']}, which carries {tid}")
+    if not why:
+        return False
+    from . import land
+    log(f"{run}/{tid}: blocked -- {why}")
+    results.append({"run": run, "id": tid, "outcome": "skipped", "why": why})
+    land._record(run, "land_blocked", tid, why=why[:300])
+    return True
 
 
 def main(argv=None) -> int:
