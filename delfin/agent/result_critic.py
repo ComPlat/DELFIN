@@ -42,6 +42,16 @@ from delfin.ontology.core.rules import (
 # Spin-contamination deviation thresholds (|<S^2> - S(S+1)|).
 _SPIN_WARN = 0.10
 _SPIN_ERROR = 1.0
+
+
+def ideal_s2(mult: int) -> float:
+    """Ideal <S^2> = S(S+1) of a spin multiplicity M, with S = (M-1)/2.
+
+    Singlet 0.0, doublet 0.75, triplet 2.0, quartet 3.75, quintet 6.0,
+    sextet 8.75.
+    """
+    s = (mult - 1) / 2.0
+    return s * (s + 1.0)
 # Imaginary modes with magnitude below this are usually numerical noise
 # (low-frequency rotations / soft modes), not a real saddle point.
 _IMAG_NOISE_CM = 50.0
@@ -548,11 +558,14 @@ def _check_uvvis(content: str, out_path: Path) -> list[Finding]:
         return findings
     table_text = table_m.group(1)
     rows_m = _re.search(r"\n-+\n(.*?)$", table_text, _re.DOTALL)
-    # Reference multiplicity from the echo: ideal <S^2> = S(S+1). A
-    # triplet reference (mult 3) has ideal 2.0, a singlet 0.0.
-    mult_m = _re.search(r"Multiplicity\s+\.{2,}\s+(\d+)", content)
+    # Reference multiplicity from the echo: ideal <S^2> = S(S+1) with
+    # S = (M-1)/2. A triplet reference (mult 3) has ideal 2.0, a
+    # singlet 0.0. ORCA's echo carries the keyword between the label
+    # and the dots ("Multiplicity   Mult   ....   2"); both forms match.
+    mult_m = _re.search(
+        r"Multiplicity\s+(?:Mult\s+)?\.{2,}\s+(\d+)", content)
     mult = int(mult_m.group(1)) if mult_m else 1
-    ideal = 0.0 if mult == 1 else mult * (mult + 1)  # S(S+1)
+    ideal = ideal_s2(mult)
     contaminated: list[tuple[str, float]] = []
     unparsable = False
     n_parsed = 0
