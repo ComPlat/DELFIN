@@ -26,8 +26,9 @@ working. A member's recorded branch always wins (:func:`branch_for`). Readers
 take both forms (:func:`member_of`). An old-layout run is still guarded by
 the harness's after-the-fact check (``swarm.ref_guard``).
 
-Standalone: no import of ``wave`` at module level, so the cage side
-(``reversibility``, ``api_client``) can read the names without the harness.
+No import of ``wave`` at module level (git runs through ``wave._git`` when
+asked), so the cage side (``reversibility``, ``api_client``) can read the
+names without the harness.
 """
 from __future__ import annotations
 
@@ -79,13 +80,15 @@ def covers(writer_branch: str, branch: str) -> bool:
 def _listed(repo, run: str) -> list[str]:
     """The ``refs/heads/wave/<run>/`` refs the repository holds; [] when git
     cannot say (no repository is not evidence of an old run)."""
-    from delfin.agent import safe_git
+    import subprocess
+    from pathlib import Path
+
+    from . import wave
     try:
-        r = safe_git.run(["for-each-ref", "--format=%(refname)",
-                          f"refs/heads/wave/{run}/"], str(repo), timeout=30)
-    except Exception:
+        return wave._git(Path(repo), "for-each-ref", "--format=%(refname)",
+                         f"refs/heads/wave/{run}/").split()
+    except (subprocess.CalledProcessError, OSError):
         return []
-    return r.stdout.split() if r.returncode == 0 else []
 
 
 def layout_of_run(run: str, state: dict | None = None, repo=None) -> str:

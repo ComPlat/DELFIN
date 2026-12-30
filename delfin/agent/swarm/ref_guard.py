@@ -58,9 +58,14 @@ def _reason(run: str, tid: str) -> str:
 
 
 def _git(repo, *args: str) -> tuple[int, str]:
-    from delfin.agent import safe_git
-    r = safe_git.run(list(args), str(repo), timeout=60)
-    return r.returncode, (r.stdout or "").strip()
+    """``(returncode, stdout)`` of git through ``wave._git`` (``safe_git``)."""
+    import subprocess
+
+    from . import wave
+    try:
+        return 0, wave._git(Path(repo), *args)
+    except (subprocess.CalledProcessError, OSError):
+        return 1, ""
 
 
 def _common(repo) -> Path | None:

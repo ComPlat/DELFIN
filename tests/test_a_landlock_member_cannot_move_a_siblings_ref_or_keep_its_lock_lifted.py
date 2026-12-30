@@ -324,6 +324,27 @@ def test_a_member_that_ended_after_its_move_is_still_held(waves):
     assert _held("o3", "a") and wave.stopped_by_a_person("o3", "a")
 
 
+@landlock_only
+def test_a_rollback_to_the_owners_own_earlier_commit_is_put_back(waves):
+    """The owner's HEAD log explains a tip only if it recorded it AFTER the
+    snapshot's commit: a sibling resetting a member to the member's own
+    earlier work is a move by the sibling."""
+    _old_run(waves, "o4")
+    _start("o4", ("a", "SLEEP=60"), ("b", "SLEEP=60"))
+    assert _member_commit(waves, "o4", "a").returncode == 0
+    first = _tip(waves, "wave/o4/a")
+    _tick()
+    assert _member_commit(waves, "o4", "a").returncode == 0
+    second = _tip(waves, "wave/o4/a")
+    _tick()
+    assert not _held("o4", "a") and not _held("o4", "b")
+    _caged(waves, "o4", "b", f"git update-ref refs/heads/wave/o4/a {first}")
+    assert _tip(waves, "wave/o4/a") == first, "fixture: the rollback did not happen"
+    _tick()
+    assert _tip(waves, "wave/o4/a") == second
+    assert _held("o4", "b") and not _held("o4", "a")
+
+
 # --- controls -----------------------------------------------------------------
 
 
@@ -395,10 +416,13 @@ def test_a_resume_keeps_the_recorded_branch(waves):
         time.sleep(0.05)
     # The recorded branch decides, whatever the run's refs look like now.
     st = wave.load_state("m2")
-    st["agents"]["a"]["branch"] = "wave/m2/a"
+    st["agents"]["z"] = {"branch": "wave/m2/z"}        # an old-name member too
     wave._save_state("m2", st)
-    assert member_refs.branch_for("m2", "a") == "wave/m2/a"
+    assert member_refs.layout_of_run("m2") == member_refs.FLAT
+    assert member_refs.branch_for("m2", "a") == "wave/m2/a/head"
     assert member_refs.branch_for("m2", "new") == "wave/m2/new"
+    st["agents"].pop("z")
+    wave._save_state("m2", st)
     assert member_refs.layout_of_run("fresh", {"agents": {}}) == member_refs.PER_MEMBER
 
 
