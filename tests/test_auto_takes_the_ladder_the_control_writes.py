@@ -131,3 +131,50 @@ def test_manually_still_takes_the_ladder_for_every_step(tmp_path):
     for delta in (0, 1, -2):
         bundle = resolve_sequences_for_delta(config, delta)
         assert _pairs(bundle.get("even_seq")) == [(1, ""), (5, "")], delta
+
+
+# ------------------------------------------------- round 10 (independent review 30.12.2026)
+
+def _ladder(blocks):
+    out = "OCCUPIER_sequence_profiles:\n"
+    for deltas, even, odd in blocks:
+        out += f"{deltas}=[\n"
+        if even is not None:
+            out += "even electron number:\neven_seq = [\n" + ",\n".join(
+                '  {"index": %d, "m": %d, "BS": "", "from": 0}' % (i + 1, m) for i, m in enumerate(even)) + "\n]\n"
+        out += "---------------------------------\n"
+        if odd is not None:
+            out += "odd electron number:\nodd_seq = [\n" + ",\n".join(
+                '  {"index": %d, "m": %d, "BS": "", "from": 0}' % (i + 1, m) for i, m in enumerate(odd)) + "\n]\n"
+        out += "]\n"
+    return out
+
+
+@pytest.mark.parametrize("reader", [read_control_file, OCCUPIER_parser])
+def test_a_ladder_without_a_block_for_charge_0_leaves_the_start_to_the_template(tmp_path, caplog, reader):
+    # red before (review N1): the start ran the first block, here the ladder of charge -1
+    import delfin.occupier_sequences as sequences
+    sequences._LADDER_WARNED.clear()
+    caplog.set_level(logging.WARNING)
+    config = reader(str(_write(tmp_path, _text(_ladder([("-1", [3], [4])])))))
+    template = read_control_file(str(_write(tmp_path, _text(), "CONTROL_t.txt")))
+    assert resolve_sequences_for_delta(config, 0) == resolve_sequences_for_delta(template, 0)
+    record_auto_preference("even", 1, 0, m_value=5, bs_value="")
+    assert resolve_sequences_for_delta(config, 1) == resolve_sequences_for_delta(template, 1)
+    assert [r for r in caplog.records if "has no block for charge 0" in r.getMessage()]
+
+
+@pytest.mark.parametrize("given, missing", [("even", "odd_seq"), ("odd", "even_seq")])
+def test_a_ladder_with_one_parity_gives_the_start_the_templates_other_one(tmp_path, caplog, given, missing):
+    # red before (review N2): the missing parity had no start sequence ("No sequence found")
+    import delfin.occupier_sequences as sequences
+    sequences._LADDER_WARNED.clear()
+    caplog.set_level(logging.WARNING)
+    even, odd = ([1, 7], None) if given == "even" else (None, [2, 8])
+    config = read_control_file(str(_write(tmp_path, _text(_ladder([("0", even, odd)])))))
+    bundle = resolve_sequences_for_delta(config, 0)
+    template = resolve_sequences_for_delta(read_control_file(str(_write(tmp_path, _text(), "CONTROL_t.txt"))), 0)
+    present = "even_seq" if given == "even" else "odd_seq"
+    assert _pairs(bundle[present]) == ([(1, ""), (7, "")] if given == "even" else [(2, ""), (8, "")])
+    assert bundle[missing] == template[missing]
+    assert [r for r in caplog.records if f"gives the start no {missing}" in r.getMessage()]

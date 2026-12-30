@@ -71,6 +71,45 @@ def _ensure_sequence_cache(config: Dict[str, Any]) -> Dict[int, Dict[str, List[D
     return cache
 
 
+#: (kind, detail) of the ladder warnings already given (once per process and ladder)
+_LADDER_WARNED: set = set()
+
+
+def _warn_ladder_once(kind: str, message: str, detail: str) -> None:
+    if (kind, detail) not in _LADDER_WARNED:
+        _LADDER_WARNED.add((kind, detail))
+        logger.warning(message, detail)
+
+
+def _template_zero_block() -> Optional[Dict[str, Any]]:
+    """The CONTROL template's ladder block for charge 0 (it names every charge)."""
+    from .config import _load_template_defaults
+    blocks = _load_template_defaults().get("_occupier_sequence_blocks") or []
+    for block in blocks:
+        if isinstance(block, dict) and any(_coerce_int(d) == 0 for d in (block.get("deltas") or [])):
+            return block
+    return blocks[0] if blocks else None
+
+
+def _fill_start_parity_from_template(bundle: Dict[str, List[Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    """Under auto at the start: a parity the CONTROL ladder leaves out takes the template's (review N2).
+
+    Before, that parity had no sequence at the start and the stage stopped with
+    "No sequence found".
+    """
+    missing = [key for key in ("even_seq", "odd_seq") if not bundle.get(key)]
+    if not missing or not any(bundle.get(key) for key in ("even_seq", "odd_seq")):
+        return bundle
+    template = _template_zero_block() or {}
+    filled = dict(bundle)
+    for key in missing:
+        if isinstance(template.get(key), list):
+            filled[key] = copy.deepcopy(template[key])
+            _warn_ladder_once(
+                "one-parity", "OCCUPIER_sequence_profiles gives the start no %s; the template's is used", key)
+    return filled
+
+
 def _extract_custom_tree_sequences(config: Dict[str, Any]) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     blocks = config.get("_occupier_sequence_blocks")
     target_block = None
@@ -84,7 +123,14 @@ def _extract_custom_tree_sequences(config: Dict[str, Any]) -> tuple[List[Dict[st
                 target_block = block
                 break
         if target_block is None:
-            target_block = blocks[0]
+            # A ladder for other charges only is no ladder for the start: the
+            # template's stands, at the start and as the winner rules' baseline
+            # (review N1; before, the first block ran, another charge's ladder).
+            target_block = _template_zero_block()
+            _warn_ladder_once(
+                "no-zero", "OCCUPIER_sequence_profiles has no block for charge 0 (it names %s); the start "
+                "and the winner rules use the template's ladder",
+                ", ".join(str(d) for b in blocks if isinstance(b, dict) for d in (b.get("deltas") or [])))
         if target_block:
             even_seq = copy.deepcopy(target_block.get("even_seq")) if isinstance(target_block.get("even_seq"), list) else []
             odd_seq = copy.deepcopy(target_block.get("odd_seq")) if isinstance(target_block.get("odd_seq"), list) else []
@@ -240,6 +286,8 @@ def _resolve_fixed_sequences_for_delta(config: Dict[str, Any], delta: int,
         else:
             # No auto bundle or empty - fall back to manual sequences
             bundle = manual_bundle
+        if int(delta) == 0:
+            bundle = _fill_start_parity_from_template(bundle)
 
         # For AUTO mode, always return both sequences (DELFIN chooses at runtime)
         return bundle
