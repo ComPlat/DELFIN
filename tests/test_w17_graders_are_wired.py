@@ -17,10 +17,20 @@ import pytest
 
 from delfin.agent.benchmark import load_tasks
 from delfin.agent.benchmark_runner import acceptance_path
-from delfin.agent.benchmark_task_keys import (
-    unknown_task_keys,
-    refuse_unknown_keys,
-)
+try:
+    from delfin.agent.benchmark_task_keys import (
+        unknown_task_keys,
+        refuse_unknown_keys,
+    )
+except ImportError:  # the base has no such module: bind a stand-in that says
+    # so, so the file is still collected and each test that needs the refusal
+    # fails on the base for its own reason instead of the whole file being
+    # uncollectable (duty precheck).  The wiring tests below do not use these.
+    def _benchmark_task_keys_absent(*args, **kwargs):
+        raise RuntimeError(
+            "delfin.agent.benchmark_task_keys is not on the base tree")
+    unknown_task_keys = _benchmark_task_keys_absent
+    refuse_unknown_keys = _benchmark_task_keys_absent
 
 _ROOT = Path(__file__).resolve().parents[1]
 _PACK = _ROOT / "delfin" / "agent" / "pack" / "benchmark"
