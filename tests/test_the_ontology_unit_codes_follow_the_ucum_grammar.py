@@ -89,6 +89,8 @@ _REJECTED = (
     ("J mol^", "a dangling exponent mark"),
     ("J/mol/mol", "the denominator after a / may be a single term, not a chain"),
     ("J 3", "a bare number is not a term; exponents follow a unit"),
+    ("J/3", "the denominator must be a unit term, not a bare number"),
+    ("3", "a code that is only a bare number is not a unit"),
 )
 
 
@@ -207,6 +209,9 @@ def test_the_hartree_still_converts_the_number_it_always_converted():
 
     kcal = convert(1.0, "[Eh]", "kcal/mol")
     assert kcal == pytest.approx(HARTREE_MOLAR_J / 4184.0)
+    # The literal value, not read from the code under test: 1 hartree
+    # = 2625.4996... kJ/mol; in kcal/mol that is the number below.
+    assert kcal == pytest.approx(627.5095, rel=1e-4)
 
 
 # ---------------------------------------------------------------------------
