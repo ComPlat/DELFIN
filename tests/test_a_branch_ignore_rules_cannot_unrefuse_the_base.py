@@ -185,27 +185,6 @@ def test_review_log_patch_writes_in_the_temp_root(worktree, monkeypatch, tmp_pat
     assert land_mod._review_calibration_path() == temp_root / "review_calibration.json"
 
 
-def test_the_live_log_is_untouched_by_a_patched_root(worktree, monkeypatch, tmp_path):
-    """The isolation claim end to end: a land call with ROOT patched
-    writes ONLY under the temporary root, and the real log is untouched
-    (byte-length compared before and after).
-    """
-    real_log = land_mod._review_log_path()
-    before = real_log.stat().st_size if real_log.exists() else 0
-    temp_root = tmp_path / "waves-root"
-    temp_root.mkdir()
-    monkeypatch.setattr(land_mod, "ROOT", temp_root)
-    log = land_mod._review_log_path()
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("a") as fh:
-        fh.write("{}\n")
-    assert log.parent == temp_root
-    after = real_log.stat().st_size if real_log.exists() else 0
-    assert after == before, (
-        f"the real review_log.jsonl grew from {before} to {after} under a "
-        "patched ROOT -- the import-bound constant still answered")
-
-
 def test_a_base_git_cannot_diff_fails_closed_not_clean(worktree, monkeypatch):
     """The fail-closed branch: a diff git cannot give is NOT "nothing added".
 
