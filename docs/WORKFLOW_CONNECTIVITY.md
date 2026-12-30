@@ -125,7 +125,7 @@ would miss it, which is how two of these were once reported as unused.
 | `BrokenSym_red2` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
 | `multiplicity_red3` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
 | `BrokenSym_red3` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `OCCUPIER_candidates` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py`, `delfin/occupier_dcount_source.py` (+2 more) |
+| `OCCUPIER_candidates` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py`, `delfin/occupier_dcount_source.py` (+3 more) |
 | `OWN_TREE_PURE_WINDOW` | own name | `delfin/agent/scrub.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py` (+1 more) |
 | `OWN_progressive_from` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py`, `delfin/workflow_connectivity.py` |
 | `fob_equal_weights` | own name | `delfin/common/control_validator.py`, `delfin/occupier_flat_extraction.py`, `delfin/workflow_connectivity.py` |
