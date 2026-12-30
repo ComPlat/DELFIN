@@ -97,7 +97,7 @@ def test_a_hard_or_unjudged_frame_with_the_lowest_energy_stays_behind(tmp_path, 
     order, _ = _report_order(_run_energy_case(
         tmp_path, monkeypatch, context=_energy_ctx_for_test(1), calls=calls,
         energy_method="gfn2", keep_hard=True))
-    assert order[-2:] == [4, 3]
+    assert order[-2:] == [3, 4]
     assert {c["index"] for c in calls} == {0, 1, 2, 5}, "only clean frames get an energy"
 
 
@@ -105,7 +105,7 @@ def test_only_the_first_k_clean_frames_move(tmp_path, monkeypatch):
     order, _ = _report_order(_run_energy_case(
         tmp_path, monkeypatch, context=_energy_ctx_for_test(1), energy_method="gfn2",
         energy_k=2))
-    assert order == [1, 0, 5, 2, 4, 3]
+    assert order == [1, 0, 5, 2, 3, 4]
 
 
 def test_inside_the_tie_window_weddells_order_decides(tmp_path, monkeypatch):
@@ -468,13 +468,13 @@ def _run_with_table(tmp_path, monkeypatch, table, tie, tag, solvent=""):
 
 
 @pytest.mark.parametrize("frame, bad, tie, expected", [
-    (1, float("nan"), 0.0, [5, 1, 2, 0, 4, 3]),
-    (0, float("nan"), 0.0, [0, 5, 2, 1, 4, 3]),
-    (1, float("nan"), 0.5, [5, 1, 2, 0, 4, 3]),
-    (1, float("nan"), 5.0, [0, 1, 5, 2, 4, 3]),
-    (0, float("-inf"), 0.0, [0, 5, 2, 1, 4, 3]),
-    (0, float("-inf"), 0.5, [0, 5, 2, 1, 4, 3]),
-    (0, float("inf"), 0.5, [0, 5, 2, 1, 4, 3]),
+    (1, float("nan"), 0.0, [5, 1, 2, 0, 3, 4]),
+    (0, float("nan"), 0.0, [0, 5, 2, 1, 3, 4]),
+    (1, float("nan"), 0.5, [5, 1, 2, 0, 3, 4]),
+    (1, float("nan"), 5.0, [0, 1, 5, 2, 3, 4]),
+    (0, float("-inf"), 0.0, [0, 5, 2, 1, 3, 4]),
+    (0, float("-inf"), 0.5, [0, 5, 2, 1, 3, 4]),
+    (0, float("inf"), 0.5, [0, 5, 2, 1, 3, 4]),
 ])
 def test_a_non_finite_energy_is_no_energy_and_keeps_weddells_place(
         tmp_path, monkeypatch, frame, bad, tie, expected):
@@ -493,7 +493,7 @@ def test_a_frame_whose_energy_fails_keeps_weddells_place(tmp_path, monkeypatch):
     order, report = _run_with_table(
         tmp_path, monkeypatch, {**case.ENERGY_M1, 0: RuntimeError("xtb timed out")}, 0.0, "fail0")
     assert case.WEDDELL_ORDER[0] == 0
-    assert order == [0, 5, 2, 1, 4, 3]
+    assert order == [0, 5, 2, 1, 3, 4]
     assert report["selected"][0] == 0
     notes = report["selection_energy"]["fallbacks"][0]["notes"]
     assert "xtb timed out" in notes[0] and "keeps WEDDELL's place" in notes[0]

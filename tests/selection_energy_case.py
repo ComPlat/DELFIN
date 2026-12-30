@@ -2,14 +2,16 @@
 
 Six frames of one octahedral FeN4Cl2 complex, two isomers (Cl trans, Cl cis),
 judged by a stub: four clean frames, one with a hard finding and one the judge
-could not read.  WEDDELL's CLEAN order is 0, 1, 5, 2, 4 (unjudged), 3 (hard);
+could not read.  WEDDELL's CLEAN order is 0, 1, 5, 2, 3 (hard), 4 (unjudged):
+every judged frame goes before every frame without a reading (PR 1584);
 the stub energies reverse the clean frames (5 < 2 < 1 < 0) and give the hard
 and the unjudged frame the lowest energies of all, so an energy head that let
 them through would show it.
 
 ``tests/fixtures/selection_energy_head_golden.json`` holds what origin/main
-(94d273f77) wrote for this case: the default-off report must stay that, byte
-for byte (regenerate only from a main tree, never from this branch).
+(94d273f77) wrote for this case, with the one change PR 1584 makes (the judged
+hard frame 3 listed before the unjudged frame 4): the default-off report must
+stay that, byte for byte (regenerate only from a main tree, never from this branch).
 """
 from __future__ import annotations
 
@@ -52,8 +54,8 @@ JUDGE: Dict[int, dict] = {
 ENERGY_M1 = {0: -100.0, 1: -101.0, 2: -102.0, 3: -150.0, 4: -140.0, 5: -103.0}
 ENERGY_M3 = {0: -120.0, 1: -110.0, 2: -105.0, 3: -170.0, 4: -160.0, 5: -104.0}
 #: WEDDELL's CLEAN order of the case, and the M=1 energy order of its clean frames.
-WEDDELL_ORDER = [0, 1, 5, 2, 4, 3]
-ENERGY_ORDER_M1 = [5, 2, 1, 0, 4, 3]
+WEDDELL_ORDER = [0, 1, 5, 2, 3, 4]
+ENERGY_ORDER_M1 = [5, 2, 1, 0, 3, 4]
 
 
 def energy_case_candidates():
