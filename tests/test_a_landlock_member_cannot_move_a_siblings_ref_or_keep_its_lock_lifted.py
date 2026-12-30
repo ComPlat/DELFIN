@@ -515,3 +515,165 @@ def test_the_registrations_are_read_once_per_check_not_once_per_member(waves, mo
     monkeypatch.setattr(Path, "iterdir", counted)
     assert ref_guard.check_run("pf", live={"a", "b", "c"}, stop=False) == []
     assert len(scans) == 1, scans
+
+
+# --- the decisions each step of the check rests on ----------------------------
+
+
+def _admin(run, tid):
+    return Path(_git(wave.run_dir(run) / tid, "rev-parse", "--absolute-git-dir"))
+
+
+def _ended(run, tid):
+    deadline = time.time() + 30
+    while wave.member_alive(wave.load_state(run)["agents"][tid]) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not wave.member_alive(wave.load_state(run)["agents"][tid])
+
+
+def _resumed(run, tid):
+    wave.resume(run, tid, "go on", after_stop=True, wait_for_room=False, ignore_caps=True)
+    deadline = time.time() + 30
+    while not (wave.run_dir(run) / tid).is_dir() and time.time() < deadline:
+        time.sleep(0.05)
+
+
+def test_a_held_member_a_person_then_stops_stays_stopped_by_that_person(waves):
+    """The guard stops a held member once. A later tick does not stop it
+    again: that would overwrite a person's stop with the guard's (and log a
+    stop at every tick), so the person's decision would no longer read as
+    theirs."""
+    _start("p7", ("a", "SLEEP=60"))
+    _git(waves["repo"], "worktree", "unlock", str(wave.run_dir("p7") / "a"))
+    _tick()
+    assert _held("p7", "a")
+    assert wave.load_state("p7")["agents"]["a"]["stopped"]["by"] == ref_guard.STOPPED_BY
+    wave.stop("p7", "a")                                     # a person's stop
+    _tick()
+    _tick()
+    assert wave.load_state("p7")["agents"]["a"]["stopped"]["by"] == wave.STOPPED_BY_A_PERSON
+    assert _kinds("p7").count("stopped") == 2, _kinds("p7")
+
+
+def test_a_member_seen_first_with_a_changed_lock_is_held(waves):
+    """Only a MISSING lock at first sight is the deploy (a harness that did
+    not lock yet). A lock carrying another reason was written by someone:
+    put back and held, first sight or not."""
+    _start("p8", ("a", "SLEEP=60"), ("b", "SLEEP=60"))
+    (wave.run_dir("p8") / ref_guard._SNAPSHOT).unlink()
+    (_admin("p8", "a") / "locked").write_text("person\n")
+    _tick()
+    assert (_admin("p8", "a") / "locked").read_text().strip() == "swarm member p8/a"
+    assert _held("p8", "a") and wave.stopped_by_a_person("p8", "a")
+    assert not _held("p8", "b")
+    assert "worktree_lock_put" not in _kinds("p8")
+
+
+@landlock_only
+def test_a_member_that_lifted_its_lock_and_ended_before_the_tick_is_held(waves):
+    """The lock is checked for a member live now OR at the last check: one
+    that lifts its lock and ends before the next tick does not escape."""
+    ag = _start("p9", ("a", "SLEEP=4"))
+    _tick()
+    _caged(waves, "p9", "a", "git worktree unlock .")
+    marker = _admin("p9", "a") / "locked"
+    assert not marker.exists(), "fixture: the cage held the lock"
+    _ended("p9", "a")
+    assert not wave.alive(ag["a"]["pid"])
+    _tick()
+    assert marker.read_text().strip() == "swarm member p9/a"
+    assert _held("p9", "a")
+
+
+def test_a_resume_that_re_adds_the_worktree_reads_the_new_registration(waves, tmp_path):
+    """git names a worktree's registration after the directory's base name,
+    so member ``a`` of two runs share a name and the second gets ``a1``. A
+    resume that re-adds a lost worktree may get another registration than
+    the one recorded: the launch records the new one, else the check reads
+    the old (pruned) one and holds a member that did nothing."""
+    _git(waves["repo"], "worktree", "add", "-q", "-b", "other", str(tmp_path / "x" / "a"), "main")
+    _start("p10", ("a", "SLEEP=0"))
+    assert _admin("p10", "a").name == "a1", "fixture: no second registration name"
+    _ended("p10", "a")
+    wave.stop("p10", "a")
+    _git(waves["repo"], "worktree", "remove", "--force", str(tmp_path / "x" / "a"))
+    subprocess.run(["rm", "-rf", str(wave.run_dir("p10") / "a")], check=True)
+    _resumed("p10", "a")
+    assert _admin("p10", "a").name == "a", "fixture: the registration kept its name"
+    assert not _held("p10", "a"), _kinds("p10")
+    assert "ref_tampered" not in _kinds("p10")
+
+
+def test_a_relaunch_snapshots_a_ref_the_snapshot_had_lost(waves):
+    """A person deletes a member's branch while no other member's cage could
+    have (the snapshot follows: no ref). A resume that re-makes the branch
+    takes the snapshot again at the launch; without it the ref is never
+    compared again and a sibling that moves it later escapes."""
+    _old_run(waves, "p11")
+    _start("p11", ("a", "SLEEP=60"))
+    _tick()
+    wave.stop("p11", "a")
+    subprocess.run(["rm", "-rf", str(wave.run_dir("p11") / "a")], check=True)
+    _git(waves["repo"], "update-ref", "-d", "refs/heads/wave/p11/a")
+    _tick()
+    assert "ref_moved_outside" in _kinds("p11")
+    _resumed("p11", "a")
+    before = _tip(waves, "wave/p11/a")
+    assert before, "fixture: the resume did not re-make the branch"
+    out = wave.start("p11", [{"id": t, "brief": "SLEEP=60", "base": "main",
+                              "no_realrun": True} for t in ("a", "b")],
+                     waves["repo"], wait=False)
+    assert out["started"] == ["b"], out
+    _git(waves["repo"], "commit", "-q", "--allow-empty", "-m", "elsewhere")
+    _git(waves["repo"], "update-ref", "refs/heads/wave/p11/a", "main")
+    assert _tip(waves, "wave/p11/a") != before
+    _tick()
+    assert _tip(waves, "wave/p11/a") == before, "the sibling-reachable move stayed"
+    assert _held("p11", "b")
+
+
+@landlock_only
+def test_a_member_that_repoints_its_registration_is_held(waves):
+    """The registration's ``gitdir`` lies in the member's own (writable)
+    worktree git directory. Pointed elsewhere, ``git worktree prune`` takes
+    the registration as a missing worktree's: held, as a lifted lock is."""
+    _start("p12", ("a", "SLEEP=60"))
+    _tick()
+    _caged(waves, "p12", "a", "echo /nowhere/.git > \"$(git rev-parse --git-dir)/gitdir\"")
+    assert (_admin("p12", "a") / "gitdir").read_text().strip() == "/nowhere/.git", (
+        "fixture: the cage held the registration")
+    _tick()
+    assert _held("p12", "a")
+    assert "registration" in (wave.run_dir("p12") / "a.ref_tampered").read_text()
+
+
+def test_a_left_over_registration_naming_the_same_worktree_is_told_apart(waves):
+    """Two registrations can name one worktree path (a left-over entry of an
+    earlier worktree there). The one named like the worktree is the
+    member's; reading neither would hold the member for a missing
+    registration."""
+    _start("p13", ("a", "SLEEP=60"))
+    admin = _admin("p13", "a")
+    left = admin.parent / "0-left-over"
+    left.mkdir()
+    (left / "gitdir").write_text((admin / "gitdir").read_text())
+    (wave.run_dir("p13") / ref_guard._SNAPSHOT).unlink()
+    _tick()
+    assert not _held("p13", "a"), _kinds("p13")
+    snap = json.loads((wave.run_dir("p13") / ref_guard._SNAPSHOT).read_text())
+    assert snap["a"]["admin"] == str(admin)
+
+
+def test_a_member_whose_record_was_lost_keeps_its_old_name_branch(waves):
+    """A member with no record but an old-name branch keeps that branch, even
+    where the run's recorded members are on the new layout: git cannot even
+    create ``wave/<run>/<tid>/head`` beside a ``wave/<run>/<tid>`` ref."""
+    repo = waves["repo"]
+    _git(repo, "branch", "wave/p14/a", "main")
+    state = {"repo": str(repo), "agents": {"b": {"branch": "wave/p14/b/head"}}}
+    assert member_refs.layout_of_run("p14", state) == member_refs.PER_MEMBER
+    assert member_refs.branch_for("p14", "a", state=state) == "wave/p14/a"
+    assert member_refs.branch_for("p14", "c", state=state) == "wave/p14/c/head"
+    r = subprocess.run(["git", "branch", "wave/p14/a/head", "main"], cwd=repo,
+                       env=GIT_ENV, capture_output=True, text=True)
+    assert r.returncode != 0, "the new name next to the old one was creatable"
