@@ -2219,6 +2219,21 @@ def _as_occupier_compare(value: Any) -> str:
     raise ValueError("must be FSPE or G")
 
 
+def occupier_compare_from_legacy_key(config) -> str | None:
+    """OCCUPIER_compare as a file without the key says it through the older one.
+
+    None when the file names OCCUPIER_compare itself or carries no value for
+    frequency_calculation_OCCUPIER; otherwise G for yes (true, 1, on) and FSPE
+    for anything else, the reading resolve_occupier_compare gives it.
+    """
+    if "OCCUPIER_compare" in config:
+        return None
+    legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
+    if not legacy:
+        return None
+    return "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
+
+
 def resolve_occupier_compare(config) -> str:
     """The energy OCCUPIER compares by, honouring the key that was set.
 
@@ -3906,6 +3921,11 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     # asking for FSPE. Left at that, a legacy file saying yes would move from
     # Gibbs free energies to electronic ones with nothing to show for it, so
     # the value is derived from the old key instead.
+    #
+    # The derived value is the file's own setting, spelled the old way, so it
+    # is recorded in _alias_fills like a GUPPY_* alias fill: read_control_file
+    # and OCCUPIER_parser then count OCCUPIER_compare as set by the user and
+    # do not overwrite it with the template's FSPE.
     if "OCCUPIER_compare" in config and not str(config.get("OCCUPIER_compare") or "").strip():
         # No semicolon in here: the errors are joined with "; " for display.
         errors.append(
@@ -3913,12 +3933,13 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
             "FINAL SINGLE POINT ENERGY) or G (Gibbs free energy, adds a "
             "frequency run per candidate)"
         )
-    elif "OCCUPIER_compare" not in config:
-        legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
-        if legacy:
-            validated["OCCUPIER_compare"] = (
-                "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
-            )
+    else:
+        derived = occupier_compare_from_legacy_key(config)
+        if derived is not None:
+            validated["OCCUPIER_compare"] = derived
+            fills = dict(validated.get("_alias_fills") or {})
+            fills["OCCUPIER_compare"] = derived
+            validated["_alias_fills"] = fills
 
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)
