@@ -3270,11 +3270,12 @@ def _write_calibration(cache: dict) -> None:
     rather than an empty object that every reader would read as "nothing is
     calibrated".
     """
-    tmp = _review_calibration_path().with_suffix(".json.tmp")
+    cal = _review_calibration_path()
+    tmp = cal.with_suffix(".json.tmp")
     # A host without a waves directory yet would lose a whole measured run here.
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps(cache, indent=1) + "\n")
-    tmp.replace(_review_calibration_path())
+    tmp.replace(cal)
 
 
 def calibration_record(model: str):
