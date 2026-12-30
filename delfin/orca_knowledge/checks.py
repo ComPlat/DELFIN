@@ -62,6 +62,18 @@ _OPS = (">=", "<=", "==", ">", "<")
 _BLOCK_OPTION = re.compile(r"^[a-z][a-z0-9_-]*$")
 _ID_SHAPE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,119}$")
 
+#: Separators a functional name may hide: ``control_validator`` canonicalises
+# LC-B3LYP / LC_B3LYP / "LC B3LYP" and M06-2X / M062X to one functional
+# (``_FUNCTIONALS_NOSEP``), so an input may spell it either way and the
+# accusation must not depend on the spelling.
+_NOSEP = re.compile(r"[-_\s]")
+
+
+def _nosep(word: str) -> str:
+    """``word`` without the separators a functional spelling may vary in."""
+    return _NOSEP.sub("", str(word or "").strip().lower())
+
+
 # Element symbol -> d/f family of the periodic table (period families only;
 # main-group elements are named by symbol in conditions, not by family).
 _ELEMENT_FAMILIES: dict[str, str] = {}
@@ -347,6 +359,27 @@ def _pairs(entries: Any) -> list[list[str]] | None:
     return out
 
 
+def forbids_detail(card: dict, keyword: str) -> str:
+    """The detail for one forbidden-keyword hit.
+
+    Dispersion cards carry the executable pairing decision
+    (``delfin.orca_knowledge.dispersion_cards``): the detail is that
+    module's verdict for the functional named by ``keyword``, so the
+    finding states the parameter gap instead of restating the keyword.
+    An unknown dispersion keyword raises there and propagates -- fail
+    closed, the same contract ``evaluate_check`` gives malformed
+    conditions. Every other card keeps the generic detail.
+    """
+    if str(card.get("topic") or "") != "dispersion":
+        return f"forbidden keyword {keyword} is set"
+    from .dispersion_cards import _applies_keyword, pairing_finding
+
+    dispersion_kw = _applies_keyword(card.get("applies") or {})
+    if not dispersion_kw:
+        return f"forbidden keyword {keyword} is set"
+    return pairing_finding(keyword, dispersion_kw)
+
+
 def evaluate_check(card: dict, calc: dict) -> list[dict]:
     """The findings of one card's ``check`` against ``calc``.
 
@@ -376,8 +409,9 @@ def evaluate_check(card: dict, calc: dict) -> list[dict]:
         if kw.lower() not in keywords:
             finding(f"required keyword {kw} is not set")
     for kw in check.get("forbids_keyword") or []:
-        if kw.lower() in keywords:
-            finding(f"forbidden keyword {kw} is set")
+        if kw.lower() in keywords or any(
+                _nosep(k) == _nosep(kw) for k in keywords):
+            finding(forbids_detail(card, kw))
     pairs = _pairs(check.get("requires_block_option") or []) or []
     for block, option in pairs:
         if option not in (blocks.get(block) or {}):

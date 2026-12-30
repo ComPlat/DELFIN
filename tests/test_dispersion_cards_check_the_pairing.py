@@ -7,7 +7,10 @@ with a functional DELFIN's own curated tables say is not parametrized for
 D4 (e.g. M06-2X). The cards added in ``cards/dispersion.json`` carry an
 executable ``applies`` condition plus a ``check``; the existing
 ``findings`` -> ``orca_check_input`` path evaluates them, so the check
-must fire WITHOUT any engine change.
+must fire WITHOUT any engine change. (The review of the bundle later added
+one canonicalisation in ``evaluate_check``: separator variants of a
+functional spelling -- ``M06-2X`` / ``M062X`` -- are accused by the same
+card, mirroring ``control_validator._FUNCTIONALS_NOSEP``.)
 
 * Red on origin/main: no shipped card had an ``applies`` key (grep
   ``'"applies":'`` over ``cards/*.json`` was empty), so no
@@ -62,6 +65,13 @@ def test_d4_with_an_unparametrised_functional_is_a_card_finding():
         f"do not parametrize: {json.dumps(out)[:400]}")
     f = fired[0]
     assert "D4" in f.get("detail", "") + f.get("statement", "")
+    # the detail must carry the executable pairing decision, not the
+    # generic "forbidden keyword ... is set" line: mutating
+    # forbids_detail's dispersion guard to the generic branch must fail
+    # here, so assert the curated-table wording only the decision has
+    assert "curated table" in f.get("detail", ""), (
+        "detail lost the executable pairing decision — forbids_detail "
+        f"took the generic branch: {f.get('detail')}")
     assert f.get("severity") == "warning", (
         "a pairing hint may not block: the curated tables lag behind ORCA")
     assert f.get("sources"), "the finding must name its source"
@@ -135,7 +145,6 @@ def test_the_store_ships_executable_dispersion_cards():
 # that drops or adds one functional in a forbids_keyword list.
 _VALIDATOR_SRC = (Path(ok.__file__).parent.parent
                   / "common" / "control_validator.py")
-_SIMPLE = re.compile(r"^[A-Za-z0-9]+$")
 
 
 def _expected_forbidden(table: str) -> set[str]:
@@ -148,12 +157,16 @@ def _expected_forbidden(table: str) -> set[str]:
                 sets[name] = {ast.literal_eval(e) for e in node.value.elts}
             if name == "ORCA_FUNCTIONALS":
                 vocab = {ast.literal_eval(e) for e in node.value.elts}
+    # ORCA spelling aliases canonicalised to the curated tables' spelling
+    # before the complement: BP is BP86 in ORCA, and BP86-D3(BJ)/-D4
+    # parameters are published, so BP must not be flagged.
+    aliases = {"BP": "BP86", "PBE0-DH": "PBE0DH", "PBE0-2": "PBE02"}
     out = set()
     for f in vocab:
         fu = f.upper().replace("_", "-")
-        if re.search(r"-D[0-9]", fu) or fu in sets[table]:
+        if re.search(r"-D[0-9]", fu) or aliases.get(fu, fu) in sets[table]:
             continue
-        if _SIMPLE.match(f) and ok.known_keyword(f):
+        if ok.known_keyword(f):
             out.add(f.upper())
     return out
 
