@@ -32,6 +32,17 @@ from pathlib import Path
 
 from . import final_guard, stages, wave
 
+#: The endings a session ran to a natural end. These fall through the
+#: ladder's ``else`` to ``_mark_final`` exactly as they did before the nudge
+#: existed (the held lander's self-check hold, the member "ended twice
+#: without asking"); they are the same words the swarm reads "done" with
+#: (``capacity.py``'s ``!= "done"``, ``friction.py``'s ``stop != "done"``).
+#: Any OTHER stop_reason reaching the ``else`` is an ending no branch names
+#: (F2: ``incomplete``) -- which is what the nudge is for. Fail closed: an
+#: ending this set does not name is nudged (a person is told), never silently
+#: finalised.
+_COMPLETED_STOP_REASONS = frozenset({"done", "end_turn"})
+
 #: The fixed note the nudge resume sends. No member text reaches it: the
 #: stage's own words, so nothing the member wrote is echoed anywhere.
 NOTE = (
@@ -77,8 +88,21 @@ def stage_final_nudge(run: str, tid: str, d: Path, task: dict, a: dict,
         return None
     if tid in busy or stages._in_flight(run, tid) or wave.resume_queued(run, tid):
         return None
-    if final_guard.final_guard(run, tid) is not None:
-        # The door already holds this ending: its row stands, no nudge.
+    held_end = final_guard.final_guard(run, tid)
+    if held_end is not None:
+        # The door already holds this ending: its row STANDS. Return it so
+        # ``advance`` appends it and stops -- ``_mark_final`` would walk the
+        # same door a second time, and the door has side effects (it writes
+        # ``<tid>.undelivered`` and records the event; ``ceiling_resume`` and
+        # ``claim_gate.integrator_end`` RESUME the member). Measured: a
+        # ``timeout`` ending recorded 2 ``member_undelivered`` events through
+        # the doubled call, 1 on origin/main.
+        return held_end
+    stop = str((res or {}).get("stop_reason") or "")
+    if stop in _COMPLETED_STOP_REASONS:
+        # The session ran to a natural end: the ladder's ``else`` owns it and
+        # ``_mark_final`` decides (the lander's hold, or the final). The nudge
+        # is for endings NO branch names (F2), not for clean ones.
         return None
     if (d / f"{tid}.final_nudged").exists():
         # SECOND ending: hold for the manager through the undelivered shape.
@@ -93,7 +117,7 @@ def stage_final_nudge(run: str, tid: str, d: Path, task: dict, a: dict,
                 did="nudged once", why="no final, no process, no hold")
     try:
         got = wave.resume(run, tid, NOTE, wait_max_s=stages._stage_wait_s())
-    except wave.WaitTimeout:
+    except (wave.WaitTimeout, OSError):
         # Without the resume the note never reached the member; undo the
         # mark so the next pass nudges again instead of holding on the
         # strength of an ask nobody made (the .asked path's rule).

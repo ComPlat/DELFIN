@@ -219,12 +219,20 @@ def branch_commits(run: str, task: dict, a: dict) -> int | None:
     """How many commits ``a``'s branch is ahead of its base, or None when git
     cannot answer. None means UNKNOWN, and the caller reads it as "may have
     delivered": the hold refuses a member it can PROVE left nothing, and a
-    git that cannot answer proves nothing."""
+    git that cannot answer proves nothing.
+
+    The read runs in the member's WORKTREE -- where the branch it counts
+    actually lives -- falling back to the run state's ``repo``. Measured: a
+    run state with no ``repo`` key made the old read run from the cwd, fail
+    (exit 128), answer None, and -- fail-closed -- hold a member whose real
+    branch had commits, shadowing the builder proof's hold at the same door.
+    """
     try:
         state = wave.load_state(run)
     except wave.WaveError:
         return None
-    repo = Path(state.get("repo") or ".")
+    wt = str(a.get("worktree") or "")
+    repo = wt or str(state.get("repo") or ".")
     base = str(task.get("base") or gitrefs.DEFAULT_BASE)
     try:
         # wave._git keeps its own cwd/env handling; the range is gitrefs'.
@@ -285,7 +293,7 @@ def stages_arm_commits(run: str, task: dict) -> list[dict]:
         try:
             n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
         except gitrefs.GIT_ERRORS:
-            n = 0
+            n = None  # fail closed: git failure is UNKNOWN, not zero
         out.append({"id": otid, "branch": a["branch"], "commits": n})
     return out
 
@@ -386,18 +394,32 @@ def final_guard(run: str, tid: str) -> dict | None:
     # running session is never marked final mid-turn.
     fresh = wave.load_state(run)["agents"].get(tid) or {}
     if wave.member_alive(fresh):
-        return undelivered(run, tid,
-                           "final deferred: member is live")
+        # A DEFERRAL, not a hold: return a plain row so the caller retries
+        # when the session ends. ``undelivered()`` here would write
+        # ``<tid>.undelivered`` -- a ``wave.HOLD_MARKERS`` member (wave.py:
+        # 678) -- making a live member permanently invisible to the stage's
+        # ask/nudge paths and showing it as a manager hold: the real ending
+        # would never be examined (review point 2).
+        return {"id": tid, "did": "final deferred", "why": "member is live"}
     # No empty-integrator final (F1: ``pkg-int`` final, 0 commits, arms
-    # ahead). ``branch_commits`` answers None when git cannot — unknown,
-    # which reads as "may have delivered" and does not refuse.
-    n = branch_commits(run, a.get("task") or {}, a)
-    if claim_gate.is_integrator(tid) and n == 0:
-        ahead = [x for x in stages_arm_commits(run, a.get("task") or {}) if x["commits"]]
-        if ahead:
+    # ahead). The git read is the INTEGRATOR's: a non-integrator's branch
+    # count decides nothing here, so it pays no git call per final (review
+    # point 4). ``branch_commits`` answers None when git cannot -- and an
+    # unknown branch FAILS CLOSED for an integrator: a guard that cannot
+    # answer refuses, never passes (the arms
+    # read above follows the same rule). The member's own ``scratch/PR.md``
+    # reason does not pass the door: a person decides.
+    if claim_gate.is_integrator(tid):
+        n = branch_commits(run, a.get("task") or {}, a)
+        arms = stages_arm_commits(run, a.get("task") or {})
+        ahead = [x for x in arms if x["commits"]]
+        unknown = any(x["commits"] is None for x in arms)
+
+        if n == 0 and ahead:
             reason = _no_merge_reason(wt)
-            if not reason:
-                return undelivered(run, tid,
-                                    "needs manager: empty integrator branch "
-                                    "while arms have commits")
-    return None
+            msg = "needs manager: empty integrator branch while arms have commits"
+            if reason:
+                msg += "; the member says: " + reason[:80]
+            return undelivered(run, tid, msg)
+        elif n is None or unknown:
+            return undelivered(run, tid, "needs manager: cannot read the branch or the arms")

@@ -296,3 +296,58 @@ def test_the_nudge_marker_is_removed_when_the_resume_never_happened(waves, monke
         stages.advance("r11")
     d = wave.run_dir("r11")
     assert not (d / "pkg-int.final_nudged").exists(), "the marker must be undone"
+
+
+def test_a_failed_resume_that_does_not_timeout_unlinks_the_marker(waves, monkeypatch):
+    """RED on the base (final_nudge.py caught only ``wave.WaitTimeout`` around
+    the nudge resume, so an ``OSError`` from ``_launch`` — worktree gone,
+    host launch failure — escaped ``stage_final_nudge``, aborted the WHOLE
+    ``advance`` pass for the remaining members (guard.py:1252 catches at pass
+    level), and left ``<tid>.final_nudged`` standing: the second pass then
+    held ``needs manager: the nudge resume was already spent`` — a false why,
+    the note never reached the member). The marker rule the WaitTimeout
+    branch follows is the module's own stated rule: when the note did not
+    reach the member, undo the mark. The error still propagates — the pass
+    still reports the failure — but the marker is gone, so the next pass
+    nudges again instead of holding on an ask nobody made."""
+    wave.start("r12", [_task("pkg-int", "incomplete")], str(waves["repo"]),
+                wait=False)
+    _wait_ended("r12", "pkg-int", 1)
+    stages.advance("r12")
+    _wait_ended("r12", "pkg-int", 2)
+
+    def launch_failed(*args, **kw):
+        raise OSError("launch failed: worktree gone")
+
+    monkeypatch.setattr(wave, "resume", launch_failed)
+    with pytest.raises(OSError):
+        stages.advance("r12")
+    d = wave.run_dir("r12")
+    assert not (d / "pkg-int.final_nudged").exists(), (
+        "the marker survived a failed act — the note never reached the member")
+
+
+def test_a_queued_resume_unlinks_the_marker_and_says_so(waves, monkeypatch):
+    """RED on the base: no test drove the queued path — ``wave.resume``
+    answering ``{"resumed": False}`` (queued for room / declined) instead of
+    raising ``wave.WaitTimeout``. Mutant ``and not got.get("resumed")`` →
+    ``and False`` survived the suite (pytest -k "queued" → 8 deselected):
+    the marker stayed and the pass reported ``nudged once`` although the
+    member was never told, and the one-shot retry never happened. The test
+    kills it: the marker is unlinked and the row says ``nudge queued for
+    room``."""
+    wave.start("r13", [_task("pkg-int", "incomplete")], str(waves["repo"]),
+                wait=False)
+    _wait_ended("r13", "pkg-int", 1)
+    stages.advance("r13")
+    _wait_ended("r13", "pkg-int", 2)
+    monkeypatch.setattr(wave, "resume",
+                        lambda *a, **kw: {"resumed": False,
+                                          "why": "queued for room"})
+    done = stages.advance("r13")
+    rows = [r for r in done if r["id"] == "pkg-int"]
+    assert rows, done
+    assert all(r["did"] == "nudge queued for room" for r in rows), rows
+    d = wave.run_dir("r13")
+    assert not (d / "pkg-int.final_nudged").exists(), (
+        "the marker would have said the member was told — it was not")

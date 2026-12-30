@@ -144,17 +144,21 @@ def test_an_empty_reason_line_is_refused(waves):
 
 
 def test_the_reason_line_lets_an_empty_integrator_final_pass(waves):
-    """CONTROL (green on main and on the branch): ``nothing to merge because
-    the arms duplicate main`` — a NON-EMPTY reason — passes the door and the
-    final is written. On main the final was written too (no check existed);
-    this test pins the reason line as the path the refusal does NOT take."""
+    """REWRITTEN (was the pass-path control): ``nothing to merge because
+    the arms duplicate main`` — a NON-EMPTY reason — no longer passes the
+    door. The reason is the member's OWN text about ITS OWN work; it cannot
+    certify the arms' work merged, so the door holds ``needs manager:`` and
+    names what the member said. A person decides (the safety review's
+    self-certification finding)."""
     _start_integrator_with_arms(waves, "r2", {"pkg-a": 3, "pkg-b": 0})
     wt = Path(wave.load_state("r2")["agents"]["pkg-int"]["worktree"])
     (wt / "scratch/PR.md").write_text(
         "nothing to merge because the arms duplicate main\n")
     held = stages._mark_final("r2", "pkg-int", "after its real run\n")
-    assert held is None, held
-    assert (wave.run_dir("r2") / "pkg-int.final").exists()
+    assert held is not None, "the member's own reason cannot pass the door"
+    assert str(held.get("why") or "").startswith("needs manager:"), held
+    assert "the member says:" in str(held.get("why") or ""), held
+    assert not (wave.run_dir("r2") / "pkg-int.final").exists()
 
 
 def test_a_final_is_deferred_while_the_member_is_live(waves):
@@ -192,6 +196,34 @@ def test_an_arm_with_commits_ending_done_is_final_as_today(waves):
     assert (wave.run_dir("r10") / "pkg-a.final").exists()
 
 
+def test_a_non_integrator_final_pays_no_git_call(waves, monkeypatch):
+    """Review point 4: the empty-integrator check's git read is the
+    INTEGRATOR's. Before the fix ``branch_commits`` ran for EVERY final, so a
+    non-integrator (an arm) paid a ``git rev-list --count`` per final whose
+    answer decides nothing for it. Killed by: counting ``gitrefs.count_ahead``
+    calls during a non-integrator's final — zero after the fix, >=1 before
+    (the mutant hoists the call back out of the ``is_integrator`` check). The
+    integrator's own final still reads (the control below)."""
+    _start_integrator_with_arms(waves, "r-gitcost", {"pkg-a": 3, "pkg-b": 0})
+    from delfin.agent.swarm import gitrefs
+    calls = []
+    real = gitrefs.count_ahead
+
+    def counted(*args, **kw):
+        calls.append(1)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitrefs, "count_ahead", counted)
+    # A non-integrator final: no git read for its branch count.
+    held = stages._mark_final("r-gitcost", "pkg-a", "after its real run\n")
+    assert held is None, held
+    assert calls == [], f"a non-integrator final paid {len(calls)} git call(s)"
+    # The integrator's own final still reads its branch (the check is not dead).
+    calls.clear()
+    held = stages._mark_final("r-gitcost", "pkg-int", "after its real run\n")
+    assert calls, "the integrator's final must still read its branch count"
+
+
 def test_an_empty_integrator_branch_with_NO_arms_ahead_is_not_refused(waves):
     """MUTATION KILLER: the arm-commit comparison is load-bearing. A mutant
     that refuses whenever the branch is empty (arms ignored) would hold an
@@ -203,3 +235,46 @@ def test_an_empty_integrator_branch_with_NO_arms_ahead_is_not_refused(waves):
     held = stages._mark_final("r5", "pkg-int", "after its real run\n")
     assert held is None, held
     assert (wave.run_dir("r5") / "pkg-int.final").exists()
+
+
+def test_a_git_failure_reading_the_arms_does_not_pass_the_door(waves, monkeypatch):
+    """RED on the base (final_guard.py answered git failure as ``n = 0``, so
+    ``if x["commits"]`` filtered the arm away and the door returned None):
+    ``gitrefs.count_ahead`` raising for an arm (pruned base ref, rebase,
+    corrupt worktree) must NOT read as "arm has zero commits". A guard that
+    cannot answer refuses — fail closed — so the door holds the integrator
+    ``needs manager: cannot read the arms`` instead of letting the final
+    through (final-tier Q1: the rule satisfied without its intent)."""
+    _start_integrator_with_arms(waves, "r6gitfail", {"pkg-a": 3, "pkg-b": 0})
+    from delfin.agent.swarm import gitrefs
+    real = gitrefs.count_ahead
+
+    def broken(*args, **kw):
+        raise subprocess.CalledProcessError(1, "git rev-list")
+
+    monkeypatch.setattr(gitrefs, "count_ahead", broken)
+    held = stages._mark_final("r6gitfail", "pkg-int", "after its real run\n")
+    assert held is not None, (
+        "a git failure reading the arms must not pass the door (fail open)")
+    assert str(held.get("why") or "").startswith("needs manager:"), held
+    assert not (wave.run_dir("r6gitfail") / "pkg-int.final").exists()
+
+
+def test_the_members_own_reason_line_does_not_pass_the_door(waves):
+    """RED on the base (final_guard.py returned None — no hold — when
+    ``scratch/PR.md`` carried ``nothing to merge because <any non-empty
+    excuse>``): the reason is the MEMBER'S OWN text about ITS OWN work, so it
+    cannot certify the arms' work merged. A person decides: the door holds
+    ``needs manager:`` naming what the member said, and no ``.final`` is
+    written. (final-tier Q1: the member's say-so must not satisfy the
+    empty-branch rule — the hold exists because arms' work was silently
+    unlanded.)"""
+    _start_integrator_with_arms(waves, "r7selfcert", {"pkg-a": 3, "pkg-b": 0})
+    wt = Path(wave.load_state("r7selfcert")["agents"]["pkg-int"]["worktree"])
+    (wt / "scratch/PR.md").write_text(
+        "nothing to merge because the arms duplicate main\n")
+    held = stages._mark_final("r7selfcert", "pkg-int", "after its real run\n")
+    assert held is not None, (
+        "the member's own reason line must not pass the door")
+    assert str(held.get("why") or "").startswith("needs manager:"), held
+    assert not (wave.run_dir("r7selfcert") / "pkg-int.final").exists()
