@@ -42,3 +42,22 @@ def test_no_control_characters_in_the_composed_advice_line():
             f"control char {ch!r} reached the advice block: {text!r}")
     assert "ORCA DETECTED FAILURE" in text  # the label itself survives
     assert "abc123" in text                 # the hash is still there
+
+
+def test_control_characters_in_the_run_hash_do_not_reach_the_advice_line():
+    """The signature has its own clean in outcome_label; the hashes do not.
+
+    ESC/BEL in ``run_hash`` and ``dir_hash`` (store jsonl, user data) are
+    removed only by advice_text's whole-line strip, so this test is red
+    with that strip dropped.
+    """
+    rec = _record_with_hosty_signature()
+    rec["error_signatures"] = ["SCF NOT CONVERGED"]
+    rec["run_hash"] = "ab\x1b[2Jc\x07d"
+    rec["dir_hash"] = "ef\x1b]0;x\x07gh"
+    text = exp.advice_text(_inp(), [rec])
+    assert text, "advice must still be produced for an in-class record"
+    for ch in "\x1b\x07":
+        assert ch not in text, (
+            f"control char {ch!r} reached the advice block: {text!r}")
+    assert "ab[2Jcd" in text

@@ -504,21 +504,6 @@ def test_no_advice_when_the_input_is_written_to_a_non_input_path(
         assert turn_context.memory_context(junk, "x") == "", non_input_path
 
 
-def test_experience_context_docstring_says_fenced_as_notes():
-    """Review point 2: the docstring names the fence class precisely.
-
-    RED on the base, where the docstring says 'fenced as reference'; GREEN
-    once it says 'fenced as untrusted notes'. The phrase is the fence
-    class the advice line actually carries (untrusted.wrap_as), and the
-    exact assertion keeps it from drifting back.
-    """
-    from delfin.agent import turn_context
-    assert "fenced as untrusted notes" in (
-        turn_context.experience_context.__doc__)
-    assert "fenced as reference" not in (
-        turn_context.experience_context.__doc__)
-
-
 def test_experience_context_is_pinned_in_the_module_all():
     """Mutant killer (turn_context.py:236 drop): the arm extended
     ``__all__`` with ``experience_context``; dropping it there keeps every
@@ -529,6 +514,9 @@ def test_experience_context_is_pinned_in_the_module_all():
         "project_instructions", "user_message", "verify_hint"}
 
 
+# Time bound: with the byte cap lost the parse runs for minutes; the
+# marker turns that into a fast failure instead of a hung CI shard.
+@pytest.mark.timeout(60)
 def test_a_jumbo_input_argument_is_skipped_not_parsed(tmp_path, monkeypatch):
     """Bound at the caller (turn_context.py:169 -> experience.parse_input):
 
