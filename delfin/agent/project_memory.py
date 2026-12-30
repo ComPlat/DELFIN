@@ -181,13 +181,22 @@ def fence_git_orientation(text: str) -> str:
     the content (:func:`_fence_nonce`), so the prompt stays byte-stable
     between builds. "" for empty input; the harness's own line alone
     (:data:`GIT_CLEAN`, also said where git answered nothing) as it is."""
-    if not (text or "").strip() or text == GIT_CLEAN:
+    if text == GIT_CLEAN:
+        return text
+    return fence_workspace_lines("git: branch, status, recent commits", text,
+                                 GIT_ORIENTATION_CAP)
+
+
+def fence_workspace_lines(source: str, text: str, cap: int) -> str:
+    """Lines a workspace wrote (git subjects, file names) as the system
+    prompt carries them: one ``untrusted`` output fence naming ``source``,
+    cut to ``cap`` on the fenced body, nonce keyed on the content
+    (:func:`_fence_nonce`, byte-stable between builds). "" for empty."""
+    if not (text or "").strip():
         return text or ""
     from . import untrusted
-    return untrusted.wrap_as(
-        "output", "git: branch, status, recent commits",
-        text[:GIT_ORIENTATION_CAP], nonce=_fence_nonce(text),
-        cap=GIT_ORIENTATION_CAP)
+    return untrusted.wrap_as("output", source, text[:cap],
+                             nonce=_fence_nonce(text), cap=cap)
 
 
 def load_project_memory(
@@ -283,5 +292,5 @@ def load_project_memory(
 
 
 __all__ = ["discover_project_memory_files", "fence_git_orientation",
-           "fence_project_text",
+           "fence_project_text", "fence_workspace_lines",
            "load_project_memory", "recognised_context_files"]
