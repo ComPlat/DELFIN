@@ -341,6 +341,42 @@ def wrap_as(kind: str, source: str, text: str, *,
                   nonce, shape_note(text) if note is None else note, cap)
 
 
+#: The most of an outside text a harness message quotes (:func:`quoted`).
+QUOTE_CAP = 2_000
+
+
+def quoted(source: str, text, cap: int = QUOTE_CAP, kind: str = "") -> str:
+    """Outside text that a harness message quotes, fenced as data: a
+    cluster's stderr in a refusal, a data-file cell in a ``make_plot``
+    refusal, an MCP server's words in the exception its call raised. The
+    loop never fences an ``{"error": ...}`` envelope, so the quote is
+    fenced where it is made: under ``kind``'s header (:func:`wrap_as`;
+    ``""`` is :func:`wrap`'s), cut to ``cap``, the spelt-out body held to
+    it. ``""`` for blank text."""
+    text = "" if text is None else str(text)
+    if not text.strip():
+        return ""
+    return wrap_as(kind, source, text[:cap], cap=cap)
+
+
+#: The most of a path the harness names outside a fence (:func:`spelt_path`):
+#: Linux's PATH_MAX, so no path a directory can have is cut.
+PATH_CAP = 4_096
+
+
+def spelt_path(path, cap: int = PATH_CAP) -> str:
+    """``path`` as the harness names it outside a fence (the workspace in
+    the system prompt's environment block): every invisible code point
+    spelt out (:func:`spelt_out`, the one table), a line break spelt
+    ``\\n``/``\\r`` so a directory name cannot start a prompt line of its
+    own, and held to ``cap``. An ordinary path is ``str(path)``, byte for
+    byte."""
+    text = str(path)
+    if "\n" in text or "\r" in text:
+        text = text.replace("\r", "\\r").replace("\n", "\\n")
+    return spelt_out(text[:cap], cap)
+
+
 def is_fenced(text: str) -> bool:
     """True when ``text`` opens with a fence of this marker family (the
     caller then does not fence it a second time)."""
