@@ -2116,6 +2116,30 @@ def execute_manually_workflows(
         manager.shutdown()
 
 
+def _flag_step_minimum(step_name: str, inp_name: str, out_name: str,
+                       config: Dict[str, Any], imag_result: Any = None) -> None:
+    """After a step's ORCA+IMAG: record whether its structure is a verified minimum.
+
+    The ImagResult IMAG returned is the record when IMAG ran; when it returned
+    None (IMAG=no, IMAG_scope, or no .hess) the step's own .hess is read
+    instead -- the check runs either way (ESD's saddle guard,
+    ``delfin/esd_module.py:_refuse_rates_on_a_saddle``, is the precedent).  A
+    step left without frequencies by a skip_freq recovery gets one forced
+    NumFreq job at its final geometry first; its numbers are never withheld,
+    only flagged, and downstream stages inherit the note
+    (delfin/workflows/engine/verified_minimum.py).
+    """
+    from delfin.workflows.engine.verified_minimum import (
+        flag_step, force_frequency_after_skip)
+
+    out_path = Path(out_name)
+    if imag_result is None:
+        imag_result = force_frequency_after_skip(
+            step_name, Path(inp_name), out_path, config,
+            run_orca_with_intelligent_recovery)
+    flag_step(step_name, out_path, config, Path.cwd(), imag_result=imag_result)
+
+
 def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwargs: Dict[str, Any]) -> None:
     solvents = kwargs['solvent']
     metals = kwargs['metals']
@@ -2203,7 +2227,8 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 )
             if not run_orca_with_intelligent_recovery(output_initial, 'initial.out', isolate=True, config=config):
                 raise RuntimeError('ORCA terminated abnormally for initial.out')
-            run_IMAG(
+            _flag_step_minimum('initial', 'initial.inp', 'initial.out', config,
+                               run_IMAG(
                 'initial.out',
                 'initial',
                 base_charge,
@@ -2215,7 +2240,7 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 metal_basis,
                 broken_sym,
                 source_input='initial.inp',
-            )
+            ))
 
         initial_job_id = 'classic_initial'
         _add_job(initial_job_id, 'initial frequency & geometry optimization', run_initial)
@@ -2316,7 +2341,8 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 if not run_orca_with_intelligent_recovery(ox_inputs[idx], ox_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {ox_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"ox_step_{idx}", ox_inputs[idx], ox_outputs[idx], config,
+                    run_IMAG(
                     ox_outputs[idx],
                     f"ox_step_{idx}",
                     charge,
@@ -2329,7 +2355,7 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                     broken_sym,
                     step_name=f"ox_step_{idx}",
                     source_input=ox_inputs[idx],
-                )
+                ))
 
             return _work
 
@@ -2414,7 +2440,8 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 if not run_orca_with_intelligent_recovery(red_inputs[idx], red_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {red_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"red_step_{idx}", red_inputs[idx], red_outputs[idx], config,
+                    run_IMAG(
                     red_outputs[idx],
                     f"red_step_{idx}",
                     charge,
@@ -2427,7 +2454,7 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                     broken_sym,
                     step_name=f"red_step_{idx}",
                     source_input=red_inputs[idx],
-                )
+                ))
 
             return _work
 
@@ -2530,7 +2557,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                 )
             if not run_orca_with_intelligent_recovery(output_initial, 'initial.out', isolate=True, config=config):
                 raise RuntimeError('ORCA terminated abnormally for initial.out')
-            run_IMAG(
+            _flag_step_minimum('initial', output_initial, 'initial.out', config,
+                run_IMAG(
                 'initial.out',
                 'initial',
                 base_charge,
@@ -2542,7 +2570,7 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                 metal_basis,
                 ground_broken_sym,
                 source_input=output_initial,
-            )
+            ))
 
         initial_job_id = 'manual_initial'
         _add_job(initial_job_id, 'manual initial frequency job', run_initial)
@@ -2643,7 +2671,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                 if not run_orca_with_intelligent_recovery(ox_inputs[idx], ox_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {ox_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"ox_step_{idx}", ox_inputs[idx], ox_outputs[idx], config,
+                    run_IMAG(
                     ox_outputs[idx],
                     f"ox_step_{idx}",
                     charge,
@@ -2656,7 +2685,7 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                     broken_sym,
                     step_name=f"ox_step_{idx}",
                     source_input=ox_inputs[idx],
-                )
+                ))
 
             return _work
 
@@ -2741,7 +2770,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                 if not run_orca_with_intelligent_recovery(red_inputs[idx], red_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {red_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"red_step_{idx}", red_inputs[idx], red_outputs[idx], config,
+                    run_IMAG(
                     red_outputs[idx],
                     f"red_step_{idx}",
                     charge,
@@ -2754,7 +2784,7 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                     broken_sym,
                     step_name=f"red_step_{idx}",
                     source_input=red_inputs[idx],
-                )
+                ))
 
             return _work
 
