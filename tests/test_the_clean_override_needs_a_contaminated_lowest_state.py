@@ -151,6 +151,29 @@ def test_an_open_shell_singlet_bs11_is_not_treated_as_contaminated(tmp_path, mon
     assert "spin-contamination override" not in text
 
 
+def test_a_collapsed_bs_lowest_state_is_not_treated_as_contaminated(tmp_path, monkeypatch):
+    # BS(1,1) that collapsed onto the closed-shell determinant (dev 0.02, spin-pure)
+    # lowest, a contaminated triplet (dev 0.30) 1.13 kcal/mol above, spin window 2 mEh
+    # and the clean override and clean bias off (their own collapsed-BS blind spot is
+    # unchanged by this PR):
+    # the spin override must not trade the pure state for the contaminated one.
+    seq = [{"index": 1, "m": 1, "BS": "1,1"}, {"index": 2, "m": 3}]
+    text = _occupier_txt(tmp_path, monkeypatch, seq, [-100.0, -99.9982], {1: 0.02, 2: 0.30},
+                         clean_override_window_h=0.0, clean_bias_window_h=0.0,
+                         spin_bias_energy_window_h=0.002)
+    assert _winner_and_rule(text)[0] == 1
+    assert "spin-contamination override" not in text
+
+
+def test_a_bs11_exactly_at_the_clean_threshold_counts_as_clean(tmp_path, monkeypatch):
+    # BS(1,1) with dev 1.05 has q = |1.05 - 1| = 0.05 up to float noise, the same
+    # cleanliness as a pure state with dev 0.05, which counts as clean.
+    seq = [{"index": 1, "m": 1, "BS": "1,1"}, {"index": 2, "m": 3}]
+    text = _occupier_txt(tmp_path, monkeypatch, seq, [-100.0, -99.9985], {1: 1.05, 2: 0.0},
+                         clean_quality_good=0.05)
+    assert _winner_and_rule(text) == (1, "lowest energy")
+
+
 @pytest.mark.parametrize("name, winner", [
     ("spin_override_contaminated_bs_window_set", 2),  # BS(1,1) with <S2> 1.60 (q 0.60)
     ("spin_override_pure_pick_window_set", 2),        # pure doublet dev 0.30

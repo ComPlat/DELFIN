@@ -710,7 +710,7 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
             best_idx, _ = cands[0]
             q_best = (abs(effective_dev(best_idx) - bs_pair_count(best_idx))
                       if entry_is_bs(best_idx) else effective_dev(best_idx))
-        if len(cands) == 1 and q_best > CLEAN_Q_GOOD:
+        if len(cands) == 1 and q_best > CLEAN_Q_GOOD + 1e-9:
             extra = []
             for i, f in valid:
                 if i == best_idx:
@@ -832,6 +832,10 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
         # energy. For pure states _qual_metric is the raw deviation, unchanged.
         if min_fspe_index is not None:
             base_dev = _qual_metric(min_fspe_index)
+            # A BS run that collapsed onto a closed-shell-like determinant (raw
+            # deviation near 0) is spin-pure although |dev - N| is about N, so the
+            # trigger takes the nearer of the two references (Fable review M1).
+            base_dev = min(base_dev, effective_dev(min_fspe_index))
             if (base_dev is not None) and (base_dev >= SPIN_BIAS_TRIGGER):
                 base_E = energies_by_idx.get(min_fspe_index, float("inf"))
                 fallback_idx = min_fspe_index
