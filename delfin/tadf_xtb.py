@@ -20,6 +20,7 @@ from delfin.global_manager import get_global_manager
 from delfin.orca import run_orca
 from delfin.qm_runtime import get_xtb4stda_runtime_status, resolve_tool, run_tool
 from delfin import smart_recalc
+from delfin.agent.run_evidence import xtb_log_ended_normally
 
 logger = get_logger(__name__)
 
@@ -313,22 +314,17 @@ def _parse_xtb_total_energy(output_path: Path) -> Optional[float]:
         return None
 
 
-#: The line real xTB prints when a run ended through its normal exit path
-#: (measured on xTB 6.7.1: an --opt and a single point both end with it). It is
-#: the same string delfin/agent/run_evidence.py:26 relies on; smart_recalc's
-#: has_ok_marker() looks for ORCA's marker only, so an xTB log needs its own.
-_XTB_TERMINATED_NORMALLY = "normal termination of xtb"
-
-
-def _log_ends_with_marker(output_path: Path, marker: str) -> bool:
-    """True when *marker* appears in the last 8 KB of *output_path*.
-
-    A missing or unreadable log has no termination marker.
+def _xtb_log_ended_normally(output_path: Path) -> bool:
+    """True when the last 8 KB of an xTB log hold the normal-termination line
+    (matched as a whole line, delfin/agent/run_evidence.py) and no abnormal
+    termination. smart_recalc's has_ok_marker() looks for ORCA's marker only,
+    so an xTB log needs its own check. A missing or unreadable log has no
+    termination marker.
     """
     try:
         with output_path.open(encoding="utf-8", errors="replace") as handle:
             handle.seek(max(0, output_path.stat().st_size - 8192))
-            return marker in handle.read()
+            return xtb_log_ended_normally(handle.read())
     except OSError:
         return False
 
@@ -411,7 +407,7 @@ def _run_xtb_opt(
     if (
         _recorded_stage(output_path, request_fp)
         and optimized_xyz.exists()
-        and _log_ends_with_marker(output_path, _XTB_TERMINATED_NORMALLY)
+        and _xtb_log_ended_normally(output_path)
     ):
         logger.info("[recalc] skipping xTB optimization in %s; request unchanged", stage_dir)
         shutil.copyfile(optimized_xyz, final_xyz)
@@ -466,7 +462,7 @@ def _run_xtb_singlepoint(
     })
     if (
         _recorded_stage(output_path, request_fp)
-        and _log_ends_with_marker(output_path, _XTB_TERMINATED_NORMALLY)
+        and _xtb_log_ended_normally(output_path)
     ):
         logger.info("[recalc] skipping xTB single point in %s; request unchanged", stage_dir)
         return output_path, _parse_xtb_total_energy(output_path)
