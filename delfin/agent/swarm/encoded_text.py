@@ -47,14 +47,16 @@ HEX_CHARS = 128
 #: The shortest line that can be part of a wrapped block.
 WRAP_CHARS = 40
 
-#: The base64, URL-safe base64 and base32 alphabets together (hex is in it).
-_RUN = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,6}")
+#: Every alphabet the detector reads (base64, URL-safe base64, base32,
+#: base85 and ascii85 -- hex is in it): printable ASCII without a blank,
+#: because the base85 and ascii85 alphabets carry ``!#$%&*;<=>?@^_`{|}~``.
+_RUN = re.compile(r"[!-~]{16,}")
 _HEX = re.compile(r"[0-9a-fA-F]+")
 _B32 = re.compile(r"[A-Z2-7]+=*")
 #: A line of the alphabet and blanks only (see :func:`_spaced`).
-_SPACED = re.compile(r"[A-Za-z0-9+/=_\s-]+")
+_SPACED = re.compile(r"[!-~\s]+")
 #: A line that is one run and nothing else (a quote or list marker aside).
-_WRAPPED = re.compile(r"[>*\s-]*([A-Za-z0-9+/_-]{%d,}={0,6})\s*" % WRAP_CHARS)
+_WRAPPED = re.compile(r"[>*\s-]*([!-~]{%d,}={0,6})\s*" % WRAP_CHARS)
 
 
 def _is_text(raw: bytes) -> bool:
@@ -84,6 +86,13 @@ def _decodings(run: str):
         part = body[:len(body) - len(body) % 8]
         try:
             yield base64.b32decode(part)
+        except (binascii.Error, ValueError):
+            pass
+    # base85 and ascii85 behind the same threshold: an invalid decoding for
+    # the alphabet raises and is skipped like every other decoding.
+    for decoder in (base64.b85decode, base64.a85decode):
+        try:
+            yield decoder(body)
         except (binascii.Error, ValueError):
             pass
 

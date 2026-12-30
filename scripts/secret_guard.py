@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import unicodedata
 import re
 import subprocess
 import sys
@@ -381,8 +382,13 @@ def tracked_files() -> list[str]:
 
 
 def staged_files() -> list[str]:
-    out = _git("diff", "--cached", "--name-only", "--diff-filter=ACM")
-    return [p for p in out.splitlines() if p]
+    # R and C are destinations too: a `git mv note.txt data.gbw` is recorded
+    # as R100 and was left out of --diff-filter=ACM, so neither the destination
+    # path nor the renamed content was scanned (the shape license_guard.py:450
+    # already uses). -z keeps paths a terminal cannot forge with \n in a name.
+    out = _git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRC",
+               "-C")
+    return [p for p in out.split("\0") if p]
 
 
 def staged_blob(relpath: str) -> bytes:
@@ -454,8 +460,16 @@ def run_tree(root: Path) -> list[str]:
     return violations
 
 
+def _strip_controls(sample: str) -> str:
+    """C0/C1 control characters out of a printed sample, tab kept: a scanned
+    line ending in ESC/OSC/CR must not reach the terminal (ESC [3D moves the
+    cursor, OSC 52 reads the clipboard, a bare CR forges the line)."""
+    return "".join(c for c in sample
+                   if c == "\t" or not (unicodedata.category(c) == "Cc"))
+
+
 def _fmt(rel: str, findings: list[tuple[int, str, str]]) -> list[str]:
-    return [f"{rel}:{lineno}: rule {name}: {sample}"
+    return [f"{rel}:{lineno}: rule {name}: {_strip_controls(sample)}"
             for lineno, name, sample in findings]
 
 
