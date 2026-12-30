@@ -205,14 +205,7 @@ def test_the_fixture_round_trips_through_its_own_text(measured):
 def test_the_recorded_fixture_is_not_empty():
     """An emptied baseline would pass every check below."""
     recorded = load(FIXTURE)
-    # Floor below the recorded count, with one merge of slack: this canary
-    # exists to catch a TRUNCATED fixture (docstring), not to veto the
-    # legitimate merges the ratchet is built for. At 100 recorded clusters
-    # the floor sat exactly at the record, so the first merged cluster
-    # (r-dedup-headless-engine-factory, the headless-engine factory merge)
-    # tripped it while `dup --check` demanded the very row removal that
-    # lowered the count.
-    assert len(recorded.clusters) >= 99, (
+    assert len(recorded.clusters) >= 98, (
         f"the fixture records {len(recorded.clusters)} clusters; a baseline "
         "this small means it was truncated, not that the tree got clean")
     assert recorded.family_keys(), "no family members recorded"

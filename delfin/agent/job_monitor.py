@@ -1195,16 +1195,25 @@ def headless_engine(root, *, settings: dict | None, section_cfg: dict,
     """
     from delfin.agent.engine import AgentEngine
     settings = _settings_or_empty(settings)
-    agent_cfg = settings.get("agent") or {}
+    agent_cfg = settings.get("agent")
+    if not agent_cfg:
+        agent_cfg = {}
     model, provider_hint = _model_and_provider(section_cfg, agent_cfg)
     provider, api_key = _resolve_provider_and_key(model, provider_hint)
-    repo_dir = Path(root or ".")
+    # ``Path(folder or ".")`` is the base idiom this keeper merged from the
+    # three factories: None-safe, so the fallback below is reachable. Path()
+    # raising on None before the guard would make the guard dead code.
+    repo_dir = Path(root) if root else Path(".")
     if resolve_root:
         repo_dir = repo_dir.expanduser().resolve()
+    backend = section_cfg.get("backend", "")
+    if not backend:
+        backend = agent_cfg.get("backend", "api")
+    if not backend:
+        backend = "api"
     return AgentEngine(
         repo_dir=repo_dir,
-        backend=(str(section_cfg.get("backend", "") or "")
-                 or str(agent_cfg.get("backend", "api") or "api")),
+        backend=str(backend),
         provider=provider,
         api_key=api_key,
         model=model,

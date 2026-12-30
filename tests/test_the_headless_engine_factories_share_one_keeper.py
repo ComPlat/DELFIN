@@ -17,6 +17,7 @@ they use.
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 
 import pytest
 
@@ -112,3 +113,26 @@ def test_control_the_public_names_keep_building_their_pinned_modes(
             .kwargs["permission_mode"] == "default")
     assert len(fake_engine) == 3
     MP.clear_cache()
+
+
+def test_the_keeper_root_guard_is_none_safe(fake_engine, monkeypatch):
+    """The keeper's fallback decision must be reachable: ``Path(root)`` runs
+    BEFORE ``if not root:`` in the keeper body, so ``root=None`` raised
+    TypeError and the guard could never fire — the base's None-safe
+    ``Path(folder or ".")`` idiom was silently dropped in the merge. The
+    guard is the keeper's contract for a lost workspace: an engine rooted
+    at the process cwd, never a crash. RED on the base (TypeError there);
+    the fixed keeper builds the engine."""
+    from delfin.agent import credential_read
+    import delfin.agent.bug_watcher as bw
+    monkeypatch.setattr(credential_read, "read_credential",
+                        lambda name, env_fallback=True: "k")
+    made = fake_engine
+    for factory in (bw._default_engine_factory, jm._default_engine_factory):
+        kw = factory(None, {}).kwargs
+        assert kw["repo_dir"] == Path(".")
+    assert len(made) == 2
+    # resolve_root=True callers (the scheduler) keep the None-fallback too:
+    # the guard runs before the resolve, so the resolve stays cwd-absolute.
+    eng = sd._default_engine_factory(None, {})
+    assert eng.kwargs["repo_dir"] == Path.cwd()
