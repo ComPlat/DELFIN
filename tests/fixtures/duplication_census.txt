@@ -61,7 +61,6 @@ clone-size	254	delfin/tools/adapters/orca_opt_freq_opi.py::OrcaFreqOpiAdapter.ex
 clone-size	254	delfin/tools/adapters/orca_relspin_opi.py::build_soc_tddft_input|delfin/tools/adapters/orca_relspin_opi.py::build_zfs_input
 clone-size	230	delfin/analysis_tools/conformer_shape_classification.py::diene_conformation|delfin/analysis_tools/conformer_shape_classification.py::double_bond_geometry
 clone-size	212	delfin/tools/adapters/orca_dlpno_opi.py::run_dlpno|delfin/tools/adapters/orca_eprnmr_opi.py::run_eprnmr|delfin/tools/adapters/orca_goat_opi.py::run_goat|delfin/tools/adapters/orca_sp_opi.py::run_sp_dft|delfin/tools/opi_chain.py::run_opi_job|delfin/tools/orca_opt_opi.py::run_irc|delfin/tools/orca_opt_opi.py::run_neb
-clone-size	195	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._inp_candidates_for_index|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._inp_candidates_for_index
 clone-size	191	delfin/config.py::OCCUPIER_parser|delfin/config.py::read_control_file
 clone-size	167	delfin/esd_module.py::_populate_fluor_jobs|delfin/esd_module.py::_populate_phosp_jobs
 clone-size	151	delfin/dashboard/structure_editor.py::build._path_then_orca._work._watch|delfin/dashboard/structure_editor.py::build._saddle_from_here._work._watch
@@ -78,7 +77,6 @@ clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_li
 clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_controls|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_controls
 clone-size	117	delfin/dashboard/tab_settings.py::create_tab._pip_install_tool|delfin/dashboard/tab_settings.py::create_tab._pip_update_tool
 clone-size	116	delfin/occupier.py::load_covalent_radii|delfin/occupier.py::run_OCCUPIER.load_covalent_radii|delfin/xyz_io.py::_load_covalent_radii
-clone-size	116	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER._parse_method_from_inp|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe._parse_method_from_inp
 clone-size	115	delfin/reporting/delfin_collector.py::parse_fluor_data|delfin/reporting/delfin_collector.py::parse_ic_data
 clone-size	115	delfin/reporting/delfin_docx_report.py::_create_dipole_moment_plot._autocrop_white|delfin/reporting/esp_report.py::_autocrop_white_pil
 clone-size	105	delfin/agent/credentials.py::_quarantine_store|delfin/agent/scheduler.py::Scheduler._quarantine_unreadable|delfin/agent/state_file.py::quarantine
@@ -104,7 +102,6 @@ clone-size	88	delfin/analysis_tools/multiwfn_wrapper.py::bond_order_analysis|del
 clone-size	88	delfin/ssh_transfer_jobs.py::build_rsync_download_command|delfin/ssh_transfer_jobs.py::build_rsync_verify_download_command
 clone-size	85	delfin/dashboard/tab_calculations_browser.py::create_tab._collect_table_col_values|delfin/dashboard/tab_remote_archive.py::create_tab._collect_table_col_values
 clone-size	85	delfin/reporting/delfin_docx_report.py::_orca_plot_binary|delfin/reporting/esp_report.py::_orca_plot_binary
-clone-size	85	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER.method_line_from_control|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe.method_line_from_control
 clone-size	83	delfin/tools/orca_opt_opi.py::run_opt_freq|delfin/tools/orca_opt_opi.py::run_opt_only
 clone-size	82	delfin/agent/agent_metrics.py::read_turns|delfin/agent/failure_log.py::read_failures|delfin/agent/subagents.py::read_telemetry
 clone-size	82	delfin/tools/adapters/orca_relspin_opi.py::run_rel_sp|delfin/tools/adapters/orca_relspin_opi.py::run_soc_tddft|delfin/tools/adapters/orca_relspin_opi.py::run_zfs
@@ -115,7 +112,6 @@ clone-size	81	delfin/dashboard/tab_calculations_browser.py::create_tab._render_e
 clone-size	81	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_extract_orca_xyz_block|delfin/dashboard/tab_remote_archive.py::create_tab._extract_orca_xyz_block
 clone-size	80	delfin/agent/office.py::_is_counted_noun|delfin/agent/verify_guard_tables.py::_is_countable_noun
 clone-size	80	delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_xyz_batch_build|delfin/dashboard/tab_calculations_browser.py::create_tab.calc_on_xyz_batch_copy
-clone-size	80	delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER.file_for_index|delfin/reporting/occupier_reports.py::generate_summary_report_OCCUPIER_safe.file_for_index
 clone-size	79	delfin/cluster_bench/tool_workers/bench_worker.py::bench_write_archive|delfin/cluster_bench/tool_workers/mace_worker.py::mw_write_archive
 clone-size	79	delfin/hyperpol.py::_run_xtb4stda|delfin/tadf_xtb.py::_run_xtb4stda
 clone-size	79	delfin/tools/adapters/uv_vis.py::IrParseAdapter.execute|delfin/tools/adapters/uv_vis.py::UvVisParseAdapter.execute
