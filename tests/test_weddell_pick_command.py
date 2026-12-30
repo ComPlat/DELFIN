@@ -838,10 +838,10 @@ def test_Bug2_the_cli_passes_no_judge_config_and_smiles_to_the_judge_and_prints_
     assert smiles == "CCO", smiles              # --smiles is passed on (not None)
     assert config == "tight", config            # --config is passed on (not "best")
 
-    # (c) the printed order equals api["picked"] with a NON-ascending fine order,
-    # so a mutant that prints sorted(picked) is wrong.  The fine order comes from
-    # the API's own ordering (no COD table here, so it is a stable sort over the
-    # judge readings); we compare the printed indices to the API's picked list.
+    # (c) the printed order equals api["picked"], the API's own fine order; we
+    # compare the printed indices to the API's picked list.  Where the COD
+    # likelihood member is installed the fine order of the four jittered frames
+    # is not ascending, so a mutant that prints sorted(picked) is wrong.
     api = pk.pick(frames_xy, ["CN=4"], "CCO", judge=False, sort="fine")
     rc = cli.main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge",
                    "--sort", "fine", "--json"])
@@ -852,4 +852,8 @@ def test_Bug2_the_cli_passes_no_judge_config_and_smiles_to_the_judge_and_prints_
     rc = cli.main(["weddell", "pick", str(path), "--where", "CN=4", "--no-judge",
                    "--sort", "input", "--top", "3", "--json"])
     doc_top = json.loads(capsys.readouterr().out)
-    assert doc_top["picked"] == api["picked"][:3]   # top keeps the FIRST three, not the best three
+    api_in = pk.pick(frames_xy, ["CN=4"], "CCO", judge=False, sort="input")
+    assert api_in["picked"] == [0, 1, 2, 3]
+    # --sort input --top 3 keeps the FIRST three in input order (the API's own
+    # input-order list cut to three), not the best three of the fine order.
+    assert doc_top["picked"] == api_in["picked"][:3] == [0, 1, 2]

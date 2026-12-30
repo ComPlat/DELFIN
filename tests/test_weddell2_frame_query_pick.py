@@ -341,14 +341,18 @@ def test_the_judge_itself_supplies_the_hard_flag_when_asked():
     crushed = pts.copy()
     heavy = [k for k, s in enumerate(syms) if s not in ("H", "Cu")]
     crushed[heavy[1]] = crushed[heavy[0]] + np.array([0.45, 0.0, 0.0])      # two atoms on top of each other
-    # A real verdict needs the molecular graph: without SMILES the judge is
-    # geometry-only and clean/hard/n_hard are "cannot judge" (P1), so this test
-    # -- whose point is that the judge itself supplies the hard flag -- passes a
-    # SMILES.  The geometry-only branch has its own test in test_weddell_pick_command.py.
-    got = fq.pick([(syms, pts), (syms, crushed)], "clean", smiles="CCO", judge=True, config="default")
+    # No SMILES is known for this COD frame (a SMILES that is not the frame's own
+    # graph makes the intact frame hard too), so the judge runs geometry-only: it
+    # still supplies the hard flag of every record, but the clean condition reads
+    # "cannot judge" and certifies no frame (P1).  The verdict path with a SMILES
+    # is pinned by test_P1_* in test_weddell_pick_command.py; picking by a supplied
+    # hard flag by the readings test above.
+    got = fq.pick([(syms, pts), (syms, crushed)], "clean", judge=True, config="default")
     assert got["records"][0]["n_hard"] == 0 and got["records"][1]["n_hard"] >= 1
-    assert got["picked"] == [0]
-    assert got["rejected"][1].startswith("clean")
+    assert all(r["verdict_geometry_only"] for r in got["records"])
+    assert got["picked"] == []
+    assert all(got["rejected"][k].startswith("cannot judge: clean (")
+               and "no SMILES: geometry-only judge" in got["rejected"][k] for k in (0, 1)), got["rejected"]
 
 
 @pytest.mark.parametrize("bad", ["CN", "CN=six", "isomer=fac", "ML(N)~2.0", "shape<OC-6", "", "trans(N,N)=1",
