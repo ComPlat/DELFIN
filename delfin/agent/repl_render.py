@@ -21,6 +21,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from . import markdown_table as _md_table
+from .untrusted import invisible_spelling as _invisible_spelling
 
 __all__ = [
     "Theme", "theme_for", "strip_control", "truncate_middle", "visible_command",
@@ -275,25 +276,11 @@ def strip_control(text: str) -> str:
     return _CONTROL_RE.sub("", str(text))
 
 
-# Characters that occupy no width but still steer what is read: the
-# bidirectional overrides and isolates (an RLO reorders the line it is in, so
-# `\u202egnp.exe` shows as `exe.png`), the joiners, the invisible operators,
-# the fillers and blanks a script can hide in, and the combining marks.
-# `str.isprintable()` says False for every entry here -- measured, each one --
-# which is why each is named: the filter below would otherwise pass it as
-# visible. The characters `isprintable()` passes and still occupy no width
-# (U+3164, U+115F, U+1160, U+FFA0, U+2800, and the Mn combining and Me
-# enclosing marks, e.g. U+0301, U+20DD) are named here too, so the escape
-# decides, not the platform's printing filter.
-_INVISIBLE = {
-    0x00AD: r"\u00AD", 0x034F: r"\u034F", 0x061C: r"\u061C", 0x115F: r"\u115F",
-    0x1160: r"\u1160", 0xFFA0: r"\uFFA0",
-    0x17B4: r"\u17B4", 0x180E: r"\u180E", 0x200B: r"\u200B", 0x200C: r"\u200C",
-    0x200D: r"\u200D", 0x200E: r"\u200E", 0x200F: r"\u200F", 0x202A: r"\u202A",
-    0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D", 0x202E: r"\u202E",
-    0x2060: r"\u2060", 0x2066: r"\u2066", 0x2067: r"\u2067", 0x2068: r"\u2068",
-    0x2069: r"\u2069", 0x2800: r"\u2800", 0x3164: r"\u3164", 0xFEFF: r"\uFEFF",
-}
+# The code points that occupy no width but still steer what is read (the
+# bidirectional overrides, the joiners, the fillers, the Unicode Tag block)
+# are one table, shared with the untrusted fence
+# (``untrusted.invisible_spelling``), so a character has one spelling on
+# the screen and inside a fence.
 #: ``\t`` and ``\r`` are C0 and no wider than a space, so the generic branch
 #: below would show them as ``\x09`` / ``\x0d``; the short spellings are what
 #: a person recognises in a command. "\n" is absent: a line break is handled
@@ -335,8 +322,8 @@ def visible_escapes(text: str, *, literal: bool = False) -> str:
             out.append(ch if literal else "\\\\")
         elif ch in _SHOWN_CONTROLS:
             out.append(_SHOWN_CONTROLS[ch])
-        elif code in _INVISIBLE:
-            out.append(_INVISIBLE[code])
+        elif (spelled := _invisible_spelling(code)) is not None:
+            out.append(spelled)
         elif unicodedata.category(ch) in ("Mn", "Me"):
             # a combining or enclosing mark: no width of its own, steers
             # what is read (U+20DD draws a circle over the previous char).

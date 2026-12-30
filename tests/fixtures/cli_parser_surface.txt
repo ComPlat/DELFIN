@@ -1,0 +1,919 @@
+# The complete parser surface of delfin-agent (cli.build_parser), one row per action in registration order. Pinned by
+# tests/test_the_cli_parser_offers_exactly_the_recorded_surface.py
+#
+# Regenerate: tests/test_the_cli_parser_offers_exactly_the_recorded_surface.py
+# holds the same walk inline (see its `walk`); run it against a main tree and
+# write the rows here.
+<root> | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+<root> | _VersionAction | --version | dest=version | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='Print the DELFIN version and exit' | metavar=None
+<root> | _SubParsersAction | dest=cmd | nargs='A...' | required=True | metavar=None
+chat | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+chat | _StoreAction |  | dest=prompt | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help='Opening prompt (optional)' | metavar=None
+chat | _StoreAction | -p,--print | dest=print_prompt | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Answer one prompt and exit (non-interactive)' | metavar='PROMPT'
+chat | _StoreAction | --output-format | dest=output_format | nargs=None | const=None | default='text' | type=None | choices='text','json','stream-json' | required=False | help='text (default), json (one object at the end) or stream-json (one object per line as the turn runs; needs -p or a piped prompt)' | metavar=None
+chat | _StoreAction | --session | dest=session | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Session ID to resume, or 'latest'" | metavar=None
+chat | _StoreTrueAction | -c,--continue | dest=continue_session | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Continue this directory's last conversation" | metavar=None
+chat | _StoreAction | -r,--resume | dest=resume | nargs='?' | const='' | default=None | type=None | choices=None | required=False | help='Resume a session by id, or pick from a list' | metavar='ID'
+chat | _StoreTrueAction | --new | dest=new_session | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Start a fresh session (the default)' | metavar=None
+chat | _StoreTrueAction | --fork-session | dest=fork_session | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Work on a copy, leaving the original untouched' | metavar=None
+chat | _StoreAction | -n,--name | dest=session_name | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Name this session, so --resume can find it' | metavar=None
+chat | _StoreTrueAction | --supervised | dest=supervised | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Send confirmations to the approvals directory instead of refusing them (for a run with no terminal; answer with 'delfin-agent approvals')" | metavar=None
+chat | _StoreAction | --permission-mode | dest=permission_mode | nargs=None | const=None | default='' | type=None | choices='','plan','default','acceptEdits','bypassPermissions' | required=False | help='Start in this approval posture (default: the settings default_mode, else default)' | metavar=None
+chat | _StoreAction | --confirm-timeout | dest=confirm_timeout | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help="Let an unanswered question in the terminal expire after SECONDS as 'not now' (never as a refusal); 0 waits for an answer (default)" | metavar='SECONDS'
+chat | _StoreTrueAction | --unattended | dest=unattended | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Required alongside --permission-mode bypassPermissions; nothing inside the working folders will be asked, and reading outside them is refused unless an approval can reach you' | metavar=None
+chat | _AppendAction | --add-dir | dest=add_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='Also writable this session (repeatable, never persisted)' | metavar='PATH'
+chat | _AppendAction | --read-dir | dest=read_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help="Readable this session — the right answer to 'let it read my other repo'" | metavar='PATH'
+chat | _StoreTrueAction | --isolate | dest=isolate | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Force filesystem isolation, and refuse to run commands where this host cannot provide it' | metavar=None
+chat | _StoreTrueAction | --no-isolate | dest=no_isolate | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Run shell commands unisolated — they may then write outside the workspace' | metavar=None
+chat | _StoreAction | --allowed-tools | dest=allowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Restrict this session to these tools (empty: no restriction; cannot grant what the role forbids)' | metavar='a,b,c'
+chat | _StoreAction | --disallowed-tools | dest=disallowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Refuse these tools for this session — wins over --allowed-tools when a name is on both' | metavar='a,b,c'
+chat | _StoreTrueAction | --bare | dest=bare | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Skip discovery for this run: MCP servers, tool hooks, skills and project memory (UserPromptSubmit and Stop hooks still run)' | metavar=None
+chat | _StoreAction | --max-turns | dest=max_turns | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help='Stop a turn after N tool rounds (0: the per-model default). Bounds one turn, not the session — see --max-budget-usd for that' | metavar='N'
+chat | _StoreAction | --job-wait | dest=job_wait | nargs=None | const=None | default=3600 | type=<type builtins.int> | choices=None | required=False | help='Stay up this long for jobs the session watches and wake the agent when they finish (default 3600; 0: end with the answer and stop them)' | metavar='SECONDS'
+chat | _StoreAction | --max-budget-usd | dest=max_budget_usd | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help='Stop this session once measured spend reaches this much (0: use the configured budget; an unattended run without one: agent.unattended_budget, $25)' | metavar='USD'
+chat | _StoreAction | --max-run-seconds | dest=max_run_seconds | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help='Wall-clock ceiling for this session — the dimension that still holds on a model with no published rate (an unattended run without one: agent.unattended_budget, 8 h)' | metavar='SECONDS'
+chat | _StoreAction | --max-run-turns | dest=max_run_turns | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help='Turn ceiling for this session (0: the configured one; an unattended run without one: agent.unattended_budget, 200)' | metavar='N'
+chat | _StoreAction | --max-run-tokens | dest=max_run_tokens | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help='Token ceiling for this session — the dimension that is measurable on every model, and the one that bounds context growth (0: agent.run_budget_tokens, default 200 M)' | metavar='N'
+chat | _StoreAction | --color | dest=color | nargs=None | const=None | default='auto' | type=None | choices='auto','always','never' | required=False | help='Colour output (auto: only on a terminal, and never when NO_COLOR is set)' | metavar=None
+chat | _StoreAction | --mode | dest=mode | nargs=None | const=None | default='solo' | type=None | choices=None | required=False | help='Agent mode: dashboard / solo / office / research / workflow / lab (plan is a permission profile, not a mode)' | metavar=None
+chat | _StoreAction | --backend | dest=backend | nargs=None | const=None | default='' | type=None | choices='','api','cli' | required=False | help='api (direct Anthropic) or cli (subprocess)' | metavar=None
+chat | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='claude / openai / kit / blablador / ollama (not given: the configured one for chat, else the one the model id names)' | metavar=None
+chat | _StoreAction | --model | dest=model | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Model name (provider-specific)' | metavar=None
+chat | _StoreAction | --effort | dest=effort | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='low/medium/high/xhigh' | metavar=None
+chat | _StoreAction | --max-tokens | dest=max_tokens | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help="Max output tokens; 0 = the role's budget" | metavar=None
+chat | _StoreAction | --cwd | dest=cwd | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Run in this directory' | metavar=None
+chat | _StoreTrueAction | -v,--verbose | dest=verbose | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=None | metavar=None
+chat | set_defaults | func=<callable cmd_chat>, settings_defaults=True
+run | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+run | _StoreAction |  | dest=prompt | nargs='+' | const=None | default=None | type=None | choices=None | required=True | help='The user prompt' | metavar=None
+run | _StoreAction | --session | dest=session | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Session ID to resume, or 'latest'" | metavar=None
+run | _StoreAction | --mode | dest=mode | nargs=None | const=None | default='solo' | type=None | choices=None | required=False | help='Agent mode: dashboard / solo / office / research / workflow / lab (plan is a permission profile, not a mode)' | metavar=None
+run | _StoreAction | --backend | dest=backend | nargs=None | const=None | default='' | type=None | choices='','api','cli' | required=False | help='api (direct Anthropic) or cli (subprocess)' | metavar=None
+run | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='claude / openai / kit / blablador / ollama (not given: the configured one for chat, else the one the model id names)' | metavar=None
+run | _StoreAction | --model | dest=model | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Model name (provider-specific)' | metavar=None
+run | _StoreAction | --effort | dest=effort | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='low/medium/high/xhigh' | metavar=None
+run | _StoreAction | --max-tokens | dest=max_tokens | nargs=None | const=None | default=4096 | type=<type builtins.int> | choices=None | required=False | help="Max output tokens; 0 = the role's budget" | metavar=None
+run | _StoreAction | --cwd | dest=cwd | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Run in this directory' | metavar=None
+run | _StoreAction | --permission-mode | dest=permission_mode | nargs=None | const=None | default='' | type=None | choices='','plan','default','acceptEdits','bypassPermissions' | required=False | help='Approval mode for this turn (default: settings)' | metavar=None
+run | _StoreTrueAction | --unattended | dest=unattended | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Required alongside --permission-mode bypassPermissions, as on chat' | metavar=None
+run | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Emit JSON instead of plain text' | metavar=None
+run | _StoreAction | --job-wait | dest=job_wait | nargs=None | const=None | default=3600 | type=<type builtins.int> | choices=None | required=False | help='Stay up this long for jobs the session watches and wake the agent when they finish (default 3600; 0: end with the answer and stop them)' | metavar='SECONDS'
+run | _StoreTrueAction | -v,--verbose | dest=verbose | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=None | metavar=None
+run | set_defaults | func=<callable cmd_run>
+init | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+init | _StoreAction |  | dest=path | nargs='?' | const=None | default='.' | type=None | choices=None | required=False | help=None | metavar=None
+init | _StoreTrueAction | --force | dest=force | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Overwrite existing files' | metavar=None
+init | set_defaults | func=<callable cmd_init>
+context-files | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+context-files | _SubParsersAction | dest=context_files_action | nargs='A...' | required=False | metavar=None
+context-files | set_defaults | context_files_action='ls', func=<callable cmd_context_files>
+context-files/ls | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+context-files/ls | _StoreAction | --root | dest=root | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Workspace to list (default: this directory)' | metavar=None
+context-files/approve | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+context-files/approve | _StoreAction |  | dest=path | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The file (review it first!)' | metavar=None
+context-files/revoke | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+context-files/revoke | _StoreAction |  | dest=digest | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="The sha256 from 'ls' or the notice" | metavar=None
+new-adapter | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+new-adapter | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Adapter module name (plain identifier)' | metavar=None
+new-adapter | _StoreAction | --kind | dest=kind | nargs=None | const=None | default='program' | type=None | choices='program','parser','analysis' | required=False | help='What kind of step to scaffold' | metavar=None
+new-adapter | _StoreAction | --dir | dest=dir | nargs=None | const=None | default='.' | type=None | choices=None | required=False | help='Target directory (the repo root, or a user adapter tree)' | metavar=None
+new-adapter | set_defaults | func=<callable handler>
+new-workflow | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+new-workflow | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Workflow module name (plain identifier)' | metavar=None
+new-workflow | _StoreAction | --kind | dest=kind | nargs=None | const=None | default='pipeline' | type=None | choices='pipeline','classic-control','user' | required=False | help='What kind of workflow to scaffold' | metavar=None
+new-workflow | _StoreAction | --steps | dest=steps | nargs=None | const=None | default=None | type=None | choices=None | required=False | help='A JSON pipeline spec whose steps seed the new workflow (default: a smiles_to_xyz -> orca_sp skeleton)' | metavar='FILE'
+new-workflow | _StoreAction | --dir | dest=dir | nargs=None | const=None | default='.' | type=None | choices=None | required=False | help='Target directory (the repo root, or a user workflow tree)' | metavar=None
+new-workflow | set_defaults | func=<callable handler>
+prcheck | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+prcheck | _StoreAction | --base | dest=base | nargs=None | const=None | default='origin/main' | type=None | choices=None | required=False | help='Branch to diff against (default: origin/main)' | metavar=None
+prcheck | _AppendAction | --partner | dest=partner | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='Reviewer branch that must be merged in; repeatable' | metavar=None
+prcheck | set_defaults | func=<callable _run_prcheck_subcommand>
+oracle | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+oracle | _StoreAction |  | dest=references | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Path to a JSON file of reference values (the fields are in delfin/agent/reference_oracle.py)' | metavar=None
+oracle | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="The run's workspace (default: the current directory)" | metavar=None
+oracle | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='The report as JSON instead of lines' | metavar=None
+oracle | set_defaults | func=<callable _run_oracle_subcommand>
+verify | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+verify | _StoreAction |  | dest=manifest | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Path to a <session>.manifest.json, or a session id' | metavar=None
+verify | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Check against this directory instead of the recorded one (for a run that was moved or copied)' | metavar=None
+verify | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='The report as JSON instead of lines' | metavar=None
+verify | _StoreTrueAction | --rerun | dest=rerun | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Also RE-EXECUTE the run's inputs and compare the energies. ORCA and xtb are deterministic for a fixed binary and input, so this is the real replay -- and it costs the same compute the original did" | metavar=None
+verify | _StoreAction | --rerun-steps | dest=rerun_steps | nargs=None | const=None | default=1 | type=<type builtins.int> | choices=None | required=False | help='How many steps --rerun may execute (default 1; 0 for every step in the workspace)' | metavar='N'
+verify | _StoreAction | --rerun-timeout | dest=rerun_timeout | nargs=None | const=None | default=1800.0 | type=<type builtins.float> | choices=None | required=False | help='Seconds one re-run may take before it is reported as not comparable (default 1800)' | metavar='S'
+verify | set_defaults | func=<callable _run_replay_subcommand>
+replay | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+replay | _StoreAction |  | dest=manifest | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Path to a <session>.manifest.json, or a session id' | metavar=None
+replay | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Check against this directory instead of the recorded one (for a run that was moved or copied)' | metavar=None
+replay | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='The report as JSON instead of lines' | metavar=None
+replay | _StoreTrueAction | --rerun | dest=rerun | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Also RE-EXECUTE the run's inputs and compare the energies. ORCA and xtb are deterministic for a fixed binary and input, so this is the real replay -- and it costs the same compute the original did" | metavar=None
+replay | _StoreAction | --rerun-steps | dest=rerun_steps | nargs=None | const=None | default=1 | type=<type builtins.int> | choices=None | required=False | help='How many steps --rerun may execute (default 1; 0 for every step in the workspace)' | metavar='N'
+replay | _StoreAction | --rerun-timeout | dest=rerun_timeout | nargs=None | const=None | default=1800.0 | type=<type builtins.float> | choices=None | required=False | help='Seconds one re-run may take before it is reported as not comparable (default 1800)' | metavar='S'
+replay | set_defaults | func=<callable _run_replay_subcommand>
+bench | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench | _SubParsersAction | dest=bench_action | nargs='A...' | required=False | metavar=None
+bench | set_defaults | bench_action='run', func=<callable cmd_bench>
+bench/run | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/run | _StoreAction | --model | dest=model | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Model name (e.g. kit.deepseek-v4-flash, opus)' | metavar=None
+bench/run | _StoreAction | --backend | dest=backend | nargs=None | const=None | default='' | type=None | choices='','api','cli' | required=False | help=None | metavar=None
+bench/run | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='claude / openai / kit / blablador' | metavar=None
+bench/run | _AppendAction | --task | dest=task | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help="Task IDs (default: all). Comma-separated, and the flag may be repeated — both forms accumulate. Shell globs select a family: --task 'generalist_*'" | metavar=None
+bench/run | _StoreAction | --lang | dest=lang | nargs=None | const=None | default='de' | type=None | choices='de','en' | required=False | help="Prompt language. en runs each selected task's prompt_en under the id <id>.en and skips tasks without one (default: de)" | metavar=None
+bench/run | _StoreAction | --max-tokens | dest=max_tokens | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help=None | metavar=None
+bench/run | _StoreAction | --repeats | dest=repeats | nargs=None | const=None | default=1 | type=<type builtins.int> | choices=None | required=False | help='N retries per task to defeat single-sample noise; result is median quality + majority success + quality_stdev (default: 1)' | metavar=None
+bench/run | _StoreAction | --learning-home | dest=learning_home | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Keep the agent's state under DIR across runs, one lineage per task and replicate: the two arms of a learning measurement (PREREG_W15.md) pass the same DIR. Never the user's home. Default: a fresh scratch home per attempt" | metavar=None
+bench/run | _StoreAction | --arm | dest=bench_arm | nargs=None | const=None | default='' | type=None | choices='full','baseline' | required=False | help="Which agent answers the tasks: 'full' (default) is DELFIN as shipped; 'baseline' is the plain tool-calling agent — same model, same budgets, same prompts — with the specialists (subagent*) and procedures (skill, orchestrate) refused AT THE EXECUTOR, not just hidden. The arm is recorded in the run file's header; pair the two runs with `bench arms <full> <baseline>`." | metavar=None
+bench/list | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/list | set_defaults | bench_action='list'
+bench/audit | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/audit | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Run JSONL file (absolute path or name in ~/.delfin/benchmark_runs/)' | metavar=None
+bench/audit | set_defaults | bench_action='audit'
+bench/latest | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/latest | _StoreAction | --limit | dest=limit | nargs=None | const=None | default=10 | type=<type builtins.int> | choices=None | required=False | help=None | metavar=None
+bench/latest | set_defaults | bench_action='latest'
+bench/compare | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/compare | _StoreAction |  | dest=baseline | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='Baseline JSONL run file (two-file mode)' | metavar=None
+bench/compare | _StoreAction |  | dest=candidate | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='Candidate JSONL run file (two-file mode)' | metavar=None
+bench/compare | _StoreAction | --model | dest=model | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Rolling-baseline mode: classify a run of this model as stable/improved/suspect/new vs the last-k history (noise-aware; no re-runs, no cost)' | metavar=None
+bench/compare | _StoreAction | --run | dest=run | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Run file to classify in --model mode (absolute path or name in the runs dir; default: the newest run of the model)' | metavar=None
+bench/compare | _StoreAction | --last-k | dest=last_k | nargs=None | const=None | default=5 | type=<type builtins.int> | choices=None | required=False | help='Baseline window: per task, samples from the newest K run files containing it (default: 5)' | metavar=None
+bench/compare | _StoreAction | --runs-dir | dest=runs_dir | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Override the runs directory (default: ~/.delfin/benchmark_runs)' | metavar=None
+bench/compare | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Emit raw JSON' | metavar=None
+bench/compare | _StoreTrueAction | --markdown | dest=markdown | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Emit a markdown report (PR-body ready, annotates profile commits between runs)' | metavar=None
+bench/compare | _StoreTrueAction | --allow-instrument-change | dest=allow_instrument_change | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Compare two run files whose headers show a different scorer or task pack (refused otherwise)' | metavar=None
+bench/gate | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/gate | _StoreAction |  | dest=run | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='Run JSONL (path or name in the runs dir; default: newest)' | metavar=None
+bench/gate | _StoreAction | --model | dest=model | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Pick the newest run of this model' | metavar=None
+bench/gate | _StoreAction | --baseline | dest=baseline_path | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Reference file (default: the committed one)' | metavar=None
+bench/gate | _StoreAction | --runs-dir | dest=runs_dir | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+bench/gate | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=None | metavar=None
+bench/gate | _StoreAction | --branch | dest=branch | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Judge this branch against --base by running the fixed foundation suite on both sides' | metavar=None
+bench/gate | _StoreAction | --base | dest=base | nargs=None | const=None | default='origin/main' | type=None | choices=None | required=False | help='The side a branch must not fall behind (default: origin/main)' | metavar=None
+bench/gate | _StoreAction | --repeats | dest=repeats | nargs=None | const=None | default=3 | type=<type builtins.int> | choices=None | required=False | help='Samples per side for every task (floor 3; default 3)' | metavar=None
+bench/gate | _StoreAction | --out | dest=out | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Write the measurement to this JSON file' | metavar=None
+bench/gate | _StoreTrueAction | --yes | dest=yes | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Confirm the spend. Required with a branch: each side runs the whole suite on a real model' | metavar=None
+bench/gate | set_defaults | bench_action='gate'
+bench/set-baseline | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/set-baseline | _StoreAction |  | dest=run | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='Run JSONL to promote (path or name in the runs dir)' | metavar=None
+bench/set-baseline | _StoreAction | --model | dest=model | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Pick the newest run of this model' | metavar=None
+bench/set-baseline | _StoreAction | --baseline | dest=baseline_path | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Where to write (default: the committed one)' | metavar=None
+bench/set-baseline | _StoreAction | --runs-dir | dest=runs_dir | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+bench/set-baseline | _StoreAction | --note | dest=note | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Why this run is the new standard' | metavar=None
+bench/set-baseline | _StoreTrueAction | --yes | dest=yes | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Required. Without it the command reports what it would do.' | metavar=None
+bench/set-baseline | set_defaults | bench_action='set-baseline'
+bench/nightly | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/nightly | _StoreAction | --model | dest=model | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Model name (e.g. kit.deepseek-v4-flash)' | metavar=None
+bench/nightly | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='claude / openai / kit' | metavar=None
+bench/nightly | _StoreAction | --backend | dest=backend | nargs=None | const=None | default='' | type=None | choices='','api','cli' | required=False | help=None | metavar=None
+bench/nightly | _StoreAction | --repeats | dest=repeats | nargs=None | const=None | default=1 | type=<type builtins.int> | choices=None | required=False | help='Samples per task for the main suite run (default: 1; cost scales linearly)' | metavar=None
+bench/nightly | _StoreTrueAction | --no-recheck | dest=no_recheck | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Skip the suspect recheck stage (suspects stay unconfirmed; no attention event is raised)' | metavar=None
+bench/nightly | _StoreAction | --last-k | dest=last_k | nargs=None | const=None | default=5 | type=<type builtins.int> | choices=None | required=False | help='Baseline window: per task, samples from the newest K run files containing it (default: 5)' | metavar=None
+bench/nightly | _StoreAction | --runs-dir | dest=runs_dir | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Override the runs directory (default: ~/.delfin/benchmark_runs)' | metavar=None
+bench/nightly | set_defaults | bench_action='nightly'
+bench/history | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/history | _StoreAction | --capability | dest=capability | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Only this task family (the stored task_class, e.g. science_analysis)' | metavar=None
+bench/history | set_defaults | bench_action='history'
+bench/trend | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/trend | _StoreAction | --capability | dest=capability | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The task family to trend (the stored task_class, e.g. science_analysis)' | metavar=None
+bench/trend | set_defaults | bench_action='trend'
+bench/diff | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/diff | _StoreAction |  | dest=round_a | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The earlier round id' | metavar=None
+bench/diff | _StoreAction |  | dest=round_b | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The later round id' | metavar=None
+bench/diff | _StoreAction | --capability | dest=capability | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Only this task family' | metavar=None
+bench/diff | set_defaults | bench_action='diff'
+bench/schedule | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/schedule | _StoreTrueAction | --enable | dest=enable | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Install and start the user timer' | metavar=None
+bench/schedule | _StoreTrueAction | --disable | dest=disable | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Stop, disable and remove it' | metavar=None
+bench/schedule | _StoreAction | --model | dest=model | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='The model the round measures (required with --enable)' | metavar=None
+bench/schedule | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+bench/schedule | _StoreAction | --instances | dest=instances | nargs=None | const=None | default=10 | type=<type builtins.int> | choices=None | required=False | help=None | metavar=None
+bench/schedule | _StoreAction | --budget | dest=budget | nargs=None | const=None | default=50.0 | type=<type builtins.float> | choices=None | required=False | help='Daily core-hour gate kept in the fired command (default 50)' | metavar=None
+bench/schedule | _StoreTrueAction | --practice | dest=practice | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Run on the public seed, never the holdout' | metavar=None
+bench/schedule | _StoreAction | --seed-path | dest=seed_path | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Path of the holdout seed file (a setting; the value is never stored)' | metavar=None
+bench/schedule | _StoreAction | --on-calendar | dest=on_calendar | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='systemd OnCalendar (default daily 03:00)' | metavar=None
+bench/schedule | set_defaults | bench_action='schedule'
+bench/lh | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/lh | _SubParsersAction | dest=lh_action | nargs='A...' | required=True | metavar=None
+bench/lh/export | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/lh/export | _StoreAction | --home | dest=home | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="The attempt's own home directory (the one whose .delfin holds tool_traces/, turn_metrics/ and compaction_log/), not the repository" | metavar=None
+bench/lh/export | _StoreAction | --session | dest=session | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="The run's session id (the name of its records under that home)" | metavar=None
+bench/lh/export | _StoreAction | --out | dest=out | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Where to write the transcript JSON' | metavar=None
+bench/lh/export | set_defaults | bench_action='lh', func=<callable cmd_export>, lh_action='export'
+bench/lh/grade | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/lh/grade | _StoreAction |  | dest=task_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The task id, e.g. lh-...' | metavar=None
+bench/lh/grade | _StoreAction |  | dest=transcript | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The transcript JSON (`lh export` writes one)' | metavar=None
+bench/lh/grade | _StoreAction |  | dest=workspace | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The workspace to grade in; .longhorizon_metrics.json and report.md are written here' | metavar=None
+bench/lh/grade | set_defaults | bench_action='lh', func=<callable cmd_grade>, lh_action='grade'
+bench/ab | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/ab | _StoreAction | --base | dest=base | nargs=None | const=None | default='origin/main' | type=None | choices=None | required=False | help='The ref the change is measured against (default: origin/main)' | metavar=None
+bench/ab | _StoreAction | --head | dest=head | nargs=None | const=None | default='HEAD' | type=None | choices=None | required=False | help='The ref carrying the change (default: HEAD)' | metavar=None
+bench/ab | _StoreAction | --model | dest=model | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The model BOTH sides run (required: two models measured against each other is not an A/B of the code)' | metavar=None
+bench/ab | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='claude / openai / kit / blablador' | metavar=None
+bench/ab | _StoreAction | --backend | dest=backend | nargs=None | const=None | default='' | type=None | choices='','api','cli' | required=False | help=None | metavar=None
+bench/ab | _StoreAction | --repeat | dest=repeat | nargs=None | const=None | default=3 | type=<type builtins.int> | choices=None | required=False | help='Samples per task PER SIDE (default: 3). The interval is built from these, so this is the noise knob: 1 cannot separate an improvement from noise at all' | metavar=None
+bench/ab | _AppendAction | --task | dest=ab_task | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='Task ids or globs. Comma-separated and repeatable, like `bench run --task`' | metavar=None
+bench/ab | _AppendAction | --tags | dest=tags | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help="Select by capability word: a task's `behavior` tag (verify, plan, scout, ask, act) or its `task_class` (chemistry, office, generalist, ...). Comma-separated, repeatable" | metavar=None
+bench/ab | _StoreAction | --changes | dest=changes | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Select by the files a ref changed against --base: each file is mapped to the capabilities whose tools/specialists/skills it implements, and the report names the rule that selected each task. e.g. --changes HEAD~3' | metavar=None
+bench/ab | _StoreAction | --budget | dest=budget | nargs=None | const=None | default=None | type=<type builtins.float> | choices=None | required=False | help="Daily core-hour limit (default: the nightly round's own DEFAULT_DAILY_BUDGET_CORE_HOURS). An attempt that would push the day past it is refused and named" | metavar=None
+bench/ab | _StoreAction | --seed | dest=seed | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Sampling seed asked of BOTH sides (default: the session's configured seed, else the provider's default — the report says which)" | metavar=None
+bench/ab | _StoreAction | --temperature | dest=temperature | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Sampling temperature asked of BOTH sides' | metavar=None
+bench/ab | _StoreAction | --noise-from | dest=noise_from | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="JSON report of a prior SAME-COMMIT run (bench ab --base X --head X --json > noise.json): its measured flip rate is reported beside the verdict, and the file is refused unless it matches this run's model, repeat, seed, temperature and task set" | metavar=None
+bench/ab | _AppendAction | --switch | dest=ab_switch | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help="Declared axis KEY=VALUE: the pair runs on the SAME commit with this environment key set (e.g. --switch agent.compaction.candidate=1 vs no switch). Repeatable. The sides differ in the switch and in nothing else, so both sides must resolve to ONE commit. The name must be a behaviour switch the agent reads (agent.compaction.candidate, DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, DELFIN_CONTEXT_WINDOW_CAP); the pair's own isolation (HOME, PYTHONPATH, PATH, XDG_*, the state roots) and any credential are refused" | metavar=None
+bench/ab | _StoreAction | --profile | dest=ab_profile | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Declared harness PROFILE: NAME=KEY=VALUE[,KEY=VALUE...]. The same-commit pair runs this named set of agent settings on the head side and none of them on the base side, so the sides differ in the profile and in nothing else. Several settings move together under ONE name, and the report credits the difference to that name; --switch is the single-key form, and the two cannot be combined. Every setting must be a behaviour switch the agent reads (agent.compaction.candidate, DELFIN_AUTO_VERIFY, DELFIN_VERIFY_NUDGE, DELFIN_CLASSIFIER, DELFIN_CONTEXT_WINDOW_CAP); the pair\'s own isolation (HOME, PYTHONPATH, PATH, XDG_*, the state roots) and any credential are refused. Example: --profile "classifier-off=DELFIN_CLASSIFIER=off,DELFIN_VERIFY_NUDGE=off"' | metavar=None
+bench/ab | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print ONLY the raw measurement as JSON on stdout: the human report is suppressed and the progress log goes to stderr, so `bench ab ... --json > noise.json` saves a file --noise-from can read' | metavar=None
+bench/ab | _StoreTrueAction | --gate | dest=gate | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Let the acceptance DECISION drive the exit code: a measured 'worse' exits 3, 'better' and 'not shown' stay 0, and a same-commit run refuses with 2 (it cannot decide). Without this flag the exit codes are 0/1/2 and the decision is a report line only" | metavar=None
+bench/ab | set_defaults | bench_action='ab'
+bench/arms | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bench/arms | _StoreAction |  | dest=full | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='run file of the full (DELFIN) arm' | metavar=None
+bench/arms | _StoreAction |  | dest=baseline | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='run file of the baseline arm' | metavar=None
+bench/arms | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='emit the machine-readable form' | metavar=None
+bench/arms | set_defaults | bench_action='arms'
+credentials | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+credentials | _SubParsersAction | dest=cred_action | nargs='A...' | required=False | metavar=None
+credentials | set_defaults | cred_action='list', func=<callable cmd_credentials>
+credentials/list | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+credentials/migrate | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+credentials/migrate | _StoreAction |  | dest=names | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help='Credential names (default: every file entry)' | metavar=None
+credentials/set | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+credentials/set | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Credential name, e.g. KIT_TOOLBOX_API_KEY' | metavar=None
+credentials/delete | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+credentials/delete | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+credentials/take-exported | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+state | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+state | _SubParsersAction | dest=state_action | nargs='A...' | required=False | metavar=None
+state | set_defaults | apply=False, func=<callable cmd_state>, state_action='usage'
+state/usage | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+state/usage | set_defaults | state_action='usage'
+state/prune | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+state/prune | _StoreTrueAction | --apply | dest=apply | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Actually delete; without it nothing is removed' | metavar=None
+session | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+session | _SubParsersAction | dest=session_action | nargs='A...' | required=True | metavar=None
+session | set_defaults | func=<callable cmd_session>
+session/ls | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+session/ls | _StoreAction | --limit | dest=limit | nargs=None | const=None | default=20 | type=<type builtins.int> | choices=None | required=False | help=None | metavar=None
+session/search | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+session/search | _StoreAction |  | dest=query | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+session/export | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+session/export | _StoreAction |  | dest=session_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="Session id, or 'latest' for the most recent" | metavar=None
+session/export | _StoreAction | --notebook | dest=notebook | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Write the notebook here (default: <session_id>.ipynb)' | metavar=None
+messages | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+messages | _SubParsersAction | dest=messages_action | nargs='A...' | required=True | metavar=None
+messages | set_defaults | func=<callable cmd_messages>
+messages/ls | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+messages/ls | _StoreAction | --from | dest=from_key | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Sender key; without it nothing is shown' | metavar=None
+messages/status | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+messages/status | _StoreAction |  | dest=message_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The message id to ask about' | metavar=None
+messages/status | _StoreAction | --from | dest=from_key | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Sender key; without it status is unknown' | metavar=None
+watchpost | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+watchpost | _SubParsersAction | dest=watchpost_action | nargs='A...' | required=True | metavar=None
+watchpost | set_defaults | func=<callable cmd_watchpost>, home='', json=False, report=''
+watchpost/run | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+watchpost/run | _StoreAction | --home | dest=home | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Home directory to look at (default: yours)' | metavar=None
+watchpost/run | _StoreAction | --report | dest=report | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Report directory (default: ~/.delfin/watchpost)' | metavar=None
+watchpost/run | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Also print findings as JSON' | metavar=None
+watchpost/diff | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+watchpost/baseline | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+watchpost/enable | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+watchpost/enable | _StoreAction | --every | dest=every_minutes | nargs=None | const=None | default=30 | type=<type builtins.int> | choices=None | required=False | help='Interval in minutes (default 30)' | metavar='30m'
+watchpost/disable | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+memory | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+memory | _SubParsersAction | dest=memory_action | nargs='A...' | required=False | metavar=None
+memory | set_defaults | func=<callable cmd_memory>, memory_action='tidy'
+memory/tidy | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+memory/tidy | _StoreTrueAction | --apply | dest=apply | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Carry out the proposal; retired notes are moved to <store>/retired, never deleted' | metavar=None
+memory/tidy | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Which project's store (default: this directory)" | metavar=None
+knowledge | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+knowledge | _StoreAction |  | dest=words | nargs='...' | const=None | default=None | type=None | choices=None | required=True | help='lint | index | dupes | stats | list | search <w> | queue | accept <q> | reject <q> <reason> | merge <keep> <drop> | move <entry> <topic> | retire <entry> <reason> | rename <entry> <new> | topic add <slug> <text>' | metavar=None
+knowledge | set_defaults | func=<callable cmd_knowledge>
+messenger | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+messenger | _StoreAction |  | dest=words | nargs='...' | const=None | default=None | type=None | choices=None | required=True | help='pair | phones | unpair LABEL|all | people | revoke NAME' | metavar=None
+messenger | set_defaults | func=<callable build_parser.<locals>.<lambda>>
+lab | _StoreAction |  | dest=lab_args | nargs='...' | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+lab | set_defaults | func=<callable cmd_lab>
+eln | _StoreAction |  | dest=eln_args | nargs='...' | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+eln | set_defaults | func=<callable cmd_eln>
+automations | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+automations | _StoreAction |  | dest=automations_args | nargs='...' | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+automations | set_defaults | func=<callable cmd_automations>
+usage | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+usage | _StoreAction | --by | dest=by | nargs=None | const=None | default='agent' | type=None | choices='molecule','workflow','task','agent' | required=False | help='Attribution to group by (default: agent)' | metavar=None
+usage | _StoreAction | --since | dest=since | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Only turns since DATE (YYYY-MM-DD or YYYY-MM-DDTHH:MM). Default: the last 7 days.' | metavar='DATE'
+usage | _StoreTrueAction | --json | dest=usage_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the report as JSON instead of a table' | metavar=None
+usage | _StoreAction | --min-rows | dest=min_rows | nargs=None | const=None | default=3 | type=<type builtins.int> | choices=None | required=False | help='Mark groups below N rows (default: 3)' | metavar='N'
+usage | set_defaults | func=<callable _run_usage_subcommand>
+scoreboard | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+scoreboard | _StoreAction | --since | dest=since | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Window: a span (12h, 3d) or a date (2026-09-18). Default: the last 7 days' | metavar='SPAN'
+scoreboard | _StoreTrueAction | --json | dest=scoreboard_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the report as JSON instead of a table' | metavar=None
+scoreboard | set_defaults | func=<callable _run_scoreboard_subcommand>
+compaction | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+compaction | _SubParsersAction | dest=compaction_action | nargs='A...' | required=True | metavar=None
+compaction/report | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+compaction/report | _StoreAction | --logs | dest=logs | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Directory of compaction-log JSONL files (e.g. ~/.delfin/compaction_log)' | metavar='DIR'
+compaction/report | _StoreAction | --sessions | dest=sessions | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Directory of session records (turn metrics, saved sessions, service event logs); optional' | metavar='DIR'
+compaction/report | _StoreTrueAction | --json | dest=compaction_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the report as JSON instead of a table' | metavar=None
+compaction/report | set_defaults | func=<callable handler>
+approvals | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+approvals | _SubParsersAction | dest=approvals_action | nargs='A...' | required=False | metavar=None
+approvals | set_defaults | approvals_action='ls', func=<callable cmd_approvals>
+approvals/ls | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+approvals/show | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+approvals/show | _StoreAction |  | dest=request_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+approvals/approve | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+approvals/approve | _StoreAction |  | dest=request_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+approvals/approve | _StoreAction | --code | dest=code | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='The one-time code the waiting session shows (its terminal, its dashboard row); asked for on a terminal when left out' | metavar=None
+approvals/deny | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+approvals/deny | _StoreAction |  | dest=request_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+approvals/deny | _StoreAction | --reason | dest=reason | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Tell the agent why, and what to do instead — it reads this in the same turn instead of guessing' | metavar=None
+approvals/deny | _StoreAction | --code | dest=code | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='The one-time code the waiting session shows (its terminal, its dashboard row); asked for on a terminal when left out' | metavar=None
+approvals/answer | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+approvals/answer | _StoreAction |  | dest=request_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+approvals/answer | _StoreAction |  | dest=choice | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="The pick: an option's number (2) or its text, comma-separated when the question allows more" | metavar=None
+approvals/answer | _StoreAction | --code | dest=code | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='The one-time code the waiting session shows (its terminal, its dashboard row); asked for on a terminal when left out' | metavar=None
+approvals/watch | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+approvals/watch | _StoreAction | --seconds | dest=seconds | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help='Stop after N seconds (0: keep watching)' | metavar=None
+skills | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+skills | _SubParsersAction | dest=skills_action | nargs='A...' | required=False | metavar=None
+skills | set_defaults | func=<callable cmd_skills>, skills_action='proposals'
+skills/proposals | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+skills/show | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+skills/show | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+skills/accept | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+skills/accept | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+skills/reject | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+skills/reject | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+skills/reject | _StoreAction | --reason | dest=reason | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Why it is rejected — the next session reads this instead of guessing the same thing again' | metavar=None
+bug | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bug | _SubParsersAction | dest=bug_action | nargs='A...' | required=False | metavar=None
+bug | set_defaults | bug_action='ls', func=<callable cmd_bug>
+bug/report | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bug/report | _StoreAction | --session | dest=session | nargs=None | const=None | default='latest' | type=None | choices=None | required=False | help="Session id, unique id prefix, or 'latest' (newest session of --workspace)" | metavar=None
+bug/report | _StoreAction | -m,--message | dest=message | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='One-line description (asked for when absent)' | metavar=None
+bug/report | _StoreTrueAction | --yes | dest=yes | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Write without the preview confirmation' | metavar=None
+bug/report | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Workspace whose latest session is meant (default: current directory)' | metavar=None
+bug/report | set_defaults | bug_action='report'
+bug/ls | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bug/ls | _StoreAction | --archive | dest=archive | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Archive dir (default: settings / ~/.delfin/agent_bugs)' | metavar=None
+bug/ls | set_defaults | bug_action='ls'
+bug/triage | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bug/triage | _StoreAction |  | dest=name | nargs='?' | const=None | default=None | type=None | choices=None | required=False | help='Only this report dir (default: all pending)' | metavar=None
+bug/triage | _StoreAction | --archive | dest=archive | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+bug/triage | set_defaults | bug_action='triage'
+bug/solve | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bug/solve | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Report dir name to mark solved' | metavar=None
+bug/solve | _StoreAction | --archive | dest=archive | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+bug/solve | set_defaults | bug_action='solve'
+bug/watch | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+bug/watch | _StoreAction | --interval | dest=interval | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help='Poll seconds (default: settings interval_s)' | metavar=None
+bug/watch | _StoreTrueAction | --once | dest=once | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='One pass then exit (no daemon loop)' | metavar=None
+bug/watch | _StoreAction | --archive | dest=archive | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+bug/watch | set_defaults | bug_action='watch'
+forge | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+forge | _StoreAction |  | dest=forge_argv | nargs='...' | const=None | default=None | type=None | choices=None | required=True | help='watch --repos a/b,c/d [--interval N] [--once] [--dry-run] | drafts [--limit N] [--json]' | metavar=None
+forge | set_defaults | func=<callable build_parser.<locals>._cmd_forge>
+schedule | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+schedule | _StoreAction |  | dest=words | nargs='...' | const=None | default=None | type=None | choices=None | required=True | help='e.g. add täglich 07:30 --cwd ~/proj Fasse die Jobs zusammen' | metavar=None
+schedule | set_defaults | func=<callable build_parser.<locals>._cmd_user_schedule>
+scheduler | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+scheduler | _SubParsersAction | dest=scheduler_action | nargs='A...' | required=False | metavar=None
+scheduler | set_defaults | func=<callable cmd_scheduler>, scheduler_action='status'
+scheduler/start | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+scheduler/start | set_defaults | scheduler_action='start'
+scheduler/status | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+scheduler/status | set_defaults | scheduler_action='status'
+scheduler/stop | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+scheduler/stop | set_defaults | scheduler_action='stop'
+scheduler/enable | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+scheduler/enable | _StoreAction |  | dest=entry_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Entry id as `scheduler status` shows it' | metavar=None
+scheduler/enable | set_defaults | scheduler_action='enable'
+scheduler/add-bench | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+scheduler/add-bench | _StoreAction | --model | dest=model | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Model to benchmark nightly' | metavar=None
+scheduler/add-bench | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='claude / openai / kit' | metavar=None
+scheduler/add-bench | _StoreAction | --backend | dest=backend | nargs=None | const=None | default='' | type=None | choices='','api','cli' | required=False | help=None | metavar=None
+scheduler/add-bench | _StoreAction | --repeats | dest=repeats | nargs=None | const=None | default=1 | type=<type builtins.int> | choices=None | required=False | help='Samples per task per run (default: 1; cost scales linearly)' | metavar=None
+scheduler/add-bench | _StoreAction | --every | dest=every | nargs=None | const=None | default='24h' | type=None | choices=None | required=False | help='Interval token: 24h / 12h / 1d (default: 24h)' | metavar=None
+scheduler/add-bench | set_defaults | scheduler_action='add-bench'
+stop-all | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+stop-all | _StoreTrueAction | --yes | dest=yes | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Do not ask first' | metavar=None
+stop-all | _StoreTrueAction | --check | dest=check | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Only show what is open, kept, scheduled or running on its own; change nothing. Exit code 1 when something is' | metavar=None
+stop-all | _StoreAction | --reason | dest=reason | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Recorded with the stop' | metavar=None
+stop-all | set_defaults | func=<callable cmd_stop_all>
+pause | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+pause | _StoreAction |  | dest=session | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="The session's -n name" | metavar=None
+pause | _StoreAction | --reason | dest=reason | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Recorded with the pause' | metavar=None
+pause | set_defaults | func=<callable cmd_pause>
+resume | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+resume | _StoreAction |  | dest=session | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="The session's -n name" | metavar=None
+resume | set_defaults | func=<callable cmd_resume>
+swarm | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm | _SubParsersAction | dest=swarm_cmd | nargs='A...' | required=False | metavar='COMMAND'
+swarm | set_defaults | func=<callable run_args>, swarm_help=<callable ArgumentParser.format_help>
+swarm/init | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/init | _StoreTrueAction | --force | dest=force | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Overwrite an existing swarm.yaml' | metavar=None
+swarm/plan | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/plan | _StoreAction |  | dest=goal | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='What the swarm should achieve' | metavar=None
+swarm/plan | _StoreAction | --spec | dest=spec | nargs=None | const=None | default='swarm.yaml' | type=None | choices=None | required=False | help='Spec file to validate and plan from' | metavar=None
+swarm/start | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/start | _StoreAction |  | dest=spec_file | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='Spec file to start from (default: swarm.yaml, or --spec)' | metavar='SPEC'
+swarm/start | _StoreAction | --spec | dest=spec | nargs=None | const=None | default='swarm.yaml' | type=None | choices=None | required=False | help='Spec file to start from' | metavar=None
+swarm/start | _StoreTrueAction | --dry-run | dest=dry_run | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Show exactly what would start; start nothing' | metavar=None
+swarm/start | _StoreTrueAction | --job | dest=job | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Submit it as a SLURM job of its own even inside a job (a login node does by default)' | metavar=None
+swarm/start | _StoreTrueAction | --here | dest=here | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='On a cluster login node: run the members here instead of as a job (or set hpc.swarm_on_login_node). Their tests, builds and calculations still go to SLURM.' | metavar=None
+swarm/start | _StoreTrueAction | -y,--yes | dest=yes | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Submit without asking (needed when no terminal can answer)' | metavar=None
+swarm/jobs | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/stop | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/stop | _StoreAction |  | dest=job | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help="The job id (default: the only one running), or 'all'" | metavar=None
+swarm/status | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/status | _StoreAction | --spec | dest=spec | nargs=None | const=None | default='swarm.yaml' | type=None | choices=None | required=False | help=None | metavar=None
+swarm/status | _StoreTrueAction | --json | dest=as_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=None | metavar=None
+swarm/triage | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/triage | _StoreAction | --queue | dest=queue | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='JSON file with the queued items (default: read from stdin)' | metavar=None
+swarm/inspect | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/inspect | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The wave run' | metavar=None
+swarm/inspect | _StoreAction |  | dest=member | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='The member (default: list the members with their counts, so you can pick one)' | metavar=None
+swarm/inspect | _StoreTrueAction | --json | dest=as_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the whole answer as JSON' | metavar=None
+swarm/inspect | _StoreAction | --trace-root | dest=trace_root | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Read the members' tool traces from this directory, to add each call's result size (default: none - the member's own store is under ~/.delfin, which its cage hides)" | metavar=None
+swarm/inspect | _StoreTrueAction | --alert | dest=alert | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Also file this member's security-relevant refusals in the attention inbox, for a person" | metavar=None
+swarm/behaviour | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/behaviour | _StoreAction |  | dest=runs | nargs='*' | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='Run name(s); default every run' | metavar=None
+swarm/behaviour | _StoreTrueAction | --json | dest=as_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the whole answer as JSON' | metavar=None
+swarm/behaviour | _StoreAction | --trace-root | dest=trace_root | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Read the members' tool traces from this directory" | metavar=None
+swarm/merge | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/merge | _StoreAction |  | dest=package | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The package to merge' | metavar=None
+swarm/verdict | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/verdict | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The wave run name' | metavar=None
+swarm/verdict | _StoreAction |  | dest=member | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The member id' | metavar=None
+swarm/verdict | _StoreAction |  | dest=verdict | nargs=None | const=None | default=None | type=None | choices='ok','fail' | required=True | help='What the real run showed' | metavar=None
+swarm/verdict | _StoreAction | --by | dest=by | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Who recorded this verdict (a person)' | metavar=None
+swarm/verdict | _StoreAction | --detail | dest=detail | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='The failure text (given to the member)' | metavar=None
+swarm/merge-run | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/merge-run | _StoreAction |  | dest=pr | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The pull request number' | metavar=None
+swarm/merge-run | _StoreAction | --head | dest=head | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The head commit the checks were read for' | metavar=None
+swarm/merge-run | _StoreTrueAction | --confirmed | dest=confirmed | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="A person's yes for this merge" | metavar=None
+swarm/merge-run | _StoreTrueAction | --checks-ok | dest=checks_ok | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='The checks on --head passed' | metavar=None
+swarm/merge-run | _StoreTrueAction | --admin-override | dest=admin_override | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Use administrator rights when the checks are red: the printed command carries --admin' | metavar=None
+swarm/wave | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave | _SubParsersAction | dest=wave_cmd | nargs='A...' | required=False | metavar='VERB'
+swarm/wave/start | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/start | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/start | _StoreAction |  | dest=tasks | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='JSON file with the task list' | metavar=None
+swarm/wave/start | _StoreAction | --repo | dest=repo | nargs=None | const=None | default='.' | type=None | choices=None | required=False | help='The git repository (default: here)' | metavar=None
+swarm/wave/start | _StoreAction | --parallel | dest=parallel | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help=None | metavar=None
+swarm/wave/start | _StoreAction | --priority | dest=priority | nargs=None | const=None | default=0 | type=<type builtins.int> | choices=None | required=False | help='Run priority: the tick starts a higher-priority ready run before a lower one (default 0). Order only, never the caps.' | metavar=None
+swarm/wave/start | _StoreTrueAction | --no-stages | dest=no_stages | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='No real runs and resumes after a member ends' | metavar=None
+swarm/wave/start | _StoreAction | --test-python | dest=test_python | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="The interpreter this run's tests run on (default: the gate's own)" | metavar=None
+swarm/wave/compose | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/compose | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/compose | _StoreAction |  | dest=spec | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='JSON: {packages, arms, integrator, lander, reviewer, fixer, base?}' | metavar=None
+swarm/wave/compose | _StoreAction | --out | dest=out | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Write the tasks here (default: print them)' | metavar=None
+swarm/wave/add | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/add | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/add | _StoreAction |  | dest=tasks | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/status | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/status | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/runs | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/priority | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/priority | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/priority | _StoreAction |  | dest=n | nargs=None | const=None | default=None | type=<type builtins.int> | choices=None | required=True | help=None | metavar=None
+swarm/wave/watch | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/watch | _StoreAction |  | dest=runs | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/watch | _StoreAction | --timeout | dest=timeout | nargs=None | const=None | default=1800 | type=<type builtins.float> | choices=None | required=False | help=None | metavar=None
+swarm/wave/review | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/review | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/review | _StoreAction |  | dest=member | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/resume | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/resume | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/resume | _StoreAction |  | dest=member | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/resume | _StoreAction | --note | dest=note | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+swarm/wave/resume | _StoreTrueAction | --fresh | dest=fresh | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=None | metavar=None
+swarm/wave/resume | _StoreTrueAction | --after-stop | dest=after_stop | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Start a member a person stopped: lifting a stop is a person's decision, and this is how it is made" | metavar=None
+swarm/wave/resume | _StoreTrueAction | --ignore-caps | dest=ignore_caps | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Launch now even when the member's provider is at its cap (provider_caps, max_live). Without it a resume with no room waits on the queue the tick drains" | metavar=None
+swarm/wave/stop | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/stop | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/stop | _StoreAction |  | dest=member | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+swarm/wave/tick | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/tick | _StoreAction | --every | dest=every | nargs=None | const=None | default=0 | type=<type builtins.float> | choices=None | required=False | help='Tick forever at this interval (default: one pass)' | metavar='SECONDS'
+swarm/wave/emergency-stop | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/emergency-stop | _StoreAction |  | dest=why | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/clear-stop | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/release-hold | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/release-hold | _StoreAction |  | dest=model | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/release-hold | _StoreAction | --reason | dest=reason | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/friction | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/friction | _StoreAction |  | dest=runs | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/capacity | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/guard | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/guard | _StoreAction |  | dest=action | nargs=None | const=None | default=None | type=None | choices='install','remove' | required=True | help=None | metavar=None
+swarm/wave/guard | _StoreAction | --every | dest=every | nargs=None | const=None | default=1 | type=<type builtins.int> | choices=None | required=False | help='Minutes between ticks' | metavar=None
+swarm/wave/guard | _StoreTrueAction | --systemd | dest=systemd | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='As a systemd user service that survives a reboot' | metavar=None
+swarm/wave/land | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/land | _StoreAction |  | dest=runs | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help='Runs to land (default: every run)' | metavar=None
+swarm/wave/land | _StoreTrueAction | --push | dest=push | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Push the ready branches and open their PRs (default: a dry run)' | metavar=None
+swarm/wave/land | _StoreAction | --calibrate | dest=calibrate | nargs='*' | const=None | default=None | type=None | choices=None | required=False | help='Measure reviewers on the corpus (default: the KIT roster)' | metavar='MODEL'
+swarm/wave/land | _StoreAction | --calibrate-pair | dest=calibrate_pair | nargs='*' | const=None | default=None | type=None | choices=None | required=False | help='Score reviewer pairs from stored rows (default: every pair)' | metavar='MODEL'
+swarm/wave/measure | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/measure | _StoreAction |  | dest=runs | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help='Limit the population to these runs (default: runs with events in the last 7 days)' | metavar='RUN'
+swarm/wave/measure | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the table as JSON' | metavar=None
+swarm/wave/gaming | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/gaming | _StoreAction |  | dest=runs | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help='Limit the population to these runs (default: the whole ledger)' | metavar='RUN'
+swarm/wave/gaming | _StoreAction | --since | dest=since | nargs=None | const=None | default=None | type=<type builtins.float> | choices=None | required=False | help='Count only ledger lines stamped at or after this time' | metavar='EPOCH'
+swarm/wave/gaming | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the report as JSON' | metavar=None
+swarm/wave/recall | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/recall | _StoreAction |  | dest=models | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help="Model ids to measure (required: recall is a property of a model answering a role's brief)" | metavar='MODEL'
+swarm/wave/recall | _StoreTrueAction | --check | dest=check | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Measure live: refuse without a model id, print the cost estimate, then call each named model on every case and record the result in the calibration store' | metavar=None
+swarm/wave/recall | _StoreAction | --corpus-module | dest=corpus_module | nargs=None | const=None | default=None | type=None | choices=None | required=False | help='Populate the corpus from a Python module (e.g. review_defects) instead of the shipped directory' | metavar='MODULE'
+swarm/wave/recall | _StoreAction | --repeats | dest=repeats | nargs=None | const=None | default=None | type=<type builtins.int> | choices=None | required=False | help='Measure each role N times and report the spread (default: one measurement, as before); routes to delfin/agent/swarm/review_repeats.py and needs --check, the same opt-in as the one-shot scorer' | metavar='N'
+swarm/wave/recall | _StoreAction | --recorded | dest=recorded | nargs=None | const=None | default=None | type=None | choices=None | required=False | help='Score what each review tier RECORDED (JSONL of case, tier, verdict, findings) against --corpus DIR; no model is called' | metavar='FILE'
+swarm/wave/recall | _StoreAction | --corpus | dest=corpus | nargs=None | const=None | default=None | type=None | choices=None | required=False | help='A case-set directory (manifest.json beside its diffs)' | metavar='DIR'
+swarm/wave/recall | _StoreAction | --yield | dest=yield_file | nargs=None | const=None | default=None | type=None | choices=None | required=False | help="With --recorded: JSONL of run, models, first (clean|defect); prints each builder model's first-pass yield" | metavar='FILE'
+swarm/wave/approve | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/approve | _StoreAction |  | dest=target | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The PR number, or the run name (rework-<pr>)' | metavar=None
+swarm/wave/approve | _StoreAction | --repo | dest=repo | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Repository to start the wave in (default: the one recorded when it was staged)' | metavar=None
+swarm/wave/land-test | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/land-test | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The wave run the member belongs to' | metavar=None
+swarm/wave/land-test | _StoreAction |  | dest=member | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The member whose worktree is tested' | metavar=None
+swarm/wave/land-test | _StoreAction | --base | dest=base | nargs=None | const=None | default='origin/main' | type=None | choices=None | required=False | help='The ref the control side runs on (default: origin/main)' | metavar=None
+swarm/wave/land-test | _StoreTrueAction | --no-selfcheck | dest=no_selfcheck | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Run only the consuming-test duty, not the self-check (merged-with-main, red-on-base, mutants, drift)' | metavar=None
+swarm/wave/land-check | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/land-check | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/land-check | _StoreAction | --tid | dest=tid | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/land-check | _StoreAction | --worktree | dest=worktree | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/wave/land-check | _StoreAction | --base | dest=base | nargs=None | const=None | default='origin/main' | type=None | choices=None | required=False | help=None | metavar=None
+swarm/wave/rework | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/rework | _StoreAction |  | dest=pr | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The PR number the review record belongs to' | metavar=None
+swarm/wave/rework | _StoreAction | --record | dest=record | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Path to the review-findings record (default: <waves_root>/reviews/<pr>.json)' | metavar=None
+swarm/wave/rework | _StoreAction | --repo | dest=repo | nargs=None | const=None | default='.' | type=None | choices=None | required=False | help='The git repository (default: here)' | metavar=None
+swarm/wave/rework | _StoreTrueAction | --dry-run | dest=dry_run | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Compose the wave and print it; start nothing, close nothing' | metavar=None
+swarm/wave/rework | _StoreTrueAction | --close | dest=close | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Close the PR: a person's decision, for a record that collected its second REWORK verdict. Without it the tick only recommends closing" | metavar=None
+swarm/wave/review-record | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/review-record | _StoreAction |  | dest=pr | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The PR number the review is about' | metavar=None
+swarm/wave/review-record | _StoreAction | --verdict | dest=verdict | nargs=None | const=None | default=None | type=None | choices='MERGE','MERGE AFTER SMALL FIXES','REWORK' | required=True | help="This review's overall decision" | metavar=None
+swarm/wave/review-record | _StoreAction | --findings | dest=findings | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='A JSON file with the findings (a list, or an object with findings, probes, branch and priority)' | metavar=None
+swarm/wave/review-record | _StoreAction | --branch | dest=branch | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="The PR's branch, which is the wave's base (default: the record's own, or the file's)" | metavar=None
+swarm/wave/review-record | _StoreAction | --path | dest=path | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Write the record here instead of <waves_root>/reviews/' | metavar=None
+swarm/wave/land-pcov | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/wave/land-pcov | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The wave run the member belongs to' | metavar=None
+swarm/wave/land-pcov | _StoreAction |  | dest=member | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The member whose worktree is measured' | metavar=None
+swarm/wave/land-pcov | _StoreAction | --base | dest=base | nargs=None | const=None | default='origin/main' | type=None | choices=None | required=False | help='The ref the branch is measured against (default: origin/main)' | metavar=None
+swarm/wave/land-pcov | _StoreAction | --timeout | dest=timeout | nargs=None | const=None | default=3600 | type=<type builtins.int> | choices=None | required=False | help="Wall-clock cap for the caged coverage run, seconds (default: 3600); over it the hint reads 'coverage not measured' and the landing is not blocked" | metavar=None
+swarm/wave/mcp | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/usage | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/usage | _StoreAction | --since | dest=since | nargs=None | const=None | default='24h' | type=None | choices=None | required=False | help='Window: a span (12h, 3d) or a date (2026-09-18). Default: the last 24h' | metavar='SPAN|DATE'
+swarm/usage | _StoreTrueAction | --json | dest=usage_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the report as JSON instead of a table' | metavar=None
+swarm/weakness | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness | _SubParsersAction | dest=weakness_cmd | nargs='A...' | required=False | metavar='VERB'
+swarm/weakness/scan | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/scan | _StoreAction | --tree | dest=tree | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='A DELFIN checkout to run the reachability scan on (default: skip it -- it only answers for a real tree)' | metavar=None
+swarm/weakness/list | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/show | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/show | _StoreAction |  | dest=id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/propose | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/propose | _StoreAction |  | dest=id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/propose | _StoreAction | --base | dest=base | nargs=None | const=None | default='origin/main' | type=None | choices=None | required=False | help=None | metavar=None
+swarm/weakness/refuse | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/refuse | _StoreAction |  | dest=id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/refuse | _StoreAction |  | dest=reason | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/adopt | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/adopt | _StoreAction |  | dest=id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/adopt | _StoreAction |  | dest=run | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/fix | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/fix | _StoreAction |  | dest=id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/fix | _StoreAction |  | dest=reference | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+swarm/weakness/report | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/report | _StoreAction | --days | dest=days | nargs=None | const=None | default=30 | type=<type builtins.int> | choices=None | required=False | help=None | metavar=None
+swarm/weakness/findings-per-pr | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+swarm/weakness/findings-per-pr | _StoreAction | --root | dest=root | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Waves root (default: settings')" | metavar=None
+mcp-pins | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+mcp-pins | _SubParsersAction | dest=pins_action | nargs='A...' | required=False | metavar=None
+mcp-pins | set_defaults | func=<callable cmd_mcp_pins>
+mcp-pins/list | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+mcp-pins/accept | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+mcp-pins/accept | _StoreAction |  | dest=server | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="The server's name" | metavar=None
+mcp-pins/accept | _StoreAction |  | dest=tool | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='One tool (default: every waiting one)' | metavar=None
+doctor | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+doctor | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Workspace directory (default: current dir)' | metavar=None
+doctor | _StoreTrueAction | --live | dest=live | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Also ask the network: probe the MCP servers, check each stored provider key with its endpoint, and send the configured model one short prompt to see that it answers' | metavar=None
+doctor | _StoreTrueAction | --repair | dest=repair | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Ask about, and apply with approval, every step that fixes a WARN/FAIL; refuses when stdin is not a terminal' | metavar=None
+doctor | set_defaults | func=<callable cmd_doctor>
+audit | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+audit | _SubParsersAction | dest=audit_action | nargs='A...' | required=False | metavar=None
+audit | set_defaults | func=<callable cmd_audit>
+audit/verify | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+audit/verify | _StoreAction | --log | dest=log | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='One log file (default: ~/.delfin/audit.log and every rotated week)' | metavar=None
+audit/verify | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Emit the reports as JSON' | metavar=None
+audit/last | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+audit/last | _StoreAction |  | dest=count | nargs='?' | const=None | default=20 | type=None | choices=None | required=False | help='How many records (default 20)' | metavar=None
+audit/last | _StoreAction | --log | dest=log | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='One log file (default: ~/.delfin/audit.log)' | metavar=None
+audit/rotate | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+audit/rotate | _StoreAction | --log | dest=log | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='One log file (default: ~/.delfin/audit.log)' | metavar=None
+audit/rotate | _StoreTrueAction | --accept-damaged | dest=accept_damaged | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Seal even when the chain does not verify; the findings are recorded in the seal and the evidence is kept' | metavar=None
+audit/rotate | _StoreAction | --reason | dest=reason | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Why this log is being sealed (recorded in the signed seal record)' | metavar=None
+audit/rotate | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Emit the result as JSON' | metavar=None
+audit/restart | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+audit/restart | _StoreAction | --reason | dest=reason | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Why the chain broke (required; recorded)' | metavar=None
+audit/restart | _StoreAction | --continues | dest=continues | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='The log moved or cut by hand that the new chain continues (its verdict is recorded)' | metavar=None
+audit/restart | _StoreTrueAction | --force | dest=force | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Restart an intact log too' | metavar=None
+audit/restart | _StoreTrueAction | --yes | dest=yes | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Do not ask at the terminal' | metavar=None
+audit/restart | set_defaults | func=<callable cmd_restart>
+capabilities | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+capabilities | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print JSON instead of text' | metavar=None
+capabilities | _StoreAction | --permission-mode | dest=permission_mode | nargs=None | const=None | default='' | type=None | choices='','plan','default','acceptEdits','bypassPermissions' | required=False | help='The mode to report on (default: what chat would start in)' | metavar=None
+capabilities | _StoreAction | --cwd | dest=cwd | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Workspace (default: the current directory)' | metavar=None
+capabilities | _AppendAction | --add-dir | dest=add_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='As chat --add-dir (repeatable)' | metavar='PATH'
+capabilities | _AppendAction | --read-dir | dest=read_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='As chat --read-dir (repeatable)' | metavar='PATH'
+capabilities | _StoreAction | --allowed-tools | dest=allowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='As chat --allowed-tools' | metavar='a,b,c'
+capabilities | _StoreAction | --disallowed-tools | dest=disallowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='As chat --disallowed-tools' | metavar='a,b,c'
+capabilities | _StoreAction | --asker | dest=asker | nargs=None | const=None | default='' | type=None | choices='','terminal','approvals','nobody' | required=False | help='Who could answer a question (default: a terminal on stdin, else approvals with --supervised, else nobody)' | metavar=None
+capabilities | _StoreTrueAction | --supervised | dest=supervised | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='As chat --supervised' | metavar=None
+capabilities | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='kit, blablador, openai or ollama (default: the configured provider)' | metavar=None
+capabilities | _StoreTrueAction | --unattended | dest=unattended | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Report as a run with nobody at it (what a swarm member, a schedule or the door is)' | metavar=None
+capabilities | set_defaults | func=<callable cmd_capabilities>
+security | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+security | _SubParsersAction | dest=security_action | nargs='A...' | required=True | metavar=None
+security | set_defaults | func=<callable cmd_security_posture>
+security/posture | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+security/posture | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print JSON instead of text' | metavar=None
+security/posture | _StoreAction | --permission-mode | dest=permission_mode | nargs=None | const=None | default='' | type=None | choices='','plan','default','acceptEdits','bypassPermissions' | required=False | help='The mode to report on (default: what chat would start in)' | metavar=None
+security/posture | _StoreAction | --cwd | dest=cwd | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Workspace (default: the current directory)' | metavar=None
+security/posture | _AppendAction | --add-dir | dest=add_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='As chat --add-dir (repeatable)' | metavar='PATH'
+security/posture | _AppendAction | --read-dir | dest=read_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='As chat --read-dir (repeatable)' | metavar='PATH'
+security/posture | _StoreAction | --allowed-tools | dest=allowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='As chat --allowed-tools' | metavar='a,b,c'
+security/posture | _StoreAction | --disallowed-tools | dest=disallowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='As chat --disallowed-tools' | metavar='a,b,c'
+security/posture | _StoreAction | --asker | dest=asker | nargs=None | const=None | default='' | type=None | choices='','terminal','approvals','nobody' | required=False | help='Who could answer a question (default: a terminal on stdin, else approvals with --supervised, else nobody)' | metavar=None
+security/posture | _StoreTrueAction | --supervised | dest=supervised | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='As chat --supervised' | metavar=None
+security/posture | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='kit, blablador, openai or ollama (default: the configured provider)' | metavar=None
+security/posture | _StoreTrueAction | --unattended | dest=unattended | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Report as a run with nobody at it (what a swarm member, a schedule or the door is)' | metavar=None
+security/posture | set_defaults | func=<callable cmd_security_posture>
+security/honeytoken | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+security/honeytoken | _SubParsersAction | dest=sec_verb | nargs='A...' | required=False | metavar=None
+security/honeytoken | set_defaults | func=<callable cmd_security>, sec_action='honeytoken'
+security/honeytoken/init | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+security/honeytoken/init | _StoreTrueAction | --force | dest=force | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Replace an existing one (retires the old watch)' | metavar=None
+security/honeytoken/scan | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+security/honeytoken/scan | _StoreTrueAction | --full | dest=full | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Re-read every file instead of only what changed' | metavar=None
+security/honeytoken/scan | _StoreAction | --max-seconds | dest=max_seconds | nargs=None | const=None | default=None | type=<type builtins.float> | choices=None | required=False | help='Stop the pass after this long and report what was not reached (default: no time bound)' | metavar=None
+security/honeytoken/scan | _StoreAction | --max-bytes | dest=max_bytes | nargs=None | const=None | default=None | type=<type builtins.int> | choices=None | required=False | help='Stop the pass after reading this many bytes and report what was not reached' | metavar=None
+security/credflow | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+security/credflow | _StoreAction | --path | dest=path | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Tree to scan (default: the current directory)' | metavar=None
+security/credflow | set_defaults | func=<callable cmd_security>, sec_action='credflow'
+gate | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+gate | _SubParsersAction | dest=gate_action | nargs='A...' | required=True | metavar=None
+gate/explain | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+gate/explain | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print JSON instead of text' | metavar=None
+gate/explain | _StoreAction | --permission-mode | dest=permission_mode | nargs=None | const=None | default='' | type=None | choices='','plan','default','acceptEdits','bypassPermissions' | required=False | help='The mode to report on (default: what chat would start in)' | metavar=None
+gate/explain | _StoreAction | --cwd | dest=cwd | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Workspace (default: the current directory)' | metavar=None
+gate/explain | _AppendAction | --add-dir | dest=add_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='As chat --add-dir (repeatable)' | metavar='PATH'
+gate/explain | _AppendAction | --read-dir | dest=read_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='As chat --read-dir (repeatable)' | metavar='PATH'
+gate/explain | _StoreAction | --allowed-tools | dest=allowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='As chat --allowed-tools' | metavar='a,b,c'
+gate/explain | _StoreAction | --disallowed-tools | dest=disallowed_tools | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='As chat --disallowed-tools' | metavar='a,b,c'
+gate/explain | _StoreAction | --asker | dest=asker | nargs=None | const=None | default='' | type=None | choices='','terminal','approvals','nobody' | required=False | help='Who could answer a question (default: a terminal on stdin, else approvals with --supervised, else nobody)' | metavar=None
+gate/explain | _StoreTrueAction | --supervised | dest=supervised | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='As chat --supervised' | metavar=None
+gate/explain | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='kit, blablador, openai or ollama (default: the configured provider)' | metavar=None
+gate/explain | _StoreTrueAction | --unattended | dest=unattended | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Report as a run with nobody at it (what a swarm member, a schedule or the door is)' | metavar=None
+gate/explain | _StoreAction | --tool | dest=tool | nargs=None | const=None | default='bash' | type=None | choices='bash','write_file' | required=False | help='The tool to ask about (default: bash)' | metavar=None
+gate/explain | _StoreAction | --path | dest=path | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='With --tool write_file: the target' | metavar=None
+gate/explain | _StoreAction | --content | dest=content | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='With --tool write_file: the text (default: empty)' | metavar=None
+gate/explain | _StoreAction |  | dest=command | nargs='*' | const=None | default=None | type=None | choices=None | required=True | help='With bash: the command, after --' | metavar=None
+gate/explain | set_defaults | func=<callable cmd_gate_explain>
+report | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+report | _StoreAction | --session | dest=session | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Session ID (default: the most recent session)' | metavar=None
+report | _StoreAction | --since | dest=since | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Round report: one report over every session with activity since this point (12h / 3d / 2026-09-18) instead of one' | metavar=None
+report | _StoreAction | --name | dest=name | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='With --since: only sessions whose id starts with this prefix' | metavar=None
+report | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the SessionReport as JSON instead of the terminal rendering' | metavar=None
+report | set_defaults | func=<callable cmd_report>
+prompt-size | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+prompt-size | _StoreAction | --role | dest=role | nargs=None | const=None | default='solo_agent' | type=None | choices=None | required=False | help='Role id to compose for (default: solo_agent)' | metavar=None
+prompt-size | _StoreAction | --mode | dest=mode | nargs=None | const=None | default='solo' | type=None | choices=None | required=False | help='Mode id to compose for (default: solo)' | metavar=None
+prompt-size | set_defaults | func=<callable cmd_prompt_size>
+metrics | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+metrics | _SubParsersAction | dest=metrics_action | nargs='A...' | required=False | metavar=None
+metrics | set_defaults | func=<callable cmd_metrics>, metrics_action=''
+metrics/record | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+metrics/record | _StoreAction | --tree | dest=tree | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Tree to measure (default: the current directory)' | metavar=None
+metrics/record | _StoreAction | --history | dest=history | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='History directory or .jsonl file (default: ~/.delfin/metrics_history)' | metavar=None
+metrics/record | _StoreAction | --commit | dest=commit | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Commit label for the row (default: read from the tree, with -dirty when it has changes)' | metavar=None
+metrics/record | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the row as JSON' | metavar=None
+metrics/record | set_defaults | func=<callable cmd_metrics>
+metrics/show | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+metrics/show | _StoreAction | --commit | dest=commit | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Commit prefix to look up (default: the newest)' | metavar=None
+metrics/show | _StoreAction | --history | dest=history | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='History to read' | metavar=None
+metrics/show | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the row as JSON' | metavar=None
+metrics/show | _StoreAction | --bench-history | dest=bench_history | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Kept benchmark rounds to read quality from (default: the `bench history` store)' | metavar=None
+metrics/show | set_defaults | func=<callable cmd_metrics>
+metrics/compare | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+metrics/compare | _StoreAction | --old | dest=old | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Older commit prefix (default: the oldest row)' | metavar=None
+metrics/compare | _StoreAction | --new | dest=new | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Newer commit prefix (default: the newest row)' | metavar=None
+metrics/compare | _StoreAction | --history | dest=history | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='History to read' | metavar=None
+metrics/compare | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the comparison as JSON' | metavar=None
+metrics/compare | _StoreAction | --bench-history | dest=bench_history | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Kept benchmark rounds to read quality from (default: the `bench history` store)' | metavar=None
+metrics/compare | set_defaults | func=<callable cmd_metrics>
+metrics/report | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+metrics/report | _StoreAction | --root | dest=root | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Tree to scan (default: the current directory)' | metavar=None
+metrics/report | _StoreAction | --tree | dest=tree | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Same as --root (metrics' own spelling)" | metavar=None
+metrics/report | _StoreAction | --coverage | dest=coverage | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Measured coverage: the nightly CI's coverage.xml (Cobertura) or a coverage.py JSON report; without it the coverage section says 'not measured'" | metavar=None
+metrics/report | _StoreAction | --bench-history | dest=bench_history | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Benchmark history root (default: the setting)' | metavar=None
+metrics/report | set_defaults | func=<callable cmd_quality>, quality_action='report'
+metrics/diff | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+metrics/diff | _StoreAction |  | dest=base | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Base revision (commit, tag, HEAD~3)' | metavar=None
+metrics/diff | _StoreAction |  | dest=head | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Head revision' | metavar=None
+metrics/diff | _StoreAction | --root | dest=root | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Repository to read (default: current directory)' | metavar=None
+metrics/diff | _StoreAction | --tree | dest=tree | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Same as --root (metrics' own spelling)" | metavar=None
+metrics/diff | _StoreAction | --coverage | dest=coverage | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Measured coverage for the touched files: the nightly CI's coverage.xml or a coverage.py JSON report" | metavar=None
+metrics/diff | _StoreAction | --bench-history | dest=bench_history | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Benchmark history root (default: the setting)' | metavar=None
+metrics/diff | set_defaults | func=<callable cmd_quality>, quality_action='diff'
+friction | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+friction | _StoreAction | --since | dest=since | nargs=None | const=None | default='24h' | type=None | choices=None | required=False | help='Window start: 24h / 3d / 2026-11-12 (default 24h)' | metavar=None
+friction | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the report as JSON' | metavar=None
+friction | _StoreTrueAction | --save | dest=save | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Keep the report under ~/.delfin/friction/ and compare with the last saved day' | metavar=None
+friction | set_defaults | func=<callable cmd_friction>
+provenance | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+provenance | _AppendAction | --code | dest=code | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='A file or directory of the instrument (repeat)' | metavar=None
+provenance | _StoreAction | --command | dest=command | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="The arm's command line; its VAR=value, env and export assignments are applied to this shell's environment" | metavar=None
+provenance | _StoreAction | --pid | dest=pid | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='A runner already running: read its environment, start time and directory' | metavar=None
+provenance | _AppendAction | --prefix | dest=prefix | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help="A further behaviour-variable prefix (repeat); the checkout's own NAME_ is always taken" | metavar=None
+provenance | _StoreAction | --cwd | dest=cwd | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Directory whose git checkout is stamped (default: here, or the runner's)" | metavar=None
+provenance | _StoreAction | --save | dest=save | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Also keep the stamp, once, under this name in ~/.delfin/provenance (compare-arms takes the name)' | metavar=None
+provenance | set_defaults | func=<callable cmd_provenance>
+compare-arms | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+compare-arms | _StoreAction |  | dest=arm_a | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Arm A results (JSONL or JSON list)' | metavar=None
+compare-arms | _StoreAction |  | dest=arm_b | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Arm B results (JSONL or JSON list)' | metavar=None
+compare-arms | _StoreAction | --stamp-a | dest=stamp_a | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Arm A stamp: a saved name or a JSON file' | metavar=None
+compare-arms | _StoreAction | --stamp-b | dest=stamp_b | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Arm B stamp: a saved name or a JSON file' | metavar=None
+compare-arms | _AppendAction | --axis | dest=axis | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help="What differs on purpose: an env variable, 'code' or 'platform' (repeat)" | metavar=None
+compare-arms | _AppendAction | --default | dest=default | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help="VAR=VALUE: the code's default of an axis variable, so an unset arm resolves" | metavar=None
+compare-arms | _StoreAction | --key | dest=key | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Item id field' | metavar=None
+compare-arms | _StoreAction | --ok | dest=ok | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Per-item success field' | metavar=None
+compare-arms | _AppendAction | --defect | dest=defect | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help='Per-item defect count/flag field (repeat)' | metavar=None
+compare-arms | _StoreAction | --quality | dest=quality | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Per-item quality value (higher is better)' | metavar=None
+compare-arms | _StoreTrueAction | --lower-is-better | dest=lower_is_better | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='With --quality: lower values are better' | metavar=None
+compare-arms | _StoreAction | --min-n | dest=min_n | nargs=None | const=None | default=100 | type=<type builtins.int> | choices=None | required=False | help='Paired items below which nothing is concluded automatically (default 100)' | metavar=None
+compare-arms | _StoreAction | --probe | dest=probe | nargs=None | const=None | default=24 | type=<type builtins.int> | choices=None | required=False | help='Leading items whose identity flags a null test (default 24)' | metavar=None
+compare-arms | _StoreAction | --sample | dest=sample | nargs=None | const=None | default=100 | type=<type builtins.int> | choices=None | required=False | help='Size of the stratified sample to look at (default 100)' | metavar=None
+compare-arms | _StoreAction | --rerun-a | dest=rerun_a | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='A second run of arm A: differing items are nondeterminism and block' | metavar=None
+compare-arms | _StoreAction | --prereg | dest=prereg | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='The pre-registration file; reported whether it predates the first stamp and whether its content registers an experiment' | metavar=None
+compare-arms | _StoreTrueAction | --allow-shared-switches | dest=allow_shared_switches | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Accept behaviour variables set identically in both arms' | metavar=None
+compare-arms | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the verdict as JSON' | metavar=None
+compare-arms | set_defaults | func=<callable cmd_compare_arms>
+watch | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+watch | _StoreAction | --session | dest=session | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='One session: its -n name or the head of its id' | metavar=None
+watch | _StoreTrueAction | --denied | dest=denied | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Only the refusals — what a session tried and was not allowed to do' | metavar=None
+watch | _StoreAction | --seconds | dest=seconds | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help='Stop after this long (default: until Ctrl+C)' | metavar=None
+watch | _StoreAction | --since | dest=since | nargs=None | const=None | default=40 | type=<type builtins.int> | choices=None | required=False | help='How many recent steps to print before following (default 40)' | metavar=None
+watch | set_defaults | func=<callable cmd_watch>
+where | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+where | _StoreTrueAction | --attach | dest=attach | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Walk into the tmux session the note names (ssh + port forward when it runs elsewhere)' | metavar=None
+where | _StoreTrueAction | --ssh-config | dest=ssh_config | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print a ready ssh config entry for it' | metavar=None
+where | _StoreTrueAction | --token | dest=token | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Print the dashboard's login token and nothing else (for the login page; links carry none)" | metavar=None
+where | _StoreTrueAction | --write | dest=write | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='With --ssh-config: append the entry instead of printing (never overwrites)' | metavar=None
+where | set_defaults | func=<callable cmd_where>
+sessions | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+sessions | _StoreAction | --limit | dest=limit | nargs=None | const=None | default=20 | type=<type builtins.int> | choices=None | required=False | help='How many to list (default 20)' | metavar=None
+sessions | _StoreTrueAction | --load | dest=load | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='One line per open session on this host: processes, RSS, CPU cores, alarms (reporting only — nothing is signalled)' | metavar=None
+sessions | _StoreAction | --watch | dest=watch | nargs=None | const=None | default=None | type=<type builtins.int> | choices=None | required=False | help='With --load: repeat every SECONDS (Ctrl-C to stop)' | metavar='SECONDS'
+sessions | _SubParsersAction | dest=sessions_action | nargs='A...' | required=False | metavar=None
+sessions | set_defaults | func=<callable cmd_sessions>
+sessions/audit | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+sessions/audit | _StoreAction | --since | dest=since_hours | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help='Only findings whose record is younger than HOURS (default: all)' | metavar='HOURS'
+sessions/audit | _StoreAction | --folder | dest=folder | nargs=None | const=None | default='' | type=None | choices=None | required=False | help="Audit this folder's session stores instead of this account's own (e.g. a delfin-review copy root)" | metavar='PATH'
+sessions/audit | _StoreTrueAction | --json | dest=audit_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the report as JSON instead of lines' | metavar=None
+sessions/checkpoints | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+sessions/checkpoints | _StoreAction |  | dest=session | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The session id to index' | metavar=None
+sessions/checkpoints | _StoreTrueAction | --json | dest=cp_json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the index as JSON' | metavar=None
+sessions/checkpoints | set_defaults | func=<callable _cmd_checkpoints>
+sessions/rewind | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+sessions/rewind | _StoreAction |  | dest=session | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The session id to rewind' | metavar=None
+sessions/rewind | _StoreAction | --to | dest=target | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The checkpoint to go back to (T2.S1, T3.end)' | metavar='ID'
+sessions/rewind | _StoreTrueAction | --dry-run | dest=dry_run | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Say what would change and change nothing' | metavar=None
+sessions/rewind | _StoreTrueAction | --files-only | dest=files_only | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Restore the files, leave the conversation' | metavar=None
+sessions/rewind | _StoreTrueAction | --conversation-only | dest=conversation_only | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Truncate the conversation, leave the files' | metavar=None
+sessions/rewind | set_defaults | func=<callable _cmd_rewind>
+sessions/branch | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+sessions/branch | _StoreAction |  | dest=session | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The session id to branch from' | metavar=None
+sessions/branch | _StoreAction | --at | dest=target | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The checkpoint to start at (T2.S1, T3.end)' | metavar='ID'
+sessions/branch | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Where the workspace copy goes (default: a sibling <name>.branch-<id> beside the original)' | metavar=None
+sessions/branch | set_defaults | func=<callable _cmd_branch>
+trace | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+trace | _StoreAction |  | dest=session_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="Session id to render (see 'delfin-agent sessions')" | metavar=None
+trace | _StoreAction | --otlp | dest=otlp | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Also write the span tree as an OTLP/JSON file a collector can import (no network)' | metavar='PATH'
+trace | set_defaults | func=<callable cmd_trace>
+plugins | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+plugins | _SubParsersAction | dest=plugins_action | nargs='A...' | required=True | metavar=None
+plugins/validate | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+plugins/validate | _StoreAction |  | dest=directory | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The plugin directory to validate (skills/*.md, commands/*.md, roles/*.md, hooks.json, mcp_servers.json, manifest.yaml)' | metavar=None
+plugins/validate | set_defaults | func=<callable build_parser.<locals>._cmd_plugins>
+plugins/list | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+plugins/list | set_defaults | func=<callable build_parser.<locals>._cmd_plugins>
+plugins/snapshot | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+plugins/snapshot | _StoreAction | --out | dest=out | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Directory to write the derived snapshot into. Refused (exit 1, nothing written) when DIR is the tracked golden directory and the contract moved without a CONTRACT_VERSION bump' | metavar='DIR'
+plugins/snapshot | set_defaults | func=<callable build_parser.<locals>._cmd_plugins>
+jobs | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+jobs | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the rows as JSON instead of the table' | metavar=None
+jobs | _SubParsersAction | dest=jobs_action | nargs='A...' | required=False | metavar=None
+jobs | set_defaults | func=<callable cmd_jobs>
+jobs/watch | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+jobs/watch | _StoreTrueAction | --on | dest=on | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Enable job monitoring (persists the setting; starts nothing)' | metavar=None
+jobs/watch | _StoreTrueAction | --off | dest=off | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Disable job monitoring (a running daemon exits on its next pass)' | metavar=None
+jobs/watch | _StoreTrueAction | --status | dest=status | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Report daemon, setting and watched count (default)' | metavar=None
+ops | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops | _SubParsersAction | dest=ops_action | nargs='A...' | required=True | metavar=None
+ops/status | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/status | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the status as JSON (schema delfin.ops_status/1)' | metavar=None
+ops/status | _StoreAction | --repo | dest=repo | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='A checkout of the repository to inspect (default: the current directory, else the checkout DELFIN runs from)' | metavar=None
+ops/status | set_defaults | func=<callable build_parser.<locals>._cmd_ops>
+ops/health | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/health | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the rows as JSON' | metavar=None
+ops/health | _StoreTrueAction | --wait | dest=wait | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Loop forever (interval >= 60 s) and emit ONE attention event per session entering a stuck state, deduped' | metavar=None
+ops/health | _StoreAction | --interval | dest=interval | nargs=None | const=None | default=60 | type=<type builtins.int> | choices=None | required=False | help='Seconds between --wait ticks (min 60)' | metavar=None
+ops/health | set_defaults | func=<callable build_parser.<locals>._cmd_ops_health>
+ops/stalls | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/stalls | set_defaults | func=<callable _cmd_ops_stalls>
+ops/sessions | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/sessions | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+ops/approvals | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/approvals | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+ops/session | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/session | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='The -n name or the head of the id' | metavar=None
+ops/session | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+ops/events | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/events | _StoreAction | --cursor | dest=cursor | nargs=None | const=None | default='default' | type=None | choices=None | required=False | help="Name of the reader's cursor (one per reader)" | metavar=None
+ops/events | _StoreAction | --idle-s | dest=idle_s | nargs=None | const=None | default=900 | type=<type builtins.int> | choices=None | required=False | help='A session with no activity for this long is reported idle once' | metavar=None
+ops/events | _StoreAction | --interval | dest=interval | nargs=None | const=None | default=5.0 | type=<type builtins.float> | choices=None | required=False | help=None | metavar=None
+ops/events | _StoreTrueAction | --follow | dest=follow | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Keep printing new events' | metavar=None
+ops/events | _StoreAction | --seconds | dest=seconds | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help='With --follow: stop after this long' | metavar=None
+ops/events | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+ops/wait | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/wait | _StoreAction | --cursor | dest=cursor | nargs=None | const=None | default='default' | type=None | choices=None | required=False | help="Name of the reader's cursor (one per reader)" | metavar=None
+ops/wait | _StoreAction | --idle-s | dest=idle_s | nargs=None | const=None | default=900 | type=<type builtins.int> | choices=None | required=False | help='A session with no activity for this long is reported idle once' | metavar=None
+ops/wait | _StoreAction | --interval | dest=interval | nargs=None | const=None | default=5.0 | type=<type builtins.float> | choices=None | required=False | help=None | metavar=None
+ops/wait | _StoreAction | --until | dest=until | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='kind=approval_open,session=s11 or idle_s>=1800; every term must hold' | metavar=None
+ops/wait | _StoreAction | --timeout | dest=timeout | nargs=None | const=None | default=0.0 | type=<type builtins.float> | choices=None | required=False | help=None | metavar=None
+ops/wait | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+ops/send | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/send | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+ops/send | _StoreAction | --text | dest=text | nargs=None | const=None | default=None | type=None | choices=None | required=False | help=None | metavar=None
+ops/send | _StoreAction | --file | dest=file | nargs=None | const=None | default=None | type=None | choices=None | required=False | help=None | metavar=None
+ops/send | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+ops/escalate | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/escalate | _StoreAction |  | dest=request_id | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+ops/escalate | _StoreAction | --note | dest=note | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+ops/escalate | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+ops/pause | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+ops/pause | _StoreAction |  | dest=name | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+ops/pause | _StoreAction | --reason | dest=reason | nargs=None | const=None | default=None | type=None | choices=None | required=True | help=None | metavar=None
+ops/pause | set_defaults | func=<callable build_parser.<locals>._cmd_ops_interface>
+test-on-slurm | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+test-on-slurm | _StoreAction |  | dest=repo | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Path to the repository' | metavar=None
+test-on-slurm | _StoreAction |  | dest=ref | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='Git ref to run at (copied node-local)' | metavar=None
+test-on-slurm | _StoreAction |  | dest=partition | nargs=None | const=None | default=None | type=None | choices=None | required=True | help='SLURM partition, e.g. cpu' | metavar=None
+test-on-slurm | _StoreAction |  | dest=minutes | nargs=None | const=None | default=None | type=<type builtins.int> | choices=None | required=True | help='Job time limit in minutes' | metavar=None
+test-on-slurm | _StoreAction |  | dest=tests | nargs='+' | const=None | default=None | type=None | choices=None | required=True | help='Test paths under tests/, e.g. tests/test_x.py' | metavar=None
+test-on-slurm | _StoreAction | --run-dir | dest=run_dir | nargs=None | const=None | default=None | type=None | choices=None | required=False | help="Dir to write the job and collect logs (default: hpc_tests/<ref>-<time> in the workspace's state directory, outside the repo)" | metavar=None
+test-on-slurm | set_defaults | func=<callable build_parser.<locals>._cmd_test_on_slurm>
+tui | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+tui | _StoreAction | --cwd | dest=cwd | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Workspace of the first session' | metavar=None
+tui | _StoreAction | -n,--name | dest=session_name | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Name of the first session' | metavar=None
+tui | _StoreAction | --model | dest=model | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+tui | _StoreAction | --provider | dest=provider | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+tui | _StoreAction | --effort | dest=effort | nargs=None | const=None | default='' | type=None | choices=None | required=False | help=None | metavar=None
+tui | _StoreAction | --permission-mode | dest=permission_mode | nargs=None | const=None | default='' | type=None | choices='','plan','default','acceptEdits' | required=False | help=None | metavar=None
+tui | _StoreAction | --session,--resume | dest=session | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Resume this saved session' | metavar=None
+tui | _StoreTrueAction | --continue | dest=continue_session | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Resume the latest session in the workspace' | metavar=None
+tui | _AppendAction | --add-dir | dest=add_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help=None | metavar=None
+tui | _AppendAction | --read-dir | dest=read_dirs | nargs=None | const=None | default=<object builtins.list> | type=None | choices=None | required=False | help=None | metavar=None
+tui | _StoreTrueAction | --isolate | dest=isolate | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=None | metavar=None
+tui | _StoreTrueAction | --no-isolate | dest=no_isolate | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=None | metavar=None
+tui | _StoreTrueAction | -v,--verbose | dest=verbose | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Show the model's thinking, as chat --verbose does" | metavar=None
+tui | _StoreTrueAction | --keep | dest=keep | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Start this window's sessions with Keep session on: they keep running in the agent service after the window closes" | metavar=None
+tui | _StoreTrueAction | --inline | dest=inline | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help="Draw under the shell's last line, the conversation in the terminal's own scrollback, instead of taking the whole terminal" | metavar=None
+tui | _StoreTrueAction | --setup | dest=setup | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Set the window up (a pinned Bun and its packages, checked) and exit; done by itself on the first start unless DELFIN_TUI_AUTO_INSTALL=0 or agent.tui_auto_install=false' | metavar=None
+tui | _StoreTrueAction | --fake | dest=fake | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help=<SUPPRESS> | metavar=None
+tui | set_defaults | func=<callable build_parser.<locals>._cmd_tui>
+service | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+service | _StoreAction |  | dest=action | nargs='?' | const=None | default='status' | type=None | choices='status','end','stop','restart','logs' | required=False | help=None | metavar=None
+service | _StoreAction |  | dest=target | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help="end: the session's id, or a unique prefix of it" | metavar=None
+service | _StoreTrueAction | --all-idle | dest=all_idle | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='end: every idle session (none that works or waits for you)' | metavar=None
+service | _StoreTrueAction | --after-turn | dest=after_turn | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='end: let a running turn finish first (without it, the turn is stopped at its next safe point, as ctrl+x twice does)' | metavar=None
+service | _StoreTrueAction | --yes,-y | dest=yes | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='end, stop, restart: without asking (for scripts)' | metavar=None
+service | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='status: as JSON, for scripts' | metavar=None
+service | _StoreAction | --lines | dest=lines | nargs=None | const=None | default=40 | type=<type builtins.int> | choices=None | required=False | help='Lines of the log to show (logs)' | metavar=None
+service | set_defaults | func=<callable build_parser.<locals>._cmd_service>
+durable | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+durable | _StoreAction |  | dest=durable_action | nargs='?' | const=None | default='status' | type=None | choices='render','status','plan' | required=False | help=None | metavar=None
+durable | _StoreAction |  | dest=durable_session | nargs='?' | const=None | default='' | type=None | choices=None | required=False | help='plan: the session id to judge' | metavar=None
+durable | _StoreAction | --walltime | dest=walltime | nargs=None | const=None | default='12:00:00' | type=None | choices=None | required=False | help="render: the job's walltime (hh:mm:ss)" | metavar=None
+durable | _StoreAction | --partition | dest=partition | nargs=None | const=None | default=None | type=None | choices=None | required=False | help='render: SLURM partition' | metavar=None
+durable | _StoreAction | --qos | dest=qos | nargs=None | const=None | default=None | type=None | choices=None | required=False | help='render: SLURM QOS' | metavar=None
+durable | _StoreAction | --signal-minutes | dest=signal_minutes | nargs=None | const=None | default=5 | type=<type builtins.int> | choices=None | required=False | help='render: minutes before the walltime end for the checkpoint signal (0..60)' | metavar=None
+durable | set_defaults | func=<callable build_parser.<locals>._cmd_durable>
+chemdarwin | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+chemdarwin | _SubParsersAction | dest=chemdarwin_action | nargs='A...' | required=True | metavar=None
+chemdarwin/oracle | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+chemdarwin/oracle | _StoreAction |  | dest=geometry | nargs=None | const=None | default=None | type=None | choices=None | required=True | help="Path to the candidate's geometry file (.xyz)" | metavar=None
+chemdarwin/oracle | _StoreAction | --workspace | dest=workspace | nargs=None | const=None | default='' | type=None | choices=None | required=False | help='Run directory for the measurement (default: the current directory)' | metavar=None
+chemdarwin/oracle | _StoreAction | --property | dest=property | nargs=None | const=None | default='homo_lumo_gap_eV' | type=None | choices='homo_lumo_gap_eV','energy_Eh' | required=False | help='Which declared property to answer (homo_lumo_gap_eV, energy_Eh)' | metavar=None
+chemdarwin/oracle | set_defaults | func=<callable _run_chemdarwin_subcommand>
+chemdarwin/bench | _HelpAction | -h,--help | dest=help | nargs=0 | const=None | default=<SUPPRESS> | type=None | choices=None | required=False | help='show this help message and exit' | metavar=None
+chemdarwin/bench | _StoreAction | --budget | dest=budget | nargs=None | const=None | default=200 | type=<type builtins.int> | choices=None | required=False | help='Evaluations per arm per seed, identical for every arm (default 200)' | metavar=None
+chemdarwin/bench | _AppendAction | --seed | dest=seed | nargs=None | const=None | default=None | type=<type builtins.int> | choices=None | required=False | help='A seed to run; repeatable. Default: 1..12' | metavar=None
+chemdarwin/bench | _StoreAction | --length | dest=length | nargs=None | const=None | default=20 | type=<type builtins.int> | choices=None | required=False | help='onemax bit length (default 20; pair mode only)' | metavar=None
+chemdarwin/bench | _StoreAction | --arms | dest=arms | nargs=None | const=None | default='pair' | type=None | choices='pair','four' | required=False | help="'pair': the built-in GA-vs-random onemax comparison (default). 'four': the four comparison arms (archive-driven, its matched ablation, random neighbourhood, the GB_GA port) interleaved at equal budget on one chemical domain, with paired per-seed differences (default pair)" | metavar=None
+chemdarwin/bench | _StoreTrueAction | --json | dest=json | nargs=0 | const=True | default=False | type=None | choices=None | required=False | help='Print the records as JSON' | metavar=None
+chemdarwin/bench | set_defaults | func=<callable build_parser.<locals>._cmd_chemdarwin>
