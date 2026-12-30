@@ -147,6 +147,10 @@ fi
 # run. A requeued job's folder holds its own results, so only the first
 # start is checked. Unset, nothing here runs.
 if [ -n "${DELFIN_APPROVED_SHA256:-}" ] && [ "${SLURM_RESTART_COUNT:-0}" = "0" ]; then
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        echo "ERROR: sha256sum (GNU coreutils) is not on this node: the job's inputs cannot be checked; the job does not run." >&2
+        exit 3
+    fi
     if ! ( cd "${SLURM_SUBMIT_DIR:-$PWD}" \
            && [ "$(sha256sum < .delfin-approved.sha256 | cut -d' ' -f1)" = "$DELFIN_APPROVED_SHA256" ] \
            && sha256sum --quiet --strict -c .delfin-approved.sha256 >&2 ); then

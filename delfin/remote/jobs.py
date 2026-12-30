@@ -56,6 +56,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -97,6 +98,9 @@ home_path() { case "$1" in "~") printf '%s' "$HOME" ;; "~/"*) printf '%s/%s' "$H
 dir="$(home_path "$1")"; install="$(home_path "$2")"; mode="$3"; inp="$4"; name="$5"; approved="$6"; shift 6
 cd "$dir"
 manifest='.delfin-approved.sha256'
+if ! command -v sha256sum >/dev/null 2>&1; then
+  echo "sha256sum (GNU coreutils) is not on this login node: the upload cannot be checked; nothing was submitted" >&2; exit 3
+fi
 if [ "$(sha256sum < "$manifest" | cut -d' ' -f1)" != "$approved" ] || ! sha256sum --quiet --strict -c "$manifest" >&2; then
   echo "the uploaded files are not the approved ones; nothing was submitted" >&2; exit 3
 fi
@@ -371,7 +375,6 @@ def _contents(folder: Path, refuse):
     results a watcher brought back into it (RESULTS_MARKER) are no part of it.
     The fingerprint is (path, size, sha256) per file: the content, not the
     time stamp, which a writer sets back at will (``touch -d``)."""
-    from delfin.review import file_sha256
     files = size = 0
     paths, fingerprint = [], []
     for root, dirs, names in os.walk(folder):
@@ -388,22 +391,45 @@ def _contents(folder: Path, refuse):
                 why = refuse(path)
                 if why:
                     return 0, 0, f"{path.relative_to(folder)}: {why}", (), ()
-            st = path.stat()
             rel = path.relative_to(folder).as_posix()
             if rel == APPROVED_MANIFEST or "\n" in rel or "\\" in rel:
                 return 0, 0, (f"{rel!r}: the name is DELFIN's own or holds a newline or a "
                               "backslash; rename the file"), (), ()
+            summed = _regular_file_sha256(path)
+            if summed is None:
+                return 0, 0, (f"{rel}: not a regular file (a pipe, a device or a socket); "
+                              "uploads copy only files"), (), ()
+            length, digest = summed
             files += 1
-            size += st.st_size
+            size += length
             if files > MAX_FILES or size > MAX_BYTES:
                 return 0, 0, (f"{folder.name} holds more than {MAX_FILES} files or "
                               f"{MAX_BYTES // (1024 * 1024)} MB; a job folder carries its inputs"), \
                     (), ()
             paths.append(rel)
-            fingerprint.append((rel, st.st_size, file_sha256(path)))
+            fingerprint.append((rel, length, digest))
     if not files:
         return 0, 0, f"{folder.name} is empty", (), ()
     return files, size, "", tuple(sorted(paths)), tuple(sorted(fingerprint))
+
+
+def _regular_file_sha256(path: Path) -> Optional[tuple[int, str]]:
+    """(bytes, sha256) of the regular file at ``path`` as read through one
+    descriptor; None for anything else. No link is followed and the open
+    does not wait: a named pipe planted in a folder is refused, not read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return None
+        digest, length = hashlib.sha256(), 0
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+            length += len(chunk)
+    return length, digest.hexdigest()
 
 
 def _control_resources(text: str) -> tuple[int, int, Optional[int], bool]:
@@ -502,7 +528,10 @@ def _submit_one(conn, batch: Batch, job: Job, *, stamp: str, install_dir: str,
     fd, names = tempfile.mkstemp(prefix="delfin-upload-", suffix=".list")
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(b"".join(p.encode("utf-8", "surrogateescape") + b"\0" for p in job.paths))
+            # "./": rsync reads a --files-from line that starts with "#" or
+            # ";" as a comment, and such a file would not be uploaded.
+            fh.write(b"".join(b"./" + p.encode("utf-8", "surrogateescape") + b"\0"
+                              for p in job.paths))
         sent = conn.upload(f"{job.folder}/", f"{relative}/",
                            extra=["--from0", f"--files-from={names}"])
     finally:

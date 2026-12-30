@@ -516,3 +516,59 @@ def test_sums_rewritten_to_fit_a_swapped_file_are_not_the_approved_ones(cluster,
     with pytest.raises(RemoteError, match="not the approved ones"):
         jobs.submit(conn, batch)
     assert cluster.sbatch_calls() == []
+
+
+def test_a_named_pipe_in_a_folder_is_refused_not_waited_on(cluster, monkeypatch):
+    import os
+    import threading
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    os.mkfifo(folder / "pipe.xyz")                 # planted after the approval
+    out: dict = {}
+
+    def go():
+        try:
+            jobs.submit(conn, batch)
+        except RemoteError as exc:
+            out["why"] = str(exc)
+    worker = threading.Thread(target=go, daemon=True)
+    worker.start()
+    worker.join(20)
+    assert not worker.is_alive(), "reading a named pipe hung the submit"
+    assert "not a regular file" in out["why"] and cluster.sbatch_calls() == []
+    planned = _plan(cluster, conn, [{"folder": "h2o", "input": "h2o.inp", "time": "30min"}])
+    assert not planned.ok and "not a regular file" in " ".join(planned.problems)
+
+
+def test_names_rsync_would_read_as_comments_are_uploaded(cluster, monkeypatch):
+    folder = cluster.folder("h2o", {"h2o.inp": ORCA, "#guess.xyz": "1\n\nO 0 0 0\n",
+                                    ";notes.txt": "x\n"})
+    conn = cluster.connect(monkeypatch)
+    batch = _plan(cluster, conn, [{"folder": "h2o", "input": "h2o.inp", "time": "30min"}])
+    assert batch.ok, batch.problems
+    (done,) = jobs.submit(conn, batch)
+    remote = cluster.home / done["remote_dir"][2:]
+    assert (remote / "#guess.xyz").read_bytes() == (folder / "#guess.xyz").read_bytes()
+    assert (remote / ";notes.txt").is_file()
+
+
+def test_a_login_node_without_sha256sum_says_so(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("cut", "cat", "dirname", "basename"):      # everything but sha256sum
+        found = subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True,
+                               text=True).stdout.strip()
+        if found:
+            (bin_dir / tool).symlink_to(found)
+    (tmp_path / jobs.APPROVED_MANIFEST).write_bytes(b"")
+    env = {"PATH": str(bin_dir), "HOME": str(tmp_path)}
+    bash = subprocess.run(["sh", "-c", "command -v bash"], capture_output=True,
+                          text=True).stdout.strip()
+    ran = subprocess.run([bash, "-c", jobs._SUBMIT, "delfin-submit", str(tmp_path), "/x",
+                          "orca", "h2o.inp", "h2o", "0" * 64], env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert ran.returncode == 3 and "sha256sum" in ran.stderr and "not on" in ran.stderr
+    ran = subprocess.run([bash, str(TEMPLATE)], cwd=tmp_path, capture_output=True, text=True,
+                         timeout=60, env={**env, "SLURM_JOB_ID": "7",
+                                          "SLURM_SUBMIT_DIR": str(tmp_path),
+                                          "DELFIN_APPROVED_SHA256": "0" * 64})
+    assert ran.returncode == 3 and "sha256sum" in ran.stderr and "not on" in ran.stderr
