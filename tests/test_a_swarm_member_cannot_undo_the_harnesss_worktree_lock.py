@@ -225,12 +225,15 @@ def test_a_resume_after_a_directory_loss_re_adds_and_relocks(waves):
 
 from pathlib import Path  # noqa: E402
 
+from conftest import requires_a_working_sandbox  # noqa: E402
+
 from delfin.agent import api_client as A  # noqa: E402
 from delfin.dashboard import branch_cleanup as BC  # noqa: E402
 
-needs_bwrap = pytest.mark.skipif(
-    shutil.which("bwrap") is None or not A._bwrap_functional(),
-    reason="needs a functional bwrap: the claim is about the mount")
+# The claim is about the mount, so the caged tests need the full wrap. The
+# shared decorator skips without one and FAILS where a cage is promised (CI),
+# so a missing cage there cannot pass these tests as skipped.
+needs_bwrap = requires_a_working_sandbox
 
 #: Every way a member's own shell undid its lock on main (each measured).
 SELF_UNLOCKS = [
