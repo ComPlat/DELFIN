@@ -39,6 +39,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -483,3 +484,186 @@ def test_h_runs_carries_the_flow_verdict_per_run(tmp_path, monkeypatch):
     assert "error" not in payload, payload
     rows = {r["run"]: r for r in payload["runs"]}
     assert rows["hr1"]["flow"] == "waiting-slot", rows
+
+
+# -- the fix round: one malformed run must not sink the report, the --root
+# override must not leak across two main() calls, and a crash-truncated tail
+# must not discard the event history (review findings 1-3, zz-rev-*). --------
+
+def test_main_survives_a_non_numeric_t_and_names_it_unclassified(tmp_path, monkeypatch, capsys):
+    """A run whose ``events.jsonl`` holds a valid JSON line with a non-numeric
+    ``t`` (``{"t": [1]}``) made ``float()`` raise TypeError at
+    ``run_orphans.py:146`` -- outside ``main``'s old except tuple, so the
+    whole report died with a traceback and ``wave_start.sh``'s sed read
+    nothing (review finding 1, measured on this tree before the fix). The fix
+    answers ``skipped`` at the source, so ``classify`` no longer raises for
+    this run and ``h_runs`` degrades per row instead of blanking the table;
+    ``main``'s widened ``except Exception`` stays as the second layer for
+    anything ``classify`` still raises. RED on the base for the reason the
+    file names (the module is new with this wave) and on any tree where the
+    ``born`` coercion is still unguarded: the report must survive with the
+    healthy run counted and the malformed run off it."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "ok1", tasks=[{"id": "t1", "after": [], "provider": "p",
+                              "model": "m"}], agents={},
+         events=[{"t": NOW - 100, "kind": "ended", "id": "t1",
+                  "stop_reason": "error"}])
+    # one malformed run: a valid JSON line whose "t" is not a number
+    bad = _run(root, "badt")
+    (bad / "events.jsonl").write_text('{"t": [1], "kind": "resume_queued"}\n')
+
+    r = run_orphans.classify("badt")
+    assert r["verdict"] == "skipped", r
+    assert "malformed" in r["why"], r
+
+    n = run_orphans.main([])
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    # the report SURVIVES: ok1 keeps its verdict (waiting-slot, on stderr
+    # -- the cap sentence), the summary line is printed, exit 0
+    assert "ok1 WAITING-SLOT" in out.err, out.err
+    assert lines[-1].startswith("ORPHANS 0 "), lines
+    # the malformed run is OFF the count: no verdict was reached, and
+    # calling it an orphan would refuse the wave on a false answer
+    assert "badt ORPHAN" not in lines, lines
+    assert n == 0
+
+
+def test_main_survives_a_scalar_first_event_line(tmp_path, monkeypatch, capsys):
+    """A bare JSON scalar as the first ``events.jsonl`` line (a crash-truncated
+    write, e.g. ``5``) raised AttributeError on ``events[0].get`` -- also
+    outside ``main``'s old tuple. Same contract as the non-numeric ``t``:
+    ``classify`` answers ``skipped`` with the reason, the healthy run is
+    still counted, the report survives, exit 0. RED on the base (module new
+    with this wave; pre-fix ``main`` raised out of the report)."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "ok1", tasks=[{"id": "t1", "after": [], "provider": "p",
+                              "model": "m"}], agents={},
+         events=[{"t": NOW - 100, "kind": "ended", "id": "t1",
+                  "stop_reason": "error"}])
+    bad = _run(root, "scalar1")
+    (bad / "events.jsonl").write_text("5\n")
+
+    r = run_orphans.classify("scalar1")
+    assert r["verdict"] == "skipped", r
+    assert "malformed" in r["why"], r
+
+    n = run_orphans.main([])
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    # same contract: ok1 keeps its waiting-slot verdict, the summary
+    # line is printed, the scalar-line run is off the count, exit 0
+    assert "ok1 WAITING-SLOT" in out.err, out.err
+    assert lines[-1].startswith("ORPHANS 0 "), lines
+    assert "scalar1 ORPHAN" not in lines, lines
+    assert n == 0
+
+
+def test_h_runs_survives_one_bad_run_and_answers_the_rest(tmp_path, monkeypatch):
+    """``mcp_server.h_runs`` calls ``classify`` per run with no per-run
+    guard, so one run with a non-numeric ``t`` blanked the WHOLE ``wave
+    runs`` table (review finding 1 through the product caller,
+    ``mcp_server.py:68``). After the fix the bad run answers ``skipped``
+    with the parse error in ``why`` -- or, if ``classify`` still raises, the
+    handler's ``_answer`` refusal must name the run. Either way the healthy
+    run's row survives."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "hr1", tasks=[{"id": "t1", "after": [], "provider": "p",
+                              "model": "m"}], agents={},
+         events=[{"t": NOW - 100, "kind": "ended", "id": "t1",
+                  "stop_reason": "done"}])
+    bad = _run(root, "badt")
+    (bad / "events.jsonl").write_text('{"t": "not a number", "kind": "x"}\n')
+
+    payload = json.loads(mcp_server.h_runs())
+    assert "error" not in payload, payload
+    rows = {r["run"]: r for r in payload["runs"]}
+    assert rows["hr1"]["flow"] in ("orphan", "waiting-slot"), rows
+    assert rows["badt"]["flow"] == "skipped", rows
+
+
+def test_two_main_calls_do_not_leak_the_root_override(tmp_path, monkeypatch):
+    """Two ``main()`` calls whose installs and restores CROSS leave the first
+    call's ``--root`` override installed: the second call's ``own_settings``
+    captured the first one's override lambda, so its ``finally`` re-installs
+    the override instead of the true settings (review finding 2, measured on
+    this tree before the fix with this same interleaving). Sequential calls
+    restore fine -- the defect needs B to ENTER while A's override is live
+    and FINISH after A restored, which is the thread order below, forced
+    with events (deterministic, no sleeps). RED on the base: pre-fix the
+    last restore re-installs A's override, so ``wave.settings`` is not the
+    true settings after both calls and every later ``classify`` in the
+    process reads the wrong waves root."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "r1", tasks=[{"id": "t1", "after": [], "provider": "p",
+                             "model": "m"}], agents={})
+    real_settings = wave.settings
+
+    # Two roots, one run each, distinct names so the shared classify stub
+    # knows which thread is calling (the module-global ``classify`` is ONE
+    # attribute -- per-thread patching collapses, so the crossing is forced
+    # by run name).
+    wavesA = tmp_path / "wavesA"
+    wavesB = tmp_path / "wavesB"
+    for r in (wavesA, wavesB):
+        r.mkdir()
+        d = r / ("rA" if r is wavesA else "rB")
+        d.mkdir()
+        (d / "state.json").write_text(json.dumps({"agents": {}, "repo": "."}))
+        (d / "tasks.json").write_text("[]")
+
+    a_installed = threading.Event()   # A's override is live
+    b_installed = threading.Event()   # B captured A's override as its own
+    a_restored = threading.Event()    # A restored the true settings
+    real_classify = run_orphans.classify
+
+    def classify_crossing(run):
+        if run == "rA":
+            a_installed.set()
+            b_installed.wait(5)   # A holds until B has captured
+        else:
+            b_installed.set()
+            a_restored.wait(5)    # B holds until A has restored
+        return real_classify(run)
+
+    def thread_a():
+        run_orphans.main(["--root", str(wavesA)])
+
+    def thread_b():
+        a_installed.wait(5)       # B enters only once A's override is live
+        run_orphans.main(["--root", str(wavesB)])
+
+    run_orphans.classify = classify_crossing
+    try:
+        ta = threading.Thread(target=thread_a)
+        tb = threading.Thread(target=thread_b)
+        ta.start(); tb.start()
+        ta.join(30); tb.join(30)
+    finally:
+        run_orphans.classify = real_classify
+        a_restored.set()          # unblock a failed run
+
+    assert wave.settings is real_settings, (
+        "the --root override leaked after both main() calls returned")
+    assert wave.settings()["waves_root"] == str(root)
+
+
+def test_a_truncated_tail_line_does_not_discard_the_event_history(tmp_path, monkeypatch):
+    """A crash mid-append leaves a truncated final line in ``events.jsonl``;
+    the all-or-nothing parse discarded the WHOLE history, so a run with a
+    ``resume_queued`` event was reclassified from ``waiting-slot`` to
+    ``orphan`` -- defect 2 (the queued flag lost through a later ``ended``)
+    reopening through a crash (review finding 3, measured on this tree
+    before the fix). RED on the base for the module-is-new reason. The fix
+    parses line-by-line and keeps the good prefix (wave.py's ``_last_result``
+    already reads a log line-by-line: wave.py:1755-1762 -- extended, not
+    retyped), so the queued resume survives a truncated tail."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _run(root, "rC", tasks=[], agents={})
+    (root / "rC" / "events.jsonl").write_text(
+        json.dumps({"t": NOW - 100, "kind": "resume_queued"}) + "\n"
+        + '{"t": 2, "ki')
+
+    r = run_orphans.classify("rC")
+    assert r["verdict"] == "waiting-slot", r
+    assert "resume" in r["why"], r

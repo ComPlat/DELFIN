@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -60,6 +61,10 @@ MAX_AGE_S = 14 * 86400.0
 #: ``wave.HOLD_MARKERS``).
 HOLD_MARKERS = ("final", "undelivered", "dirty", "endpoint_failed",
                 "no_deliverable", "proof_held")
+
+#: Guards the ``--root`` settings override in :func:`main` (see the comment
+#: there): held from the capture of ``wave.settings`` through its restore.
+_SETTINGS_LOCK = threading.Lock()
 
 
 def _skipped(run: str, d: Path) -> str:
@@ -138,12 +143,26 @@ def classify(run: str) -> dict:
         return {"run": run, "verdict": "skipped", "why": why}
     events = []
     try:
-        events = [json.loads(x) for x in
-                  (d / "events.jsonl").read_text().splitlines() if x.strip()]
-    except (OSError, ValueError):
+        # Line-by-line, keeping the good prefix (wave._last_result reads a
+        # log this way, wave.py:1755): a crash mid-append leaves a truncated
+        # final line, and discarding the WHOLE history for it re-opened
+        # defect 2 -- the queued resume was lost, and the run was called
+        # orphan on a false answer.
+        for line in (d / "events.jsonl").read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                break
+    except OSError:
         pass
     if events:
-        born = float(events[0].get("t") or 0)
+        try:
+            born = float(events[0].get("t") or 0)
+        except (TypeError, ValueError, AttributeError):
+            return {"run": run, "verdict": "skipped",
+                    "why": "malformed first event, no readable birth"}
         if born and time.time() - born > MAX_AGE_S:
             return {"run": run, "verdict": "skipped",
                     "why": f"born more than {MAX_AGE_S / 86400:.0f} days ago"}
@@ -206,34 +225,42 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", help="the waves root (default: agent.swarm.waves_root)")
     args = ap.parse_args(argv)
     root_arg = Path(args.root).expanduser() if args.root else None
-    own_settings = wave.settings
-    if root_arg is not None:
-        # ``wave.root()`` reads the setting; the flag overrides it the way the
-        # operator's --root did, without touching the user's settings file.
-        # Restored in ``finally``: two ``main`` calls in one process must not
-        # stack the override lambda (a second call would wrap the first one).
-        wave.settings = lambda: dict(own_settings(), waves_root=str(root_arg))
-    try:
-        orphans = []
-        for run in wave.runs():
-            try:
-                r = classify(run)
-            except (wave.WaveError, OSError, ValueError) as exc:
-                # A run whose classification raised is NOT an orphan: no
-                # verdict was reached, and calling it one would refuse the
-                # wave on a false answer. Named on stderr, off the count.
-                print(f"{run} UNCLASSIFIED {exc}", file=sys.stderr)
-                continue
-            if r["verdict"] == "orphan":
-                orphans.append(run)
-            elif r["verdict"] == "waiting-slot":
-                print(f"{run} WAITING-SLOT {r['why']}", file=sys.stderr)
-        for run in orphans:
-            print(f"{run} ORPHAN")
-        print(f"ORPHANS {len(orphans)} "
-              "(stopped, no final, not closed: resume, recut or close)")
-    finally:
-        wave.settings = own_settings
+    # The lock holds from the capture of the current settings through
+    # the restore, so two ``main`` calls in one process cannot cross: a
+    # second call cannot enter while the first one's ``--root`` override
+    # is live, so its ``own_settings`` can never capture the override
+    # lambda (review finding 2: the crossing re-installed the override
+    # after the first call restored, and every later classification in
+    # the process read the wrong waves root).
+    with _SETTINGS_LOCK:
+        own_settings = wave.settings
+        if root_arg is not None:
+            # ``wave.root()`` reads the setting; the flag overrides it the way the
+            # operator's --root did, without touching the user's settings file.
+            # Restored in ``finally``: two ``main`` calls in one process must not
+            # stack the override lambda (a second call would wrap the first one).
+            wave.settings = lambda: dict(own_settings(), waves_root=str(root_arg))
+        try:
+            orphans = []
+            for run in wave.runs():
+                try:
+                    r = classify(run)
+                except Exception as exc:
+                    # A run whose classification raised is NOT an orphan: no
+                    # verdict was reached, and calling it one would refuse the
+                    # wave on a false answer. Named on stderr, off the count.
+                    print(f"{run} UNCLASSIFIED {exc}", file=sys.stderr)
+                    continue
+                if r["verdict"] == "orphan":
+                    orphans.append(run)
+                elif r["verdict"] == "waiting-slot":
+                    print(f"{run} WAITING-SLOT {r['why']}", file=sys.stderr)
+            for run in orphans:
+                print(f"{run} ORPHAN")
+            print(f"ORPHANS {len(orphans)} "
+                  "(stopped, no final, not closed: resume, recut or close)")
+        finally:
+            wave.settings = own_settings
     # A report always exits 0: the count is on its stdout line (what
     # ``wave_start.sh`` reads), not in the exit status -- an orphan is a
     # finding to report, not a failure of the report.
