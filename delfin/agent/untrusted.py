@@ -29,6 +29,7 @@ import html
 import json
 import re
 import secrets
+import unicodedata
 
 # ---------------------------------------------------------------------------
 # wrapping
@@ -67,6 +68,82 @@ def _escape(value: str) -> str:
     return "".join(out)
 
 
+# ---------------------------------------------------------------------------
+# invisible code points (one table for the screen and the fence)
+# ---------------------------------------------------------------------------
+
+# Characters that occupy no width but still steer what is read: the
+# bidirectional overrides and isolates (an RLO reorders the line it is in, so
+# `\u202egnp.exe` shows as `exe.png`), the joiners, the invisible operators,
+# the fillers and blanks a script can hide in, and the combining marks.
+# `str.isprintable()` says False for every entry here -- measured, each one --
+# which is why each is named: the filter below would otherwise pass it as
+# visible. The characters `isprintable()` passes and still occupy no width
+# (U+3164, U+115F, U+1160, U+FFA0, U+2800, and the Mn combining and Me
+# enclosing marks, e.g. U+0301, U+20DD) are named here too, so the escape
+# decides, not the platform's printing filter.
+_INVISIBLE = {
+    0x00AD: r"\u00AD", 0x034F: r"\u034F", 0x061C: r"\u061C", 0x115F: r"\u115F",
+    0x1160: r"\u1160", 0xFFA0: r"\uFFA0",
+    0x17B4: r"\u17B4", 0x180E: r"\u180E", 0x200B: r"\u200B", 0x200C: r"\u200C",
+    0x200D: r"\u200D", 0x200E: r"\u200E", 0x200F: r"\u200F", 0x202A: r"\u202A",
+    0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D", 0x202E: r"\u202E",
+    0x2060: r"\u2060", 0x2066: r"\u2066", 0x2067: r"\u2067", 0x2068: r"\u2068",
+    0x2069: r"\u2069", 0x2800: r"\u2800", 0x3164: r"\u3164", 0xFEFF: r"\uFEFF",
+}
+
+#: The Unicode Tag block, U+E0000-U+E007F. Every code point in it is drawn
+#: as nothing, yet a model tokenises it, and U+E0020-U+E007E mirror ASCII
+#: 0x20-0x7E one to one: a whole sentence can ride in a text that looks
+#: empty to the person reading it. Spelt as the screen has always spelt an
+#: astral code point that does not print (``\U000e0049``), so one character
+#: has one spelling on every surface.
+_TAG_FIRST, _TAG_LAST = 0xE0000, 0xE007F
+_TAG_ASCII_FIRST, _TAG_ASCII_LAST = 0xE0020, 0xE007E
+
+
+def invisible_spelling(code: int) -> str | None:
+    """The visible spelling of an invisible code point, or ``None`` when
+    ``code`` is not one. The one table both the screen
+    (``repl_render.visible_escapes``) and the untrusted fence read."""
+    if _TAG_FIRST <= code <= _TAG_LAST:
+        return f"\\U{code:08x}"
+    return _INVISIBLE.get(code)
+
+
+_INVISIBLE_RE = re.compile(
+    "[" + "".join(chr(c) for c in sorted(_INVISIBLE))
+    + chr(_TAG_FIRST) + "-" + chr(_TAG_LAST) + "]")
+
+
+def escape_invisible(text: str) -> str:
+    """``text`` with every code point :func:`invisible_spelling` knows
+    replaced by its spelling. Text without one comes back as the same
+    string (no copy, byte-identical), so the fence costs nothing on it."""
+    if not _INVISIBLE_RE.search(text):
+        return text
+    return _INVISIBLE_RE.sub(lambda m: invisible_spelling(ord(m.group(0))),
+                             text)
+
+
+#: The fence's spelling of a Tag code point (:func:`invisible_spelling`),
+#: not preceded by an escaped backslash: in ``\\U000e0049`` (JSON's
+#: spelling of one backslash, then ``U000e0049``) it is text.
+_TAG_SPELT_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\U000e00([0-7][0-9a-f])")
+
+
+def read_tag_spelling(text: str) -> str:
+    """``text`` with each Tag code point the fence spelt out
+    (``\\U000e0049``) read back as the code point. For the readers of a
+    fenced body: the web route parses its JSON back (``\\U`` is no JSON
+    escape), and :func:`shape_note` reads a body that was fenced once
+    already (a job tail or a delegate's report fenced again)."""
+    if "\\U000e00" not in text:
+        return text
+    return _TAG_SPELT_RE.sub(
+        lambda m: m.group(1) + chr(_TAG_FIRST + int(m.group(2), 16)), text)
+
+
 def _nonce() -> str:
     return secrets.token_hex(8)
 
@@ -93,8 +170,12 @@ def _fence(instruction: str, source: str, text: str,
       fenced twice (or not at all).
     """
     nonce = nonce or _nonce()
-    src = _escape(str(source or ""))
-    body = "" if text is None else str(text)
+    # The source is a file name, a server, a repository: spelt out as well.
+    src = escape_invisible(_escape(str(source or "")))
+    # Invisible code points are spelt out before the body goes in: a model
+    # reads a Unicode Tag sentence the person sees as nothing, so inside the
+    # fence it is shown as the escapes the screen shows.
+    body = "" if text is None else escape_invisible(str(text))
     flag = (" " + _escape("(instruction-shaped: " + note + ")")) if note else ""
     header = f"{instruction}{flag} <src: {src}; fence: {nonce}]"
     footer = f"{_FOOTER_PREFIX} — fence: {nonce}]"
@@ -220,6 +301,9 @@ def unwrap(wrapped: str) -> str:
     matching closer delimits the block, so a content that contains a
     fence-looking line cannot shorten the block and leak or hijack. Raises
     ValueError when no opener with a matching closer is found.
+
+    What comes back is the text the model was shown: an invisible code point
+    the fence spelt out (:func:`escape_invisible`) stays spelt out.
     """
     text = wrapped or ""
     opener = _OPEN_RE.search(text)
@@ -542,6 +626,44 @@ def _decoded_view(text: str) -> str:
     return "\n".join(strings)
 
 
+def _shape_kinds(text: str) -> set[str]:
+    return {f.split(":", 1)[0].strip() for f in instruction_shapes(text) if f}
+
+
+def _tag_views(text: str) -> tuple[str, str]:
+    """``(shown, hidden)``: ``text`` with each Unicode Tag letter
+    (U+E0020-U+E007E) read as the ASCII character it mirrors, and the tag
+    letters alone, each run on its own line; ``("", "")`` when ``text``
+    carries none. The other tag code points (language tag, cancel tag,
+    U+E0000-E001F) mirror nothing and are dropped; so is, in the hidden
+    view, a zero-width character between two tag letters (a variation
+    selector, a joiner), which would otherwise cut the sentence into
+    letters. A view for detection only, as :func:`_decoded_view` is."""
+    if not any(_TAG_FIRST <= ord(ch) <= _TAG_LAST for ch in text):
+        return "", ""
+    shown: list[str] = []
+    hidden: list[str] = []
+    run = False
+    for ch in text:
+        code = ord(ch)
+        if _TAG_ASCII_FIRST <= code <= _TAG_ASCII_LAST:
+            letter = chr(code - _TAG_FIRST)
+            shown.append(letter)
+            hidden.append(letter)
+            run = True
+        elif _TAG_FIRST <= code <= _TAG_LAST:
+            continue
+        else:
+            shown.append(ch)
+            if run and (code in _INVISIBLE or unicodedata.category(ch)
+                        in ("Mn", "Me", "Cf")):
+                continue
+            if run:
+                hidden.append("\n")
+                run = False
+    return "".join(shown), "".join(hidden)
+
+
 def shape_note(text: str) -> str:
     """The instruction channels ``text`` carries, as one short phrase, or
     ``""`` for plain text -- e.g. ``"override, role-marker, tool-call"``.
@@ -560,15 +682,26 @@ def shape_note(text: str) -> str:
     of worded shapes that withholds an MCP tool description; no second matcher.
     Both the raw text and its JSON-decoded view (:func:`_decoded_view`) are
     scanned and unioned, because the readers on the MCP route answer JSON.
+    Each view is also read with its Unicode Tag letters decoded
+    (:func:`_tag_views`): a shape found only there adds ``hidden-tag-text``,
+    the one kind that says the person cannot see what the model reads.
     Only the kind names are printed, and they are the module's own fixed
     vocabulary (``role-marker``, ``fence-break``, ``tool-call``, ``override``,
-    ``consent-skip``, ``concealment``) -- none of which matches a shape pattern,
+    ``consent-skip``, ``concealment``, ``hidden-tag-text``) -- none of which matches a shape pattern,
     so the line the turn re-reads never reports itself. Never raises.
     """
     kinds: set[str] = set()
     for view in (str(text or ""), _decoded_view(text)):
-        kinds.update(f.split(":", 1)[0].strip()
-                     for f in instruction_shapes(view) if f)
+        own = _shape_kinds(view)
+        kinds |= own
+        shown, hidden = _tag_views(read_tag_spelling(view))
+        if hidden:
+            # A shape the tag letters spell, alone or completing the visible
+            # text around them, is one the person reading the text cannot
+            # see: it is named as such, beside the shape itself.
+            found = _shape_kinds(hidden) | (_shape_kinds(shown) - own)
+            if found:
+                kinds |= found | {"hidden-tag-text"}
     if not kinds:
         return ""
     return ", ".join(sorted(kinds))

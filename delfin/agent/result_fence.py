@@ -114,11 +114,23 @@ def needs_fence(fn_name: str, text: str) -> bool:
     return True
 
 
-def fence(fn_name: str, text: str) -> str:
+def fence(fn_name: str, text: str, cap: int | None = None) -> str:
     """``text`` inside an ``untrusted`` "output" fence naming the tool,
     with a random per-call nonce (the row is written once into the history
-    and re-sent as it is, so the cached prefix does not move)."""
+    and re-sent as it is, so the cached prefix does not move).
+
+    ``cap`` is the budget the loop cut ``text`` to. The fence spells an
+    invisible code point out (a Unicode Tag character as ten characters),
+    so a body that spelling makes longer than ``cap`` is cut again, head
+    and tail kept (the shape check reads the spelling back,
+    ``untrusted.read_tag_spelling``). Text without such a code point is
+    fenced exactly as without ``cap``."""
     from . import untrusted
+    body = untrusted.escape_invisible(text)
+    if cap is not None and body is not text and len(body) > max(cap,
+                                                                 len(text)):
+        from .api_client import _smart_truncate
+        text = _smart_truncate(body, cap, "tool_result")
     return untrusted.wrap_as("output", _base(fn_name), text)
 
 
