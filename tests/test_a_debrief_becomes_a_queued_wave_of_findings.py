@@ -537,7 +537,7 @@ def test_a_package_brief_names_no_pr_and_carries_the_target(repo, tmp_path,
     rows = [{"kind": "repeat_refusal", "count": 3, "gate": "sandbox",
              "signature": "repeat_refusal|sandbox|read_file|x",
              "tools": ["read_file"],
-             "target": "/home/alice-private/notes/diagnosis.txt",
+             "target": "/home/someone-else/notes/diagnosis.txt",
              "turns": [], "lines": [],
              "evidence": "the same read was refused three times",
              "suggestion": "a refused read is not retried unchanged"}]
@@ -548,5 +548,5 @@ def test_a_package_brief_names_no_pr_and_carries_the_target(repo, tmp_path,
     assert body.startswith("FINDING from a session debrief"), body[:200]
     assert "REWORK of draft PR" not in body and "PR's scope" not in body, body
     assert "It was met on: " in body, body
-    assert "alice-private" not in body and "diagnosis" not in body, body
+    assert "someone-else" not in body and "diagnosis" not in body, body
     assert "in 0 file(s)" not in body, body
