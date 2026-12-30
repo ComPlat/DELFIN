@@ -65,7 +65,7 @@ import numpy as np
 
 from delfin.weddell.bench import fine_order as _fine
 from delfin.weddell.detectors import metric_coord_shape as _shape
-from delfin.agent.repl_render import strip_control
+from delfin.common.control_chars import strip_terminal_controls as strip_control
 
 try:                                   # the member may not be installed yet: F then cannot judge
     from delfin.weddell.detectors import cod_coord_likelihood as _ccl

@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from delfin.agent.repl_render import strip_control
+from delfin.common.control_chars import strip_terminal_controls as strip_control
 
 #: Bytes a single line of an xyz ensemble may hold before it is refused.  The
 #: file is read whole first (path.read_text), so this is NOT a memory bound --
