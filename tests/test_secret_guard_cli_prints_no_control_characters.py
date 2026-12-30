@@ -34,6 +34,13 @@ def test_cli_printed_finding_carries_no_escape_bytes(tmp_path: Path) -> None:
     assert chr(27) not in printed, repr(printed)
     assert chr(7) not in printed, repr(printed)
     assert "SECRET_KEY" in printed  # finding still prints, only clean
+    # Pinned exact finding (measured on branch and base, repr-verified):
+    # the branch's _fmt strips ESC/BEL, so the line ends at "abc[3Ddef";
+    # base's _fmt prints the raw sample with ESC/BEL intact, so this exact
+    # string is absent there -- red on base. A strip mutant (M3) on the
+    # branch restores the raw bytes and flips this assertion.
+    expected = "   settings.cfg:1: rule credential_assignment: SECRET_KEY = abc[3Ddef"
+    assert expected in printed, repr(printed)
 
 
 def test_cli_still_blocks_and_names_the_file(tmp_path: Path) -> None:

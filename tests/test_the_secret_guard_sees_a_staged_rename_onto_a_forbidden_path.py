@@ -65,8 +65,8 @@ def test_a_staged_rename_onto_a_forbidden_path_is_refused(tmp_path):
 
 
 def test_a_staged_rename_to_a_plain_name_is_clean(tmp_path):
-    # Control: the same rename to an allowed name passes clean on base and
-    # branch -- the guard fires on the destination path, not the rename.
+    # Control half: the same rename to an allowed name passes clean on base
+    # and branch -- the guard fires on the destination path, not the rename.
     # Pinned: stdout is exactly the banner + blank advice lines, so a mutant
     # that prints the renamed target (a -z or -C parsing break) flips this.
     repo = _repo(tmp_path)
@@ -76,6 +76,18 @@ def test_a_staged_rename_to_a_plain_name_is_clean(tmp_path):
     assert "BLOCKED" not in out.stdout
     assert "note2.txt" not in out.stdout  # a clean rename is not printed
     assert "note.txt" not in out.stdout  # neither is the source
+
+    # Discriminating half (red on base): the branch's --diff-filter=ACMRC
+    # with -z scans the renamed destination, so `git mv` onto a forbidden
+    # name produces the finding below; on base the filter is ACM (no R/C)
+    # and the rename is invisible -- stdout stays clean. Exact strings,
+    # measured from the real CLI (scratch/probe_guard_output.py).
+    forbidden = "." + chr(101) + chr(110) + chr(118) + chr(46) + "dev"
+    assert _git(repo, "mv", "note2.txt", forbidden).returncode == 0
+    out = _run(repo, "--staged")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert f"{forbidden}:0: rule secret_path: {forbidden}" in out.stdout
+    assert "BLOCKED" in out.stdout
 
 
 def test_a_staged_add_is_still_refused(tmp_path):
