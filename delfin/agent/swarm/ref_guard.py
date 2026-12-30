@@ -1,0 +1,252 @@
+"""The harness's check of a run's member refs and worktree locks.
+
+The cage is the control: bubblewrap binds a member's own ``locked`` file and
+every sibling ref read-only (``api_client._member_git_binds``), and a run on
+the per-member ref layout (``swarm.member_refs``) gives a member's cage no
+directory that holds another member's ref. Landlock grants rights per
+directory, so on a Landlock-only host it cannot hold one FILE in a directory
+the member must write: the member's worktree git directory, where git creates
+``index.lock`` and ``HEAD.lock``, also holds ``locked`` (measured 2026-12-30:
+``git worktree unlock .`` from the cage lifted the harness lock), and on the
+old layout ``refs/heads/wave/<run>/`` holds every sibling's ref.
+
+This is the check AFTER the fact, run outside the cage at every member launch
+and on every tick, on both cages (one function, :func:`check_run`):
+
+* LOCK. A live member's (or one live at the last check) ``locked`` must hold
+  the harness's reason ``swarm member <run>/<tid>``. Missing or changed, it
+  is written back and the member is held.
+* REFS. Every member ref of the run is compared with the harness's snapshot,
+  taken when that member last wrote it legitimately. A ref that moved is the
+  owner's own move when the owner's HEAD log -- in the owner's worktree git
+  directory, which no other member can write -- recorded the new tip after
+  the snapshot's; then only that member's snapshot moves. Otherwise, if a
+  live member of the run could write the ref (``member_refs.covers``: an old
+  layout member, whose ref directory holds its siblings'), the ref is put
+  back from the snapshot and every such member is held. A ref nobody in a
+  cage could have written moved outside the cage (a person, the operator's
+  tools): the snapshot follows it, recorded, and nobody is held.
+
+A hold is the existing one: a ``<tid>.ref_tampered`` marker carrying the
+reason (a ``wave.HOLD_MARKERS`` name, so a person's resume lifts it), one
+``ref_tampered`` event, and -- on the tick, which holds no state lock -- the
+member stopped with ``by`` = :data:`STOPPED_BY`, which ``stages.advance``
+neither resumes nor marks final. At a launch (inside the state lock) the
+marker and event are written and the stop waits for the next tick.
+
+The snapshot lives in the run directory (``.ref_guard.json``), which no
+member's cage can write; the owner's worktree git directory is recorded in it
+when the harness first sees the member, so a member that rewrites its own
+``gitdir`` pointer cannot make the check read a HEAD log it chose.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from . import member_refs
+
+#: The ``by`` of a stop this guard makes, and the marker it writes.
+STOPPED_BY = "the ref guard"
+MARKER = "ref_tampered"
+_SNAPSHOT = ".ref_guard.json"
+
+
+def _reason(run: str, tid: str) -> str:
+    return f"swarm member {run}/{tid}"          # == wtlock.lock_member_worktree
+
+
+def _git(repo, *args: str) -> tuple[int, str]:
+    from delfin.agent import safe_git
+    r = safe_git.run(list(args), str(repo), timeout=60)
+    return r.returncode, (r.stdout or "").strip()
+
+
+def _common(repo) -> Path | None:
+    rc, out = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(out) if rc == 0 and out else None
+
+
+def _tips(repo, run: str) -> dict:
+    """``{branch: sha}`` of every ``refs/heads/wave/<run>/`` ref, one git call."""
+    rc, out = _git(repo, "for-each-ref", "--format=%(objectname) %(refname)",
+                   f"refs/heads/wave/{run}/")
+    if rc:
+        raise OSError(f"the refs of run {run} cannot be read")
+    return {ref[len("refs/heads/"):]: sha for sha, _, ref in
+            (ln.partition(" ") for ln in out.splitlines())}
+
+
+def _admin_of(common: Path, wt: str) -> str:
+    """The worktree git directory registered for ``wt``: the one whose
+    ``gitdir`` names ``<wt>/.git`` -- of several, the one named like ``wt``."""
+    want = os.path.realpath(os.path.join(wt, ".git"))
+    hits = []
+    try:
+        for d in sorted((common / "worktrees").iterdir()):
+            try:
+                if os.path.realpath((d / "gitdir").read_text().strip()) == want:
+                    hits.append(d)
+            except OSError:
+                continue
+    except OSError:
+        return ""
+    if len(hits) > 1:
+        hits = [d for d in hits if d.name == Path(wt).name]
+    return str(hits[0]) if len(hits) == 1 else ""
+
+
+def _still_names(admin: str, wt: str) -> bool:
+    """Whether the recorded worktree git directory still names ``wt``."""
+    try:
+        got = (Path(admin) / "gitdir").read_text().strip()
+    except OSError:
+        return False
+    return os.path.realpath(got) == os.path.realpath(os.path.join(wt, ".git"))
+
+
+def _owner_moved_it(admin: str, prev: str, tip: str) -> bool:
+    """Whether the owner's own HEAD log recorded ``tip`` after it last held
+    ``prev``: a commit, an amend, a reset of its own branch."""
+    try:
+        lines = (Path(admin) / "logs" / "HEAD").read_text(errors="replace").splitlines()
+    except OSError:
+        return False
+    news = [ln.split()[1] for ln in lines if len(ln.split()) >= 2]
+    start = max((i for i, s in enumerate(news) if s == prev), default=-1)
+    return bool(tip) and tip in news[start + 1:]
+
+
+def _load(path: Path) -> dict:
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _save(path: Path, snap: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(snap, indent=1, sort_keys=True))
+    os.replace(tmp, path)
+
+
+def check_run(run: str, *, state: dict | None = None, live: set | None = None,
+              launching: dict | None = None, stop: bool = True) -> list[dict]:
+    """Check run ``run``'s member locks and refs; return the holds made.
+
+    ``live`` is the set of member ids running now (read here when None);
+    ``launching`` the record ``wave._launch`` is about to save
+    (``{"id", "branch", "worktree"}``), whose snapshot it takes; ``stop``
+    stops the held members (False inside the state lock). A run with no
+    member running now and none at the last check costs one state read."""
+    from . import wave
+    state = state if state is not None else wave.load_state(run)
+    agents = dict(state.get("agents") or {})
+    if launching:
+        agents[launching["id"]] = {**agents.get(launching["id"], {}), **launching}
+    d = wave.run_dir(run)
+    path = d / _SNAPSHOT
+    snap = _load(path)
+    if live is None:
+        live = {t for t, a in agents.items() if a.get("pid") and wave.member_alive(a)}
+    if launching:
+        live = set(live) | {launching["id"]}
+    if not live and not any(v.get("live") for v in snap.values() if isinstance(v, dict)):
+        return []
+    repo = state.get("repo")
+    common = _common(repo) if repo else None
+    if common is None:
+        return []
+    tips = _tips(repo, run)
+    holds: list[dict] = []
+    # Who could have written a ref since the last check: running now, or then.
+    recent = set(live) | {t for t, v in snap.items() if isinstance(v, dict) and v.get("live")}
+
+    def hold(tid: str, why: str) -> None:
+        mark = d / f"{tid}.{MARKER}"
+        holds.append({"id": tid, "why": why})
+        try:
+            if mark.read_text().strip() == why:
+                return                          # the same finding: said once
+        except OSError:
+            pass
+        mark.write_text(why + "\n")
+        wave.record(run, MARKER, tid, why=why[:300])
+
+    for tid, a in sorted(agents.items()):
+        branch, wt = str(a.get("branch") or ""), str(a.get("worktree") or "")
+        if not member_refs.member_of(branch) or not wt:
+            continue
+        s = snap.get(tid) if isinstance(snap.get(tid), dict) else None
+        first = s is None or s.get("ref") != branch
+        if first:
+            s = {"ref": branch, "sha": tips.get(branch, ""), "admin": _admin_of(common, wt),
+                 "live": False}
+        was_live, s["live"] = bool(s.get("live")), tid in live
+        if launching and tid == launching["id"]:
+            s["admin"] = _admin_of(common, wt)  # the harness just (re)made it
+        snap[tid] = s
+        # LOCK: the member's own, while it runs (and at the first look after).
+        if (s["live"] or was_live) and Path(wt).is_dir():
+            admin = s.get("admin") or ""
+            lock = Path(admin) / "locked" if admin else None
+            have = ""
+            try:
+                have = lock.read_text().strip() if lock else ""
+            except OSError:
+                pass
+            if not admin or not _still_names(admin, wt):
+                hold(tid, f"{run}/{tid}: its worktree registration is missing or "
+                          "no longer names its worktree")
+            elif have != _reason(run, tid):
+                from .wtlock import lock_member_worktree, unlock_member_worktree
+                unlock_member_worktree(Path(repo), Path(wt), wave._git)
+                lock_member_worktree(Path(repo), Path(wt), run, tid, wave._git)
+                hold(tid, f"{run}/{tid}: the harness lock on its worktree was "
+                          f"{'changed' if have else 'removed'} from inside the cage; "
+                          "put back")
+        # REFS: moved since the harness's snapshot?
+        if first or not s.get("sha"):
+            continue
+        prev, tip = s["sha"], tips.get(branch, "")
+        if tip == prev:
+            continue
+        if s.get("admin") and _owner_moved_it(s["admin"], prev, tip):
+            s["sha"] = tip                      # the owner's own write
+            continue
+        writers = sorted(o for o in recent if o != tid and member_refs.covers(
+            str((agents.get(o) or {}).get("branch") or ""), branch))
+        if not writers:
+            s["sha"] = tip                      # moved outside every cage
+            wave.record(run, "ref_moved_outside", tid, ref=branch,
+                        sha=tip[:12], was=prev[:12])
+            continue
+        _git(repo, "update-ref", f"refs/heads/{branch}", prev)
+        for o in writers:
+            hold(o, f"{run}/{o}: the branch {branch} of member {tid} moved from "
+                    f"{prev[:9]} to {tip[:9] or 'deleted'} while {o} could write it "
+                    "from its cage; put back")
+    if launching and launching["id"] in snap:
+        snap[launching["id"]]["sha"] = _tips(repo, run).get(launching["branch"], "")
+    _save(path, snap)
+    if stop:
+        for tid in sorted(agents):
+            if (d / f"{tid}.{MARKER}").exists() and not wave.stopped_by_a_person(run, tid):
+                wave.stop(run, tid, by=STOPPED_BY)
+    return holds
+
+
+def at_launch(repo: Path, wt: Path, run: str, tid: str, branch: str, git) -> None:
+    """``wave._launch``'s step: lock the worktree it made, then check the run
+    with this member's snapshot taken (no stop: the caller holds the state
+    lock). Never a failed start."""
+    from .wtlock import lock_member_worktree
+    lock_member_worktree(repo, wt, run, tid, git)
+    try:
+        check_run(run, launching={"id": tid, "branch": branch, "worktree": str(wt)},
+                  stop=False)
+    except Exception as exc:  # noqa: BLE001 -- the tick checks again
+        from . import wave
+        wave.record(run, "ref_guard_failed", tid, error=f"{type(exc).__name__}: {exc}"[:200])

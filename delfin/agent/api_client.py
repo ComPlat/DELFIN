@@ -31186,7 +31186,7 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     """Binds narrowing the shared git directory for a SWARM MEMBER: `git
     worktree prune` in any spelling unregistered the hidden worktrees
     (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
-    its branch's ``refs/heads/wave/<run>/`` and reflogs (git renames a lock
+    its own ref's directory (``member_refs``) + reflogs (git renames a lock
     beside the ref). Held read-only over itself: each sibling ref and reflog
     there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
     first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own

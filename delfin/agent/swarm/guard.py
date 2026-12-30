@@ -68,7 +68,7 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               host_headroom, stall_reader, startable, wave)
+               host_headroom, ref_guard, stall_reader, startable, wave)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1247,6 +1247,13 @@ def _tick(start_tasks: bool) -> dict:
                 rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
+        # What the Landlock cage cannot hold, checked outside it (ref_guard):
+        # before the stage, so a held member is neither resumed nor final.
+        try:
+            rd["ref_holds"] = ref_guard.check_run(
+                run, state=state, live={m["id"] for m in everyone if m["run"] == run})
+        except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
+            rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if state.get("stages"):
             try:
                 rd["stage"] = stages.advance(run)
