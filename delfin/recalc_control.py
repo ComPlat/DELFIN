@@ -222,7 +222,14 @@ def _normalized(value: Any) -> str:
 
 def changed_keys(previous_text: str, current_text: str) -> FrozenSet[str]:
     """Keys whose value differs; a key one file lacks counts with the template's default."""
+    from delfin.common.control_validator import occupier_compare_from_legacy_key
     before, after, defaults = _values(previous_text), _values(current_text), _template_values()
+    # A file older than OCCUPIER_compare says it through
+    # frequency_calculation_OCCUPIER; the template's FSPE is not its value.
+    for values in (before, after):
+        derived = occupier_compare_from_legacy_key(values)
+        if derived is not None:
+            values["OCCUPIER_compare"] = derived
     changed = set()
     for key in set(before) | set(after):
         a = before.get(key, defaults.get(key))
