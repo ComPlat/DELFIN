@@ -268,18 +268,23 @@ def undelivered(run: str, tid: str, why: str) -> dict:
     return {"id": tid, "did": "held as undelivered", "why": why[:120]}
 
 
-def stages_arm_commits(run: str, task: dict) -> list[dict]:
-    """The integrator's arms with how many commits each branch is ahead —
-    the SAME read ``stages._arm_commits`` makes (stages.py:1114), moved here
-    so the door can compare the integrator's branch with its arms without
-    the stage module growing (the ratchet: stages.py is at its ceiling).
-    Arms of other runs are skipped: their worktrees are not this run's to
-    read (the same rule ``stages._arm_commits`` applies)."""
+def arm_commits(run: str, task: dict, state: dict | None = None, *,
+                git_error: int | None = None) -> list[dict]:
+    """The integrator's arms (its ``collect`` refs) with how many commits
+    each branch is ahead of its base -- the ONE read of the arms, used by
+    this door and by ``stages._arm_commits``. Refs of other runs are
+    skipped: their worktrees are not this run's to read.
+
+    ``state`` is the run state the caller already holds (loaded here when
+    None). A git error counts as ``git_error``: None for the door, which
+    reads it as UNKNOWN and fails closed; ``stages._integrator_empty``
+    passes 0, its long-standing reading."""
     from . import gitrefs
-    try:
-        state = wave.load_state(run)
-    except wave.WaveError:
-        return []
+    if state is None:
+        try:
+            state = wave.load_state(run)
+        except wave.WaveError:
+            return []
     repo = Path(state.get("repo") or ".")
     out = []
     for ref in task.get("collect") or []:
@@ -293,7 +298,7 @@ def stages_arm_commits(run: str, task: dict) -> list[dict]:
         try:
             n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
         except gitrefs.GIT_ERRORS:
-            n = None  # fail closed: git failure is UNKNOWN, not zero
+            n = git_error
         out.append({"id": otid, "branch": a["branch"], "commits": n})
     return out
 
@@ -356,6 +361,18 @@ def final_guard(run: str, tid: str) -> dict | None:
         return None
     if not a:
         return None
+    # No final on a LIVE member (the F1 race, t-tui-p0 2026-12-27): the pass
+    # that called ``_mark_final`` may hold a state snapshot taken before a
+    # resume brought the member back -- ``stages.advance`` skips members by
+    # the snapshot's liveness and never re-examines a ``.final``. ``a`` is
+    # read FRESH above, and the check comes FIRST: every hold below has side
+    # effects (``undelivered`` writes ``<tid>.undelivered``, a
+    # ``wave.HOLD_MARKERS`` member; ``ceiling_resume`` and
+    # ``claim_gate.integrator_end`` RESUME the member), and none of them may
+    # act on a running session. A DEFERRAL, not a hold: a plain row, so the
+    # caller retries when the session ends.
+    if wave.member_alive(a):
+        return {"id": tid, "did": "final deferred", "why": "member is live"}
     res = wave._last_result(Path(a["log"]))
     stop = str(res.get("stop_reason") or "")
     task = a.get("task") or {}
@@ -386,21 +403,6 @@ def final_guard(run: str, tid: str) -> dict | None:
         held = claim_gate.integrator_end(run, tid, wt)
         if held:
             return held
-    # No final on a LIVE member (the F1 race, t-tui-p0 2026-12-27): the pass
-    # that called ``_mark_final`` may hold a state snapshot taken before a
-    # resume brought the member back — ``stages.advance`` skips members by
-    # the snapshot's liveness (stages.py:1266) and never re-examines a
-    # ``.final`` (stages.py:1263). THIS door re-reads the state FRESH, so a
-    # running session is never marked final mid-turn.
-    fresh = wave.load_state(run)["agents"].get(tid) or {}
-    if wave.member_alive(fresh):
-        # A DEFERRAL, not a hold: return a plain row so the caller retries
-        # when the session ends. ``undelivered()`` here would write
-        # ``<tid>.undelivered`` -- a ``wave.HOLD_MARKERS`` member (wave.py:
-        # 678) -- making a live member permanently invisible to the stage's
-        # ask/nudge paths and showing it as a manager hold: the real ending
-        # would never be examined (review point 2).
-        return {"id": tid, "did": "final deferred", "why": "member is live"}
     # No empty-integrator final (F1: ``pkg-int`` final, 0 commits, arms
     # ahead). The git read is the INTEGRATOR's: a non-integrator's branch
     # count decides nothing here, so it pays no git call per final (review
@@ -411,7 +413,7 @@ def final_guard(run: str, tid: str) -> dict | None:
     # reason does not pass the door: a person decides.
     if claim_gate.is_integrator(tid):
         n = branch_commits(run, a.get("task") or {}, a)
-        arms = stages_arm_commits(run, a.get("task") or {})
+        arms = arm_commits(run, a.get("task") or {})
         ahead = [x for x in arms if x["commits"]]
         unknown = any(x["commits"] is None for x in arms)
 

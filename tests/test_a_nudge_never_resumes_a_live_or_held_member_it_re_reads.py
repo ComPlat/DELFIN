@@ -123,12 +123,11 @@ def _spend_the_ask(waves, run, tid):
 
 
 def test_a_stale_dead_pid_with_a_fresh_live_process_is_not_nudged(waves):
-    """M2 KILLER: the pass's snapshot says the member is dead, but the state
-    re-read FRESH says a live process holds the record — the nudge must not
-    resume. The record is shaped so the snapshot and the fresh read DISAGREE
-    the way F1's race shaped it: the snapshot carries the (now dead) launch
-    pid, the fresh read a live process. RED on the unfixed branch: the
-    nudge fires (a ``final_nudge`` event and a ``.final_nudged`` marker)."""
+    """Through the whole pass: a member whose state says a live process
+    holds the record is neither nudged nor marked. This is the pass-level
+    control; ``advance``'s own snapshot already sees the member live here,
+    so the nudge's fresh read is pinned by
+    ``test_the_nudge_re_reads_liveness_before_it_walks_the_door`` below."""
     assert final_nudge is not None, (
         "delfin.agent.swarm.final_nudge is absent -- the capability this test "
         "pins is not on this tree (red on the base, for the stated reason)")
@@ -177,3 +176,121 @@ def test_a_member_under_a_hold_marker_the_ladder_does_not_branch_on_is_not_nudge
         f"a member under .{mark} got the nudge marker"
     assert [e for e in _events(run) if e.get("kind") == "final_nudge"] == [], \
         f"a member under .{mark} got a final_nudge event"
+
+
+def _nudge_spy(monkeypatch):
+    """Count the door walks the nudge makes: the door has side effects
+    (markers, resumes), so a guard that holds must stop BEFORE it."""
+    from delfin.agent.swarm import final_guard
+    calls = []
+    real = final_guard.final_guard
+
+    def spy(run, tid):
+        calls.append(tid)
+        return real(run, tid)
+
+    monkeypatch.setattr(final_guard, "final_guard", spy)
+    return calls
+
+
+def _assert_not_nudged(run, tid, got, calls):
+    d = wave.run_dir(run)
+    assert got is None, f"the nudge acted: {got}"
+    assert calls == [], "the nudge walked the final door"
+    assert not (d / f"{tid}.final_nudged").exists(), "the nudge marker was written"
+    assert [e for e in _events(run) if e.get("kind") == "final_nudge"] == [], \
+        "a final_nudge event was recorded"
+
+
+def test_the_nudge_re_reads_liveness_before_it_walks_the_door(waves, monkeypatch):
+    """Condition 2, the F1 race shape: the pass took its snapshot while the
+    member was dead (the first state read), a resume brought it back before
+    the nudge (every later read). The nudge's FRESH read must see the live
+    member and stop before the door. RED with that check dropped: the door
+    is walked (and its deferral row returned)."""
+    assert final_nudge is not None, "final_nudge is absent on this tree"
+    run, tid = "r-m2-race", "pkg-int"
+    _spend_the_ask(waves, run, tid)
+    d = wave.run_dir(run)
+    res = wave._last_result(Path(wave.load_state(run)["agents"][tid]["log"]))
+    dead = wave.load_state(run)
+    live = json.loads(json.dumps(dead))
+    live["agents"][tid] = dict(live["agents"][tid], pid=os.getpid(), proc_start="")
+    live["agents"][tid].pop("started", None)
+    reads = []
+    real_load = wave.load_state
+
+    def racing_load(r):
+        if r != run:
+            return real_load(r)
+        reads.append(r)
+        return json.loads(json.dumps(dead if len(reads) == 1 else live))
+
+    monkeypatch.setattr(wave, "load_state", racing_load)
+    snapshot = wave.load_state(run)["agents"][tid]  # the pass's snapshot
+    assert not wave.member_alive(snapshot), "the snapshot must say dead"
+    calls = _nudge_spy(monkeypatch)
+    got = final_nudge.stage_final_nudge(run, tid, d, res, set())
+    _assert_not_nudged(run, tid, got, calls)
+
+
+def test_a_busy_member_is_not_nudged(waves, monkeypatch):
+    """Condition 4: a member the pass has in ``busy`` (a real run it just
+    started) is not nudged. RED with the busy guard dropped."""
+    assert final_nudge is not None, "final_nudge is absent on this tree"
+    run, tid = "r-busy", "pkg-int"
+    _spend_the_ask(waves, run, tid)
+    d = wave.run_dir(run)
+    res = wave._last_result(Path(wave.load_state(run)["agents"][tid]["log"]))
+    calls = _nudge_spy(monkeypatch)
+    got = final_nudge.stage_final_nudge(run, tid, d, res, {tid})
+    _assert_not_nudged(run, tid, got, calls)
+    # Control: the same member outside ``busy`` IS nudged, so the guard
+    # above is what held it.
+    monkeypatch.setattr(wave, "resume", lambda *a, **k: {"resumed": True})
+    got = final_nudge.stage_final_nudge(run, tid, d, res, set())
+    assert got and "nudged once" in got["did"], got
+
+
+def test_a_member_with_a_queued_resume_is_not_nudged(waves, monkeypatch):
+    """Condition 4: a member whose resume already waits on the queue is not
+    nudged a second time. RED with the ``resume_queued`` guard dropped."""
+    assert final_nudge is not None, "final_nudge is absent on this tree"
+    run, tid = "r-queued", "pkg-int"
+    _spend_the_ask(waves, run, tid)
+    d = wave.run_dir(run)
+    res = wave._last_result(Path(wave.load_state(run)["agents"][tid]["log"]))
+    monkeypatch.setattr(wave, "resume_queue", lambda: [{"run": run, "id": tid}])
+    calls = _nudge_spy(monkeypatch)
+    got = final_nudge.stage_final_nudge(run, tid, d, res, set())
+    _assert_not_nudged(run, tid, got, calls)
+
+
+def test_an_arm_git_cannot_read_holds_the_integrator(waves, monkeypatch):
+    """The door's arm read fails closed: an arm whose commit count git
+    cannot give is UNKNOWN, and the integrator is held "cannot read the
+    branch or the arms" -- never passed as if the arm were empty. RED with
+    the arm git error read as 0."""
+    from delfin.agent.swarm import claim_gate, final_guard, gitrefs
+    run, tid = "r-arm-err", "pkg-int"
+    _spend_the_ask(waves, run, tid)
+    st = wave.load_state(run)
+    st["agents"]["pkg-a1"] = {"branch": "wave/r-arm-err/pkg-a1",
+                              "task": {"id": "pkg-a1", "base": "main"}}
+    task = dict(st["agents"][tid]["task"], collect=[f"{run}/pkg-a1"])
+    st["agents"][tid]["task"] = task
+    wave._save_state(run, st)
+    monkeypatch.setattr(claim_gate, "integrator_end", lambda *a, **k: None)
+    real = gitrefs.count_ahead
+
+    def count(git, repo, base, ref):
+        if ref.endswith("/pkg-a1"):
+            raise OSError("unknown revision")
+        return real(git, repo, base, ref)
+
+    monkeypatch.setattr(gitrefs, "count_ahead", count)
+    held = final_guard.final_guard(run, tid)
+    assert held and "cannot read the branch or the arms" in held["why"], held
+    # The stage's reading of the same read keeps 0 for a git error.
+    arms = stages._arm_commits(run, task, wave.load_state(run))
+    assert [x["commits"] for x in arms] == [0], arms

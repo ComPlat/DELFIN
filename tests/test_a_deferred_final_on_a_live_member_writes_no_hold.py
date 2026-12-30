@@ -30,7 +30,8 @@ import pytest
 
 from delfin.agent.swarm import stages, wave
 
-#: A stand-in member ending ``done``. It imports nothing of delfin.
+#: A stand-in member ending ``done`` (or ``timeout`` when its brief says so),
+#: with no commit. It imports nothing of delfin.
 _MEMBER = r'''
 import json
 import os
@@ -41,7 +42,8 @@ os.chdir(args[args.index("--cwd") + 1])
 os.makedirs("scratch", exist_ok=True)
 Path = __import__("pathlib").Path
 Path("scratch/PR.md").write_text("# done\n")
-print(json.dumps({"type": "result", "stop_reason": "done",
+print(json.dumps({"type": "result",
+                  "stop_reason": brief if brief in ("done", "timeout") else "done",
                   "session_id": "s" + str(os.getpid()),
                   "tool_calls": [{"name": "bash"}] * 3, "text": "ok"}))
 '''
@@ -143,3 +145,26 @@ def test_a_deferred_final_on_a_live_member_writes_no_hold(waves):
                    for r in rows), rows
     assert not (d / "quiet.undelivered").exists(), \
         "the real ending was held as undelivered through the old deferral"
+
+
+def test_a_live_member_with_an_undelivered_ending_is_deferred_before_any_hold(waves):
+    """The live check comes FIRST in the door. A member whose last ending
+    was ``timeout`` with no commit -- the undelivered shape -- that is live
+    again (a resume brought it back after the pass's snapshot) must be
+    deferred, not held: the undelivered hold writes ``<tid>.undelivered``
+    (a HOLD_MARKER) on a running session. RED with the live check after the
+    holds (measured on the PR head 7e1ce5624: ``held as undelivered`` and
+    the marker written)."""
+    wave.start("r-defer-to", [_task("quiet", "timeout")], str(waves["repo"]),
+               wait=False)
+    _wait_ended("r-defer-to", "quiet", 1)
+    d = wave.run_dir("r-defer-to")
+    _make_live("r-defer-to", "quiet")
+    held = stages._mark_final("r-defer-to", "quiet", "an ending\n")
+    assert held is not None and held.get("did") == "final deferred", held
+    assert not (d / "quiet.undelivered").exists(), (
+        "a live member was held as undelivered: the hold ran before the "
+        "live check")
+    assert not (d / "quiet.final").exists()
+    assert [e for e in _events("r-defer-to")
+            if e.get("kind") == "member_undelivered"] == []

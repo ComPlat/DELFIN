@@ -23,7 +23,7 @@ new ``HOLD_MARKERS`` entry (wave.py is hands-off).
 
 Extracted from ``stages.advance`` (the size ratchet: the stage module is at
 its ceiling, tests/fixtures/module_size_budget.txt rows 24 and 55 — module
-2317, ``advance`` 416). ``advance`` calls :func:`stage_final_nudge` at its
+2302, ``advance`` 416). ``advance`` calls :func:`stage_final_nudge` at its
 fall-through point: the one call line the package allows.
 """
 from __future__ import annotations
@@ -56,15 +56,18 @@ NOTE = (
 )
 
 
-def stage_final_nudge(run: str, tid: str, d: Path, task: dict, a: dict,
-                      res: dict, busy: set) -> dict | None:
+def stage_final_nudge(run: str, tid: str, d: Path, res: dict,
+                      busy: set) -> dict | None:
     """The pass's fall-through, in the one call ``advance`` makes.
 
-    Conditions (all five must hold — each one a control the tests pin):
+    Conditions (all five must hold; 2 to 5 are each pinned by a test that
+    goes red without them):
 
       1. no ``<tid>.final`` (the pass never re-examines a marked member);
       2. not alive by a FRESH ``wave.load_state`` read — never the snapshot
-         the pass started with (F1's race);
+         the pass started with (F1's race), checked BEFORE the door is
+         walked (the door defers a live member too, but its walk is not
+         free);
       3. none of ``wave.HOLD_MARKERS`` on the member (F4: a held member is
          the manager's, not the nudge's);
       4. not in ``busy``, not ``_in_flight``, not ``resume_queued`` (F5: a
