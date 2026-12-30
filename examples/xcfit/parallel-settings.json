@@ -1,0 +1,13 @@
+{
+  "basis": "def2-svp",
+  "workers": 2,
+  "threads": 2,
+  "memory_mb": 8192,
+  "solver": "diis",
+  "fallback": "newton",
+  "conv_tol": 1e-9,
+  "conv_tol_grad": 1e-5,
+  "density_fit": true,
+  "warmup_runs": 1,
+  "repeats": 3
+}

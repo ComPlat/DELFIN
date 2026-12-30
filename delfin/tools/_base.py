@@ -32,6 +32,9 @@ class StepAdapter(abc.ABC):
     name: str = ""
     description: str = ""
     produces_geometry: bool = True
+    # Stateful/budgeted evaluations may own a stronger content/provenance-aware
+    # reuse protocol. The generic parameter cache must not bypass that protocol.
+    cacheable: bool = True
 
     # --- Optional declarative contract (all default empty / opt-in) ---------
     # See delfin.tools._spec for the dataclasses and the capability-tag

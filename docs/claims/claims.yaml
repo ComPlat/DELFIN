@@ -183,10 +183,10 @@
   status: built
   used_in: [README.md]
   text: |-
-    72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
+    73 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
   evidence:
     - count: {glob: "delfin/agent/pack/skills/*.md"}
-      value: 72
+      value: 73
     - file: "delfin/agent/skills.py"
       match: "_PACK_SKILLS_DIR = Path(__file__).resolve().parent / \"pack\" / \"skills\""
 

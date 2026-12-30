@@ -710,7 +710,7 @@ Built-in commands cover the session (`/help`, `/status`, `/cost`, `/context`, `/
 /submit, /cancel — job management (with confirmation)
 ```
 
-Beyond those, a markdown file in `~/.delfin/commands/` or, once the directory is trusted, `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. <!-- claim:readme.skills-shipped -->72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.<!-- /claim -->
+Beyond those, a markdown file in `~/.delfin/commands/` or, once the directory is trusted, `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. <!-- claim:readme.skills-shipped -->73 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.<!-- /claim -->
 
 ### Memory and sessions
 
@@ -868,6 +868,7 @@ delfin/
   topology_hard_gate.py    # optional SMILES-vs-XYZ topology gate
   ml_train/                # build, train and evaluate chemistry models
   ontology/                # typed, domain-neutral core (units, PROV, rules) + domain packs
+  xcfit/                   # XC functional discovery: versioned benchmarks, PySCF/JAX runs, scoring
 
   # ── ORCA and recovery ──
   orca.py                  # running ORCA, retries
