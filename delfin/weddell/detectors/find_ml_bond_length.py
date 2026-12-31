@@ -570,18 +570,17 @@ def _full_graph_mapping_canonical(smi, ccdc_syms, ccdc_P):
     if not GM.is_isomorphic():
         return None
     ranks = _canonical_ranks(mol)
-    best, best_key = None, None
-    n_tests = 0
-    for sig_map in GM.isomorphisms_iter():          # {frame-heavy-k: rdkit idx}
-        n_tests += 1
+    candidates = []
+    for n_tests, sig_map in enumerate(GM.isomorphisms_iter(), 1):   # {frame-heavy-k: rdkit idx}
         if n_tests > _MAP_OF_BUDGET:
             return None                                   # count bound reached: undecidable, not load-dependent
         mp = {sidx: hv[ck] for ck, sidx in sig_map.items()}   # rdkit idx -> frame idx
         cost = _map_geom_cost(smi, ccdc_syms, ccdc_P, mp)
-        key = (round(cost, 6), _tie_signature(mp, ccdc_P, ranks))
-        if best_key is None or key < best_key:
-            best, best_key = mp, key
-    return best
+        candidates.append(((round(cost, 6), _tie_signature(mp, ccdc_P, ranks)), mp))
+    # The canonical pick is the smallest (cost, signature) key.  Written as min() over the candidate
+    # keys, NOT as a running best-key comparison: the iteration yields each isomorphism once, so the
+    # two forms select the SAME map, and min() puts the choice in one decision instead of a loop body.
+    return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
 # ===================================================================================================

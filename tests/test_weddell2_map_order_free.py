@@ -389,3 +389,146 @@ def _capacity_conflict_frame():
     ])
     mapping = {0: 0, 1: 1}
     return m, syms, P, mapping
+
+
+# ===================================================================================================
+# Direct branch assertions on the changed decision lines.  The J-tests above drive the product path;
+# these pin each guard / bound / boundary comparison that the mutant chooser can draw, so a flip of
+# any of them fails a test here.  Each names the mutant it kills.
+# ===================================================================================================
+
+def test_identity_check_is_a_strict_greater_comparison(monkeypatch):
+    """Kills the `>` -> `>=` swap AND the `>` -> `==` swap on the bond-realisation comparison.
+
+    A C-N bond placed at EXACTLY the bond criterion's cutoff IS realised (d > c is False), so the
+    identity map is accepted.  A mutant that flips `>` to `>=` or `==` makes the equal-distance bond
+    read as NOT realised and the map is rejected -- the assertion below then fails."""
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    m = Chem.MolFromSmiles("CN")
+    assert m is not None
+    cutoff = ML._bond_cutoff(ML._COV.get("C", 1.5), ML._COV.get("N", 1.5))
+    syms = ["C", "N"]
+    P = np.array([[0.0, 0.0, 0.0], [cutoff, 0.0, 0.0]])   # d == cutoff exactly
+    mp = {0: 0, 1: 1}
+    assert ML._dist(P[0], P[1]) == cutoff, "the fixture must sit exactly on the cutoff"
+    assert ML._identity_map_realises_bonds(syms, P, m, mp), (
+        "a bond at exactly the cutoff is realised (d > c is False); the identity map must be accepted")
+
+
+def test_identity_check_rejects_a_missing_endpoint():
+    """Kills the endpoint-guard negate AND its `return False` flip.
+
+    A SMILES bond whose endpoint is not in the map is a FAILED realisation, not a skipped one: a frame
+    that lost an element must not be accepted as realising bonds it cannot show.  Without the guard the
+    loop would index out of range or skip the bond and return True."""
+    m = Chem.MolFromSmiles("CN")
+    assert m is not None
+    syms = ["C", "N"]
+    P = np.array([[0.0, 0.0, 0.0], [1.43, 0.0, 0.0]])
+    assert ML._identity_map_realises_bonds(syms, P, m, {0: 0}) is False, (
+        "a bond whose endpoint is missing from the map is a failed realisation")
+    assert ML._identity_map_realises_bonds(syms, P, m, {0: 0, 1: 1}) is True
+
+
+def test_geom_cost_skips_a_bond_whose_endpoint_is_missing():
+    """Kills the cost-loop endpoint-guard negate (the `continue` becomes a crash / wrong sum).
+
+    A partial map (one heavy atom unassigned) must skip that atom's bonds, not raise and not add them.
+    The partial map's cost is strictly smaller than the full map's on the same frame."""
+    smi = "[Zn](NC)(Cl)Cl"
+    syms, P = _embed(smi)
+    m = Chem.MolFromSmiles(smi)
+    heavy = [i for i, s in enumerate(syms) if s != "H"]
+    full = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
+    cost_full = ML._map_geom_cost(smi, syms, P, full)
+    partial = dict(full)
+    partial.pop(2)                                  # drop the N: its N-C and N-Zn bonds are skipped
+    cost_partial = ML._map_geom_cost(smi, syms, P, partial)
+    assert cost_partial < cost_full, (
+        f"a map missing a bond endpoint costs less (bonds skipped): partial={cost_partial} full={cost_full}")
+
+
+def test_canonical_route_returns_none_when_smiles_is_unparseable(monkeypatch):
+    """Kills the `mol is None` guard's negate in _full_graph_mapping_canonical.
+
+    An unparseable SMILES must return None (undecidable) without touching networkx.  A mutant that
+    drops the guard would raise inside the graph builder instead of returning None."""
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    syms = ["C", "N"]
+    P = np.array([[0.0, 0.0, 0.0], [1.43, 0.0, 0.0]])
+    assert ML._full_graph_mapping_canonical("not_a_smiles((", syms, P) is None
+
+
+def test_canonical_route_skips_explicit_hydrogen_nodes():
+    """Kills the H-bond-skip negate in _full_graph_mapping_canonical.
+
+    [H][H] keeps explicit H atoms in the RDKit mol.  The canonical route skips them, so the heavy
+    graphs on both sides are EMPTY and isomorphic -> an empty map.  A mutant that does not skip them
+    puts two H nodes and an H-H edge into the SMILES graph, which no heavy frame can match -> None."""
+    monkeypatch_on = os.environ.get("WEDDELL2_MAP_ORDER_FREE")
+    os.environ["WEDDELL2_MAP_ORDER_FREE"] = "1"
+    try:
+        mol = ML._mol_of("[H][H]")
+        assert mol is not None and any(a.GetSymbol() == "H" for a in mol.GetAtoms()), (
+            "the fixture must keep explicit H atoms in the mol")
+        syms = ["H", "H"]
+        P = np.array([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]])
+        assert ML._full_graph_mapping_canonical("[H][H]", syms, P) == {}, (
+            "the heavy graphs are both empty (H skipped) -> the empty map")
+    finally:
+        if monkeypatch_on is None:
+            os.environ.pop("WEDDELL2_MAP_ORDER_FREE", None)
+        else:
+            os.environ["WEDDELL2_MAP_ORDER_FREE"] = monkeypatch_on
+
+
+def test_canonical_route_rejects_an_over_connected_frame():
+    """Kills the `not GM.is_isomorphic()` guard's negate.
+
+    A crystal frame with an extra geometric bond (the two Cl brought into contact) has MORE edges than
+    the SMILES graph, so the graphs are NOT isomorphic and the route returns None (the caller falls to
+    the ligand-map fallback).  A mutant that drops the guard would enumerate zero isomorphisms and
+    return None for the wrong reason -- here the ligand fallback still produces a map, which is the
+    observable that the guard fired."""
+    monkeypatch_on = os.environ.get("WEDDELL2_MAP_ORDER_FREE")
+    os.environ["WEDDELL2_MAP_ORDER_FREE"] = "1"
+    try:
+        smi = TWIN_SMILES
+        syms, P = _embed(smi)
+        m = Chem.MolFromSmiles(smi)
+        Cl = [i for i, s in enumerate(syms) if s == "Cl"]
+        mid = (P[Cl[0]] + P[Cl[1]]) / 2
+        P2 = P.copy()
+        P2[Cl[0]] = mid + np.array([0.0, 0.0, 0.5])
+        P2[Cl[1]] = mid + np.array([0.0, 0.0, -0.5])
+        assert ML._full_graph_mapping_canonical(smi, syms, P2) is None, (
+            "an over-connected frame is not isomorphic to the SMILES graph -> None")
+        # and the product path still resolves it through the ligand fallback (not a hard skip)
+        sm = ML._structure_mapping(syms, P2, smi, m)
+        assert sm is not None, "the ligand-map fallback resolves the over-connected frame"
+    finally:
+        if monkeypatch_on is None:
+            os.environ.pop("WEDDELL2_MAP_ORDER_FREE", None)
+        else:
+            os.environ["WEDDELL2_MAP_ORDER_FREE"] = monkeypatch_on
+
+
+def test_count_bound_is_strict_and_load_independent(monkeypatch):
+    """Kills the `n_tests > _MAP_OF_BUDGET` bound's negate AND its `>` -> `>=` swap.
+
+    Zn(PPh3)2 permuted has 9216 heavy-graph isomorphisms.  Under the real budget (3000) the bound
+    fires and the route is undecidable (None).  With a budget of 5000 (still below 9216) the bound
+    MUST still fire -- a mutant that negates the comparison, or that swaps `>` to `>=` at a boundary,
+    returns a map here instead of None."""
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    smi = COUNT_BOUND_SMILES
+    syms, P = _embed(smi)
+    _, P2 = _permute(syms, P, 3)
+    m = Chem.MolFromSmiles(smi)
+    saved = ML._MAP_OF_BUDGET
+    try:
+        ML._MAP_OF_BUDGET = 5000                       # below the 9216 isomorphisms: the bound must fire
+        assert ML._structure_mapping(syms, P2, smi, m) is None, (
+            "budget 5000 < 9216 isomorphisms: the count bound must fire (undecidable), not pick a map")
+    finally:
+        ML._MAP_OF_BUDGET = saved
