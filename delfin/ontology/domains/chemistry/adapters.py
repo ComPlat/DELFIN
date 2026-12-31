@@ -24,9 +24,11 @@ from delfin.ontology.core.quantity import Quantity
 from delfin.ontology.domains.chemistry.model import (
     Calculation,
     Compound,
+    ConformerEnsemble,
     Program,
     Property,
     Species,
+    Spectrum,
     Structure,
 )
 
@@ -325,3 +327,253 @@ def provenance_from_record(record: Mapping[str, Any]) -> Provenance:
     )
     return Provenance(entities=tuple(entities), activities=(activity,),
                       agents=(program,) if program is not None else ())
+
+
+# ---------------------------------------------------------------------------
+# The seven step-2 result adapters
+#
+# Each is a pure function of a result object DELFIN already builds: it reads
+# the fields the reader holds and writes ontology objects, never re-parses the
+# output itself and never converts a printed number. A value the result does
+# not carry stays ABSENT -- an empty tuple, an omitted condition -- rather
+# than a zero or a placeholder: a zero is a measurement, and an absent
+# reading is not one.
+# ---------------------------------------------------------------------------
+
+
+def nmr_spectrum_from_nmr_result(nmr_result, calc_id: str) -> Spectrum:
+    """One NMR spectrum from ``delfin.nmr_spectrum.NMRResult``.
+
+    Axis: the chemical shift ``delta = sigma_ref - sigma_calc`` the reader
+    already computed (``NMRShielding.chemical_shift``, ppm), one line per
+    parsed nucleus, position = shift in ppm and intensity = the isotropic
+    shielding the summary printed (also ppm: the summary's own column). The
+    TMS reference the parse used is a CONDITION, because a shift against an
+    unstated zero is not a shift; when the record carries none, no reference
+    condition is written rather than the module default invented as if the
+    record had stated it. ``j_couplings`` are not lines of this spectrum: a
+    coupling is a splitting between two nuclei, not a position on the shift
+    axis, so it stays in the source record.
+    """
+    lines = []
+    for shielding in nmr_result.shieldings:
+        # The reference each shielding was parsed with, frozen into the
+        # record (NMRShielding.tms_ref): a condition OF the shift, not of
+        # the spectrum object. A record that carries none gets no condition
+        # -- the module default is not stated as if the record had it.
+        conditions = {}
+        ref = shielding.tms_ref
+        if ref is None and nmr_result.tms_ref is not None:
+            ref = nmr_result.tms_ref
+        if ref is not None:
+            conditions["tms_reference_ppm"] = ref
+        shift = Quantity(value=shielding.chemical_shift, unit="ppm",
+                         conditions=conditions)
+        isotropic = Quantity(value=shielding.isotropic_ppm, unit="ppm",
+                             conditions=conditions)
+        lines.append((shift, isotropic))
+    return Spectrum(
+        id=f"spectrum-{calc_id}-nmr",
+        label=f"{calc_id}-nmr",
+        spectrum_type="NMR",
+        property_kind="chemical_shift",
+        axis_unit="ppm",
+        lines=tuple(lines),
+        of=calc_id,
+        generated_by=(calc_id,),
+    )
+
+
+def uv_vis_spectrum_from_transitions(transitions, calc_id: str) -> Spectrum:
+    """One UV-vis stick spectrum from ``delfin.uv_vis_spectrum.Transition``.
+
+    Axis: the transition energy in eV (``Transition.energy_ev``, the number
+    the TDDFT block printed), intensity: the oscillator strength (``fosc``,
+    a pure number in ``1``). No broadening is written: a stick spectrum is a
+    legitimate object (model.py, ``Spectrum``) and the reader holds no FWHM
+    -- inventing one would be the defect the draft's completeness rule is
+    about. The wavelength and cm-1 columns of the same line are conditions
+    of the line's energy, not separate spectra: one transition is one number
+    in three unit spellings, and the eV spelling is the one the kind states.
+    """
+    lines = []
+    for transition in transitions:
+        position = Quantity(value=transition.energy_ev, unit="eV")
+        intensity = Quantity(value=transition.fosc, unit="1")
+        lines.append((position, intensity))
+    return Spectrum(
+        id=f"spectrum-{calc_id}-uv-vis",
+        label=f"{calc_id}-uv-vis",
+        spectrum_type="UV-Vis",
+        property_kind="transition_energy",
+        axis_unit="eV",
+        lines=tuple(lines),
+        of=calc_id,
+        generated_by=(calc_id,),
+    )
+
+
+def ir_spectrum_from_modes(modes, calc_id: str) -> Spectrum:
+    """One IR stick spectrum from ``delfin.ir_spectrum.IRMode``.
+
+    Axis: the mode wavenumber in cm-1 (``IRMode.frequency_cm1``), intensity:
+    the integrated absorption in km/mol (``IRMode.intensity_km_mol``), the
+    two columns ORCA's IR SPECTRUM table prints. No broadening: as for the
+    UV-vis spectrum, the reader holds no FWHM and one is not invented. The
+    sign of a frequency is kept as the reader gives it (an imaginary mode is
+    negative); the spectrum does not re-judge it.
+    """
+    lines = []
+    for mode in modes:
+        position = Quantity(value=mode.frequency_cm1, unit="cm-1")
+        intensity = Quantity(value=mode.intensity_km_mol, unit="km/mol")
+        lines.append((position, intensity))
+    return Spectrum(
+        id=f"spectrum-{calc_id}-ir",
+        label=f"{calc_id}-ir",
+        spectrum_type="IR",
+        property_kind="wavenumber",
+        axis_unit="cm-1",
+        lines=tuple(lines),
+        of=calc_id,
+        generated_by=(calc_id,),
+    )
+
+
+def redox_potential_property(potential_v: Optional[float], calc_id: str,
+                             transition: str, reference: str,
+                             solvent: str = "") -> Property:
+    """One redox potential from ``delfin.cli_calculations``' output, in V.
+
+    The value is what ``calculate_redox_potentials`` /
+    ``select_final_potentials`` already returned (``transition`` names which:
+    ``E_ox``, ``E_red``, ``E_ox_2`` ...); the adapter reads the number and
+    states it in ``V``, the unit the reader works in. A ``None`` -- the
+    reader's own "this charge state was not computed" -- is REFUSED rather
+    than written as a zero property: ``select_final_potentials`` returns None
+    for an absent method, and a zero volt potential is a number, not an
+    absence.
+
+    The reference electrode and the solvent are the property's stated
+    conditions: the kind ``redox_potential`` is defined as "against a NAMED
+    reference electrode in a NAMED solvent" (property_kinds.py), and a
+    potential with neither is a defect this adapter surfaces by refusing an
+    empty reference instead of defaulting it to SHE.
+    """
+    if potential_v is None:
+        raise ValueError(
+            f"the redox reader returned None for {transition!r} of "
+            f"{calc_id!r}: that charge state was not computed, and a "
+            "property would state a number where the record states none")
+    if not reference or not str(reference).strip():
+        raise ValueError(
+            f"the redox potential of {calc_id!r} names no reference "
+            "electrode; 'V vs SHE' and 'V vs Fc/Fc+' are one unit and two "
+            "different results, so an unnamed reference is refused")
+    conditions = {"reference_electrode": str(reference).strip()}
+    if solvent and str(solvent).strip():
+        conditions["solvent"] = str(solvent).strip()
+    quantity = Quantity(value=potential_v, unit="V", conditions=conditions)
+    return Property(
+        id=f"property-{calc_id}-redox-{transition}",
+        label=f"{calc_id}-redox-{transition}",
+        property_kind="redox_potential",
+        value=quantity,
+        reference=str(reference).strip(),
+        generated_by=(calc_id,),
+    )
+
+
+def spin_contamination_property(deviation: Optional[float],
+                                calc_id: str) -> Property:
+    """The <S**2> deviation of an OCCUPIER run, from ``delfin.occupier``.
+
+    Reads the deviation the run's reader produced
+    (``occupier._orca_s2_deviation``, through ``delfin.parser``): <S**2>
+    minus the ideal S*(S+1), a pure number in ``1``. ``None`` -- a
+    closed-shell run with no UHF block, a failed run, a missing file -- is
+    REFUSED rather than written as ``0.0``: the reader's None means "no
+    measurement was made", and a zero deviation would claim a clean
+    measurement that was never taken.
+    """
+    if deviation is None:
+        raise ValueError(
+            f"the OCCUPIER reader returned None for {calc_id!r}: no UHF "
+            "spin-contamination block was read (closed shell, failed run or "
+            "missing file), and a deviation of zero would claim a "
+            "measurement that was never taken")
+    quantity = Quantity(value=deviation, unit="1")
+    return Property(
+        id=f"property-{calc_id}-spin-contamination",
+        label=f"{calc_id}-spin-contamination",
+        property_kind="spin_contamination",
+        value=quantity,
+        generated_by=(calc_id,),
+    )
+
+
+def conformer_ensemble_from_crest_frames(frames, ensemble_path: str,
+                                         temperature_k: Optional[float] = None,
+                                         ) -> ConformerEnsemble:
+    """One CREST ensemble from ``crest_ensemble.parse_ensemble``' frames.
+
+    Reads the frames the existing reader returned (``energy_Eh`` in Hartree,
+    the xtb search surface) and states the ensemble's members and weights.
+    Weights are written ONLY when a temperature is given and
+    ``crest_ensemble.boltzmann_weights`` could be asked for them -- the
+    adapter does not re-implement the Boltzmann factor, and an ensemble
+    without a stated temperature carries no weight rather than a weight at
+    an assumed one. The members keep the reader's frame order (CREST ranks
+    them, lowest first); the adapter neither re-orders nor re-weights them.
+    """
+    if not frames:
+        raise ValueError(
+            f"the CREST ensemble at {ensemble_path!r} has no frames: an "
+            "empty ensemble is a missing result, not a result of nothing")
+    if temperature_k is not None:
+        from delfin.tools.adapters.crest_ensemble import boltzmann_weights
+        weights_raw = boltzmann_weights(frames, temperature_k)
+    else:
+        weights_raw = None
+    members = tuple(f"conformer-{index}" for index in range(len(frames)))
+    weights = ()
+    if weights_raw is not None:
+        # The temperature is a condition OF every weight: a Boltzmann
+        # fraction at an unstated temperature is not a weight.
+        weights = tuple(
+            (member, Quantity(value=w, unit="1",
+                              conditions={"temperature_k": temperature_k}))
+            for member, w in zip(members, weights_raw))
+    return ConformerEnsemble(
+        id=f"ensemble-{ensemble_path}",
+        label=f"ensemble-{ensemble_path}",
+        members=members,
+        weights=weights,
+        energy_window=None,
+    )
+
+
+def energetic_span_property(span, calc_id: str) -> Property:
+    """The energetic span of one pathway, from ``gibbs_profile.analysis``.
+
+    Reads ``types.Span`` (``delta_e`` in kcal/mol, the route's unit) and
+    states it in ``kcal/mol``. The TDTS and TDI names are conditions of the
+    property, not of its value: they say WHICH pair produced the barrier,
+    and the barrier itself is the number. ``dg_r`` (the reaction free energy
+    the cycle wrap-around adds) is recorded alongside when the pathway is a
+    cycle, because a span quoted without it cannot be reproduced from the
+    profile.
+    """
+    conditions = {"tdts": str(span.tdts), "tdi": str(span.tdi),
+                  "pathway": str(span.pathway)}
+    if span.dg_r is not None:
+        conditions["dg_r_kcal_mol"] = span.dg_r
+    quantity = Quantity(value=span.delta_e, unit="kcal/mol",
+                        conditions=conditions)
+    return Property(
+        id=f"property-{calc_id}-energetic-span",
+        label=f"{calc_id}-energetic-span",
+        property_kind="energetic_span",
+        value=quantity,
+        generated_by=(calc_id,),
+    )

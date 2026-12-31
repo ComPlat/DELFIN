@@ -89,6 +89,27 @@ CHEMISTRY_UNITS = (
                        "calorie (exact), per mole"),
     UnitDef("cm-1", "molar_energy", WAVENUMBER_MOLAR_J,
             derivation="h * c * (100 m^-1) times N_A"),
+    # ---- the dimensionless ratio of the NMR shift scale --------------------
+    # ORCA's CHEMICAL SHIELDING SUMMARY is in ppm, and a chemical shift is
+    # delta = sigma_ref - sigma_calc in the SAME ppm: 1 ppm = 1e-6, a pure
+    # number ratio. It is its OWN dimension, not part of ``dimensionless``:
+    # the core registers ``1`` as that dimension's only factor-1 base and a
+    # second base is refused, and a rule must not compare a shift (5e-6 as a
+    # pure number) with a Boltzmann fraction (0.62) as if both were
+    # "dimensionless". The factor is the SI prefix micro, exact, and the
+    # unit is its own dimension's base (factor 1 in that dimension, the
+    # micro carried by the code).
+    UnitDef("ppm", "ratio_ppm", 1.0, base=True,
+            derivation="the SI prefix micro (1e-6) as a pure ratio; the unit "
+                       "ORCA's NMR shieldings and chemical shifts are stated "
+                       "in"),
+    # ---- molar absorptivity of an IR mode ----------------------------------
+    # ORCA's IR SPECTRUM table prints intensities in km/mol (integrated
+    # absorption per mole). A molar energy dimension would be the wrong
+    # dimension for it; this is its own, base factor 1.
+    UnitDef("km/mol", "molar_absorption", 1.0, base=True,
+            derivation="kilometre per mole, the unit ORCA prints IR "
+                       "intensities in"),
     # ---- length (base: m, registered by core) -----------------------------
     UnitDef("Ang", "length", 1e-10, derivation="Angstrom = 1e-10 m"),
     # ---- electric dipole moment (base: C m, registered by core) -----------
