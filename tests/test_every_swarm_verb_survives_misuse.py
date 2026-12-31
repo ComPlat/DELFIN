@@ -129,6 +129,15 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     "weakness fix": ("arguments",),
     "weakness report": ("arguments",),
     "weakness findings-per-pr": ("arguments",),
+    # -- this package's own verbs (a-ops-wave-start) --------------------------
+    # `wave force-approve` writes the force approval only with a terminal and
+    # otherwise STARTS the forced wave, so only the argparse refusals are
+    # driven here (the same reason `wave approve` carries one row).
+    "wave force-approve": ("arguments",),
+    # `queue start-next` starts the queue's head run through the start gate;
+    # with a queue file the gate refuses, no session is launched (the gate
+    # refusals are the package's own tests, tests/test_a_start_gate_refuses*).
+    "queue start-next": ("arguments",),
 }
 
 #: Rows this package may expose but not fix: the refusal lives behind a layer
