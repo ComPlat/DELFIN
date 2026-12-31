@@ -152,3 +152,110 @@ def test_the_cli_refuses_an_unsigned_plan(lab, tmp_path, capsys):
     err = capsys.readouterr().err
     assert rc == 1
     assert "approval" in err
+
+
+# -- the boundary cases of the plan half of the store --------------------------
+#
+# Each test pins one decision of ``file_plan_request``/``plan_approval_for``
+# at its boundary, so the choice the code makes is the choice asserted --
+# not merely "some approval works".
+
+
+def test_filing_never_returns_a_request_of_another_plan(lab):
+    """file_plan_request files a NEW request when the stored one does not
+    match: a different digest is not this plan's request."""
+    from delfin.lab import approvals, store
+    k = _kernel()
+    wf = _wf()
+    binding = approvals.plan_binding(k.manifest, wf, person="alice",
+                                     run_id="run-stale")
+    other = approvals.plan_binding(k.manifest, wf, person="bob",
+                                   run_id="run-stale")
+    with store.state() as doc:
+        stale = approvals.file_plan_request(doc, digest_=other, person="bob",
+                                            run_id="run-stale",
+                                            now=store.now())
+        stale["expires"] = 0.0              # expired beyond any now
+        fresh = approvals.file_plan_request(doc, digest_=binding,
+                                            person="alice", run_id="run-stale",
+                                            now=store.now())
+        # the stale request is NOT this plan's: a new one is filed
+        assert fresh["id"] != stale["id"]
+        assert fresh["digest"] == binding
+
+
+def test_a_request_expiring_exactly_now_is_not_live(lab):
+    """The expiry gate is strict: a request whose expiry equals ``now`` is
+    not live, so a new one is filed for it."""
+    from delfin.lab import approvals, store
+    k = _kernel()
+    wf = _wf()
+    binding = approvals.plan_binding(k.manifest, wf, person="alice",
+                                     run_id="run-exp")
+    now = store.now()
+    with store.state() as doc:
+        first = approvals.file_plan_request(doc, digest_=binding,
+                                            person="alice", run_id="run-exp",
+                                            now=now)
+        first["expires"] = now              # expires exactly at now
+        again = approvals.file_plan_request(doc, digest_=binding,
+                                            person="alice", run_id="run-exp",
+                                            now=now)
+        assert again["id"] != first["id"]
+
+
+def test_the_most_recent_grant_of_a_digest_is_the_one_checked(lab):
+    """Two granted approvals of one digest, granted at the SAME time: the
+    tie keeps the earlier-keyed record (the code uses a strict ``>``), and
+    that is the one :func:`plan_approval_for` returns."""
+    from delfin.lab import approvals, store
+    k = _kernel()
+    wf = _wf()
+    binding = approvals.plan_binding(k.manifest, wf, person="alice",
+                                     run_id="run-tie")
+    now = store.now()
+    with store.state() as doc:
+        rec = approvals.file_plan_request(doc, digest_=binding,
+                                          person="alice", run_id="run-tie",
+                                          now=now)
+        # a second granted record for the SAME digest, same grant time, but
+        # a key that sorts AFTER the first (ids are random hex; both are
+        # forced here so the iteration order is the key order, which the
+        # store guarantees with sort_keys)
+        twin = dict(rec)
+        twin["id"] = "lab-plan-zz-tie-0"        # sorts after any hex id
+        twin["granted"] = rec.get("granted", 0)  # equal: the tie case
+        twin["status"] = "granted"
+        twin["expires"] = now + 3600
+        doc["approvals"][twin["id"]] = twin
+    first_id = rec["id"]
+    approvals.grant(first_id, approver="alice", now=now)
+    with store.state() as doc:
+        doc["approvals"][twin["id"]]["granted"] = now   # equal grant times
+        found, why = approvals.plan_approval_for(doc, binding,
+                                                 person="alice", now=now + 1)
+    assert why == "", why
+    assert found["id"] == first_id, (found["id"], first_id, twin["id"])
+
+
+def test_a_grant_expiring_exactly_now_is_expired(lab):
+    """The grant expiry gate is inclusive: a grant whose expiry equals
+    ``now`` is expired, not live."""
+    from delfin.lab import approvals, store
+    k = _kernel()
+    wf = _wf()
+    binding = approvals.plan_binding(k.manifest, wf, person="alice",
+                                     run_id="run-exp2")
+    now = store.now()
+    with store.state() as doc:
+        rec = approvals.file_plan_request(doc, digest_=binding,
+                                          person="alice", run_id="run-exp2",
+                                          now=now)
+    rid = rec["id"]
+    approvals.grant(rid, approver="alice", now=now)
+    with store.state() as doc:
+        doc["approvals"][rid]["expires"] = now      # expires exactly at now
+        found, why = approvals.plan_approval_for(doc, binding,
+                                                 person="alice", now=now)
+    assert found is None
+    assert "expired" in why
