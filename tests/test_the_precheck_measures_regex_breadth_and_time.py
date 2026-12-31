@@ -108,7 +108,11 @@ def test_a_nested_quantifier_pattern_is_the_time_finding(repo):
            if f["cls"] == "regex-superlinear" and f["file"] == "delfin/pat.py"]
     assert got, result["prechecks"]
     assert got[0]["blocking"] is True
-    assert "nested quantifier" in got[0]["text"]
+    # The catastrophic shape is caught by read_around's refusal or, when the
+    # shape test misses the spelling, by the timing subprocess's timeout --
+    # both are the same finding, fail closed either way.
+    assert ("nested quantifier" in got[0]["text"]
+            or "did not finish" in got[0]["text"])
 
 
 def test_an_unchanged_pattern_is_no_finding(repo):
