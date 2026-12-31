@@ -940,3 +940,36 @@ def test_the_reflog_scan_follows_no_link_at_its_top(world, tmp_path):
     own.symlink_to(elsewhere)
     got = MO._member_reflogs(world["common"] / "worktrees" / "t1", world["common"], "w999", "t1")
     assert all("secret" not in str(p) for p in got), got
+
+
+def test_the_reflog_scan_reads_a_bounded_total_however_many_files(world, monkeypatch):
+    """Each reflog file was capped, their number was not: a member that wrote
+    many files of distinct ids into its own reflog directory had the tick
+    read every one into memory and ask git about all of them, each tick."""
+    monkeypatch.setattr(MO, "MAX_REFLOG", 8192)
+    own = world["common"] / "logs" / "refs" / "heads" / "wave" / "w999" / "t1"
+    own.mkdir(parents=True, exist_ok=True)
+    for f in range(40):
+        lines = "".join(f"{os.urandom(20).hex()} {os.urandom(20).hex()} t <t@x> 1 +0000\tx\n"
+                        for _ in range(120))
+        (own / f"r{f:02d}").write_text(lines)
+    asked = []
+    real = MO._missing
+
+    def counting(repo, shas):
+        asked.append(len(shas))
+        return real(repo, shas)
+    monkeypatch.setattr(MO, "_missing", counting)
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    MO.worktree_missing("w999", world["repo"], world["common"], state, world["run_dir"])
+    assert asked and max(asked) <= 2 * 8192 // 80 + 4, asked
+
+
+def test_the_reflog_scan_lists_a_bounded_number_of_files(world, monkeypatch):
+    monkeypatch.setattr(MO, "MAX_REFLOGS", 5)
+    own = world["common"] / "logs" / "refs" / "heads" / "wave" / "w999" / "t1"
+    own.mkdir(parents=True, exist_ok=True)
+    for f in range(12):
+        (own / f"r{f:02d}").write_text("")
+    got = MO._member_reflogs(world["common"] / "worktrees" / "t1", world["common"], "w999", "t1")
+    assert len(got) == 5, got

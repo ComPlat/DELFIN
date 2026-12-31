@@ -395,17 +395,22 @@ def _missing(repo, shas: list[str]) -> set[str]:
     return {ln.split()[0] for ln in out.stdout.splitlines() if ln.endswith(" missing")}
 
 
-#: The most bytes read of one reflog file of a member (its own: it can make
-#: it any size; an entry past this is not imported and only warns in gc).
+#: The most bytes read of a member's reflogs in one scan, all its files
+#: together (its own: it can make them any size and any number; an entry
+#: past this is not imported and only warns in gc).
 MAX_REFLOG = 4 << 20
+#: The most reflog files of one member a scan reads (one per branch of its own).
+MAX_REFLOGS = 256
 #: Per run: ``{tid: stamp}`` of each member's index and reflogs at the last
 #: scan (:func:`worktree_missing`), in the run directory.
 _SCANNED = ".objects-worktrees.json"
 
 
-def _ids_in(path: Path, hexlen: int) -> tuple[set, list]:
+def _ids_in(path: Path, hexlen: int, limit: int | None = None) -> tuple[set, list]:
     """The object ids reflog file ``path`` names (no link followed, at most
-    :data:`MAX_REFLOG` bytes) and its ``[size, mtime_ns]``; empty for none."""
+    ``limit`` bytes, :data:`MAX_REFLOG` by default) and its ``[size,
+    mtime_ns]``; empty for none."""
+    limit = MAX_REFLOG if limit is None else max(0, limit)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -414,7 +419,7 @@ def _ids_in(path: Path, hexlen: int) -> tuple[set, list]:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode):
             return set(), []
-        data = fh.read(MAX_REFLOG).decode("ascii", errors="replace")
+        data = fh.read(limit).decode("ascii", errors="replace")
     ids = {w for ln in data.splitlines() for w in ln.split()[:2]
            if len(w) == hexlen and set(w) <= _HEX and w.strip("0")}
     return ids, [st.st_size, st.st_mtime_ns]
@@ -423,7 +428,7 @@ def _ids_in(path: Path, hexlen: int) -> tuple[set, list]:
 def _member_reflogs(admin: Path, common: Path, run: str, tid: str) -> list[Path]:
     """The member's reflogs: its worktree's ``HEAD`` and those of its own
     branches (``refs/heads/wave/<run>/<tid>[/...]``), no directory link
-    followed."""
+    followed, at most :data:`MAX_REFLOGS` files."""
     found = [admin / "logs" / "HEAD"]
     own = common / "logs" / "refs" / "heads" / "wave" / run / tid
     if os.path.islink(own):              # os.walk follows a link at its top
@@ -431,6 +436,8 @@ def _member_reflogs(admin: Path, common: Path, run: str, tid: str) -> list[Path]
     for top, subs, files in os.walk(own, followlinks=False):
         found += [Path(top) / f for f in sorted(files)]
         subs.sort()
+        if len(found) >= MAX_REFLOGS:
+            return found[:MAX_REFLOGS]
     return found
 
 
@@ -474,9 +481,10 @@ def _scan_member(run, repo, common: Path, d: Path, tid: str, a, snap: dict, seen
         admin = ref_guard._admin_of(regs["all"], wt)
     if not admin:
         return set(), []
-    named, stamp = set(), []
+    named, stamp, left = set(), [], MAX_REFLOG      # one budget for all its reflogs
     for log in _member_reflogs(Path(admin), common, run, tid):
-        ids, st = _ids_in(log, hexlen)
+        ids, st = _ids_in(log, hexlen, left)
+        left -= min(st[0], left) if st else 0
         named |= ids
         stamp.append([str(log), *st])
     head, st = _ids_in(Path(admin) / "HEAD", hexlen)
