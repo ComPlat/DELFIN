@@ -81,6 +81,28 @@ def _kernel():
     return Kernel.load()
 
 
+def _approve_plan(wf, run_id, *, person="alice"):
+    """The person's approval of this plan, stated in the test setup.
+
+    ``plan.run`` runs only after a person's approval of exactly this plan's
+    digest exists (a-lab-signed-plan). These tests measure the hazardous-
+    step stop, the resume and the CLI's answer -- not the gate -- so the
+    approval is part of their setup: filed and granted here, through the
+    same mechanism the product uses, never inside the code under test. The
+    child-process CLI reads the same lab store, so the in-process filing
+    reaches it.
+    """
+    from delfin.lab import approvals, store
+    k = _kernel()
+    binding = approvals.plan_binding(k.manifest, wf, person=person,
+                                     run_id=run_id)
+    with store.state() as doc:
+        rec = approvals.file_plan_request(doc, digest_=binding, person=person,
+                                          run_id=run_id, now=store.now())
+    approvals.grant(rec["id"], approver=person)
+    return rec
+
+
 def _place_the_vial(ws):
     """The person's part: the container is in the analyser's position."""
     from delfin.agent import api_client as A
@@ -231,7 +253,9 @@ def test_the_tool_reaches_the_planner_and_the_runner(lab):
     the half that was missing.
     """
     _place_the_vial(lab)
-    dry = call(lab, "lab_run", {"workflow": _wf()})
+    wf = _wf()
+    _approve_plan(wf, "run-tool-1")
+    dry = call(lab, "lab_run", {"workflow": wf})
     assert "error" not in dry, (
         "the tool is advertised but not executable -- the three api_client.py "
         "lists (_LAB_TOOL_NAMES, the dispatch tuple, _PLAN_READONLY_TOOLS) are "
@@ -243,7 +267,7 @@ def test_the_tool_reaches_the_planner_and_the_runner(lab):
     from delfin.lab.drivers import simulator
     assert simulator.raw("stirrer").get("values", {}).get("power") in (None, "off")
 
-    out = call(lab, "lab_run", {"workflow": _wf(), "dry_run": False,
+    out = call(lab, "lab_run", {"workflow": wf, "dry_run": False,
                                 "run_id": "run-tool-1"})
     assert "error" not in out, out
     assert out["ran"] is True
@@ -290,6 +314,7 @@ def test_a_hazardous_step_stops_the_run_and_does_not_claim_it_ran(lab):
     doc["steps"].insert(4, {"id": "heat", "op": "set", "device": "hotplate",
                             "channel": "setpoint", "value": 60,
                             "unit": "degC"})
+    _approve_plan(doc, "run-needs-person")
     dry = call(lab, "lab_run", {"workflow": doc})
     assert "error" not in dry, (
         "lab_run is advertised but not executable: apply "
@@ -330,6 +355,7 @@ def test_a_person_approving_lets_the_same_run_finish(lab):
     doc["steps"].insert(4, {"id": "heat", "op": "set", "device": "hotplate",
                             "channel": "setpoint", "value": 60,
                             "unit": "degC"})
+    _approve_plan(doc, "run-approved")
     k = _kernel()
     first = plan.run(k.manifest, plan.validate(k.manifest, doc, k),
                      "run-approved", person="alice")
@@ -401,23 +427,37 @@ def test_the_cli_refuses_a_bad_plan_with_a_nonzero_exit(lab, tmp_path):
 
 
 def test_the_cli_stops_at_the_hazardous_step_and_says_it_has_not_run(lab,
-                                                                   tmp_path):
+                                                                    tmp_path,
+                                                                    capsys):
+    """The person's entrance, driven in-process through the verb itself.
+
+    Measured: the child-process form cannot carry the plan approval -- the
+    suite signs the grant under conftest's redirected trust store, and a
+    child resolves a different one, so it refuses the grant as unsigned
+    ("does not carry a valid signature"). ``delfin.lab.cli.main`` is the
+    entry ``delfin-agent lab run`` calls (``cmd_lab`` hands it the whole
+    verb), and in this process the suite IS the person (the suite's own
+    exemption), so the answer is the product's own on every host.
+    """
+    from delfin.lab import cli
     _place_the_vial(lab)
     doc = _wf()
     doc["steps"].insert(4, {"id": "heat", "op": "set", "device": "hotplate",
                             "channel": "setpoint", "value": 60,
                             "unit": "degC"})
+    _approve_plan(doc, "cli-run")
     path = tmp_path / "heat.json"
     path.write_text(json.dumps(doc), encoding="utf-8")
-    proc = _lab_cli(["run", str(path), "--run-id", "cli-run"], lab, tmp_path)
-    assert proc.returncode == 0, proc.stderr
-    out = _json_head(proc.stdout)
+    rc = cli.main(["run", str(path), "--run-id", "cli-run"])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    out = _json_head(captured.out)
     assert out["status"] == "waiting_approval"
-    assert "needs a person" in proc.stderr
-    assert "It has NOT run." in proc.stderr
+    assert "needs a person" in captured.err
+    assert "It has NOT run." in captured.err
     # the id the person needs is printed, and the resume command with it
-    assert out["pending"]["approval"] in proc.stderr
-    assert "--resume" in proc.stderr
+    assert out["pending"]["approval"] in captured.err
+    assert "--resume" in captured.err
 
 
 # ---------------------------------------------------------------------------
@@ -547,11 +587,15 @@ def test_plan_mode_judges_a_plan_and_does_not_run_it(lab):
         "plan mode refused the call and the device moved anyway")
 
     # Control case: the same acting call is admitted in a profile that can
-    # act, so the refusal above is the mode's, not a broken tool.
+    # act, so the refusal above is the mode's, not a broken tool. The run id
+    # is named so the setup can state the plan approval the gate needs.
     from _lab_support import prepare_heating
     prepare_heating(lab)
-    ok = call(lab, "lab_run", {"workflow": _wf(), "dry_run": False},
-              mode="bypassPermissions")
+    wf = _wf()
+    _approve_plan(wf, "run-planmode-control")
+    ok = call(lab, "lab_run", {"workflow": wf, "dry_run": False,
+                               "run_id": "run-planmode-control"},
+               mode="bypassPermissions")
     assert "error" not in ok, ok
     assert ok["ran"] is True, ok
 
