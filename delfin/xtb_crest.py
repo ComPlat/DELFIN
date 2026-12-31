@@ -44,6 +44,27 @@ def _resolve_global_job_limits(requested_cores: int, requested_maxcore: int | No
 
 OK_MARKER = "ORCA TERMINATED NORMALLY"
 
+#: The line CREST writes as it ends by itself (CREST 2.x and 3.x, the last line
+#: of its output).  A run that was killed or crashed never writes it, but it has
+#: already written an intermediate crest_best.xyz -- so that file alone does not
+#: say a run finished.
+CREST_NORMAL_END = "CREST terminated normally."
+#: How much of the end of CREST.out is read for it (the line is the last one;
+#: the output of a long search runs to megabytes).
+_CREST_TAIL_BYTES = 64 * 1024
+
+
+def _crest_ended_normally(crest_out: Path) -> bool:
+    """True when the end of *crest_out* carries CREST's normal-termination line."""
+    try:
+        with Path(crest_out).open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _CREST_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    return CREST_NORMAL_END in tail
+
 _XYZ_COORD_LINE_RE = re.compile(
     r"^\s*[A-Za-z]{1,2}[A-Za-z0-9()]*\s+"      # Atom label, optional index
     r"[-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?\s+"  # X coordinate
@@ -582,10 +603,15 @@ def run_crest_workflow(PAL, solvent, charge, multiplicity, input_file="start.txt
     crest_out = work / "CREST.out"
     crest_best = work / "crest_best.xyz"
 
-    # recalc skip: reuse existing result if it is already present
-    if _recalc_on() and crest_best.exists() and crest_out.exists():
-        logging.info("[recalc] skipping CREST; crest_best.xyz already present.")
+    # recalc skip: reuse a result only when CREST finished it.  CREST.out is
+    # opened before the run and crest_best.xyz is written during it, so after a
+    # killed run both are there; the normal-termination line is not.
+    if _recalc_on() and crest_best.exists() and _crest_ended_normally(crest_out):
+        logging.info("[recalc] skipping CREST; CREST.out ended normally and crest_best.xyz is present.")
     else:
+        if _recalc_on() and crest_best.exists():
+            logging.info("[recalc] CREST.out has no normal end (%s); running CREST again.",
+                         CREST_NORMAL_END)
         # run CREST
         env = os.environ.copy()
         env["OMP_NUM_THREADS"] = str(crest_cores)
