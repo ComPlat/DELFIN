@@ -1164,10 +1164,9 @@ def acceptance_path(name: str, root: Path | str | None = None) -> Path:
     comes from a task file, and a task file is data.
     """
     base = (Path(root) if root else Path(os.getcwd())) / _ACCEPTANCE_DIR
-    candidate = resolved_within(base / str(name), base, include_root=False)
-    if candidate is None:
+    if (found := resolved_within(base / str(name), base, include_root=False)) is None:
         raise ValueError(f"acceptance script {name!r} is outside {base}")
-    return candidate
+    return found
 
 
 class _SetupFailed(RuntimeError):
@@ -1233,10 +1232,9 @@ def setup_path(name: str, root: Path | str | None = None) -> Path:
     name comes from a task file, and a task file is data.
     """
     base = (Path(root) if root else Path(os.getcwd())) / _SETUP_DIR
-    candidate = resolved_within(base / str(name), base, include_root=False)
-    if candidate is None:
+    if (found := resolved_within(base / str(name), base, include_root=False)) is None:
         raise ValueError(f"setup script {name!r} is outside {base}")
-    return candidate
+    return found
 
 
 def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:

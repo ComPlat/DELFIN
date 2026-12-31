@@ -359,8 +359,7 @@ def _member_target(root: Path, info: zipfile.ZipInfo, tail: str) -> Path:
             or '..' in tail.split('/')):
         raise _UnsafeArchive(f'{name} names a path outside the editor')
     base = root.resolve()
-    target = resolved_within(base / tail, base)
-    if target is None:
+    if (target := resolved_within(base / tail, base)) is None:
         raise _UnsafeArchive(f'{name} names a path outside the editor')
     return target
 
