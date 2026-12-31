@@ -2148,24 +2148,11 @@ def _command_head(seg: str) -> str:
 
 def _heredoc_end(text: str, m: tuple) -> int:
     """Where the here-document whose ``<<tag`` *m* (``_heredoc_delimiter``)
-    read ends: after its terminator line, or at the end of *text*. No slice
-    of the rest is made, so k here-documents cost their bodies, not k copies
-    of the text."""
-    tag, _quoted, strip_tabs, token_end = m
-    n = len(text)
-    nl = text.find("\n", token_end)
-    if nl == -1:
-        return n
-    pos = nl + 1
-    while pos < n:
-        e = text.find("\n", pos)
-        line = text[pos:e if e != -1 else n]
-        if (line.lstrip("\t") if strip_tabs else line).strip() == tag:
-            return e if e != -1 else n
-        if e == -1:
-            return n
-        pos = e + 1
-    return n
+    read ends: after its terminator line (``shell_words._heredoc_close``),
+    or at the end of *text*."""
+    nl = text.find("\n", m[3])
+    close = _heredoc_close(text, nl + 1, *m[:3]) if nl != -1 else None
+    return close[1] if close else len(text)
 
 
 def _shell_data_blanked(text: str) -> str:
@@ -5319,14 +5306,11 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
         if c == "\n" and pending:
             pos = i + 1
             for tag, strip_tabs, quoted in pending:
-                for line_start, line in _lines_from(cmd, pos):
-                    candidate = line.lstrip("\t") if strip_tabs else line
-                    if candidate.strip() == tag:
-                        bodies.append((pos, line_start, quoted))
-                        pos = line_start + len(line) + 1
-                        break
-                else:
+                close = _heredoc_close(cmd, pos, tag, quoted, strip_tabs)
+                if close is None:
                     return []
+                bodies.append((pos, close[0], quoted))
+                pos = close[1] + 1
             pending = []
             _close(i)
             spans, bodies = [], []
@@ -6255,33 +6239,16 @@ def _gh_api_write(cmd: str) -> str:
 _GH_ALIAS_HIDDEN_GROUPS = frozenset({"auth", "api", "config", "alias",
                                      "extension", "extensions", "ext"})
 _GH_ALIAS_RUNTIME_RE = re.compile(r"[$`]")
-_SHELL_OPERATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "|&",
-                              ";;", "&>", ">&"})
 
 
 def _simple_commands_quoted(cmd: str) -> list:
-    """Each simple command of *cmd* (and of the shell bodies it hands on)
-    as words, quotes kept together: ``gh alias set x 'a | b'`` keeps
-    ``a | b`` as one word, which ``_command_words`` (split on operators
-    first) does not. Leading assignments and wrappers dropped, as there."""
-    out = []
-    for line in _with_shell_bodies(cmd or "").split("\n"):
-        try:
-            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError:
-            tokens = line.split()
-        current: list = []
-        for tok in tokens + [";"]:
-            if tok in _SHELL_OPERATORS or set(tok) <= set(";&|()"):
-                found = _past_command_head(current)    # shell_words: one head walk
-                if found:
-                    out.append(found[0])
-                current = []
-            else:
-                current.append(tok)
-    return out
+    """Each simple command of *cmd* (and of the shell bodies, substitutions
+    and shell-read here-documents it runs) as words, quotes kept together
+    (``gh alias set x 'a | b'``): ``shell_words._command_words_wrapped``,
+    the one quote-aware walk and head walk, without the commands it marks
+    as data (``<<``). A line that walk gives up is refused by the gate."""
+    return [words for words, wrappers in _command_words_wrapped(cmd or "")
+            if "<<" not in wrappers]
 
 
 def _gh_alias_body_problem(expansion: str, shell: bool) -> str:
@@ -23489,6 +23456,8 @@ class _DocToolExecutor:
             cmd = _reach.joined_lines(args.get("command") or "")  # `.\<nl>env`
             if not cmd.strip():
                 return "command is required"
+            if (_gave_up := _reader_gave_up(cmd)):   # shell_words: fail closed
+                return _gave_up
             # Read as a command, not as prose: a deny-pattern that
             # matched the words of a commit message refused work that
             # never ran anything.
@@ -38294,7 +38263,9 @@ from .shell_words import (
     _strip_heredoc_bodies,
     _lines_from,
     _heredoc_delimiter,
-    _past_command_head,
+    _heredoc_close,
+    _command_words_wrapped,
+    _reader_gave_up,
     _SHELL_BODY_RE,
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,

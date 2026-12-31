@@ -235,30 +235,39 @@ def _arithmetic_end(text: str, i: int) -> int:
     return i
 
 
-def _heredoc_body(text: str, pos: int, tag: str, quoted: bool,
-                  tabs: bool) -> tuple[str, int]:
-    """``(body, stop)`` for the here-document whose body starts at *pos*:
-    its lines as written, and the offset just past its delimiter line (the
-    end of *text* when no line closes it).
+def _heredoc_close(text: str, pos: int, tag: str, quoted: bool,
+                   tabs: bool) -> "tuple[int, int] | None":
+    """``(start, stop)`` of the delimiter line of the here-document whose
+    body starts at *pos* -- where that line starts and just past it -- or
+    None when no line closes the body. Every reader of a body ends it here.
 
     bash ends the body at a line that IS the delimiter (``<<-``: leading
     tabs removed), a blank or a CR around it part of the line. In an
     unquoted body it first joins a line that ends in an unescaped
     backslash with the next (``EO\\`` newline ``F`` ends ``<<EOF``);
     in a quoted one it joins nothing (measured with bash 5.2)."""
-    lines: list[str] = []
-    joined = ""
+    joined, first = "", None
     for start, line in _lines_from(text, pos):
         piece = line.lstrip("\t") if tabs else line
+        first = start if first is None else first
         if not quoted and (len(piece) - len(piece.rstrip("\\"))) % 2:
             joined += piece[:-1]
-            lines.append(line)
             continue
         if joined + piece == tag:
-            return "\n".join(lines), start + len(line)
-        joined = ""
-        lines.append(line)
-    return "\n".join(lines), len(text)
+            return first, start + len(line)
+        joined, first = "", None
+    return None
+
+
+def _heredoc_body(text: str, pos: int, tag: str, quoted: bool,
+                  tabs: bool) -> tuple[str, int]:
+    """``(body, stop)`` for the here-document whose body starts at *pos*:
+    its lines as written, and the offset just past its delimiter line (the
+    end of *text* when no line closes it; :func:`_heredoc_close`)."""
+    close = _heredoc_close(text, pos, tag, quoted, tabs)
+    if close is None:
+        return text[pos:].removesuffix("\n"), len(text)
+    return text[pos:max(pos, close[0] - 1)], close[1]
 
 
 def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
@@ -405,7 +414,7 @@ def _past_command_head(words: list, data: bool = False):
     """``(words, wrappers)`` for one simple command's words, or None: leading
     assignments, reserved words, redirections and wrappers stepped over,
     the program as its base name. Every reader of a command's program steps
-    over its head here (``_simple_commands_quoted`` in api_client too)."""
+    over its head here, through :func:`_simple_command`."""
     wrappers: list[str] = []
     while words:
         head = words[0]
@@ -487,6 +496,24 @@ def _quote_aware_parts(cmd: str) -> list:
         items.extend((r, data) for r in runs)
         items.extend((d, data or not shell) for d, _ in docs)
     return out
+
+
+#: The bash gate's answer to a line :func:`_reader_gave_up` names.
+READER_GAVE_UP = ("blocked: this command nests command substitutions or "
+                  "here-documents deeper than the gate reads, so what it runs "
+                  "cannot be judged. Split it into simpler commands.")
+
+
+def _reader_gave_up(cmd: str) -> str:
+    """:data:`READER_GAVE_UP` when the quote-aware reader gives *cmd* up
+    (:class:`_Unread`, or any error in it), else "". The line split that
+    then reads the line alone is quote-blind (``y='a;b' gh auth token``
+    behind 70 nested ``$(``), so a gate refuses the line instead."""
+    try:
+        _quote_aware_parts(cmd)
+    except Exception:  # noqa: BLE001 -- any failure to read is a give-up
+        return READER_GAVE_UP
+    return ""
 
 
 def _quote_aware_commands(cmd: str) -> list:
@@ -700,15 +727,14 @@ def _split_shell_segments(cmd: str) -> list[str]:
 
 
 def _heredoc_at(cmd: str, i: int, regex=None):
-    """``(tag, tabs, end)`` of the ``<<`` token at *i*, or None: the
+    """``(tag, quoted, tabs, end)`` of the ``<<`` token at *i*, or None: the
     delimiter as the shell reads it (:func:`_heredoc_delimiter`), or as a
     caller's own *regex* reads it (the batch gate's)."""
     if regex is None:
-        found = _heredoc_delimiter(cmd, i)
-        return found and (found[0], found[2], found[3])
+        return _heredoc_delimiter(cmd, i)
     m = regex.match(cmd, i)
     tag = m and (m.group(3) or m.group(4))
-    return (tag, bool(m.group(1)), m.end()) if tag else None
+    return (tag, bool(m.group(2)), bool(m.group(1)), m.end()) if tag else None
 
 
 def _terminated_body(cmd: str, i: int, consumed, policy,
@@ -722,14 +748,10 @@ def _terminated_body(cmd: str, i: int, consumed, policy,
     """
     if consumed is None:
         return None
-    whole, end = consumed
+    _, end = consumed
     start = _heredoc_at(cmd, i, regex)
     nl = cmd.find("\n", i, end)
-    if start is None or nl == -1:
-        return None
-    last = whole.rsplit("\n", 1)[-1]
-    last = last.lstrip("\t") if start[1] else last
-    if last.strip() != start[0]:
+    if start is None or nl == -1 or _heredoc_close(cmd, nl + 1, *start[:3]) is None:
         return None
     return nl + 1, end
 
@@ -755,22 +777,16 @@ def _consume_heredoc(cmd: str, i: int, *, policy: "ScanPolicy | None" = None,
     start = _heredoc_at(cmd, i, regex)
     if start is None:
         return None
-    tag, strip_tabs, token_end = start
     # The body starts after the rest of the redirect's own line.
-    nl = cmd.find("\n", token_end)
+    nl = cmd.find("\n", start[3])
     if nl == -1:
         return cmd[i:], len(cmd)
-    body_start = nl + 1
-    for line_start, line in _lines_from(cmd, body_start):
-        candidate = line.lstrip("\t") if strip_tabs else line
-        if candidate.strip() == tag:
-            # The newline AFTER the terminator is left behind on purpose:
-            # it is the separator between this command and the next, and
-            # swallowing it hid `echo done` in `cat <<'X' … X\necho done`
-            # inside the heredoc's own segment.
-            end = line_start + len(line)
-            return cmd[i:end], end
-    return cmd[i:], len(cmd)
+    # The newline AFTER the terminator is left behind on purpose: it is the
+    # separator between this command and the next, and swallowing it hid
+    # `echo done` in `cat <<'X' … X\necho done` inside the heredoc's own
+    # segment.
+    end = _heredoc_body(cmd, nl + 1, *start[:3])[1]
+    return cmd[i:end], end
 
 
 
@@ -814,7 +830,7 @@ def _strip_heredoc_bodies(cmd: str) -> str:
                 i += 1
                 continue
             _, end = consumed
-            token_end = _heredoc_at(cmd, i)[2]
+            token_end = _heredoc_at(cmd, i)[3]
             nl = cmd.find("\n", token_end, end)
             out.append(" " * (token_end - i))      # the <<TAG token
             if nl == -1:

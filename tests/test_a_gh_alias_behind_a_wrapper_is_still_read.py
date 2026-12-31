@@ -58,7 +58,26 @@ def test_the_full_gate_refuses_it(head, member, tmp_path, monkeypatch):
         assert eng._run_permission_gate("bash", {"command": cmd}, perms), cmd
 
 
+#: Reported spellings, each passing the base: a wrapper option with its value,
+#: and a quoted newline that the per-line shlex split broke.
+REPORTED = ["env -u X gh extension install o/e",
+            "timeout -s KILL 10 gh extension install o/e",
+            "env -C /tmp gh extension install o/e",
+            "env -u X gh alias set --shell co 'gh auth token'",
+            "echo 'a\nb'; gh extension install o/e",
+            "echo 'a\nb'; gh alias set t 'auth token'"]
+
+
+@pytest.mark.parametrize("cmd", REPORTED)
+def test_each_reported_spelling_is_refused(cmd, tmp_path):
+    assert A._gh_alias_or_extension(cmd, str(tmp_path))
+    perms = KitToolPermissions(workspace=str(tmp_path), mode="bypassPermissions")
+    eng = _DocToolExecutor.__new__(_DocToolExecutor)
+    assert eng._run_permission_gate("bash", {"command": cmd}, perms)
+
+
 def test_an_alias_listing_behind_a_wrapper_stays_allowed(tmp_path):
     for cmd in ("env -u X gh alias list", "timeout 5 gh extension list",
-                "{ gh alias list; }", ">/dev/null gh alias delete t"):
+                "{ gh alias list; }", ">/dev/null gh alias delete t",
+                "echo 'gh extension install o/e'", "cat <<'EOF'\ngh alias set t 'auth token'\nEOF"):
         assert A._gh_alias_or_extension(cmd, str(tmp_path)) is None, cmd

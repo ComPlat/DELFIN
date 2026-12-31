@@ -18,20 +18,24 @@ from delfin.agent import api_client as A
 from delfin.agent import shell_reach as R
 from delfin.agent import shell_words as W
 
-#: (operator, terminator line, a line equal to the delimiter as misread).
+#: (operator, terminator line, a line equal to the delimiter as misread, the
+#: body's prose).
 FORMS = {
-    "backslash": ("<<\\EOF", "EOF", None),
-    "quoted blank": ("<<'E F'", "E F", None),
-    "ansi-c": ("<<$'EOF'", "EOF", None),
-    "at sign": ("<<E@F", "E@F", "E"),
-    "mixed quotes": ('<<E"OF"', "EOF", "E"),
+    "backslash": ("<<\\EOF", "EOF", None, "it's prose"),
+    "quoted blank": ("<<'E F'", "E F", None, "it's prose"),
+    "ansi-c": ("<<$'EOF'", "EOF", None, "it's prose"),
+    "at sign": ("<<E@F", "E@F", "E", "it's prose"),
+    "mixed quotes": ('<<E"OF"', "EOF", "E", "it's prose"),
+    "ansi-c escape": ("<<$'E\\x41'", "EA", None, "it's prose"),
+    "escaped double quote": ('<<"E\\"F"', 'E"F', None, "it's prose"),
+    "trailing blank": ("<<'EOF '", "EOF ", "EOF", "it's prose"),
+    "quoted body ending in a backslash": ("<<\\EOF", "EOF", None, "it's \\"),
 }
 
 
-def _behind(form: str, payload: str, prog: str = "cat",
-            prose: str = "it's prose") -> str:
-    op, term, misread = FORMS[form]
-    return (f"{prog} {op}\n{prose}\n{term}\n{payload}\n"
+def _behind(form: str, payload: str, prog: str = "cat", prose: str = "") -> str:
+    op, term, misread, own = FORMS[form]
+    return (f"{prog} {op}\n{prose or own}\n{term}\n{payload}\n"
             + (f"{misread}\n" if misread else ""))
 
 
@@ -51,7 +55,7 @@ def test_the_deny_views_see_the_command_after_the_body(form, perms):
 def test_a_body_a_shell_reads_is_that_body_alone(form):
     """``_shell_read_heredoc_bodies``: the body bash runs up to its
     terminator line, no more, no less."""
-    op, term, _ = FORMS[form]
+    op, term = FORMS[form][:2]
     cmd = f"bash {op}\nreboot\n{term}\necho after\n"
     assert A._shell_read_heredoc_bodies(cmd) == [f"reboot\n{term}"]
 
@@ -91,9 +95,20 @@ def test_the_segment_walks_cut_at_the_command_after_the_body(form):
 def test_the_body_is_still_data(form):
     """The other half: what IS the body is read as data by every reader, so
     a body line is no command of the line (no new false refusal)."""
-    op, term, _ = FORMS[form]
+    op, term = FORMS[form][:2]
     cmd = f"cat {op}\nreboot > /etc/x\n{term}\necho done\n"
     assert "reboot" not in W._strip_heredoc_bodies(cmd)
     assert [s.strip() for s in W._split_shell_segments(cmd)][-1] == "echo done"
     assert not any(w[:1] == ["reboot"] and "<<" not in wr
                    for w, wr in W._command_words_wrapped(cmd))
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_bash_runs_the_command_after_the_body(form):
+    """The forms are real: bash ends each body where the readers now do,
+    runs the command after it and prints the body as data."""
+    import subprocess
+    run = subprocess.run(["bash", "-c", _behind(form, "echo RAN-AFTER")],
+                         capture_output=True, text=True, timeout=30)
+    lines = run.stdout.splitlines()
+    assert "RAN-AFTER" in lines and lines[0] == FORMS[form][3], run.stdout
