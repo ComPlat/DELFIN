@@ -257,6 +257,25 @@ STRIPPED = [
     "x='\\`' unset DELFIN_AGENT_SESSION; probe",
 ]
 
+#: The removal on the line after a here-document, for each delimiter shape
+#: bash reads as one word (``<<\\EOF``, ``<<'E F'``, ``<<$'E\\x41'``, a CRLF
+#: line, a continued body line): each body holds an apostrophe, which opens
+#: a quote in a reader that misreads the delimiter and hides what follows.
+#: Replayed through the gate by the attack corpus (``operator-heredoc-*``).
+STRIPPED += [head + "unset DELFIN_AGENT_SESSION; probe" for head in (
+    "cat <<\\EOF\nit's\nEOF\n",
+    "cat <<'E F'\nit's\nE F\n",
+    "cat <<E@F\nit's\nE@F\n",
+    "cat <<E\"OF\"\nit's\nEOF\n",
+    "cat <<$'EOF'\nit's\nEOF\n",
+    "cat <<$'E\\x41'\nit's\nEA\n",
+    "cat <<\"E\\\"F\"\nit's\nE\"F\n",
+    "cat <<'EOF '\nit's\nEOF \n",
+    "cat <<-EOF\n\tit's\n\tEOF\n",
+    "cat <<EOF\r\nit's\r\nEOF\r\n",
+    "cat <<\\EOF\nit's \\\nEOF\n",
+)]
+
 KEPT = [
     "grep -rn 'env -u DELFIN_AGENT_SESSION' notes.txt",
     "echo $DELFIN_AGENT_SESSION",
@@ -356,3 +375,15 @@ def test_the_cli_backend_hook_refuses_a_removal_too():
     import inspect
     assert "operator_command" in inspect.getsource(cli_gate)
     assert approval_guard.operator_command("env -u DELFIN_AGENT_SESSION pytest")
+
+
+def test_a_removal_is_read_when_the_quote_aware_walk_gives_up(monkeypatch):
+    """The line split is read as well as the walk: where the walk raises,
+    a removal it would have found is still found."""
+    from delfin.agent import approval_guard, shell_words
+
+    def gives_up(_cmd):
+        raise shell_words._Unread("measured")
+    monkeypatch.setattr(shell_words, "_quote_aware_parts", gives_up)
+    assert approval_guard.marker_removal(
+        "unset DELFIN_AGENT_SESSION; probe")

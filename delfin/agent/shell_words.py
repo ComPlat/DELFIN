@@ -115,8 +115,10 @@ _RESERVED_HEADS = frozenset({"{", "}", "!", "if", "then", "else", "elif",
 
 #: Programs that run a here-document's body as shell commands
 #: (``bash <<EOF``, ``cat <<EOF | sh``).
-_SHELL_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash",
-                             "busybox", "eval", "source", "."})
+_SHELL_PROGRAMS = frozenset({"sh", "bash", "rbash", "zsh", "dash", "ksh",
+                             "ksh93", "mksh", "lksh", "ash", "yash", "posh",
+                             "fish", "csh", "tcsh", "ssh", "busybox", "eval",
+                             "source", "."})
 
 
 #: How deep command substitutions may nest in the quote-aware reader. Deeper
@@ -135,13 +137,25 @@ class _Unread(Exception):
     """The quote-aware reader gave a line up (nesting, work budget)."""
 
 
+def _ansi_c_text(body: str) -> str:
+    """The text bash makes of the body of a ``$'...'`` word (``E\\x41`` is
+    ``EA``); left as written when it does not decode."""
+    import codecs
+    try:
+        return codecs.decode(body, "unicode_escape")
+    except Exception:  # noqa: BLE001 -- read as written
+        return body
+
+
 def _heredoc_delimiter(text: str, i: int):
     """``(tag, quoted, tabs, end)`` for the ``<<`` or ``<<-`` at *i*, or
     None: the delimiter is the shell word after it, read as the shell reads
     it -- any run of characters up to a blank or an operator, quotes and
     backslashes removed, quoted when any of them was there (``<<\\EOF``,
-    ``<<'E F'``, ``<<E"OF"``, ``<<$'EOF'``, ``<<E@F``). A quote that does
-    not close gives None."""
+    ``<<'E F'``, ``<<E"OF"``, ``<<$'EOF'``, ``<<E@F``). Inside ``"..."`` a
+    backslash escapes only ``$ ` " \\``; a ``$'...'`` part is decoded
+    (``<<$'E\\x41'`` ends at ``EA``, measured with bash 5.2). A quote that
+    does not close gives None."""
     n = len(text)
     j = i + 2
     tabs = text.startswith("-", j)
@@ -157,10 +171,20 @@ def _heredoc_delimiter(text: str, i: int):
             quoted = True
             j += 2
             continue
-        if ch == "$" and text[j + 1:j + 2] in ("'", '"'):
+        if ch == "$" and text[j + 1:j + 2] == "'":
+            k = j + 2
+            while k < n and text[k] != "'":
+                k += 2 if text[k] == "\\" else 1
+            if k >= n:
+                return None
+            tag.append(_ansi_c_text(text[j + 2:k]))
+            quoted = True
+            j = k + 1
+            continue
+        if ch == "$" and text[j + 1:j + 2] == '"':
             j += 1
             continue
-        if ch in "'\"":
+        if ch == "'":
             close = text.find(ch, j + 1)
             if close == -1:
                 return None
@@ -168,12 +192,73 @@ def _heredoc_delimiter(text: str, i: int):
             quoted = True
             j = close + 1
             continue
+        if ch == '"':
+            k = j + 1
+            while k < n and text[k] != '"':
+                if text[k] == "\\" and text[k + 1:k + 2] in ('$', '`', '"',
+                                                              "\\"):
+                    k += 1
+                tag.append(text[k])
+                k += 1
+            if k >= n:
+                return None
+            quoted = True
+            j = k + 1
+            continue
         tag.append(ch)
         j += 1
     word = "".join(tag)
     if not word:
         return None
     return word, quoted, tabs, j
+
+
+def _arithmetic_end(text: str, i: int) -> int:
+    """Just past the ``))`` that closes the ``((`` at *i*, or the ``]`` that
+    closes the ``$[`` there, on the same line; *i* when there is none. bash
+    reads ``((...))`` as arithmetic when its parentheses close as ``))``,
+    and as two subshells when the first closes alone (``((cd x); ...)``)."""
+    opening, closing = ("[", "]") if text.startswith("$[", i) else ("(", ")")
+    depth = 0
+    for j in range(i + 2, len(text)):
+        ch = text[j]
+        if ch == "\n":
+            break
+        if ch == opening:
+            depth += 1
+        elif ch == closing and depth:
+            depth -= 1
+        elif ch == closing:
+            if closing == "]":
+                return j + 1
+            return j + 2 if text.startswith("))", j) else i
+    return i
+
+
+def _heredoc_body(text: str, pos: int, tag: str, quoted: bool,
+                  tabs: bool) -> tuple[str, int]:
+    """``(body, stop)`` for the here-document whose body starts at *pos*:
+    its lines as written, and the offset just past its delimiter line (the
+    end of *text* when no line closes it).
+
+    bash ends the body at a line that IS the delimiter (``<<-``: leading
+    tabs removed), a blank or a CR around it part of the line. In an
+    unquoted body it first joins a line that ends in an unescaped
+    backslash with the next (``EO\\`` newline ``F`` ends ``<<EOF``);
+    in a quoted one it joins nothing (measured with bash 5.2)."""
+    lines: list[str] = []
+    joined = ""
+    for start, line in _lines_from(text, pos):
+        piece = line.lstrip("\t") if tabs else line
+        if not quoted and (len(piece) - len(piece.rstrip("\\"))) % 2:
+            joined += piece[:-1]
+            lines.append(line)
+            continue
+        if joined + piece == tag:
+            return "\n".join(lines), start + len(line)
+        joined = ""
+        lines.append(line)
+    return "\n".join(lines), len(text)
 
 
 def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
@@ -207,10 +292,17 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
     pending: list[tuple[str, bool, bool]] = []
     quote: "str | None" = '"' if body else None
     depth, n = 1, len(text)
+    # Where an arithmetic ``((...))`` or ``$[...]`` ends: a ``<<`` before
+    # that is a shift, not a here-document (``((x=1<<2))`` took the rest of
+    # the line for a body, read as data).
+    arith = 0
     while i < n:
         ch = text[i]
         if ch == "\\" and quote not in ("'", _ANSI_C):
-            out.append(text[i:i + 2])
+            # A backslash-newline is removed before words are split: the
+            # line goes on (``g\\`` newline ``it`` is ``git``).
+            if text[i + 1:i + 2] != "\n":
+                out.append(text[i:i + 2])
             i += 2
             continue
         if quote in ("'", _ANSI_C):
@@ -252,6 +344,9 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             out.append(_ANSI_C)
             i += 2
             continue
+        if i >= arith and (text.startswith("$[", i) or (
+                text.startswith("((", i) and text[i - 1:i] != "$")):
+            arith = _arithmetic_end(text, i)
         if ch in "'\"":
             quote = ch
         elif closing and ch == "(":
@@ -261,7 +356,7 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             if depth == 0:
                 return "".join(out), runs, docs, i + 1
         elif ch == "<" and text.startswith("<<", i) and not text.startswith(
-                "<<<", i):
+                "<<<", i) and i >= arith:
             start = _heredoc_delimiter(text, i)
             if start:
                 tag, quoted, tabs, i = start
@@ -273,14 +368,7 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             out.append(ch)
             i += 1
             for tag, quoted, tabs in pending:
-                lines: list[str] = []
-                stop = n
-                for start, line in _lines_from(text, i):
-                    if (line.lstrip("\t") if tabs else line).strip() == tag:
-                        stop = start + len(line)
-                        break
-                    lines.append(line)
-                doc = "\n".join(lines)
+                doc, stop = _heredoc_body(text, i, tag, quoted, tabs)
                 docs.append((doc, quoted))
                 if not quoted:
                     runs.extend(_scan_expansions(doc, body=True,
@@ -389,10 +477,13 @@ def _quote_aware_parts(cmd: str) -> list:
         # A here-document body is read as commands either way (a reader of
         # literal words keeps seeing them); unless a shell on the line runs
         # it, it is DATA -- prose, a program -- and its commands carry "<<".
-        programs = [found[0][0] for found in map(_simple_command, parts)
-                    if found]
-        shell = any(p in _SHELL_PROGRAMS or _is_dynamic_word(p, glob=True)
-                    for p in programs)
+        # A shell anywhere on the line counts, not only as a program: a
+        # launcher that is no wrapper here hands the body on (``| setsid
+        # sh``, ``| flock f bash``).
+        found = [f for f in map(_simple_command, parts) if f]
+        shell = any(_is_dynamic_word(f[0][0], glob=True) for f in found) or any(
+            os.path.basename(w) in _SHELL_PROGRAMS for f in found
+            for w in f[0])
         items.extend((r, data) for r in runs)
         items.extend((d, data or not shell) for d, _ in docs)
     return out

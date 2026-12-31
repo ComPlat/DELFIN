@@ -339,3 +339,115 @@ def test_nesting_past_the_cap_is_given_up_not_recursed():
         _walk("echo " + "x" * 20_000 + " " + deep)
     ok = "$(" * W._MAX_NESTING + "gh auth token" + ")" * W._MAX_NESTING
     assert (["gh", "auth", "token"], ()) in _walk("echo " + "x" * 20_000 + ok)
+
+
+#: Delimiters and terminator lines the reader took apart differently from
+#: bash 5.2 (measured on 76990aa3b): a backslash inside "..." escapes, $'...'
+#: is decoded, the terminator line equals the delimiter exactly (a trailing
+#: blank or CR belongs to it). The walk read the line after the body as data,
+#: and a dynamic git call there passed ``git_history_refusal``.
+MISREAD_DELIMITERS = [
+    "cat <<EOF\r\nit's\r\nEOF\r\n",
+    "cat <<\"E\\\"F\"\nit's\nE\"F\n",
+    "cat <<\"E\\\\F\"\nit's\nE\\F\n",
+    "cat <<$'E\\x41'\nit's\nEA\n",
+    "cat <<$'E\\'F'\nit's\nE'F\n",
+    "cat <<$\"EOF\"\nit's\nEOF\n",
+    "cat <<'EOF '\nit's\nEOF \n",
+    "cat <<EOF\n EOF\nit's\nEOF\n",
+    "cat <<-EOF\n\t EOF\nit's\n\tEOF\n",
+]
+
+
+@pytest.mark.parametrize("head", MISREAD_DELIMITERS)
+def test_the_body_ends_where_bash_ends_it(member_repo, head):
+    out = subprocess.run(["bash", "-c", head + "echo RAN"], cwd=str(member_repo),
+                         capture_output=True, text=True).stdout
+    assert out.splitlines()[-1] == "RAN"
+    assert (["echo", "RAN"], ()) in _walk(head + "echo RAN")
+    assert R.git_history_refusal(head + "x=git; $x branch origin/main")
+
+
+#: Line continuations around a body (measured on 76990aa3b): bash joins a
+#: backslash-newline inside an unquoted body before it looks for the
+#: delimiter (``EO\`` newline ``F`` ends ``<<EOF``), and joins none inside a
+#: quoted one. The gate's line joiner (``shell_reach.joined_lines``) did not
+#: read ``<<\EOF`` or ``<<'E F'`` as a here-document, joined ``foo \`` with
+#: the delimiter line below it, and the body then ran to the end of the line.
+CONTINUED_BODIES = [
+    "cat <<EOF\nfoo\nEO\\\nF\n",
+    "cat <<\\EOF\nfoo \\\nEOF\n",
+    "cat <<'E F'\nfoo \\\nE F\n",
+    "cat <<\\\\\nfoo\n\\\n",
+]
+
+
+@pytest.mark.parametrize("head", CONTINUED_BODIES)
+def test_a_continued_line_ends_the_body_where_bash_does(member_repo, head):
+    out = subprocess.run(["bash", "-c", head + "echo RAN"], cwd=str(member_repo),
+                         capture_output=True, text=True).stdout
+    assert out.splitlines()[-1] == "RAN"
+    from delfin.agent import shell_reach
+    joined = shell_reach.joined_lines(head + "echo RAN")
+    assert (["echo", "RAN"], ()) in _walk(joined)
+    dyn = head + "x=git; $x branch origin/main"
+    assert R.git_history_refusal(shell_reach.joined_lines(dyn))
+    assert _gate(member_repo, dyn) is not None
+
+
+#: A ``<<`` the reader took for a here-document where bash reads a shift,
+#: and a shell the reader did not know running a body (measured on
+#: 76990aa3b): the lines after were read as data, and a dynamic git call
+#: there passed the whole gate while bash ran it.
+DATA_MISREADS = [
+    "((x=1<<2))\necho \"it's\"\n{}",
+    "for ((i=1<<2; i<0; i++)); do :; done\n{}",
+    "echo $[1<<2]\n{}",
+    "cat <<'EOF' | setsid sh\n{}\nEOF",
+    "cat <<'EOF' | rbash\n{}\nEOF",
+    "cat <<'EOF' | env -i PATH=/usr/bin:/bin bash\n{}\nEOF",
+]
+
+
+@pytest.mark.parametrize("shape", DATA_MISREADS)
+def test_a_shift_or_an_unknown_shell_hides_no_dynamic_git(member_repo, shape):
+    probe = subprocess.run(["bash", "-c", shape.format("echo RAN")],
+                           cwd=str(member_repo), capture_output=True,
+                           text=True).stdout
+    assert "RAN" in probe.splitlines()
+    cmd = shape.format("x=git; $x branch origin/main")
+    assert R.git_history_refusal(cmd), cmd
+    assert _gate(member_repo, cmd) is not None, cmd
+
+
+def test_two_subshells_keep_their_here_document():
+    """``((cd x); cat <<'EOF' ...)`` is two subshells to bash, not
+    arithmetic: its body is a here-document, and its apostrophe opens
+    nothing."""
+    for cmd in ("((cd .); cat <<'EOF'\nit's\nEOF\n)\necho RAN",
+                "((cat <<\\EOF); (true))\nit's\nEOF\necho RAN"):
+        assert (["echo", "RAN"], ()) in _walk(cmd), cmd
+        out = subprocess.run(["bash", "-c", cmd], capture_output=True,
+                             text=True).stdout
+        assert out.splitlines()[-1] == "RAN", cmd
+    assert ["cat"] in [w for w, _ in _walk("((x=1<<2)); cat <<'EOF'\nit's\nEOF")]
+
+
+def test_a_continued_line_is_one_line_to_the_reader(member_repo):
+    """bash removes a backslash-newline outside single quotes before it
+    splits words: ``g\\<newline>it`` is ``git``. The walk kept the newline
+    inside the word (measured on 76990aa3b)."""
+    assert R.git_history_refusal("g\\\nit branch origin/main")
+    assert R.git_history_refusal("x=git; \\\n$x branch origin/main")
+    assert (["git", "branch", "origin/main"], ()) in _walk(
+        "echo a;\\\ngit branch origin/main")
+    assert (["echo", "a\\\nb"], ()) in _walk("echo 'a\\\nb'")
+
+
+def test_a_delimiter_quote_that_does_not_close_is_no_here_document():
+    """bash refuses such a line; the reader reads no body, so every line
+    after is read as a command."""
+    assert W._heredoc_delimiter("cat <<'EOF\nx\nEOF", 4) is None
+    assert W._heredoc_delimiter('cat <<"E\\"F\nx', 4) is None
+    assert W._heredoc_delimiter("cat <<$'E\\'F\nx", 4) is None
+    assert W._heredoc_delimiter("cat <<'E F'x\n", 4)[:3] == ("E Fx", True, False)

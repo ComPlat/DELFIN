@@ -156,7 +156,7 @@ def joined_lines(cmd: str) -> str:
     quotes and inside double quotes, not inside single quotes or `$'...'`,
     a comment, or a here-document body. Every scanner reads the result,
     so `cat ..\\<newline>/x` is the `cat ../x` bash runs."""
-    from .shell_words import _heredoc_delimiter, _lines_from
+    from .shell_words import _heredoc_body, _heredoc_delimiter
     if "\\\n" not in (cmd or ""):
         return cmd
     out, i, n, q = [], 0, len(cmd), ""
@@ -187,21 +187,23 @@ def joined_lines(cmd: str) -> str:
             out.append(cmd[i:end])      # a comment: no continuation in it
             i = end - 1
         elif c == "<" and cmd[i:i + 2] == "<<" and cmd[i:i + 3] != "<<<":
-            m = _heredoc_delimiter(cmd, i)
-            if m:
-                pending.append((m[0], m[2]))
-                out.append(cmd[i:m[3]])
-                i = m[3] - 1
+            # The delimiter word as bash reads it (``<<\\EOF``, ``<<'E F'``):
+            # a body this joiner missed had its lines joined, and a ``\\``
+            # at a body line's end swallowed the delimiter line after it.
+            start = _heredoc_delimiter(cmd, i)
+            if start:
+                tag, quoted, tabs, end = start
+                pending.append((tag, quoted, tabs))
+                out.append(cmd[i:end])
+                i = end - 1
             else:
                 out.append(c)
         elif c == "\n" and pending:
             out.append(c)               # the bodies follow, as they are
             pos = i + 1
-            for tag, tabs in pending:
-                for start, line in _lines_from(cmd, pos):
-                    pos = start + len(line) + 1
-                    if (line.lstrip("\t") if tabs else line).strip() == tag:
-                        break
+            for tag, quoted, tabs in pending:
+                pos = min(_heredoc_body(cmd, pos, tag, quoted, tabs)[1] + 1,
+                          n)
             out.append(cmd[i + 1:pos])
             pending, i = [], pos - 1
         else:
