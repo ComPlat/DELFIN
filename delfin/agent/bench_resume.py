@@ -1,0 +1,235 @@
+"""The resume journal of a benchmark suite: one stamped result line per
+finished task, and the refusal that protects it.
+
+A benchmark run that dies at task 4 of 8 has paid for 4 tasks already.
+Without a journal those 4 results exist only in memory and the resume
+re-runs all 8 -- double spend, and the resumed file is a different
+measurement from the interrupted one. This module writes one line per
+FINISHED task as soon as it is scored, stamped with the four hashes that
+decide whether a later run may reuse it:
+
+* ``task_set`` -- the drawn/selected tasks (ids + prompts), order-free,
+  via :func:`bench_nightly.task_set_version` (reused, never copied);
+* ``model``    -- the model the tasks ran against;
+* ``settings`` -- :func:`benchmark.effective_behaviour_settings` folded
+  with this run's own ``run_args`` (repeats, backend, arm, ...): the
+  settings that change what an attempt can do;
+* ``code``     -- :func:`benchmark.instrument_digest` (the scorer, the
+  runner, the task pack).
+
+``--resume`` opens the journal, checks the four stamps, and skips every
+task the journal already holds. A changed stamp is a REFUSAL naming the
+axis that changed -- resuming a round measured with different code,
+model or task set would put two measurements on one chart.
+
+The writes are append-only through
+:func:`bench_history._append_line` (O_APPEND + fsync, owner-only): the
+line for a finished task is on disk BEFORE the next task starts, so a
+kill cannot lose it. The reader fails CLOSED on a journal whose stamp
+line is missing or unreadable (a journal that cannot be verified is not
+resumed); an unparseable RESULT line past a valid stamp is skipped and
+counted (a torn last line from a machine lost mid-write costs one
+re-run of that task, never the whole journal).
+
+This module exists beside ``benchmark_runner.py`` because that module
+sits exactly at its size-budget ceiling (tests/fixtures/module_size_budget.txt)
+and the ratchet says a module that must grow extracts code; the resume
+logic is that extraction. Nothing here is a second copy: every hash is
+the product's own, imported from the module that owns it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+
+#: The marker key of the journal's first line (the stamp).
+STAMP_KEY = "resume_stamp"
+
+
+class ResumeRefused(RuntimeError):
+    """A resume may not continue from this journal. The message names
+    the axis that changed, so the operator knows what moved."""
+
+
+def _h(value: Any) -> str:
+    """A short sha256 of one JSON-serialisable value."""
+    blob = json.dumps(value, sort_keys=True, default=str,
+                      ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def resume_stamp(*, tasks: Iterable[Any], model: str,
+                 run_args: Optional[dict] = None,
+                 extra_code: Iterable[Any] = ()) -> dict:
+    """The four stamps of one suite, from the product's own hashes.
+
+    ``tasks`` are the tasks THIS run would run (selection already
+    applied). ``run_args`` are folded into the settings axis: repeats,
+    backend and arm change what an attempt can do exactly like a
+    behaviour setting does. ``extra_code`` are module files whose code
+    produces the journal payload itself (the nightly side: its
+    ``InstanceRecord`` lives outside the instrument digest); their
+    contents fold into the code axis.
+    """
+    from . import benchmark as _bm
+    from .bench_nightly import task_set_version as _task_set_version
+    settings = dict(_bm.effective_behaviour_settings() or {})
+    settings["run_args"] = dict(run_args or {})
+    code = str(((_bm.instrument_digest() or {}).get("sha256")) or "")
+    if extra_code:
+        h = hashlib.sha256(code.encode("utf-8"))
+        for p in sorted(Path(p) for p in extra_code):
+            try:
+                h.update(p.read_bytes())
+            except OSError:
+                h.update(b"<unreadable>")
+            h.update(b"\0")
+        code = h.hexdigest()[:16]
+    return {
+        "task_set": str(_task_set_version(tasks)),
+        "model": str(model or ""),
+        "settings": _h(settings),
+        "code": code,
+    }
+
+
+def _check(stamp: dict, current: dict) -> None:
+    """Refuse unless all four axes match; the refusal names the axis."""
+    for axis in ("task_set", "model", "settings", "code"):
+        old = str(stamp.get(axis, ""))
+        new = str(current.get(axis, ""))
+        if old != new:
+            raise ResumeRefused(
+                f"the {axis} changed since the journal was written "
+                f"(journal {old!r} vs now {new!r}); resuming would put "
+                "two measurements on one chart -- start a fresh run "
+                "instead of --resume")
+
+
+@dataclass
+class ResumeJournal:
+    """The stamped lines of one interrupted run, read and appendable.
+
+    ``rows`` maps task id -> payload (the scored result of the suite
+    side, the graded instance of the nightly side). Creation is
+    explicit: :func:`open_journal` writes the stamp line when the file
+    does not exist yet, so a journal that exists always says what it
+    measured.
+    """
+
+    path: Path
+    stamp: dict = field(default_factory=dict)
+    rows: dict = field(default_factory=dict)
+    skipped_lines: int = 0
+
+    def done_ids(self) -> set:
+        return set(self.rows)
+
+    def payload_for(self, task_id: str) -> Optional[dict]:
+        return self.rows.get(task_id)
+
+    def append(self, task: Any, payload: dict) -> None:
+        """Append ONE finished task's line, stamped, fsynced, now.
+
+        Raised failures propagate: a journal that cannot hold a
+        finished task must not shrug, or the resume it exists for would
+        silently re-run the task.
+        """
+        from . import bench_history as _bh
+        task_id = str(getattr(task, "id", "") or payload.get("task_id", ""))
+        _bh._append_line(
+            self.path,
+            {"task_id": task_id, "stamp": self.stamp, "payload": payload},
+            "resume row")
+
+
+def _read(path: Path) -> tuple[dict, dict, int]:
+    """(stamp, rows, skipped) of an existing journal. Fail closed."""
+    stamp: dict = {}
+    rows: dict = {}
+    skipped = 0
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            if not stamp:
+                # The stamp line itself is torn: nothing can be verified.
+                raise ResumeRefused(
+                    f"the resume journal {path} has no readable stamp "
+                    "line; it cannot be verified and is not resumed")
+            skipped += 1
+            continue
+        if not isinstance(row, dict):
+            if not stamp:
+                raise ResumeRefused(
+                    f"the resume journal {path} has no stamp object on "
+                    "its first line; it is not resumed")
+            skipped += 1
+            continue
+        if STAMP_KEY in row:
+            if stamp:
+                # A second stamp line: the journal holds two runs.
+                raise ResumeRefused(
+                    f"the resume journal {path} holds more than one "
+                    "stamp line; two runs share it and it is not resumed")
+            stamp = dict(row.get(STAMP_KEY) or {})
+            if not stamp:
+                raise ResumeRefused(
+                    f"the resume journal {path} carries an empty stamp; "
+                    "it is not resumed")
+            continue
+        tid = str(row.get("task_id", "") or "")
+        if not tid or not isinstance(row.get("payload"), dict):
+            if not stamp:
+                raise ResumeRefused(
+                    f"the resume journal {path} holds a row without a "
+                    "stamp or task id; it is not resumed")
+            skipped += 1
+            continue
+        rows[tid] = dict(row["payload"])
+    if not stamp:
+        raise ResumeRefused(
+            f"the resume journal {path} has no stamp line; a journal "
+            "that does not say what it measured is not resumed")
+    return stamp, rows, skipped
+
+
+def open_journal(path: Path | str, *, tasks: Iterable[Any], model: str,
+                 run_args: Optional[dict] = None,
+                 extra_code: Iterable[Any] = ()) -> ResumeJournal:
+    """Open (or create) the resume journal at ``path``.
+
+    An existing journal is verified against the CURRENT stamps and a
+    changed axis raises :class:`ResumeRefused` naming it. A new path
+    gets its stamp line written before any task runs, so the file always
+    says what it measures even if the run dies before the first result.
+    """
+    p = Path(path).expanduser()
+    tasks = list(tasks)
+    current = resume_stamp(tasks=tasks, model=model, run_args=run_args,
+                           extra_code=extra_code)
+    if p.exists():
+        stamp, rows, skipped = _read(p)
+        _check(stamp, current)
+        jr = ResumeJournal(path=p, stamp=stamp, rows=rows,
+                           skipped_lines=skipped)
+    else:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        from . import bench_history as _bh
+        _bh._append_line(p, {STAMP_KEY: current}, "resume stamp")
+        jr = ResumeJournal(path=p, stamp=current, rows={},
+                           skipped_lines=0)
+    return jr
+
+
+__all__ = ["ResumeJournal", "ResumeRefused", "STAMP_KEY",
+           "open_journal", "resume_stamp"]

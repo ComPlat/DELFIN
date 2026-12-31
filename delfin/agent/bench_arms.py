@@ -268,6 +268,15 @@ def install_run_options(bench_run: Any) -> None:
               "The arm is recorded in the run file's header; pair the "
               "two runs with `bench arms <full> <baseline>`."),
     )
+    bench_run.add_argument(
+        "--resume", default="", dest="resume", metavar="JOURNAL",
+        help=("Continue an interrupted run from its resume JOURNAL (a "
+              "file; the run also writes finished tasks to it). Every "
+              "finished task already in the journal is skipped and its "
+              "stamped result reused; the run REFUSES when the task "
+              "set, model, settings or code changed since the journal "
+              "was written, naming the axis. Default: off"),
+    )
 
 
 def install_arms_verb(bench_sub: Any) -> None:
