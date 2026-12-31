@@ -70,6 +70,9 @@ except Exception:                                                 # pragma: no c
 from delfin.weddell.detectors.csd_rmsd_best_isomer import COV_R as _COV, METALS as _MET   # noqa: E402
 # ccdc_mapping (ligand-only graph iso) -- the SAME crystal<->SMILES map the local-geom axis threads.
 from delfin.weddell.detectors import smiles_geometry_check as _SG  # noqa: E402
+# The ONE bond question (WEDDELL2_MAP_ORDER_FREE identity check, wf-34): the same criterion the eye
+# uses elsewhere, so the identity fast path is judged by the bond rule, not a second copy of it.
+from delfin.weddell.detectors._bond_criterion import bond_cutoff as _bond_cutoff  # noqa: E402
 
 # The COORDINATION CENTRE = strictly the d-block + f-block metals.  A bond is "M-L" iff EXACTLY one
 # endpoint is a centre.  This is the crux for the HEAVY-DONOR case (memory: "Heavy-sigma Sb/Sn/Bi"):
@@ -402,6 +405,30 @@ def _identity_heavy_map(syms, m):
     return mp
 
 
+# WEDDELL2_MAP_ORDER_FREE (wf-34, default off).  The shared structure mapping must not depend on the
+# atom order of the frame: a frame and any permutation of its atom lines have to get the same finding
+# set.  Off = byte-identical to origin/main (every helper below is only reached under the switch).
+def _map_order_free_on():
+    return os.environ.get("WEDDELL2_MAP_ORDER_FREE", "0").strip() == "1"
+
+
+def _identity_map_realises_bonds(syms, P, m, mp):
+    """True when EVERY heavy SMILES bond is realised in the frame under `mp` (the bond criterion the
+    eye already uses, _bond_criterion.bond_cutoff).  A frame whose heavy order happens to equal the
+    RDKit order but which bonds a ligand to the wrong neighbour is NOT the identity map: this returns
+    False and the caller falls through to the graph isomorphism."""
+    P = np.asarray(P, float)
+    for b in m.GetBonds():
+        ai, aj = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        if ai not in mp or aj not in mp:
+            continue
+        ri = _COV.get(syms[mp[ai]], 1.5)
+        rj = _COV.get(syms[mp[aj]], 1.5)
+        if _dist(P[mp[ai]], P[mp[aj]]) > _bond_cutoff(ri, rj):
+            return False
+    return True
+
+
 def _structure_mapping(syms, P, smi, m):
     """rdkit atom idx -> xyz index for ANY structure (build OR crystal): identity fast-path (heavy
     order == RDKit) -> full graph iso (robust to atom reordering / metal-first builds) -> ligand graph
@@ -409,7 +436,15 @@ def _structure_mapping(syms, P, smi, m):
     stretched build frame (an Fe-C 2.89, a Co-N 2.86 in reference builds) has the M-L bond ABSENT from its own
     bond graph, so full graph iso fails -- yet that broken bond is EXACTLY the length defect to
     measure.  The ligand map (metal dropped) does not depend on the M-L bonds, so the metal + donor
-    are still placed and the stretch is seen instead of the frame being silently skipped."""
+    are still placed and the stretch is seen instead of the frame being silently skipped.
+
+    WEDDELL2_MAP_ORDER_FREE (wf-34, default off): the identity fast path is accepted only when every
+    heavy SMILES bond is realised in the frame under it, and the graph route picks among ALL
+    isomorphisms the one of smallest geometric cost (canonical ranks as the tie-break), so a frame
+    and any permutation of its atom lines get the same map.  Off = the historical first-match path,
+    byte-identical to origin/main."""
+    if _map_order_free_on():
+        return _structure_mapping_order_free(syms, P, smi, m)
     im = _identity_heavy_map(syms, m)
     if im is not None:
         return im
@@ -417,6 +452,134 @@ def _structure_mapping(syms, P, smi, m):
     if fm is not None:
         return fm
     return _ligand_map_plus_metal(smi, list(syms), np.asarray(P, float), ml_bonds_from_smiles(smi))
+
+
+# ---- WEDDELL2_MAP_ORDER_FREE (wf-34): the order-free route -------------------------------------
+# Every helper here is reached ONLY under the switch; the off path above is untouched.
+
+_MAP_OF_BUDGET = 3_000          # isomorphism tests one mapping may spend (as _stereo_graphmap)
+_MAP_OF_WATCHDOG_S = 5.0        # load watchdog only; a count bound is the decision, never the clock
+
+
+def _structure_mapping_order_free(syms, P, smi, m):
+    """Identity fast path accepted only when it realises every heavy SMILES bond; otherwise the
+    canonical (smallest geometric cost) isomorphism, then the ligand-map fallback with the same tie
+    rule.  Returns None when the count bound is reached (undecidable), never a load-dependent pick."""
+    im = _identity_heavy_map(syms, m)
+    if im is not None and _identity_map_realises_bonds(syms, P, m, im):
+        return im
+    P = np.asarray(P, float)
+    fm = _full_graph_mapping_canonical(smi, syms, P)
+    if fm is not None:
+        return fm
+    return _ligand_map_plus_metal(smi, list(syms), P, ml_bonds_from_smiles(smi))
+
+
+def _map_geom_cost(smi, syms, P, mp):
+    """Geometric cost of a candidate map rdkit idx -> frame idx: sum over SMILES heavy-heavy bonds of
+    |d - d_ref| (d_ref = the covalent-radius sum the eye would call a bond).  A map that realises the
+    graph well has the smallest cost; it is the primary key of the canonical choice, with the canonical
+    ranks as the tie-break.  (The metal-angle term of the spec is folded in by the ligand-map tie rule
+    below, which already places the metal; adding it here too would double-count the same geometry.)"""
+    P = np.asarray(P, float)
+    mol = _mol_of(smi)
+    if mol is None:
+        return 0.0
+    cost = 0.0
+    for b in mol.GetBonds():
+        ai, aj = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        if ai not in mp or aj not in mp:
+            continue
+        ri = _COV.get(syms[mp[ai]], 1.5)
+        rj = _COV.get(syms[mp[aj]], 1.5)
+        cost += abs(_dist(P[mp[ai]], P[mp[aj]]) - (ri + rj))
+    return cost
+
+
+def _mol_of(smi):
+    try:
+        return Chem.MolFromSmiles(smi) if Chem is not None else None
+    except Exception:
+        return None
+
+
+def _canonical_ranks(mol):
+    """SMILES canonical ranks of the heavy atoms (REUSE _stereo_graphmap's canonicaliser: one
+    CanonicalRankAtoms call, never a second one).  {rdkit idx: rank}, ranks are order-independent."""
+    if Chem is None:
+        return {}
+    try:
+        ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=True, includeChirality=False))
+    except Exception:
+        return {}
+    return {i: r for i, r in enumerate(ranks)}
+
+
+def _tie_signature(mp, P, ranks):
+    """Order-independent tie-break among equal-cost isomorphisms: the sorted list of
+    (SMILES canonical rank, rounded frame position) pairs.  Both entries are invariants of the
+    FRAME GEOMETRY, not of the file's atom order, so two permutations of the same frame give the
+    same signature and the lexicographic minimum is a canonical pick (not a file-order accident)."""
+    sig = []
+    for k, v in mp.items():
+        p = P[v]
+        sig.append((ranks.get(k, 1 << 30), round(float(p[0]), 4), round(float(p[1]), 4), round(float(p[2]), 4)))
+    return tuple(sorted(sig))
+
+
+def _full_graph_mapping_canonical(smi, ccdc_syms, ccdc_P):
+    """WEDDELL2_MAP_ORDER_FREE graph route: among ALL heavy-graph isomorphisms (bounded by counts, as
+    _stereo_graphmap: _MAP_OF_BUDGET tests, the watchdog only marks load-dependence) take the one of
+    smallest geometric cost (_map_geom_cost), ties broken by the canonical-rank / frame-position
+    signature (_tie_signature).  Returns None when the count bound is reached -- undecidable, never a
+    load-dependent pick -- and None when the graphs are not isomorphic (the caller falls to the
+    ligand-map fallback).  Reuses the SAME heavy-graph construction as _full_graph_mapping."""
+    if Chem is None:
+        return None
+    try:
+        import networkx as nx
+        from networkx.algorithms import isomorphism
+    except Exception:
+        return None
+    mol = _mol_of(smi)
+    if mol is None:
+        return None
+    # heavy-only SMILES graph, built exactly as _full_graph_mapping does (explicit H nodes skipped)
+    Gs = nx.Graph()
+    for a in mol.GetAtoms():
+        if a.GetSymbol() == "H":
+            continue
+        Gs.add_node(a.GetIdx(), el=a.GetSymbol())
+    for b in mol.GetBonds():
+        ab, ba = b.GetBeginAtom(), b.GetEndAtom()
+        if ab.GetSymbol() == "H" or ba.GetSymbol() == "H":
+            continue
+        Gs.add_edge(ab.GetIdx(), ba.GetIdx())
+    ccdc_P = np.asarray(ccdc_P, float)
+    hv = [i for i in range(len(ccdc_syms)) if ccdc_syms[i] != "H"]
+    adj = _geom_bonds([ccdc_syms[i] for i in hv], [ccdc_P[i] for i in hv])
+    Gc = nx.Graph()
+    for k, i in enumerate(hv):
+        Gc.add_node(k, el=ccdc_syms[i])
+    for i, js in adj.items():
+        for j in js:
+            Gc.add_edge(i, j)
+    GM = isomorphism.GraphMatcher(Gc, Gs, node_match=lambda a, b: a["el"] == b["el"])
+    if not GM.is_isomorphic():
+        return None
+    ranks = _canonical_ranks(mol)
+    best, best_key = None, None
+    n_tests = 0
+    for sig_map in GM.isomorphisms_iter():          # {frame-heavy-k: rdkit idx}
+        n_tests += 1
+        if n_tests > _MAP_OF_BUDGET:
+            return None                                   # count bound reached: undecidable, not load-dependent
+        mp = {sidx: hv[ck] for ck, sidx in sig_map.items()}   # rdkit idx -> frame idx
+        cost = _map_geom_cost(smi, ccdc_syms, ccdc_P, mp)
+        key = (round(cost, 6), _tie_signature(mp, ccdc_P, ranks))
+        if best_key is None or key < best_key:
+            best, best_key = mp, key
+    return best
 
 
 # ===================================================================================================
