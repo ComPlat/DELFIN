@@ -459,23 +459,28 @@ def run(manifest, proposal: Proposal, run_id: str, *, person: str,
                         **({"clock": clock} if clock else {}),
                         **({"sleep": sleep} if sleep else {}))
     cp = coord.run(proposal.workflow, run_id, parallel=max(1, int(parallel)))
-    # The record links the approval the run ran under. The stamp lives on
-    # the checkpoint the coordinator wrote (its own _save), then the record
-    # is rebuilt from it: state before the act it describes, and a failed
-    # record write cannot lose the stamp (the checkpoint holds it) nor the
-    # grant (which lives in the store and outlives the run).
-    cp["plan_approval"] = {"id": grant["id"], "approver": grant["approver"],
-                           "digest": grant["digest"]}
-    try:
-        from .workflow import _save
-        _save(run_id, cp)
-        from . import record as _record
-        _record.write(cp, manifest)
-    except Exception:              # noqa: BLE001 - the record is derived
-        import logging
-        logging.getLogger(__name__).error(
-            "run %s: gate held, but the record was not rewritten with the "
-            "plan-approval stamp", run_id)
+    # The record links the approval the run ran under -- but only once the
+    # run FINISHED. A run parked at waiting_approval has not finished and
+    # its contract is that no record exists; stamping one would rewrite it.
+    if cp.get("status") == "completed":
+        # The stamp lives on the checkpoint the coordinator wrote (its own
+        # _save), then the record is rebuilt from it: state before the act
+        # it describes, and a failed record write cannot lose the stamp (the
+        # checkpoint holds it) nor the grant (which lives in the store and
+        # outlives the run).
+        cp["plan_approval"] = {"id": grant["id"],
+                               "approver": grant["approver"],
+                               "digest": grant["digest"]}
+        try:
+            from .workflow import _save
+            _save(run_id, cp)
+            from . import record as _record
+            _record.write(cp, manifest)
+        except Exception:          # noqa: BLE001 - the record is derived
+            import logging
+            logging.getLogger(__name__).error(
+                "run %s: gate held, but the record was not rewritten with "
+                "the plan-approval stamp", run_id)
     return cp
 
 
