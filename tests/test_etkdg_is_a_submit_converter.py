@@ -124,3 +124,22 @@ def test_autos_default_route_for_an_organic_smiles_is_unchanged():
     from delfin.common import auto_builder
     assert auto_builder.route_constructors("CCO", ["manta2", "molassembler"], environ={}) == [
         "manta2", "molassembler"]
+
+
+@pytest.mark.parametrize("smiles", [METAL, "[Na+].CC(=O)[O-]"])
+def test_a_metal_smiles_sent_from_the_submit_tab_builds_nothing_else(tmp_path, smiles):
+    """The Submit tab's PRESET sends the SMILES through the funnel: there too a
+    metal (also a metal counter-ion) is refused, no other tool steps in, and
+    the message says what to do."""
+    from delfin.workflows import constructor_funnel, pipeline
+    _text, config = _submitted_config(tmp_path, "ETKDG")
+    converter = pipeline._resolve_smiles_converter(config)
+    assert pipeline._wants_constructor_funnel(config, converter)
+    plan = constructor_funnel.funnel_plan(config, converter, smiles)
+    assert plan.tools == ["etkdg"]
+    assert not plan.substitutable
+    pool, log = constructor_funnel.build_pool(smiles, plan, pipeline._manta_run_settings(config), config)
+    assert pool == []
+    text = " ".join(log)
+    assert "metal" in text and "choose AUTO" in text
+    assert "normal" not in text
