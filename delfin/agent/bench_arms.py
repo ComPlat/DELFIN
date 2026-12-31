@@ -43,7 +43,40 @@ from typing import Any, Callable
 #: shipped" that must not become three different strings.
 ARM_FULL = "full"
 ARM_BASELINE = "baseline"
-ARMS: tuple[str, ...] = (ARM_FULL, ARM_BASELINE)
+#: The third arm: one agent answers (the shipped agent, ``full`` — the
+#: arm a solo-vs-split pair calls "solo"), or the task is split into a
+#: planner turn, one executor turn per planned task and an aggregator
+#: turn that writes the final answer. Every turn is a delegate run
+#: (``subagents.run_subagent``) — the same mechanism the product's own
+#: delegation uses, same tools, same cage — so the arm adds no second
+#: agent loop.
+ARM_SOLO = "solo"
+ARM_SPLIT = "split"
+#: The spelling ``cli_arms`` accepts on its first positional: the arm
+#: that answers the task itself. ``solo`` is a NAME for ARM_FULL on the
+#: pair reading, not a fourth behaviour: an empty flag, a pre-arm run
+#: file and ``full`` all mean the product as shipped, and ``solo`` is
+#: the same string wearing the pair's word for it.
+ARM_ALIASES: dict[str, str] = {"solo": ARM_FULL}
+ARMS: tuple[str, ...] = (ARM_FULL, ARM_BASELINE, ARM_SPLIT)
+
+#: The split arm's turn sequence: the role spec names (loaded from
+#: ``pack/agents/<name>_subagent.md`` by the existing preset loader) and
+#: the cap on the planner's task list. The cap is the arm's budget bound:
+#: one turn per planned task, so an unbounded list would spend an
+#: unbounded multiple of the solo arm's budget on the same task.
+SPLIT_PLANNER = "split-planner"
+SPLIT_EXECUTOR = "split-executor"
+SPLIT_AGGREGATOR = "split-aggregator"
+SPLIT_MAX_TASKS = 4
+
+#: The planner's structured return, enforced by the existing
+#: ``run_subagent`` schema contract (one correction round on mismatch).
+SPLIT_PLAN_SCHEMA: dict = {
+    "type": "object",
+    "properties": {"tasks": {"type": "array", "items": {"type": "string"}}},
+    "required": ["tasks"],
+}
 
 #: What the plain agent may not reach: the DELFIN specialists and the
 #: procedures. The names are the tool names the executor judges, and the
@@ -116,11 +149,14 @@ def validate_arm_name(arm: str) -> str:
     unrecognised value is refused here — at the CLI boundary — rather
     than falling back to full, because a typo like ``basline`` would
     otherwise spend a whole run of the full agent and file it under the
-    wrong arm.
+    wrong arm. ``solo`` is accepted as a NAME for ``full`` (the
+    solo-vs-split pair's word for the arm that answers itself), so a
+    run file and a pair reading agree on what "solo" meant.
     """
     a = (arm or "").strip().lower()
     if not a:
         return ARM_FULL
+    a = ARM_ALIASES.get(a, a)
     if a not in ARMS:
         raise ArmRefused(
             f"unknown benchmark arm {arm!r}; the arms are "
@@ -156,6 +192,9 @@ def engine_factory_for(
         # the full arm changes, so nothing about its construction can —
         # this identity is also the control the arm pair rests on.
         return base_factory
+
+    if a == ARM_SPLIT:
+        return split_engine_factory(base_factory)
 
     def factory(model: str, backend: str, provider: str, mode: str,
                 task_class: str = "", **kwargs: Any):
@@ -202,15 +241,207 @@ def engine_factory_for(
     return factory
 
 
-def resolve_run_arm(args: Any, default_factory: Any) -> tuple[str, Any]:
-    """Resolve ``--arm`` for ``bench run`` and its engine factory.
+def split_engine_factory(base_factory: Callable[..., Any]
+                         ) -> Callable[..., Any]:
+    """Wrap ``base_factory`` so a ``split`` engine carries its turn shape.
+
+    The split arm's one difference is HOW a task is answered: a planner
+    turn writes a task list, one executor turn per planned task does the
+    work, an aggregator turn writes the final answer. Every turn is a
+    delegate run (:func:`subagents.run_subagent`) — the product's own
+    mechanism, same endpoint, same cage derived through ``_derive_perms``
+    — so no second agent loop exists. The wrapper builds the shipped
+    engine unchanged and stamps it with the arm name and the split turn
+    sequence (:func:`split_run_once`), which the runner calls in place of
+    the ordinary single turn.
+
+    A factory whose engine has no client cannot host the sequence (the
+    delegates share the parent client), so it raises :class:`ArmRefused`
+    rather than run an arm that would silently be the full agent.
+    """
+
+    def factory(model: str, backend: str, provider: str, mode: str,
+                task_class: str = "", **kwargs: Any):
+        try:
+            engine = base_factory(model, backend, provider, mode,
+                                  task_class, **kwargs)
+        except TypeError:
+            # A factory with the pre-permission_mode signature: the same
+            # compatibility shape _run_task_once keeps for its own calls.
+            engine = base_factory(model, backend, provider, mode,
+                                  task_class)
+        client = getattr(engine, "client", None)
+        if client is None:
+            raise ArmRefused(
+                "split arm refused: this engine has no client, so the "
+                "delegate turns (which share the parent client) could not "
+                "run and the arm would silently be the full agent")
+        try:
+            engine.bench_arm = ARM_SPLIT
+        except Exception as _exc:
+            engine._bench_arm_error = str(_exc)
+        return engine
+
+    return factory
+
+
+def parse_plan_tasks(text: str) -> list[str]:
+    """The planner's task list from its final text, or [] when unusable.
+
+    Reads the JSON object the planner's role spec demands (``{"tasks":
+    [...]}``) through the same extractor the delegate schema contract
+    uses, keeps the string items in order, and caps the list at
+    :data:`SPLIT_MAX_TASKS`. Anything else — no JSON, no tasks, a non-list
+    — is an empty list: the caller turns that into one executor turn over
+    the whole task, so a planner that cannot plan still answers.
+    """
+    from .subagents import extract_json_object
+
+    obj = extract_json_object(str(text or ""))
+    if not isinstance(obj, dict):
+        return []
+    tasks = obj.get("tasks")
+    if not isinstance(tasks, list):
+        return []
+    out = [str(t).strip() for t in tasks if str(t or "").strip()]
+    return out[:SPLIT_MAX_TASKS]
+
+
+def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
+                   on_tool_result: Any = None,
+                   on_permission_denied: Any = None) -> dict:
+    """One benchmark task answered as planner -> executors -> aggregator.
+
+    The split arm's turn, built entirely on :func:`subagents.run_subagent`
+    (the product's delegate mechanism): the planner turn plans the task
+    into at most :data:`SPLIT_MAX_TASKS` executor tasks, each executor
+    turn runs one of them in the parent's cage, and the aggregator turn
+    writes the final answer from the executor reports. The returned dict
+    has the keys ``cli._run_once`` returns (``repl.TURN_KEYS``), so the
+    runner scores it exactly as it scores a single turn — the arm differs
+    in the turn shape and in nothing the scorer reads.
+
+    ``on_tool_result`` / ``on_permission_denied`` receive every delegate's
+    tool results and denials, so the harness's hint collection and the
+    intervention counter see the split arm's work as it sees any turn's.
+    """
+    from . import subagents as _sa
+
+    parent_client = getattr(engine, "client", None)
+    parent_perms = getattr(engine, "kit_permissions", None)
+    if parent_client is None:
+        raise ArmRefused(
+            "split arm refused: the engine carries no client")
+
+    def _turn(kind: str, description: str, text: str, **kw: Any):
+        """One delegate turn, its tool events forwarded to the callbacks."""
+        results: list = []
+
+        def _on_result(name: str, output: str) -> None:
+            results.append((str(name or ""), str(output or "")))
+            if on_tool_result is not None:
+                try:
+                    on_tool_result(name, output)
+                except Exception:
+                    pass
+
+        res = _sa.run_subagent(
+            subagent_type=kind, description=description, prompt=text,
+            parent_client=parent_client, parent_perms=parent_perms,
+            max_output_tokens=max_tokens, inherit_context=False, **kw)
+        return res, results
+
+    # 1. Planner: the task list, as structured JSON.
+    plan_res, _ = _turn(
+        SPLIT_PLANNER, "plan the task", prompt,
+        output_schema=SPLIT_PLAN_SCHEMA)
+    tasks = parse_plan_tasks(plan_res.final_text)
+    if not tasks:
+        # A planner that returned no usable list still gets the task
+        # answered: one executor turn over the whole request, then the
+        # aggregator. The plan is recorded as one task naming the prompt.
+        tasks = [prompt]
+
+    # 2. One executor turn per planned task, in plan order.
+    reports: list[str] = []
+    tool_calls: list[dict] = []
+    tool_results: list[str] = []
+    ex_in = ex_out = 0
+    ex_elapsed = 0.0
+    for i, task_text in enumerate(tasks, start=1):
+        ex_res, _ = _turn(
+            SPLIT_EXECUTOR, f"executor task {i}/{len(tasks)}", task_text)
+        reports.append(ex_res.final_text or ex_res.error or "")
+        # The executor's own tool work is the arm's observed work: the
+        # scorer reads tool_calls / tool_results, so they are carried,
+        # index-aligned exactly as cli._run_once aligns them.
+        for tc in (ex_res.tool_calls or []):
+            tool_calls.append({"name": tc.get("name", ""),
+                               "input": tc.get("input", "")})
+            tool_results.append(str(tc.get("output", "") or ""))
+        ex_in += int(ex_res.input_tokens or 0)
+        ex_out += int(ex_res.output_tokens or 0)
+        ex_elapsed += float(ex_res.elapsed_s or 0.0)
+
+    # 3. Aggregator: the final answer from the executor reports.
+    agg_prompt = (
+        "Write the final answer to this request:\n\n" + prompt
+        + "\n\nThe executors reported:\n\n"
+        + "\n\n---\n\n".join(
+            f"[task {i}] {r}" for i, r in enumerate(reports, start=1)))
+    agg_res, _ = _turn(SPLIT_AGGREGATOR, "write the final answer",
+                       agg_prompt)
+
+    # The dict cli._run_once returns: the runner scores it unchanged.
+    # Tokens and wall time are the delegates' own sums (every turn of the
+    # arm, not only the aggregator's — the budget cap counts all of it).
+    return {
+        "text": agg_res.final_text or "",
+        "tool_calls": tool_calls,
+        "tool_results": tool_results,
+        "input_tokens": (int(plan_res.input_tokens or 0)
+                         + ex_in
+                         + int(agg_res.input_tokens or 0)),
+        "output_tokens": (int(plan_res.output_tokens or 0)
+                          + ex_out
+                          + int(agg_res.output_tokens or 0)),
+        "error": agg_res.error or "",
+        "stop_reason": agg_res.stop_reason or "",
+        "split_plan": tasks,
+        "split_reports": reports,
+        "split_turns": {
+            "planner": {"error": plan_res.error,
+                        "elapsed_s": plan_res.elapsed_s},
+            "aggregator": {"error": agg_res.error,
+                           "elapsed_s": agg_res.elapsed_s},
+            "executor_elapsed_s": ex_elapsed,
+        },
+    }
+
+
+def resolve_run_arm(args: Any, default_factory: Any,
+                    default_run_once: Any = None) -> tuple[str, Any, Any]:
+    """Resolve ``--arm`` for ``bench run``: its arm name, engine factory
+    and turn shape.
 
     Called from ``cli_bench.cmd_bench`` just before ``run_suite``. Raises
-    :class:`ArmRefused` when the arm name is not one of the pair, so the
+    :class:`ArmRefused` when the arm name is not one of the arms, so the
     caller answers with one message instead of a traceback.
+
+    The third element is the ``run_once`` the suite runs: the shipped
+    single turn (``default_run_once``, or ``None`` for the runner's own
+    default) for every arm except ``split``, whose answer is the planner
+    -> executors -> aggregator sequence (:func:`split_run_once`). An arm
+    with no turn shape of its own returns ``default_run_once`` unchanged,
+    so the full arm's runner call is byte-identical to what it was before
+    the split arm existed.
     """
     arm = validate_arm_name(getattr(args, "bench_arm", "") or "")
-    return arm, engine_factory_for(arm, default_factory)
+    factory = engine_factory_for(arm, default_factory)
+    run_once = default_run_once
+    if arm == ARM_SPLIT and default_run_once is not None:
+        run_once = split_run_once
+    return arm, factory, run_once
 
 
 # ---------------------------------------------------------------------------
@@ -264,9 +495,14 @@ def install_run_options(bench_run: Any) -> None:
               "as shipped; 'baseline' is the plain tool-calling agent — "
               "same model, same budgets, same prompts — with the "
               "specialists (subagent*) and procedures (skill, "
-              "orchestrate) refused AT THE EXECUTOR, not just hidden. "
-              "The arm is recorded in the run file's header; pair the "
-              "two runs with `bench arms <full> <baseline>`."),
+              "orchestrate) refused AT THE EXECUTOR, not just hidden; "
+              "'split' answers each task as planner -> one executor turn "
+              "per planned task -> aggregator turns (the product's own "
+              "delegate mechanism, same tools, same cage). The arm is "
+              "recorded in the run file's header; pair the runs with "
+              "`bench arms <full> <baseline>` or, for the split arm, "
+              "`bench arms-split <solo> <split>` ('solo' is the 'full' "
+              "arm under the pair's name)."),
     )
 
 
@@ -295,6 +531,30 @@ def install_arms_verb(bench_sub: Any) -> None:
     p.add_argument("--json", action="store_true",
                    help="emit the machine-readable form")
     p.set_defaults(bench_action="arms")
+
+    q = bench_sub.add_parser(
+        "arms-split",
+        help=("Report a solo-vs-split arm pair: per arm the score with "
+              "its 95% interval, tokens, wall time and tool-call errors "
+              "per task, and a Newcombe interval on the rate difference"),
+        description=(
+            "Two run files of the same task set, one per arm (produced by "
+            "`bench run --arm full` (or --arm solo, the same arm under the "
+            "pair's name) and `bench run --arm split`). Per model and arm: "
+            "measured attempts, pass rate with its 95% Wilson score "
+            "interval, tokens per task, wall time per task and tool-call "
+            "errors per task, each with its 95% interval over the "
+            "repeats. Across arms: the rate difference with a Newcombe "
+            "hybrid-score interval (reused from `bench ab`) — an "
+            "improvement or regression is claimed only when the interval "
+            "EXCLUDES zero. The two files must carry the same instrument "
+            "digest (same scorer and task pack)."),
+    )
+    q.add_argument("solo", help="run file of the answering (solo/full) arm")
+    q.add_argument("split", help="run file of the split arm")
+    q.add_argument("--json", action="store_true",
+                   help="emit the machine-readable form")
+    q.set_defaults(bench_action="arms_split")
 
 
 def _resolve_one(raw: str) -> Any:
@@ -442,4 +702,194 @@ def cli_arms(args: Any) -> int:
     print("  (both arms, same tasks, same model, same budgets; the "
           "baseline arm reaches no specialist and no procedure — see "
           "the run headers for commit, model and date)")
+    return 0
+
+
+def _mean_interval(values: list[float], z: float = 1.96) -> tuple[float, float]:
+    """95 % interval on a mean, by the normal approximation.
+
+    The same z the house ``benchmark.wilson_interval`` uses, so the two
+    intervals a report quotes are named alike. n=1 is its own point
+    estimate with a wide interval — the width IS the honest report; n=0
+    carries no information and returns (0.0, 0.0) with the count beside
+    it, never a fabricated centre.
+    """
+    import math as _math
+
+    n = len(values)
+    if n <= 0:
+        return (0.0, 0.0)
+    mean = sum(values) / n
+    if n == 1:
+        half = z * (abs(mean) if mean else 1.0)
+        return (mean - half, mean + half)
+    var = sum((v - mean) ** 2 for v in values) / (n - 1)
+    se = _math.sqrt(var / n)
+    return (mean - z * se, mean + z * se)
+
+
+def arm_metrics(records: list[dict]) -> dict:
+    """Per-arm measurement summary over one arm's run records.
+
+    Score (pass rate over measured attempts, the same exclusion
+    :func:`arm_stats` applies), tokens, wall time and tool-call errors,
+    each with its 95 % interval over the per-task values:
+
+    * score — ``arm_stats`` + ``benchmark.wilson_interval`` (the house
+      rate interval);
+    * tokens / wall time / tool-call errors — mean per task with a 95 %
+      normal interval (:func:`_mean_interval`) over the per-task values.
+
+    Tool-call errors are counted the way ``benchmark.process_signals``
+    counts them (a result that is an ``{"error": ...}`` payload), so the
+    number on this report and the number in a run's process means cannot
+    drift apart. A record with no process signals contributes nothing
+    rather than a zero that reads as "no errors observed".
+    """
+    from . import benchmark as _bm
+
+    stats = arm_stats(records)
+    scored = [r for r in records if not r.get("unmeasured")]
+    tokens = [int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0)
+              for r in scored]
+    wall = [float(r.get("duration_s") or 0.0) for r in scored]
+    errors: list[float] = []
+    for r in scored:
+        proc = r.get("process") or {}
+        if "tool_errors" in proc:
+            errors.append(float(proc["tool_errors"]))
+    return {
+        **stats,
+        "wilson_95": [round(x, 4) for x in
+                      _bm.wilson_interval(stats["passed"], stats["n"])]
+        if stats["n"] else None,
+        "tokens": {
+            "mean": (sum(tokens) / len(tokens)) if tokens else None,
+            "ci95": [round(x, 1) for x in _mean_interval(
+                [float(t) for t in tokens])],
+        },
+        "wall_s": {
+            "mean": (sum(wall) / len(wall)) if wall else None,
+            "ci95": [round(x, 2) for x in _mean_interval(wall)],
+        },
+        "tool_errors": {
+            "total": sum(errors),
+            "mean_per_task": (sum(errors) / len(errors)) if errors else None,
+            "ci95": [round(x, 2) for x in _mean_interval(errors)],
+        },
+        "n_records": len(records),
+    }
+
+
+def cli_arms_split(args: Any) -> int:
+    """Answer ``bench arms-split <solo> <split>``: the pair report.
+
+    The solo arm is the arm that answers the task itself (``full``, or
+    the ``solo`` spelling); the split arm answers it as planner ->
+    executors -> aggregator turns. Per model and arm: score with its
+    Wilson 95 % interval, tokens, wall time and tool-call errors, each
+    with its 95 % interval over the repeats (``_mean_interval``); on the
+    rate difference a Newcombe interval reused from ``bench_ab``, so a
+    claim is made only when the interval excludes zero.
+
+    Refused (exit 2) when a file cannot be read, either side has no
+    measured attempt, or the recorded arms are not the pair. Refused
+    (exit 4) when the two runs came from different instruments — the
+    same rule ``cli_arms`` enforces.
+    """
+    import json as _json
+
+    from . import bench_ab as _ba
+    from . import benchmark as _bm
+
+    paths: dict[str, Any] = {}
+    for side in ("solo", "split"):
+        raw = getattr(args, side, "") or ""
+        p = _resolve_one(raw)
+        if p is None:
+            print(f"ERROR: run file not found: {raw}", file=sys.stderr)
+            return 2
+        paths[side] = p
+    solo_p, split_p = paths["solo"], paths["split"]
+
+    heads = {"solo": _bm.read_run_header(solo_p),
+             "split": _bm.read_run_header(split_p)}
+    chk = _bm.provenance_check(solo_p, split_p)
+    arms = {"solo": _arm_of(heads["solo"]),
+            "split": _arm_of(heads["split"])}
+    # The recorded arm of the answering side: 'full' or the 'solo'
+    # spelling of it. Anything else (baseline, split on both sides) is
+    # not this pair.
+    if arms["solo"] not in (ARM_FULL, ARM_SOLO) or arms["split"] != ARM_SPLIT:
+        print("ERROR: not a solo-vs-split pair: the first file records "
+              f"arm {arms['solo']!r}, the second {arms['split']!r}; the "
+              "pair needs one answering arm (full/solo) and one "
+              "'split' arm", file=sys.stderr)
+        return 2
+
+    recs = {side: _bm.read_run(paths[side]) for side in ("solo", "split")}
+    metrics = {side: arm_metrics(recs[side]) for side in ("solo", "split")}
+    for side in ("solo", "split"):
+        if metrics[side]["n"] <= 0:
+            print(f"ERROR: the {side} arm ({paths[side].name}) has no "
+                  "measured attempt — nothing to report. A run that "
+                  "never reached the model measured nothing.",
+                  file=sys.stderr)
+            return 2
+
+    diff_lo, diff_hi = _ba.newcombe_interval(
+        metrics["solo"]["passed"], metrics["solo"]["n"],
+        metrics["split"]["passed"], metrics["split"]["n"])
+    d = (metrics["split"]["rate"] or 0.0) - (metrics["solo"]["rate"] or 0.0)
+    covers_zero = diff_lo <= 0.0 <= diff_hi
+    verdict = "no measurable difference" if covers_zero else (
+        "split arm ahead" if d > 0 else "solo arm ahead")
+
+    payload = {
+        "arms": {side: {
+            "arm": arms[side], "file": str(paths[side]),
+            **metrics[side],
+            "model": (heads[side] or {}).get("model", ""),
+            "head": ((heads[side] or {}).get("git") or {}).get("head", ""),
+            "written_at": (heads[side] or {}).get("written_at", ""),
+        } for side in ("solo", "split")},
+        "difference_split_minus_solo": round(d, 4),
+        "difference_interval_95": [round(diff_lo, 4), round(diff_hi, 4)],
+        "interval_method": _ba.INTERVAL_METHOD,
+        "verdict": verdict,
+        "instrument": chk,
+    }
+    if getattr(args, "json", False):
+        print(_json.dumps(payload, indent=2, ensure_ascii=False))
+        if chk.get("instrument_match") is False:
+            return 4
+        return 0
+    for line in _bm.format_provenance_check(chk):
+        print(line)
+    if chk.get("instrument_match") is False:
+        print("ERROR: arms-split refused -- the instrument differs between "
+              "the two runs (scorer or task pack changed). Re-run one arm.",
+              file=sys.stderr)
+        return 4
+    print(f"{'arm':<8} {'n':>4} {'pass':>5} {'rate':>7}  95% interval"
+          f"  {'tokens/task':>12}  {'wall s/task':>11}  {'tool err/task':>13}")
+    for side in ("solo", "split"):
+        m = metrics[side]
+        tok = m["tokens"]["mean"]
+        wall = m["wall_s"]["mean"]
+        err = m["tool_errors"]["mean_per_task"]
+        print(f"{side:<8} {m['n']:>4} {m['passed']:>5} "
+              f"{(m['rate'] or 0.0):>6.1%}  "
+              f"[{m['wilson_95'][0]:.2f}, {m['wilson_95'][1]:.2f}]  "
+              f"{('%.0f' % tok) if tok is not None else '?':>12}  "
+              f"{('%.1f' % wall) if wall is not None else '?':>11}  "
+              f"{('%.2f' % err) if err is not None else '?':>13}"
+              f"   (model {(heads[side] or {}).get('model', '?')})")
+    print(f"delta split-solo: {d:+.1%}  "
+          f"[{diff_lo:.2f}, {diff_hi:.2f}]  -> {verdict}")
+    print(f"  interval: {_ba.INTERVAL_METHOD}")
+    print("  (both arms, same tasks, same model, same budgets and the "
+          "same task caps; the split arm answers each task as planner -> "
+          "executors -> aggregator turns — see the run headers for "
+          "commit, model and date)")
     return 0
