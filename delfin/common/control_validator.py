@@ -3738,10 +3738,10 @@ def brokensym_pair_problems(m: Any, bs: Any, parity: str | None = None) -> list[
     text = _pair_text(bs)
     if not text:
         return []
-    try:
-        na, nb = (int(x) for x in text.split(","))
-    except ValueError:
+    pair = spin_parity.parse_broken_sym_pair(text)
+    if pair is None:
         return [f"BS {text!r} is not two numbers NA,NB"]
+    na, nb = pair
     try:
         m_val = int(m)
     except (TypeError, ValueError):
@@ -3764,7 +3764,8 @@ def manual_spin_pair_notes(config: Mapping[str, Any]) -> list[str]:
     a multiplicity other than the ladder's m=NA-NB+1 (naming the high-spin
     spelling NA+NB+1, which runs the same in ORCA) and a pair with NA < NB.
     A pair whose parity contradicts the multiplicity set with it is an error
-    there for a slot the run reads (ORCA stops such a run), and a warning
+    there for a slot whose two keys the run both reads (ORCA stops such a run or
+    computes a wrong number of electrons), and a warning
     here for one it does not. The Submit tab shows these under Multiplicity
     (config.get_multiplicity_hints) and validate_control_config logs them, so
     control_value_notes leaves them out.

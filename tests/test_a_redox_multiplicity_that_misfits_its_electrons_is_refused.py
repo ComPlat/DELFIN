@@ -238,13 +238,16 @@ def test_the_manual_pair_is_judged_by_the_rules_of_the_occupier_sequences(na, nb
 
 
 def test_the_occupier_sequence_check_says_what_it_said_before():
-    """The texts of origin/main's sequence check (control_validator.brokensym_pair_problems)."""
+    """The texts of origin/main's sequence check (control_validator.brokensym_pair_problems),
+    with what ORCA does on a pair misfit as measured on ORCA 6.1.1 (review 31.12.)."""
     problems = occupier_sequence_problems({"even_seq": [
         {"index": 1, "m": 1, "BS": "3,2"}, {"index": 2, "m": 3, "BS": "1,1"},
         {"index": 3, "m": 3, "BS": "1,3"}]})
     assert problems == [
         "sequence, even_seq index 1: BrokenSym 3,2 has 5 unpaired electrons, impossible with an "
-        "even number of electrons; ORCA stops this run ('multiplicity ... -> impossible')",
+        "even number of electrons; ORCA stops the run or, as measured on ORCA 6.1.1, ends "
+        "normally with a wrong number of electrons (archived OCCUPIER runs stopped on "
+        "'multiplicity ... -> impossible')",
         "sequence, even_seq index 2: multiplicity 3 does not match BrokenSym 1,1 under DELFIN's "
         "ladder convention m=NA-NB+1 (= 1)",
         "sequence, even_seq index 3: BrokenSym 1,3: ORCA wants site A to carry the larger number "
@@ -343,7 +346,8 @@ def test_a_ladder_misfit_names_both_conventions_in_its_one_message():
         "under DELFIN's ladder convention m=NA-NB+1 (= 3). 5 is the high-spin spelling "
         "NA+NB+1, which runs the same in ORCA: ORCA converges the high-spin state with NA+NB "
         "unpaired electrons first and then flips to the broken-symmetry state "
-        "(ORCA 7.0 manual 5.28)"]
+        "(measured on ORCA 6.1.1: Li2 with BrokenSym 1,1 gives bit-identical energies with "
+        "multiplicity 1 and 3, not yet measured on ORCA 7)"]
 
 
 # --- help texts -------------------------------------------------------------
@@ -356,3 +360,60 @@ def test_the_help_says_occupier_ignores_the_redox_multiplicities():
                "symmetry per charge itself from its sequence." in helps[key], key
         assert "Needed only for method=manually, where you set it yourself: an empty slot" in helps[key], key
     assert "initial OCCUPIER run picks" in helps["multiplicity_0"]
+
+
+# --- B3: a parity clash is an error only when the run reads both keys -------
+# User decision 31.12.2026 ("Fehler nur wenn beide gelesen"). Who reads what,
+# from the code: method=manually reads multiplicity_<slot> and BrokenSym_<slot>
+# of the initial state and of every switched-on step (classic.py manual jobs);
+# IMAG (cli_imag._read_manual_broken_sym) reads BrokenSym_<slot> only and takes
+# the multiplicity from the .inp of the state it re-runs; the CO2 module
+# (co2/chain_setup._spin_from_control_manual) reads both of co2_species_delta
+# without OCCUPIER, and a set co2_multiplicity replaces the multiplicity.
+
+def _bs_clash(config):
+    from delfin.common.spin_parity import redox_broken_sym_findings
+
+    errors, warnings = redox_broken_sym_findings(config)
+    return ([e for e in errors if "cannot both hold" in e],
+            [w for w in warnings if "cannot both hold" in w])
+
+
+def test_imag_reads_the_pair_but_not_an_unused_multiplicity():
+    errors, warnings = _bs_clash({"method": "OCCUPIER", "IMAG": "yes",
+                                  "BrokenSym_0": "2,1", "multiplicity_0": 1})
+    assert errors == []
+    assert len(warnings) == 1 and "(warning only: OCCUPIER takes multiplicity" in warnings[0], warnings
+
+
+def test_the_co2_override_leaves_the_multiplicity_unused():
+    co2 = {"method": "classic", "co2_coordination": "on", "co2_species_delta": 0,
+           "BrokenSym_0": "2,1", "multiplicity_0": 1}
+    errors, warnings = _bs_clash({**co2, "co2_multiplicity": 2})
+    assert errors == [] and len(warnings) == 1, (errors, warnings)
+    assert "runs co2_multiplicity in its place" in warnings[0], warnings
+    # Without the override the CO2 module runs multiplicity_0 with the pair.
+    errors, warnings = _bs_clash(co2)
+    assert len(errors) == 1 and warnings == [], (errors, warnings)
+
+
+def test_method_manually_reads_both_and_stays_an_error():
+    errors, warnings = _bs_clash({"method": "manually", "BrokenSym_0": "2,1",
+                                  "multiplicity_0": 1})
+    assert len(errors) == 1 and warnings == [], (errors, warnings)
+    assert errors[0].endswith("so ORCA stops the run or, as measured on ORCA 6.1.1, "
+                              "ends normally with a wrong number of electrons")
+
+
+def test_an_unused_multiplicity_does_not_hide_the_pair_from_the_electron_count():
+    """IMAG with OCCUPIER: the pair goes into ORCA with OCCUPIER's multiplicity,
+    so the pair is checked against the electrons, the unused value is not."""
+    from delfin.common.spin_parity import redox_parity_findings
+
+    config = {"charge": 0, "method": "OCCUPIER", "IMAG": "yes",
+              "BrokenSym_0": "2,1", "multiplicity_0": 1}
+    errors, warnings = redox_parity_findings(config, 26)  # ethanol, even
+    assert [e for e in errors if e.startswith("BrokenSym_0=2,1 is impossible")], errors
+    errors, warnings = redox_parity_findings(config, 27)  # odd: the pair fits
+    assert errors == [], errors
+    assert [w for w in warnings if w.startswith("multiplicity_0=1 is impossible")], warnings

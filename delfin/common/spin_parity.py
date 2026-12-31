@@ -22,7 +22,14 @@ Nothing here changes a value. A multiplicity that does not fit is reported
 with its allowed neighbours, never replaced. It is an error only for a key
 the run reads (redox_keys_the_run_reads) and an exact electron count (on
 coordinates, or on a SMILES that names no metal: smiles_count_is_exact);
-otherwise it is a warning.
+otherwise it is a warning. A BrokenSym pair against the multiplicity set
+with it is an error only when the run reads both keys
+(redox_broken_sym_findings; user decision 31.12.2026).
+
+A pair whose NA+NB misfits the electron count does not always stop ORCA:
+ORCA 6.1.1 ran Li2 with BrokenSym 2,1 and multiplicity 1 to a normal end
+with 5 instead of 6 electrons (review 31.12.2026); older OCCUPIER runs
+stopped on "multiplicity ... -> impossible". Hence ORCA_ON_A_PAIR_MISFIT.
 """
 
 from __future__ import annotations
@@ -41,6 +48,10 @@ REDOX_STATE_KEYS: Tuple[Tuple[str, str, int], ...] = (
     ("multiplicity_red2", "BrokenSym_red2", -2),
     ("multiplicity_red3", "BrokenSym_red3", -3),
 )
+
+#: What ORCA does with a BrokenSym pair whose NA+NB misfits the electron count.
+ORCA_ON_A_PAIR_MISFIT = ("ORCA stops the run or, as measured on ORCA 6.1.1, ends normally "
+                         "with a wrong number of electrons")
 
 _BS_PAIR = re.compile(
     r"\s*(?:%scf\s+)?(?:brokensym\s+)?(\d+)\s*,\s*(\d+)(?:\s+end)?\s*", re.IGNORECASE)
@@ -97,7 +108,7 @@ def broken_symmetry_misfits(na: int, nb: int, multiplicity: Optional[int],
     """The rules ``BrokenSym na,nb`` breaks, by name: the one home of the three rules.
 
     ``"parity"``: NA+NB does not have the parity of the electron count
-    (``electron_parity`` "even"/"odd"; ORCA stops such a run).
+    (``electron_parity`` "even"/"odd"; ORCA_ON_A_PAIR_MISFIT).
     ``"multiplicity"``: ``multiplicity`` is not the ladder multiplicity of
     the pair (brokensym_ladder_multiplicity, site A the larger number;
     checked only when the parity holds and a multiplicity is given).
@@ -129,8 +140,8 @@ def brokensym_pair_texts(na: int, nb: int, multiplicity: Optional[int],
         if rule == "parity":
             found.append((rule,
                 f"BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
-                f"{electron_parity} number of electrons; ORCA stops this run "
-                f"('multiplicity ... -> impossible')"))
+                f"{electron_parity} number of electrons; {ORCA_ON_A_PAIR_MISFIT} "
+                f"(archived OCCUPIER runs stopped on 'multiplicity ... -> impossible')"))
         elif rule == "multiplicity":
             expected = brokensym_ladder_multiplicity(max(na, nb), min(na, nb))
             found.append((rule,
@@ -221,6 +232,8 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
     charge = _whole_number(config.get("charge"))
     if charge is None or neutral_electrons is None or int(neutral_electrons) <= 0:
         return [], []
+    read = (keys_read if keys_read is not None
+            else redox_keys_the_run_reads(config, converts_smiles=converts_smiles))
     found: List[str] = []
     start = _whole_number(config.get("multiplicity_global_opt"))
     if start is not None and not multiplicity_fits_electrons(
@@ -234,14 +247,17 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
         if mult is not None:
             if not multiplicity_fits_electrons(mult, electrons):
                 found.append(multiplicity_parity_error(mult_key, mult, state_charge, electrons))
-            continue
+            # A pair the run reads without this multiplicity (IMAG, the CO2
+            # module with co2_multiplicity) meets the electrons itself.
+            if mult_key in read or bs_key not in read:
+                continue
         pair = parse_broken_sym_pair(config.get(bs_key))
         if pair and "parity" in broken_symmetry_misfits(*pair, None, _parity_word(electrons)):
             na, nb = pair
             found.append(
                 f"{bs_key}={na},{nb} is impossible: BrokenSym {na},{nb} has {na + nb} "
                 f"unpaired electrons and charge {state_charge:+d} leaves {electrons} "
-                f"electrons ({_parity_word(electrons)}), ORCA stops such a run")
+                f"electrons ({_parity_word(electrons)}), so {ORCA_ON_A_PAIR_MISFIT}")
     co2_mult = _co2_multiplicity_override(config)
     if co2_mult is not None and co2_mult >= 1:
         # The CO2 module runs co2_species_delta's state with CO2 added at
@@ -259,8 +275,8 @@ def redox_parity_findings(config: Mapping[str, Any], neutral_electrons: Optional
         note = SMILES_COUNT_NOTE if inexact_note is None else inexact_note
         return _split_by_keys_read(config, below_one,
                                    [text + note for text in found if text not in below_one],
-                                   keys_read, converts_smiles)
-    return _split_by_keys_read(config, found, [], keys_read, converts_smiles)
+                                   read, converts_smiles)
+    return _split_by_keys_read(config, found, [], read, converts_smiles)
 
 
 #: What a misfit counted on a SMILES with a metal adds to its warning at Submit.
@@ -532,9 +548,18 @@ def redox_broken_sym_findings(config: Mapping[str, Any],
     the OCCUPIER sequence check; one message per contradiction:
 
     * error: the pair and the set multiplicity disagree in parity, so one of
-      them misfits the electron count and ORCA stops the run; only for a key
-      the run reads (``keys_read`` as in redox_parity_findings), a warning
-      otherwise;
+      them misfits the electron count (ORCA_ON_A_PAIR_MISFIT); only when the
+      run reads both keys (``keys_read`` as in redox_parity_findings; user
+      decision 31.12.2026). Who reads which key, from the code: method=manually
+      both, for the initial state and every switched-on step
+      (workflows/engine/classic._populate_manual_jobs); the CO2 module both of
+      co2_species_delta without OCCUPIER
+      (co2/chain_setup._spin_from_control_manual), the pair only when a set
+      co2_multiplicity replaces the multiplicity; IMAG the pair only, with
+      the multiplicity of the .inp it re-runs (cli_imag._read_manual_broken_sym).
+      A pair the run reads with an unused multiplicity is a warning that the
+      multiplicity is not used and does not fit it; a pair the run does not
+      read is a warning that says so;
     * warning: the multiplicity set is not the ladder multiplicity
       m=NA-NB+1, naming whether it is the high-spin spelling NA+NB+1, which
       runs the same in ORCA (_broken_sym_spelling_note);
@@ -544,6 +569,7 @@ def redox_broken_sym_findings(config: Mapping[str, Any],
     shows them under Multiplicity (config.get_multiplicity_hints), a run logs
     them at its start (validate_control_config).
     """
+    read = keys_read if keys_read is not None else redox_keys_the_run_reads(config)
     errors: List[str] = []
     warnings: List[str] = []
     for mult_key, bs_key, _delta in REDOX_STATE_KEYS:
@@ -557,30 +583,40 @@ def redox_broken_sym_findings(config: Mapping[str, Any],
                  else f"{bs_key}={na},{nb}: ")
         for rule, text in brokensym_pair_texts(na, nb, mult if parity else None, parity):
             if rule == "parity":
-                errors.append(
-                    f"{bs_key}={na},{nb} and {mult_key}={mult} cannot both hold: BrokenSym "
-                    f"{na},{nb} has {na + nb} unpaired electrons and needs an "
-                    f"{_parity_word(na + nb)} electron count, multiplicity {mult} needs an "
-                    f"{parity} one, so ORCA stops the run")
+                clash = (f"{bs_key}={na},{nb} and {mult_key}={mult} cannot both hold: BrokenSym "
+                         f"{na},{nb} has {na + nb} unpaired electrons and needs an "
+                         f"{_parity_word(na + nb)} electron count, multiplicity {mult} needs an "
+                         f"{parity} one")
+                if bs_key not in read:
+                    warnings.append(f"{clash}, so {ORCA_ON_A_PAIR_MISFIT}"
+                                    + _not_read_note(config, bs_key))
+                elif mult_key not in read:
+                    warnings.append(clash + _not_read_note(config, mult_key))
+                else:
+                    errors.append(f"{clash}, so {ORCA_ON_A_PAIR_MISFIT}")
             elif rule == "multiplicity":
                 warnings.append(f"{where}{text}. {_broken_sym_spelling_note(na, nb, mult)}")
             else:
                 warnings.append(f"{where}{text}")
-    return _split_by_keys_read(config, errors, warnings, keys_read)
+    return errors, warnings
 
 
 def _broken_sym_spelling_note(na: int, nb: int, mult: int) -> str:
     """What a multiplicity other than the ladder's means next to BrokenSym NA,NB.
 
     Two spellings are in use and run the same: the high-spin multiplicity
-    NA+NB+1 (the ORCA manual's 5.28 example) and DELFIN's ladder multiplicity
-    NA-NB+1. ORCA converges the high-spin state with NA+NB unpaired electrons
-    first, whatever multiplicity of the right parity the input names, and
-    then flips NB of them to the broken-symmetry state.
+    NA+NB+1 (the spelling of the ORCA manual's 5.28 example) and DELFIN's
+    ladder multiplicity NA-NB+1. The manual does not say that both run the
+    same; the evidence is a measurement on ORCA 6.1.1 (review 31.12.2026):
+    Li2 with BrokenSym 1,1 gives bit-identical energies with multiplicity 1
+    and 3, ORCA itself setting NA+NB+1 for the high-spin step. ORCA 7 is not
+    measured yet.
     """
     hs_mult = na + nb + 1
     runs = ("ORCA converges the high-spin state with NA+NB unpaired electrons first and "
-            "then flips to the broken-symmetry state (ORCA 7.0 manual 5.28)")
+            "then flips to the broken-symmetry state (measured on ORCA 6.1.1: Li2 with "
+            "BrokenSym 1,1 gives bit-identical energies with multiplicity 1 and 3, "
+            "not yet measured on ORCA 7)")
     if mult == hs_mult:
         return (f"{mult} is the high-spin spelling NA+NB+1, which runs the same in ORCA: "
                 f"{runs}")

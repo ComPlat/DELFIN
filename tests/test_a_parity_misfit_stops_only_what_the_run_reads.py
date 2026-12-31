@@ -342,14 +342,22 @@ def test_a_broken_symmetry_clash_in_an_unread_key_is_a_warning():
 
 
 def test_imag_makes_the_broken_symmetry_keys_read():
-    from delfin.common.spin_parity import redox_broken_sym_findings, redox_keys_the_run_reads
+    """IMAG reads BrokenSym_* (cli_imag._read_manual_broken_sym), not multiplicity_*:
+    a clash with an unused multiplicity is a warning (user decision 31.12.2026),
+    and the pair meets the electron count itself."""
+    from delfin.common.spin_parity import (redox_broken_sym_findings, redox_keys_the_run_reads,
+                                           redox_parity_findings)
 
     config = {"method": "OCCUPIER", "IMAG": "yes", "oxidation_steps": "1",
               "multiplicity_ox1": 2, "BrokenSym_ox1": "1,1"}
     assert {"BrokenSym_0", "BrokenSym_ox1"} <= redox_keys_the_run_reads(config)
+    assert "multiplicity_ox1" not in redox_keys_the_run_reads(config)
     assert "BrokenSym_ox1" not in redox_keys_the_run_reads({**config, "IMAG_scope": "initial"})
-    errors, _ = redox_broken_sym_findings(config)
-    assert errors
+    errors, warnings = redox_broken_sym_findings(config)
+    assert errors == [] and [w for w in warnings if "cannot both hold" in w], warnings
+    # ox1 of a 26-electron structure has 25: BrokenSym 1,1 (2 unpaired) cannot run.
+    errors, _ = redox_parity_findings({**config, "charge": 0}, 26)
+    assert [e for e in errors if e.startswith("BrokenSym_ox1=1,1 is impossible")], errors
 
 
 @pytest.mark.parametrize("method", ["classic", "manually"])
