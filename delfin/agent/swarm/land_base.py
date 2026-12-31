@@ -17,6 +17,11 @@ Three parts, kept out of :mod:`delfin.agent.swarm.landcheck` and
 * :func:`pinned` -- the thread limits of every process the land check
   starts. An unpinned test child sized its BLAS/OpenMP pools to the host
   (384 threads on a 384-core shared host, measured).
+* :func:`ignored_by_base_tree` -- whether the ADDED paths of a branch are
+  refused by the BASE revision's ignore rules, not the branch's own (a
+  branch that edits ``.gitignore`` would otherwise un-refuse its own
+  paths). Extracted from ``land._added_or_nested_refusal`` so ``land``
+  stays within its size budget.
 """
 
 from __future__ import annotations
@@ -27,7 +32,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -391,3 +399,180 @@ def absent_on_base(wt, base_sha: str, rel: str, exc) -> dict | None:
                 "target": f"{module}:{name}" if name else module}
     except Exception:  # any doubt: not red, the file stays "not measured"
         return None
+
+
+def ignored_by_base_tree(wt: Path, base: str, added: list[str],
+                         archive_tree, git) -> tuple[set[str], str]:
+    """The added paths the BASE revision's ignore rules refuse, or why not.
+
+    ``check-ignore --no-index`` reads the ``.gitignore`` files of the
+    directory it runs in -- in the member's worktree those are the
+    BRANCH's, so a branch that edits ``.gitignore`` would un-refuse its
+    own paths (measured: emptying the ignore file flips ``check-ignore``
+    from rc 0 to rc 1 for paths it refused before). The rules have to BE
+    the base's: the base revision is extracted with ``archive_tree`` (the
+    caller's own tree extractor -- the same one the base control uses, no
+    second one) and the check runs there.
+
+    ``check-ignore --no-index`` still needs a REPOSITORY (it reads
+    ``.git/info/exclude`` and ``core.excludesFile`` from one), and the
+    extracted tree is a plain directory: without ``git init`` it answers
+    "not a git repository", fail-closed but blind. The init is
+    bare-minimum -- no commit, no index -- so the rules it reads are the
+    base's ``.gitignore`` files plus the operator repo's ``info/exclude``
+    copied in.
+
+    Fail closed: ``archive_tree`` failing, or git answering with a code
+    outside its own {0, 1} (1 is git's own "none of them is ignored"),
+    returns ``why`` -- never an empty set that would read as clean.
+
+    ``archive_tree`` and ``git`` are the caller's own bindings
+    (``land._archive_tree`` and ``land.git``), passed in so this module
+    does not import ``land`` -- ``land`` imports this module, and a
+    second extractor here would be the twin the reuse rule refuses.
+
+    Output: ``(ignored, "")`` when git answered -- ``ignored`` holds the
+    paths the base's rules refuse -- or ``(set(), why)`` with ``why``
+    naming why the answer is NOT known.
+    """
+    base_tree = Path(tempfile.mkdtemp(prefix="land-base-ignore-"))
+    try:
+        archive_tree(wt, base, base_tree)
+        git(["init", "-q"], base_tree)
+        # ``info/exclude`` lives in the COMMON dir: a member's worktree is a
+        # linked worktree whose ``.git`` is a file, so ``wt/.git/info`` is
+        # never there (the cage binds the common ``info`` read-only).
+        common = git(["rev-parse", "--path-format=absolute",
+                      "--git-common-dir"], wt)
+        if common.returncode != 0:
+            raise RuntimeError(f"git rev-parse --git-common-dir failed "
+                               f"({common.returncode})")
+        excludes = Path((common.stdout or "").strip()) / "info" / "exclude"
+        if excludes.is_file():
+            (base_tree / ".git" / "info").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(excludes, base_tree / ".git" / "info" / "exclude")
+        check = git(["check-ignore", "--no-index", "-z", "--stdin"],
+                    base_tree,
+                    input="\0".join(added) + "\0")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        return set(), (f"the base's ignore rules could not be read ({exc}), so "
+                       "whether the branch adds an ignored path is NOT known")
+    finally:
+        shutil.rmtree(base_tree, ignore_errors=True)
+    if check.returncode not in (0, 1):
+        # Fail closed: a git that cannot answer is not a tree with
+        # nothing to answer for. (1 is "none of them is ignored", git's
+        # own no.)
+        return set(), (f"git check-ignore could not answer ({check.returncode}: "
+                       f"{(check.stderr or '').strip()[:120]}), so whether the "
+                       "branch adds an ignored path is NOT known")
+    # `-z` without `-v`: the answer is the ignored paths themselves, one
+    # per NUL. With `-v` it would be four NUL-separated fields per match,
+    # and a path containing a tab would be split by that parsing instead.
+    return {p for p in (check.stdout or "").split("\0") if p.strip()}, ""
+
+
+def added_or_nested_refusal(wt: Path, base: str, git, archive_tree,
+                            gitlinks_in) -> str:
+    """Why the branch ADDS a path `.gitignore` covers or a nested repository.
+
+    The whole judge of the smuggled paths, extracted from ``land`` (this
+    module is where ``land``'s size budget lets code live): ``git``,
+    ``archive_tree`` and ``gitlinks_in`` are the caller's own bindings
+    (``land.git``, ``land._archive_tree``, ``land._gitlinks_in``), so no
+    second extractor or git runner lives here.
+
+    Input: the member's worktree and its base. Output: one refusal
+    sentence naming EVERY such path, or "".
+
+    Two field cases, one mechanism (2026-12-07). A member committed
+    ``scratch/PR.md`` and ``realrun.json`` although ``scratch/`` is in
+    ``.gitignore`` -- a force-add -- and another created full repository
+    copies inside its worktree, which arrive either as a gitlink
+    (``git add`` of a directory that holds a ``.git``) or as an ordinary
+    directory whose ``.git`` came along.
+
+    Asked of git, not of the paths: ``check-ignore --no-index`` answers
+    what the ignore rules say about a path that is ALREADY tracked (a
+    plain ``check-ignore`` answers nothing for one), so a force-added
+    file is still named. A gitlink is the ``160000`` mode in the raw
+    diff -- the entry git records for a nested repository -- and it is
+    what the tree carries whether the inner ``.git`` was committed or
+    not.
+
+    Only ADDED paths: a file already on main is not this branch's to
+    answer for, and DELFIN's own tree has tracked files under ignored
+    directories.
+    """
+    diff = git(["diff", "--name-only", "--diff-filter=A", "-z",
+                f"{base}...HEAD"], wt)
+    # A nested repository is a `160000` gitlink in the tree git records --
+    # read from `ls-tree`, NOT from a diff: `safe_git` appends
+    # `--ignore-submodules=all` to every `diff`, so a diff here shows neither
+    # the gitlink nor the path (measured on the base: the gitlink was absent
+    # from `git diff --name-only` while `ls-tree` listed
+    # `160000 commit <sha>\t<path>`). The two trees are compared instead of
+    # the diff, so a repository copy that was ALREADY on main is not this
+    # branch's to answer for.
+    def _links(rev: str) -> set[str]:
+        tree = git(["ls-tree", "-r", "-z", "--full-tree", rev], wt)
+        if tree.returncode != 0:
+            raise RuntimeError(
+                f"git ls-tree {rev} failed ({tree.returncode}: "
+                f"{(tree.stderr or '').strip()[:120]})")
+        return gitlinks_in(tree.stdout or "", rev)
+
+    try:
+        links = _links("HEAD") - _links(base)
+    except RuntimeError as exc:
+        # Fail closed: a tree that cannot be read is not a tree without a
+        # nested repository.
+        return (f"{exc}, so whether the branch carries a nested repository "
+                "is NOT known")
+    if diff.returncode != 0:
+        # Fail closed: a list git could not give is not an empty list.
+        return (f"git diff {base}...HEAD could not list the added paths "
+                f"({diff.returncode}: {(diff.stderr or '').strip()[:120]}), so "
+                "whether the branch adds an ignored path is NOT known")
+    added = [p for p in (diff.stdout or "").split("\0") if p.strip()]
+    if added:
+        # The BASE's ignore rules, never the branch's own: ``check-ignore
+        # --no-index`` reads the ``.gitignore`` files of the directory it
+        # runs in, and this worktree's are the branch's -- a branch that
+        # edits ``.gitignore`` would un-refuse its own paths. The judging
+        # lives in ``ignored_by_base_tree`` above; it fails closed -- a
+        # base whose rules cannot be read is not a tree whose added paths
+        # are clean.
+        ignored, why = ignored_by_base_tree(wt, base, added,
+                                            archive_tree, git)
+        if why:
+            return why
+    else:
+        ignored = set()
+    named: list[str] = []
+    # A gitlink is invisible to the diff (see above), so the paths the TREE
+    # comparison found are judged beside the ones the diff lists.
+    for path in list(dict.fromkeys(added + sorted(links))):
+        why = []
+        if path in ignored:
+            why.append("is ignored by the base's .gitignore")
+        if path in links:
+            why.append("is a nested repository (a gitlink, not its files)")
+        if why:
+            named.append(f"{path} ({', '.join(why)})")
+    if not named:
+        return ""
+    # A branch that edits ignore rules is named IN the refusal: the rules
+    # it is judged by are the base's (the check above ran in the base's
+    # tree), and the reader must see which files of the branch touch them.
+    edited = [p for p in git(["diff", "--name-only", f"{base}...HEAD"],
+                             wt).stdout.split() if p.endswith(".gitignore")]
+    tail = (" -- un-ignore and commit the real files, or drop the copy; "
+            "a person lands a branch that changes .gitignore, not a member")
+    if edited:
+        return ("adds paths that cannot be reviewed as ordinary files: "
+                + "; ".join(named)
+                + " -- the branch also edits ignore rules: "
+                + ", ".join(edited) + tail)
+    return ("adds paths that cannot be reviewed as ordinary files: "
+            + "; ".join(named) + tail)

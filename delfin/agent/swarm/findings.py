@@ -39,11 +39,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 from pathlib import Path
 from typing import Any, Iterable
 
 from ..state_file import write_json_atomic
-from . import compose, rework, wave
+from . import approval, compose, rework, wave
 
 
 def _debrief_mod():
@@ -689,12 +690,21 @@ def stage(repo: str | Path, the_spec: dict, *, name: str) -> dict:
             base=the_spec["base"], stages=STAGES)
     except wave.WaveError as exc:
         raise DebriefError(f"the wave cannot be composed: {exc}") from exc
+    # An approval left from an earlier run of this name is not this wave's
+    # (the rule of rework.stage_from_record): removed before anything is
+    # staged, and the fresh staged_id keeps any copy of it from digesting
+    # this marker.
+    try:
+        approval.discard_stale(name)
+    except approval.ApprovalError as exc:
+        raise DebriefError(str(exc)) from exc
     d.mkdir(parents=True)
     wave._write_task_list(d, tasks)
     write_json_atomic(d / "staged.json",
                       {"origin": "findings", "findings": the_spec["findings"],
                        "repo": str(repo.resolve()), "tasks": len(tasks),
-                       "priority": rework.REWORK_PRIORITY},
+                       "priority": rework.REWORK_PRIORITY,
+                       "staged_id": secrets.token_hex(8)},
                       mode=0o644, ensure_ascii=True)
     try:
         wave.record(name, "findings_staged", "", tasks=len(tasks),

@@ -142,7 +142,8 @@ def _add_approve_parser(wsub) -> None:
                     "member tree, 0600), bound to the staged tasks.json by "
                     "sha256 -- a task file edited afterwards is refused as "
                     "stale -- then starts the wave it approved. It refuses "
-                    "without a terminal: the terminal is the person.")
+                    "inside an agent session and without a terminal: the "
+                    "terminal is the person.")
     w.add_argument("target", help="The PR number, or the staged run's name "
                                   "(rework-<pr>, or a from-findings run)")
     w.add_argument("--repo", default="",

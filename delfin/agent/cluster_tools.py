@@ -194,7 +194,7 @@ def status(executor, perms, *, cluster: Any = None) -> str:
     except LoginRequired:
         return _login_needed(perms, conn.name, "cluster_status")
     except RemoteError as exc:
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     active = [{"id": j.jobid, "name": j.name, "state": j.state, "partition": j.partition,
                "elapsed": j.elapsed, "limit": j.timelimit} for j in listing
               if j.source == "active"]
@@ -221,7 +221,7 @@ def read_path(executor, perms, *, cluster: Any, path: Any, tail: Any = None) -> 
         got = conn.run(["find", real, "-mindepth", "1", "-maxdepth", "1", "-printf",
                         "%y %s %TY-%Tm-%Td %TH:%TM %f\\n"], timeout=60)
         if not got.ok:
-            return _error("read_failed", (got.stderr or "").strip()[:300])
+            return _remote_error("read_failed", got.stderr, 300)
         entries = sorted((got.stdout or "").splitlines())[:500]
         return _fenced(f"{conn.name}:{real}", {"cluster": conn.name, "path": real,
                                                "entries": entries})
@@ -236,7 +236,7 @@ def read_path(executor, perms, *, cluster: Any, path: Any, tail: Any = None) -> 
     else:
         got = conn.run(["head", "-c", str(READ_BYTES + 1), "--", real], timeout=60)
     if not got.ok:
-        return _error("read_failed", (got.stderr or "").strip()[:300])
+        return _remote_error("read_failed", got.stderr, 300)
     text = got.stdout or ""
     if "\x00" in text:
         return _error("binary", f"{real} is not text; cluster_fetch copies it into the workspace")
@@ -269,7 +269,7 @@ def fetch(executor, perms, *, cluster: Any, path: Any, dest: Any = None) -> str:
     except LoginRequired:
         return _login_needed(perms, conn.name, "cluster_fetch")
     except RemoteError as exc:
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     try:
         size = int((sized.stdout or "0").split()[0])
     except (ValueError, IndexError):
@@ -300,11 +300,11 @@ def fetch(executor, perms, *, cluster: Any, path: Any, dest: Any = None) -> str:
     except LoginRequired:
         return _login_needed(perms, conn.name, "cluster_fetch")
     except RemoteError as exc:
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     _audit(perms, "cluster_fetch", "ok" if got.ok else "error", path=str(local),
            extra={"cluster": conn.name, "from": real, "bytes": size})
     if not got.ok:
-        return _error("fetch_failed", (got.stderr or "").strip()[:300])
+        return _remote_error("fetch_failed", got.stderr, 300)
     return json.dumps({"cluster": conn.name, "from": real, "to": rel, "bytes": size})
 
 
@@ -333,7 +333,7 @@ def upload(executor, perms, *, cluster: Any, src: Any, dest: Any = None) -> str:
     except LoginRequired:
         return _login_needed(perms, conn.name, "cluster_upload")
     except RemoteError as exc:
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     lines = (got.stdout or "").splitlines()
     if not got.ok or len(lines) < 4:
         return _error("upload_failed", f"{remote_rel} could not be resolved on {conn.name}")
@@ -367,12 +367,12 @@ def upload(executor, perms, *, cluster: Any, src: Any, dest: Any = None) -> str:
     except LoginRequired:
         return _login_needed(perms, conn.name, "cluster_upload")
     except RemoteError as exc:
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     _audit(perms, "cluster_upload", "ok" if got.ok else "error", command=said, path=str(local),
            extra={"cluster": conn.name, "dest": remote_rel, "files": len(files),
                   "bytes": size, "approved": True})
     if not got.ok:
-        return _error("upload_failed", (got.stderr or "").strip()[:300])
+        return _remote_error("upload_failed", got.stderr, 300)
     return json.dumps({"cluster": conn.name, "to": remote_rel, "files": len(files),
                        "bytes": size})
 
@@ -440,7 +440,7 @@ def submit(executor, perms, *, cluster: Any, jobs: Any) -> str:
     except LoginRequired:
         return _login_needed(perms, conn.name, "cluster_submit")
     except RemoteError as exc:
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     if not batch.ok:
         # As it was asked: the jobs that passed the checks are not the batch.
         asked = [str(j.get("folder") or "") if isinstance(j, dict) else "?" for j in jobs]
@@ -500,7 +500,7 @@ def submit(executor, perms, *, cluster: Any, jobs: Any) -> str:
     except RemoteError as exc:
         _audit(perms, "cluster_submit", "error", command=said, reason=str(exc)[:300],
                extra={"cluster": conn.name, "folders": folders, "approved": True})
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     said += " -> jobs " + ", ".join(d["job_id"] for d in done)
     _audit(perms, "cluster_submit", "ok", command=said, extra={
         "cluster": conn.name, "folders": folders, "approved": True,
@@ -531,7 +531,7 @@ def _queue_after_install(perms, conn, batch, said: str, folders: list[str]) -> s
     except RemoteError as exc:
         _audit(perms, "cluster_submit", "error", command=said, reason=str(exc)[:300],
                extra={"cluster": conn.name, "folders": folders, "approved": True})
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     key = f"{conn.name}:batch-{entry['id']}"
     _audit(perms, "cluster_submit", "ok", command=f"{said} -> queued as {key}", extra={
         "cluster": conn.name, "folders": folders, "approved": True, "queued": key,
@@ -599,7 +599,7 @@ def cancel(executor, perms, *, cluster: Any, job_ids: Any) -> str:
     except LoginRequired:
         return _login_needed(perms, conn.name, "cluster_cancel")
     except RemoteError as exc:
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     args = {"cluster": conn.name, "job_ids": ids}
     refusal = _ask(executor, perms, "cluster_cancel", args,
                    f"cancel job{'s' if len(ids) != 1 else ''} {', '.join(ids)} on {conn.name} "
@@ -616,7 +616,7 @@ def cancel(executor, perms, *, cluster: Any, job_ids: Any) -> str:
     except RemoteError as exc:
         _audit(perms, "cluster_cancel", "error", command=said, reason=str(exc)[:300],
                extra={"cluster": conn.name, "job_ids": ids, "approved": True})
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     _audit(perms, "cluster_cancel", "ok", command=said,
            extra={"cluster": conn.name, "job_ids": cancelled, "approved": True})
     return json.dumps({"cluster": conn.name, "cancelled": cancelled})
@@ -661,7 +661,7 @@ def run(executor, perms, *, cluster: Any, command: Any, timeout: Any = None) -> 
     except RemoteError as exc:
         _audit(perms, "cluster_run", "error", command=cmd, reason=str(exc)[:300],
                extra={"cluster": conn.name, "approved": True})
-        return _error(exc.code, str(exc))
+        return _remote_error(exc.code, str(exc))
     _audit(perms, "cluster_run", "ok" if got.ok else "error", command=cmd,
            extra={"cluster": conn.name, "exit_code": got.exit_code, "approved": True})
     return _fenced(f"{conn.name}: {cmd[:60]}", {
@@ -698,10 +698,21 @@ def _error(code: str, message: str) -> str:
     return json.dumps({"error": message, "code": code}, ensure_ascii=False)
 
 
-def _fenced(source: str, payload: dict) -> str:
-    """The result as untrusted text: everything in it may come from the cluster."""
+def _remote_error(code: str, text: Optional[str], cap: int = OUTPUT_BYTES) -> str:
+    """An error envelope whose message the cluster wrote (its stderr, or a
+    remote-layer error quoting it): the message is fenced as data and held
+    to ``cap`` characters as the model reads it. The envelope stays
+    ``{"error": ..., "code": ...}``; the loop never fences an error itself."""
     from delfin.agent import untrusted
-    return untrusted.wrap(f"cluster {source}"[:80], json.dumps(payload, ensure_ascii=False))
+    return _error(code, untrusted.quoted(f"cluster {code}", (text or "").strip(), cap))
+
+
+def _fenced(source: str, payload: dict) -> str:
+    """The result as untrusted text: everything in it may come from the cluster.
+    The spelt-out body is held to the most a read carries (``READ_BYTES``)."""
+    from delfin.agent import untrusted
+    return untrusted.wrap(f"cluster {source}"[:80], json.dumps(payload, ensure_ascii=False),
+                          cap=READ_BYTES)
 
 
 def _tail(text: Optional[str]) -> str:
@@ -727,7 +738,7 @@ def _connect(perms, cluster: Any, tool: str):
     try:
         return connection.connect(name), None
     except RemoteError as exc:
-        return None, _error(exc.code, str(exc))
+        return None, _remote_error(exc.code, str(exc))
 
 
 def _login_needed(perms, name: str, tool: str) -> str:
@@ -795,7 +806,7 @@ def _place(executor, perms, conn, path: Any, tool: str, args: dict):
     except LoginRequired:
         return None, _login_needed(perms, conn.name, tool)
     except RemoteError as exc:
-        return None, _error(exc.code, str(exc))
+        return None, _remote_error(exc.code, str(exc))
     lines = (got.stdout or "").splitlines()
     if got.exit_code == 3 or len(lines) < 4:
         return None, _error("not_found", f"no {text} on {conn.name}")

@@ -293,6 +293,36 @@ def test_a_staged_findings_wave_needs_a_persons_approval(repo, tmp_path, capsys)
     assert rework.staged_run_name("w903") == "w903"
 
 
+def test_an_earlier_approval_of_the_name_does_not_approve_a_new_staging(
+        repo, tmp_path, capsys):
+    """An approval is given to the wave a person read, never to the next wave
+    that reuses its name (the rework staging's rule, ``approval.discard_stale``):
+    a from-findings staging removes the record an earlier run of the name left,
+    and its marker carries a fresh ``staged_id``.
+
+    Fails if the earlier approval record survives the new staging.
+    """
+    import shutil
+    from delfin.agent.swarm import approval
+    a = _debrief(tmp_path, "pi-a.json", [_finding()])
+    b = _debrief(tmp_path, "pi-b.json", [_finding(kind="another refusal",
+                                                  code="other")])
+    assert _cli("from-findings", str(a), "--repo", str(repo),
+                "--queue", "--name", "w906") == 0
+    capsys.readouterr()
+    first = json.loads((wave.run_dir("w906") / "staged.json").read_text())
+    approval.approve("w906", tty=True)
+    assert approval.record_path("w906").exists()
+    shutil.rmtree(wave.run_dir("w906"))
+    assert _cli("from-findings", str(b), "--repo", str(repo),
+                "--queue", "--name", "w906") == 0
+    capsys.readouterr()
+    assert not approval.record_path("w906").exists()
+    second = json.loads((wave.run_dir("w906") / "staged.json").read_text())
+    assert first["staged_id"] != second["staged_id"], (first, second)
+    assert "awaits a person's approval" in approval.hold_reason("w906")
+
+
 def test_a_marker_that_only_claims_findings_holds_the_run(repo, tmp_path):
     """``origin: findings`` without a signature list is not a findings marker:
     the run is held for the marker's defect, as a marker naming no pr is."""

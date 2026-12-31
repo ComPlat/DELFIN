@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from pathlib import Path
 
 from .. import safe_git
@@ -650,6 +651,15 @@ def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
     out = compose_from_record(run, rec, repo=repo)
     d = wave.run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
+    # An approval left from an earlier run of this name is not this wave's:
+    # removed before anything is staged (a record that cannot be removed
+    # stages nothing), and the fresh staged_id below keeps any copy of it
+    # from digesting this marker.
+    from . import approval
+    try:
+        stale = approval.discard_stale(run)
+    except approval.ApprovalError as exc:
+        raise RecordError(str(exc)) from exc
     wave._write_task_list(d, out["tasks"])
     # The measured table's below-floor pairs (shadow mode) travel with the
     # staging: in staged.json, the run's event and the tick's answer -- the
@@ -658,9 +668,12 @@ def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
     write_json_atomic(d / "staged.json",
                       {"pr": rec["pr"], "repo": str(repo),
                        "priority": out["priority"], "tasks": len(out["tasks"]),
-                       "yield_floor_shadow": shadow},
+                       "yield_floor_shadow": shadow,
+                       "staged_id": secrets.token_hex(8)},
                       mode=0o644, ensure_ascii=True)
     try:
+        if stale:
+            wave.record(run, "rework_stale_approval_removed", "", pr=rec["pr"])
         wave.record(run, "rework_staged", "", pr=rec["pr"], tasks=len(out["tasks"]),
                     yield_floor_shadow=shadow,
                     next_step=f"`delfin-agent swarm wave approve {rec['pr']}`")
@@ -718,12 +731,10 @@ def start_approved(run: str, *, repo: str | Path | None = None) -> dict:
     held = approval.hold_reason(run)
     if held:
         raise RecordError(f"run {run} is held: {held}")
-    d = wave.run_dir(run)
     try:
-        tasks = json.loads((d / "tasks.json").read_text())
-        marker = json.loads((d / "staged.json").read_text())
-    except (OSError, ValueError) as exc:
-        raise RecordError(f"the staged wave of {run} cannot be read: {exc}") from exc
+        tasks, marker = approval.approved_wave(run)
+    except approval.ApprovalError as exc:
+        raise RecordError(f"the staged wave of {run} cannot be started: {exc}") from exc
     base = str(repo or marker.get("repo") or ".")
     _start_driven(run, tasks, base, marker.get("priority") or REWORK_PRIORITY)
     return {"run": run, "pr": marker.get("pr"), "started": True,

@@ -38,7 +38,6 @@ ORCA7_FINISH = ("12", "13")
 _GENERATE_RE = re.compile(r"^\s*(\d+)\s*-\s*Generate the plot", re.MULTILINE)
 _EXIT_RE = re.compile(r"^\s*(\d+)\s*-\s*exit this program", re.MULTILINE)
 _PROMPT = "Enter a number:"
-_VERSION_IN_PATH_RE = re.compile(r"orca[_-]?(\d+)(?:[_.-]\d+)*", re.IGNORECASE)
 _PROBE_SECONDS = 20.0
 
 
@@ -52,10 +51,13 @@ def parse_finish_entries(menu_text: str) -> Optional[tuple[str, str]]:
 
 
 def _finish_from_path(exe: str) -> Optional[tuple[str, str]]:
+    from delfin.orca_knowledge.versions import feature, install_name_version
+
     for part in reversed(Path(exe).resolve().parts):
-        match = _VERSION_IN_PATH_RE.search(part)
-        if match:
-            return ORCA7_FINISH if int(match.group(1)) >= 7 else ORCA6_FINISH
+        named = install_name_version(part)
+        if named:
+            major = int(named.split(".")[0])
+            return ORCA7_FINISH if feature("orca_plot_menu_7", (major,)) else ORCA6_FINISH
     return None
 
 

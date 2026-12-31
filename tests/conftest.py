@@ -2105,6 +2105,36 @@ def requires_a_working_sandbox(fn):
     )(fn)
 
 
+def requires_a_cage_layer(available: bool, layer: str):
+    """``requires_a_working_sandbox`` for a claim about ONE layer.
+
+    A test whose claim is about Landlock alone (bubblewrap reported
+    non-functional on purpose) cannot use the whole-sandbox probe: that
+    asks whether bubblewrap runs. *available* is the layer's own probe,
+    evaluated by the caller; *layer* names it in the message. Without the
+    layer the test skips -- unless the environment promised a cage
+    (``DELFIN_EXPECT_ISOLATION``), where it fails, as the whole-sandbox
+    decorator does, instead of turning into a skip under a green check.
+    """
+    import functools
+
+    def mark(fn):
+        if available:
+            return fn
+        if isolation_is_expected():
+            @functools.wraps(fn)
+            def _fail(*args, **kwargs):
+                pytest.fail(
+                    f"{_ISOLATION_EXPECTED_ENV} is set, so this environment "
+                    f"promises a working cage, but {layer} is not functional "
+                    "here. This claim is NOT being tested here.")
+            return _fail
+        return pytest.mark.skip(
+            reason=(f"{layer} is not functional here; set "
+                    f"{_ISOLATION_EXPECTED_ENV}=1 to make this a failure"))(fn)
+    return mark
+
+
 def the_filesystem_is_walled(argv) -> bool:
     """Whether this argv confines the command's filesystem to its grants.
 

@@ -559,7 +559,8 @@ def brief(event: Event) -> str:
     """
     body = event_text(event)
     source = f"github:{event.repo}#{event.kind}:{event.number}"
-    fenced = untrusted.wrap(source, body or "(no description was given)")
+    fenced = untrusted.wrap(source, body or "(no description was given)",
+                            cap=MAX_BODY_CHARS)
     # The URL stands outside the fence, so only a plain https URL is shown:
     # a forged fence opener in ``html_url`` became the first opener in the
     # message (review 2026-12-06; the forge writes that field, but the poll

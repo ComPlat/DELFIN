@@ -117,6 +117,10 @@ def landing(tmp_path, monkeypatch):
     (tmp_path / "run1" / "state.json").write_text(json.dumps(state))
     monkeypatch.setattr(pr_bot, "ROOT", tmp_path)
     monkeypatch.setattr(pr_bot, "check", lambda *a, **k: (False, "stub refusal"))
+    # The base as land() resolves it (refs/remotes/<base>): these tests are
+    # about what follows the resolution, so it answers one fixed commit.
+    monkeypatch.setattr(pr_bot, "_resolved_base",
+                        lambda *a, **k: {"sha": "0" * 40, "why": ""})
     logged: list = []
     return {"wt": wt, "state": state, "logged": logged, "log": logged.append, "tmp": tmp_path}
 

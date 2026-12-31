@@ -373,7 +373,11 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/ci
+          # pr_hygiene reads the placeholder home names from output_guard.
+          sparse-checkout: |
+            /.github/ci/
+            /delfin/agent/output_guard.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
           # The whole history without file contents: the pull request's
           # commits are read below, and their messages are all it needs.
@@ -679,6 +683,18 @@ jobs:
         run: |
           pip install -c .github/ci/constraints-ci.txt pyyaml
           python scripts/claims.py --check
+
+      - name: No licensed program output and no CCDC material in the tree
+        # scripts/license_guard.py over every tracked file of the checked-out
+        # commit (on a pull request the merge with its base, so the files the
+        # change adds are in it). The pre-commit hook runs the same guard on
+        # staged files only where it is installed; this step holds where it
+        # is not. A step here rather than a job: standard library only, under
+        # a minute, and this job also runs on a draft. Exit 1 (a refusal: an
+        # ORCA output, a .gbw/.hess, a CCDC import or data file) fails the
+        # job; single-signature advisories are printed and exit 0.
+        # tests/test_license_guard_runs_on_every_pull_request.py holds the step.
+        run: python scripts/license_guard.py --package
 
   coverage-shard:
     # Nightly and on demand, never on a push. The question it answers --
