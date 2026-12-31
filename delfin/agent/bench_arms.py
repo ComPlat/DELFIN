@@ -495,7 +495,8 @@ def install_run_options(bench_run: Any) -> None:
               "user's home. Default: a fresh scratch home per attempt"),
     )
     bench_run.add_argument(
-        "--arm", default="", dest="bench_arm", choices=list(ARMS),
+        "--arm", default="", dest="bench_arm",
+        choices=list(ARMS) + list(ARM_ALIASES),
         help=("Which agent answers the tasks: 'full' (default) is DELFIN "
               "as shipped; 'baseline' is the plain tool-calling agent — "
               "same model, same budgets, same prompts — with the "
