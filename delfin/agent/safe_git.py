@@ -27,7 +27,9 @@ with the user's rights and outside every sandbox layer.
   another repository with its own configuration);
 - ``--no-optional-locks``: a read never takes the session's index lock;
 - the environment carries no inherited ``GIT_*`` variable that points git
-  elsewhere or names a program, no terminal prompt and no optional locks;
+  elsewhere or names a program, no terminal prompt and no optional locks,
+  and ``GIT_NO_REPLACE_OBJECTS``: an object reads as itself, whatever
+  ``refs/replace`` says;
   stdin is ``/dev/null`` unless the caller hands git its input.
 
 Never raises: a failure is a ``CompletedProcess`` with a non-zero return
@@ -159,6 +161,11 @@ def _env(extra: Optional[dict] = None) -> dict:
         "GIT_EDITOR": ":",
         "GIT_ASKPASS": "",
         "SSH_ASKPASS": "",
+        # ``refs/replace/<id>`` makes git read one object as another; the
+        # refs are the repository's, writable by whatever runs in it, so a
+        # replaced base commit would read as a commit of the writer's choice
+        # to every diff, merge and scan DELFIN makes against it.
+        "GIT_NO_REPLACE_OBJECTS": "1",
     })
     if extra:
         env.update(extra)
