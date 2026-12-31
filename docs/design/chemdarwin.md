@@ -339,6 +339,39 @@ method are two different decisions, and the space keeps them apart: the
 source stays as wide as the published method, the gate carries the
 caller's chemistry, and the record carries both.
 
+## Crossover — two parents, one child
+
+Every source above proposes from ONE molecule. `crossover:graph` recombines two:
+each parent is cut at its own acyclic bonds by the same matched-pair cutter the
+fragment source uses, and the half one parent keeps is grafted onto the half the
+other gives up. This is the operator set of the graph-based genetic algorithm
+(Jensen, *Chem. Sci.* **10**, 3567 (2019)), which the benchmark literature
+measures every later method against, built from the two steps this package
+already has rather than from a second engine.
+
+Both directions are proposed, which is that paper's two children. Measured on
+4-dimethylamino-4'-nitrostilbene with 1,4-dicyanobenzene (2026-12-31): six
+products, three per direction, among them the seed with the partner's nitrile
+in place of its nitro group and 4-dimethylaminobenzonitrile, the partner
+carrying the seed's donor.
+
+One of those six is the N-cyanamide of the seed's dimethylamino donor, so the
+family takes the same declaration the fragment libraries take: a SMARTS the kept
+parent's exposed atom must match, given as `--source-data crossover:graph="[c]"`
+for the ring positions alone. Nothing is filtered by default -- the published
+operator filters nothing either -- and what the run did filter stands in the
+record beside the digest of everything else it read.
+
+Ring crossover, which cuts two bonds inside a ring and builds a new ring from
+the halves, is NOT this source: the cutter it reuses cuts acyclic bonds only, so
+a ring system moves whole or not at all. That operation belongs to a source of
+its own with its own guarantees.
+
+The gate reads the parent a product was grown FROM, which this source made
+visible: a recombination answers products from both sides of a pair in one
+proposal, and with the frontier molecule as the fixed reference, three of the
+six products entered a space whose protected nitro group they had lost.
+
 ## The model level — the caller's program, under a contract
 
 Scaffold decoration (LibINVENT), linker design (Link-INVENT), flow networks

@@ -56,6 +56,10 @@ from .registry import OPERATORS, get_operator
 from .types import Candidate, OperatorOutcome
 
 __all__ = [
+    "CROSSOVER_KINDS",
+    "CROSSOVER_PREFIX",
+    "CrossoverSource",
+    "MAX_CROSSOVER_PAIRS",
     "Gate",
     "MODEL_KINDS",
     "MODEL_PREFIX",
@@ -163,8 +167,12 @@ class Gate:
     product came from, counted, not merely present. A forbidden pattern the
     parent already carries is therefore not a reason to refuse the child,
     and a protected pattern the parent does not carry cannot be lost. For a
-    source that works from several parents the first one is the reference,
-    which is the parent the proposal was grown from.
+    source that works from several parents the reference is the first
+    parent THAT SOURCE named for the product (a proposal may name them per
+    product), and only otherwise the first parent the proposal was made
+    from -- a recombination answers products grown from either side of a
+    pair in one proposal, and the side a product came from is the only
+    reference under which "lost" and "formed" mean anything.
 
     The patterns come from the same loader as a rule file's own
     (:func:``delfin.chemdarwin.rules.load_pattern_file``): a SMARTS RDKit
@@ -1016,6 +1024,201 @@ class FragmentSource:
         return SourceOutcome(found=tuple(found), raw=attempts)
 
 
+#: How many cut pairs one crossover proposal grafts at most. Both parents
+#: are offered every cut matched-pair analysis finds, so the pairs are the
+#: product of two cut lists -- 8 by 1 on the measured stilbene pair, but a
+#: large pair of parents reaches hundreds, and every pair costs a graft.
+#: Above this bound the pairs are DRAWN from the run's RNG rather than taken
+#: in iteration order, so a bounded proposal stays reproducible by seed.
+MAX_CROSSOVER_PAIRS = 200
+
+#: The crossover operations this package offers, and what each does. One
+#: for now; a swap of whole RING SYSTEMS belongs beside it under the same
+#: prefix and needs a cutter this one does not have (see the class).
+CROSSOVER_KINDS = {
+    "graph": "recombine two parents at one acyclic bond of each",
+}
+
+#: The name prefix of the crossover family: ``crossover:<kind>``.
+CROSSOVER_PREFIX = "crossover:"
+
+
+class CrossoverSource:
+    """Two parents recombined at their own bonds: ``crossover:graph``.
+
+    Every other source in this module proposes from ONE molecule. A loop
+    with only those walks away from its seed one group at a time and can
+    never put what two parents learned into one child, which is the half of
+    a genetic algorithm the benchmark literature measures every later
+    method against: the graph-based GA of Jensen, *Chem. Sci.* **10**, 3567
+    (2019) cuts two parents and recombines the halves, and on the usual
+    objectives it matches or beats the generative models of its time.
+
+    It writes no chemistry of its own and no second engine. The cut is
+    RDKit's matched-pair cutter and the graft is RDKit's ``molzip``, the
+    same two steps :class:`FragmentSource` takes --  what differs is where
+    the incoming piece comes from: not a curated library file but the OTHER
+    PARENT's own cut. The matched-pair size constraint therefore holds here
+    too (the piece that stays is larger than the piece replaced), which is
+    what keeps a child a recombination of its parents rather than a new
+    molecule that kept neither.
+
+    BOTH directions are proposed, which is the paper's two children: the
+    first parent keeping and the second donating, and the other way round.
+    Measured on 4-dimethylamino-4'-nitrostilbene with 1,4-dicyanobenzene
+    (2026-12-31): 6 products, 3 per direction, among them the seed with the
+    partner's nitrile in place of its nitro group (the published
+    acceptor-swap move) and 4-dimethylaminobenzonitrile, the partner
+    carrying the seed's donor.
+
+    WHERE a piece may land can be declared, for the same measured reason the
+    fragment libraries declare it: 1 of those 6 products is the N-cyanamide
+    of the seed's dimethylamino donor, a molecule RDKit accepts and nobody
+    would make. The context is a SMARTS the kept parent's exposed atom must
+    match (``--source-data crossover:graph="[c]"`` for the ring positions
+    alone), and a SMARTS RDKit cannot read is refused at selection with the
+    text it was given.
+
+    NOT here: the ring crossover of the same paper, which cuts two bonds
+    INSIDE a ring and recombines the halves into a new ring. The cutter
+    this source reuses cuts acyclic bonds only, so a ring system is moved
+    whole or not at all; the ring-level operation is its own source with
+    its own guarantees, not a flag on this one.
+
+    The record names both parents of every product (the one that kept and
+    the one that donated), and the rule is the transformation itself --
+    what came out, what went in -- so a reader repeats the step by hand.
+    """
+
+    #: What a space record adds for this source: the filter it ran under.
+    record_provenance: dict
+
+    def __init__(self, kind: str = "graph", attach: str | None = None, *,
+                 max_cuts: int | None = None, min_kept: int | None = None,
+                 max_removed_fraction: float | None = None,
+                 max_pairs: int | None = None) -> None:
+        from .fragments import (MAX_CUTS, MAX_REMOVED_FRACTION,
+                                MIN_KEPT_HEAVY_ATOMS)
+        if kind not in CROSSOVER_KINDS:
+            raise KeyError(f"no ChemDarwin crossover {kind!r}; available: "
+                           f"{sorted(CROSSOVER_KINDS)}")
+        self.kind = kind
+        self.name = f"{CROSSOVER_PREFIX}{kind}"
+        self.parents_wanted = 2
+        self.needs_data = None
+        self.max_cuts = MAX_CUTS if max_cuts is None else int(max_cuts)
+        self.min_kept = (MIN_KEPT_HEAVY_ATOMS if min_kept is None
+                         else int(min_kept))
+        self.max_removed_fraction = (
+            MAX_REMOVED_FRACTION if max_removed_fraction is None
+            else float(max_removed_fraction))
+        self.max_pairs = (MAX_CROSSOVER_PAIRS if max_pairs is None
+                          else int(max_pairs))
+        self.attach_smarts = attach or None
+        self._attach = None
+        if self.attach_smarts is not None:
+            from rdkit import Chem
+            # Compiled HERE, at selection: a misspelt context must fail
+            # with the text the caller gave, before a build spends a cut on
+            # it, and compiling it per cut was measured to cost more than
+            # the chemistry on the fragment source.
+            self._attach = Chem.MolFromSmarts(self.attach_smarts)
+            if self._attach is None:
+                raise ValueError(
+                    f"{self.name}: RDKit cannot read the attachment context "
+                    f"{self.attach_smarts!r}")
+        self.record_provenance = {
+            "kind": self.kind,
+            "max_cuts": self.max_cuts,
+            "min_kept_heavy_atoms": self.min_kept,
+            "max_removed_fraction": self.max_removed_fraction,
+            "max_pairs": self.max_pairs,
+            "attach": self.attach_smarts,
+        }
+
+    def _piece(self, cut):
+        """The other parent's removed half, as a graftable fragment."""
+        from rdkit import Chem
+
+        from .fragments import Fragment, attachment_labels
+        mol = Chem.MolFromSmiles(cut.removed)
+        if mol is None:
+            return None
+        return Fragment(smiles=cut.removed, comment="", line_number=0,
+                        attachments=attachment_labels(mol))
+
+    def propose(self, parents: Sequence[Candidate],
+                rng: random.Random) -> SourceOutcome:
+        from .fragments import cut_attaches_to, cuts_of, graft
+
+        if len(parents) < 2:
+            return SourceOutcome(
+                reason=(f"{self.name}: crossover needs two parents, got "
+                        f"{len(parents)}"))
+        first, second = parents[0].smiles, parents[1].smiles
+        if first == second:
+            return SourceOutcome(
+                reason=(f"{self.name}: both parents are {first}; crossover "
+                        f"recombines two different molecules"))
+        cuts = {smiles: cuts_of(smiles, max_cuts=self.max_cuts,
+                                min_kept=self.min_kept,
+                                max_removed_fraction=self.max_removed_fraction)
+                for smiles in (first, second)}
+        if not cuts[first] and not cuts[second]:
+            return SourceOutcome(
+                reason=(f"{self.name}: no cut of {first} or {second} leaves "
+                        f"more than it removes"))
+        pairs: list[tuple[str, str, object, object]] = []
+        for keeper, donor in ((first, second), (second, first)):
+            keeps = cuts[keeper]
+            if self._attach is not None:
+                keeps = [cut for cut in keeps
+                         if cut_attaches_to(cut, self._attach)]
+            for cut in keeps:
+                for other in cuts[donor]:
+                    if other.arity == cut.arity:
+                        pairs.append((keeper, donor, cut, other))
+        if not pairs:
+            if self._attach is not None:
+                return SourceOutcome(
+                    reason=(f"{self.name}: no cut of {first} or {second} "
+                            f"exposes an atom this context attaches to "
+                            f"({self.attach_smarts})"))
+            return SourceOutcome(
+                reason=(f"{self.name}: the cuts of {first} and {second} "
+                        f"leave no two halves of the same arity"))
+        if len(pairs) > self.max_pairs:
+            # Drawn, not truncated: taking the first N would make the
+            # products depend on the cutter's iteration order, which is
+            # neither the caller's choice nor reproducible as a sample.
+            pairs = rng.sample(pairs, self.max_pairs)
+        found: list[tuple[str, ...]] = []
+        seen: set[str] = set()
+        for keeper, donor, cut, other in pairs:
+            piece = self._piece(other)
+            if piece is None:
+                continue
+            product, _reason = graft(cut, piece)
+            if product is None or product in (first, second):
+                # A graft that is not a molecule, and a recombination that
+                # reproduced a parent, are both nothing new; ``raw`` counts
+                # them.
+                continue
+            if product in seen:
+                continue
+            seen.add(product)
+            # What came out and what went in, with the parent the piece
+            # came from: the step a chemist repeats by hand.
+            rule = f"{cut.removed} >> {other.removed}  # from {donor}"
+            found.append((product, rule, (keeper, donor)))
+        if not found:
+            return SourceOutcome(
+                raw=len(pairs),
+                reason=(f"{self.name}: {len(pairs)} recombination(s) of "
+                        f"{first} and {second} made nothing new"))
+        return SourceOutcome(found=tuple(found), raw=len(pairs))
+
+
 #: The string-level operations this package offers, and what each does.
 #: One for now; the family is a dict because the published method has a
 #: second half (the chemical PATH between two molecules by token
@@ -1333,6 +1536,7 @@ def source_names() -> list[str]:
     _ensure_operators_registered()
     return sorted([f"operator:{name}" for name in OPERATORS]
                   + [f"crem:{kind}" for kind in CREM_KINDS]
+                  + [f"crossover:{kind}" for kind in CROSSOVER_KINDS]
                   + [f"selfies:{kind}" for kind in SELFIES_KINDS]
                   + [f"model:{kind}" for kind in MODEL_KINDS]
                   + [RULESET_PREFIX.rstrip(":") + ":<path>",
@@ -1387,6 +1591,13 @@ def get_source(name: str, data: dict[str, str] | None = None) -> Source:
                 if error:
                     raise ValueError(error)
             return source
+    if name.startswith(CROSSOVER_PREFIX):
+        kind = name.split(":", 1)[1]
+        if kind in CROSSOVER_KINDS:
+            # The data value of this family is a SMARTS, not a path: the
+            # context the kept parent's exposed atom must match. An
+            # unreadable one raises here, at selection, with its text.
+            return CrossoverSource(kind, (data or {}).get(name))
     if name.startswith(SELFIES_PREFIX):
         kind = name.split(":", 1)[1]
         if kind in SELFIES_KINDS:
@@ -1643,7 +1854,20 @@ def _absorb(space: Space, row: dict, source: Source,
             # product is NOT counted as proposed: it never became a
             # candidate the space considered, the same reading the
             # unreadable-SMILES refusal above has.
-            blocked = gate.refusal(parents[0].smiles, canon)
+            #
+            # The reference is the parent THIS product was grown from, as
+            # the source named it, not the molecule whose expansion the
+            # proposal belongs to. A source that recombines two parents
+            # proposes products on both sides of the pair in one answer:
+            # with the frontier molecule as the fixed reference, every
+            # product grown from the partner was measured against a
+            # molecule it does not descend from, and a protected group the
+            # partner never carried could not be lost. Measured on the
+            # stilbene/dicyanobenzene pair (2026-12-31): with the nitro
+            # group protected, 3 of the 6 recombinations were refused from
+            # one side of the pair and entered the space from the other.
+            blocked = gate.refusal(contributors[0] if contributors
+                                   else parents[0].smiles, canon)
             if blocked is not None:
                 stats["blocked"] += 1
                 _note_refusal(stats, blocked)
