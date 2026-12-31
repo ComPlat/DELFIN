@@ -233,10 +233,11 @@ that remove more of the parent than they keep. The constraint, the minimum
 kept size and the cut count go into the record beside the library's digest,
 so a space built with a different filter is identifiable as a different space.
 
-**The libraries are data, and the machinery knows no property.** Five ship
+**The libraries are data, and the machinery knows no property.** Six ship
 under `delfin/chemdarwin/libraries/`, two domains among them:
 `nlo_acceptors.txt` (23), `nlo_donors.txt` (18), `nlo_bridges.txt` (20),
-`tadf_donors.txt` (14) and `tadf_acceptors.txt` (16). A bridge carries two
+`nlo_ring_systems.txt` (16), `tadf_donors.txt` (14) and
+`tadf_acceptors.txt` (16). A bridge carries two
 attachment points, an end group one, and the loader refuses an entry with
 none — with its file and 1-based line number, the same discipline the rule
 files have. Nothing in `fragments.py` or in `FragmentSource` names a
@@ -338,6 +339,53 @@ or amine in place of the vinylene). Offering a method and bounding a
 method are two different decisions, and the space keeps them apart: the
 source stays as wide as the published method, the gate carries the
 caller's chemistry, and the record carries both.
+
+## Scaffold hopping — a whole ring system, exchanged
+
+Replacing a ring system in the conjugated path needed **no new source and no
+new mechanism**: the matched-pair cutter already offers the double cut whose
+middle is a ring system, and the fragment source already grafts a two-point
+piece into it. What was missing was a library of rings with the context such
+a piece belongs in, which is why `nlo_ring_systems.txt` ships (16 entries).
+
+It is a separate file from `nlo_bridges.txt` on purpose, because the two
+declare different contexts. A conjugated BRIDGE may only sit between carbons:
+an ethynylene on a dialkylamino nitrogen is an ynamine, which nobody makes.
+An AROMATIC RING on that nitrogen is an aniline, and on a nitro nitrogen a
+nitroarene — the two motifs a push-pull chromophore is built from. So the
+ring file declares four attachment atoms (aromatic carbon, vinylic carbon,
+nitro nitrogen, dialkylamino nitrogen) and carries ring systems only.
+
+Measured on the seed: the three older NLO libraries reach 100 molecules with
+their contexts enforced; the ring library adds 75 of its own, 160 in union.
+Every one of its products is a chromophore motif — the ring exchanged on the
+acceptor side, on the donor side, or both — and none is an ynamine or an
+N-nitramine, which is what the narrower bridge context is there to prevent.
+
+### Measured: which ring is worth which response
+
+beta_HRS in 1e-30 esu, response chain of this package, 2026-12-31, single
+embedded conformer:
+
+| ring in the chain | beta_HRS |
+| --- | --- |
+| **thiophene-2,5-diyl in the DONOR ring** | **433.49** |
+| 2-cyano-1,4-phenylene (acceptor ring) | 344.98 |
+| thiophene-2,5-diyl (acceptor ring) | 292.43 |
+| pyridine-2,5-diyl (acceptor ring) | 256.38 |
+| furan-2,5-diyl (acceptor ring) | 253.45 |
+| 2,6-difluoro-1,4-phenylene (acceptor ring) | 244.96 |
+| 1,4-phenylene — the seed | 230.90 |
+| ethynylene instead of the vinylene bridge | 167.41 |
+| naphthalene-2,6-diyl (acceptor ring) | 108.93 |
+
+The ordering is the one the push-pull literature reports: lowering the
+aromatic stabilisation of the path raises the response (thiophene and furan
+above benzene), a fused ring lowers it (naphthalene), and an alkyne bridge is
+worse than a vinylene at equal length. That the chain reproduces those
+orderings unprompted is the evidence that it measures the right thing — and
+the best single ring exchange, thiophene in the DONOR ring at 1.9 times the
+seed, is one a single-parent method reaches in one step.
 
 ## Configuration — the cheapest mutation, and not a small one
 
