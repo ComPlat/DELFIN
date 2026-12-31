@@ -665,18 +665,21 @@ def _ask_version(name: str) -> str:
     return _VERSION_UNKNOWN
 
 
-def program_version_stamp() -> str:
+def program_version_stamp(program: Optional[str] = None) -> str:
     """``program=<name> version=<version>`` of the program that runs the jobs.
 
-    Resolved once per process and cached (``_PROGRAM_STAMP``).  ORCA jobs --
-    the ones ``run_orca`` drives, xtb included through its wrapper -- are
-    stamped ``orca``; the stamp names the program DELFIN will actually run,
-    so a version change of that program is certain to reach every
-    fingerprint.  A version that cannot be read is ``unknown``.
+    Resolved once per process and cached (``_PROGRAM_STAMP``).  Without
+    *program* the stamp names orca: every job the recalc path fingerprints is
+    an ORCA job -- ``run_orca`` drives the ORCA inputs, and the xtb inputs are
+    ORCA syntax too (``! GFN2 OPT`` / ``* xyz``), run through it -- so the
+    program whose version reaches the fingerprint is the one DELFIN will
+    actually run.  *program* names any other tool (xtb, crest): its version is
+    read with ``--version``, the read ``delfin.gxtb.binary_version`` applies.
+    A version that cannot be read is ``unknown``.
     """
     global _PROGRAM_STAMP
     if _PROGRAM_STAMP is None:
-        _PROGRAM_STAMP = f"program=orca version={_ask_version('orca')}"
+        _PROGRAM_STAMP = f"program={program or 'orca'} version={_ask_version(program or 'orca')}"
     return _PROGRAM_STAMP
 
 
