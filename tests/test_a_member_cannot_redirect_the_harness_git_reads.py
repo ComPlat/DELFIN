@@ -261,3 +261,48 @@ def test_a_link_swapped_in_after_the_type_check_is_not_followed(tmp_path, monkey
     link = tmp_path / "HEAD"
     link.symlink_to(secret)
     assert _read_swapped(link, monkeypatch) == b""
+
+
+def test_a_directory_swapped_in_after_the_type_check_reads_as_no_file(tmp_path, monkeypatch):
+    d = tmp_path / "HEAD"
+    d.mkdir()
+    assert _read_swapped(d, monkeypatch) == b""
+
+
+def test_the_copied_head_follows_the_member_to_its_next_commit(run, recorded):
+    """HEAD is copied at every call, not once: the harness sees where the
+    member's HEAD is now."""
+    wt, g = run["wt"], run["g"]
+    assert land.git(["rev-parse", "HEAD"], wt).stdout.strip() == g("rev-parse", "HEAD", cwd=wt)
+    g("checkout", "-q", "-b", "wave/w1/t1-next", cwd=wt)
+    (wt / "delfin" / "next.py").write_text("x = 1\n")
+    g("add", "delfin/next.py", cwd=wt)
+    g("commit", "-qm", "next", cwd=wt)
+    assert land.git(["rev-parse", "HEAD"], wt).stdout.strip() == g("rev-parse", "HEAD", cwd=wt)
+    assert land.git(["symbolic-ref", "HEAD"], wt).stdout.strip() == "refs/heads/wave/w1/t1-next"
+
+
+def test_patch_coverage_and_the_prechecks_read_the_real_base(run, recorded):
+    from delfin.agent.swarm import patch_coverage, prechecks
+    _plant(run)
+    wt = run["wt"]
+    diff = patch_coverage.git_diff(wt, "origin/main")
+    assert diff is not None and "delfin/added.py" in diff and "forged" not in diff
+    got = prechecks._texts(wt, "origin/main", ["delfin/forged.py", "delfin/real.py"])
+    assert sorted(got) == ["delfin/real.py"]
+
+
+def test_the_ui_proof_reads_the_base_helper_in_the_run_repository(run, recorded):
+    import unittest.mock as m
+    from delfin.agent import quality
+    from delfin.agent.swarm import ui_proof
+    seen = []
+    real = quality.rev_blobs
+
+    def spy(where, rev, keep=None, env=None):
+        seen.append(str(where))
+        return real(where, rev, keep, env=env)
+
+    with m.patch.object(quality, "rev_blobs", spy):
+        ui_proof.helper_available(run["wt"], "origin/main", [])
+    assert seen == [str(run["repo"])]
