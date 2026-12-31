@@ -354,3 +354,77 @@ class TestOfficeWorkspace:
             assert ms.is_office_workspace(d / "x") is True
         finally:
             locked.chmod(0o700)
+
+
+# ---------------------------------------------------------------------------
+# granting gates: a path whose place cannot be told is outside
+# ---------------------------------------------------------------------------
+#
+# Each of these gates grants something to a path inside its root (a read,
+# a write, a restore). A link loop is a path ``is_within`` cannot answer,
+# so it is refused by the containment check itself -- not left to fail
+# later at the open. Each case is red when the gate is given the refusing
+# face (``is_within_or_unknown``) instead.
+
+
+def _loop(at: Path) -> Path:
+    os.symlink(str(at), str(at))
+    return at
+
+
+class TestGrantingGatesRefuseALoop:
+    @pytest.fixture
+    def home(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        (tmp_path / "home").mkdir()
+        return tmp_path / "home"
+
+    def test_skill_files_in_leaves_a_looping_skill_out(self, tmp_path):
+        from delfin.agent.skills import skill_files_in
+        d = tmp_path / "skills"
+        d.mkdir()
+        (d / "real.md").write_text("x", encoding="utf-8")
+        _loop(d / "loop.md")
+        assert skill_files_in(d, root=d) == [d / "real.md"]
+
+    def test_command_files_in_leaves_a_looping_command_out(self, tmp_path):
+        from delfin.agent.slash_commands import command_files_in
+        d = tmp_path / "commands"
+        d.mkdir()
+        (d / "real.md").write_text("x", encoding="utf-8")
+        _loop(d / "loop.md")
+        assert command_files_in(d, root=d) == [d / "real.md"]
+
+    def test_chat_media_refuses_a_looping_path(self, tmp_path):
+        from delfin.agent import chat_media
+        loop = _loop(tmp_path / "loop.xyz")
+        with pytest.raises(ValueError, match="outside the workspace"):
+            chat_media._load_path(str(loop), str(tmp_path))
+
+    def test_approve_refuses_a_looping_target(self, home, tmp_path):
+        from delfin.agent import pending_changes as pc
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        p = ws / "a.txt"
+        p.write_text("v1\n", encoding="utf-8")
+        assert "error" not in pc.stage("s1", tool="edit_file", path=p,
+                                       old_text="v1\n", new_text="v2\n")
+        p.unlink()
+        _loop(p)
+        res = pc.approve("s1", "1", workspace=ws)
+        assert res["status"] == "conflict"
+        assert "outside the workspace" in res["reason"]
+
+    def test_revert_skips_a_looping_target(self, home, tmp_path):
+        from delfin.agent import change_journal as cj
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        p = ws / "x.txt"
+        p.write_text("v2", encoding="utf-8")
+        cj.record_change("s1", tool="write_file", path=p,
+                         old_text="v1", new_text="v2")
+        p.unlink()
+        _loop(p)
+        res = cj.revert("s1", scope="last", workspace=ws)
+        assert res["reverted"] == []
+        assert res["skipped"] == [{"reason": "outside workspace"}]
