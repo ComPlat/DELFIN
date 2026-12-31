@@ -6,7 +6,8 @@ its three real turns and the fixture are that file's; here are the cases
 where the rewind must refuse or only report:
 
 * a mistyped target is refused by name and nothing is rewound;
-* a tampered journal record (absolute path, ``..``, a symlink) never makes
+* a tampered journal record (absolute path, ``..``, a symlink, a link
+  loop) never makes
   the restore write outside the session workspace;
 * the JSON index prints, a refused rewind prints only the refusal, and a dry
   run lists exactly the files the real call restores.
@@ -75,7 +76,7 @@ def _tamper_path(session, new_path_for):
     jp.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
-@pytest.mark.parametrize("kind", ["absolute", "dotdot", "symlink"])
+@pytest.mark.parametrize("kind", ["absolute", "dotdot", "symlink", "loop"])
 def test_a_tampered_record_never_writes_outside_the_workspace(session, monkeypatch, kind):
     _three_turns(session, monkeypatch)
     sid = session.saved()["session_id"]
@@ -92,6 +93,10 @@ def test_a_tampered_record_never_writes_outside_the_workspace(session, monkeypat
         fn = lambda old: str(victim)
     elif kind == "dotdot":
         fn = lambda old: str(ws / ".." / "outside" / Path(old).name)
+    elif kind == "loop":
+        # a place that cannot be told is outside, refused by the check
+        (ws / "loop").symlink_to(ws / "loop")
+        fn = lambda old: str(ws / "loop" / Path(old).name)
     else:
         (ws / "link").symlink_to(victim_dir)
         fn = lambda old: str(ws / "link" / Path(old).name)

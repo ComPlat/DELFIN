@@ -139,13 +139,15 @@ def _still_live(live: list[dict]) -> list[dict]:
 
 
 def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
-                     cfg: dict) -> dict:
+                     cfg: dict, share: bool = False) -> dict:
     """The pass's start step for one run, as the report it wrote.
 
     ``{}`` when the run has no waiting task; ``{"started": [...]}`` when the
     start was worth paying for; ``{"start_deferred": why}`` when it was not. A
     place taken here is appended to ``live`` (the caller's list, read once a
     pass), so the next run is answered against the swarm as it now is.
+    ``share``: the tick's minimum-share offer (``run_order.give``) -- one
+    launch, which a queued resume of the same provider does not hold back.
     """
     waiting = [t for t in tasks if t["id"] not in state["agents"]]
     if not waiting:
@@ -157,19 +159,19 @@ def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
         run_parallel = int(state.get("parallel") or 0) or None
     except (TypeError, ValueError):
         run_parallel = None
-    why = why_not(tasks, state["agents"], live, cfg, run_parallel)
+    why = why_not(tasks, state["agents"], live, cfg, run_parallel, share=share)
     if why:
         # Said, never dropped: a run held back is readable in the pass report.
         return {"start_deferred": why}
-    out = {"started": wave.start(run, tasks, state.get("repo") or ".",
-                                 wait=False)["started"]}
+    out = {"started": wave.start(run, tasks, state.get("repo") or ".", wait=False,
+                                 **({"share": True} if share else {}))["started"]}
     live.extend(m for m in wave.live_members()
                 if (m["run"], m["id"]) not in {(x["run"], x["id"]) for x in live})
     return out
 
 
 def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict,
-            run_parallel: int | None = None) -> str:
+            run_parallel: int | None = None, share: bool = False) -> str:
     """Why ``wave.start`` for this run would launch nothing, or ``""`` when it
     could (and is therefore worth its cost).
 
@@ -213,7 +215,7 @@ def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict,
         if not _could_start(t):
             continue
         provider = str(t.get("provider") or "")
-        if provider in from_resume:
+        if provider in from_resume and not share:
             continue
         if by_provider.get(provider, 0) >= caps.get(provider, 10 ** 6):
             continue

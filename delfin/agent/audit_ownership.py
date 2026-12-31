@@ -28,12 +28,11 @@ replaced since the record was written).
 """
 from __future__ import annotations
 
-import errno
 import os
 from pathlib import Path
 from typing import Optional
 
-from delfin.common.paths import is_within
+from delfin.common.paths import is_within_or_unknown
 
 from . import trust_store
 
@@ -42,35 +41,12 @@ def _real(path: Path) -> str:
     return os.path.realpath(str(path))
 
 
-def _unresolvable(path: Path) -> bool:
-    """True when ``path`` cannot be resolved: a NUL byte or a link loop.
-
-    ``resolve(strict=True)`` raises RuntimeError (3.10-3.12) or OSError
-    ELOOP (3.13) on a loop; a path that merely does not exist yet (a log
-    about to be created) is not unresolvable.
-    """
-    try:
-        Path(path).resolve(strict=True)
-    except FileNotFoundError:
-        return False
-    except RuntimeError:
-        return True
-    except OSError as exc:
-        return exc.errno == errno.ELOOP
-    except ValueError:
-        return True
-    return False
-
-
 def _inside(path: Path, root: Path) -> bool:
     # Inside means REFUSE here, so the one check's safe answer (False for
-    # what it cannot answer) is the unsafe one: an unresolvable log path
-    # (a link loop, a NUL byte) counts as inside and the write is refused,
-    # as the realpath reading did before. Every other path goes through
-    # the one check in delfin.common.paths.
-    if _unresolvable(path):
-        return True
-    return is_within(path, root)
+    # what it cannot answer) is the unsafe one: a log path whose place
+    # cannot be told (a link loop, a NUL byte, a component past PATH_MAX
+    # or behind EACCES) counts as inside and the write is refused.
+    return is_within_or_unknown(path, root)
 
 
 def refusal_note(log_path: Path) -> Optional[str]:

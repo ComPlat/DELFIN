@@ -1,0 +1,53 @@
+# Aromatic and heteroaromatic RING SYSTEMS, one per line, with the two
+# attachment points [*:1] and [*:2] where the ring joins the rest of the
+# chain. Replacing a whole ring system -- scaffold hopping -- needs no
+# mechanism of its own: the matched-pair cutter already offers the double cut
+# whose middle is a ring, and the fragment source already grafts a two-point
+# piece into it. What was missing was a file of rings with the context such a
+# piece really belongs in.
+#
+# Why the context below is wider than the bridge library's. A conjugated
+# BRIDGE may only sit between carbons: an ethynylene on a dialkylamino
+# nitrogen is an ynamine, which no chromophore chemist would make. An
+# AROMATIC RING on that same nitrogen is an aniline, and on a nitro nitrogen a
+# nitroarene -- the two motifs a push-pull chromophore is built from. So this
+# file carries ring systems ONLY, and it declares the four atoms a ring may
+# attach to: aromatic carbon, vinylic carbon, nitro nitrogen, dialkylamino
+# nitrogen.
+#
+# Sources for the classes collected here:
+#   Zhang, Ren, Dalton, Jen et al., Chem. Mater. 13, 3043 (2001) -- FTC and
+#     CLD chromophores; thiophene rings in the conjugated path.
+#   Wu, Li, Luo, Jen, J. Mater. Chem. C 8, 15009 (2020) -- review of
+#     push-pull chromophores; the heteroaromatic rings used in the path.
+#   Beverina, Pagani, Acc. Chem. Res. 47, 319 (2014) -- squaraine and
+#     heteroaromatic ring systems in functional dyes.
+# Measured in this repository on 4-dimethylamino-4'-nitrostilbene
+# (2026-12-31, xtb preopt and std2 at 1064 nm, single embedded conformer,
+# beta_HRS in 1e-30 esu): 1,4-phenylene (the seed) 230.90, thiophene-2,5-diyl
+# in the acceptor ring 292.43, furan-2,5-diyl 253.45, the same thiophene in
+# the DONOR ring 433.49, 2-cyano-1,4-phenylene 344.98, 2,6-difluoro-1,4-
+# phenylene 244.96, naphthalene-2,6-diyl 108.93. The two substituted
+# phenylenes carry no citation of their own and are offered on that
+# measurement alone.
+# attach: [c,$([CX3]=[CX3]),$([NX3+](=O)[O-]),$([NX3]([CX4])[CX4])]
+# The line above is the context these rings belong in. A cut that exposes
+# anything else -- a quaternary sp3 carbon, an amide nitrogen -- is not
+# offered to this library.
+# fragments: 16
+[*:1]c1ccc([*:2])cc1  # 1,4-phenylene
+[*:1]c1cccc([*:2])c1  # 1,3-phenylene
+[*:1]c1ccc([*:2])s1  # thiophene-2,5-diyl
+[*:1]c1ccc([*:2])o1  # furan-2,5-diyl
+[*:1]c1cnc([*:2])s1  # 1,3-thiazole-2,5-diyl
+[*:1]c1ccc([*:2])nc1  # pyridine-2,5-diyl
+[*:1]c1ccc([*:2])cn1  # pyridine-5,2-diyl (the ring the other way round)
+[*:1]c1sc([*:2])c2OCCOc12  # 3,4-ethylenedioxythiophene-2,5-diyl
+[*:1]c1cc2cc([*:2])sc2s1  # thieno[3,2-b]thiophene-2,5-diyl
+[*:1]c1ccc(-c2ccc([*:2])s2)s1  # 2,2'-bithiophene-5,5'-diyl
+[*:1]c1ccc([*:2])c2nsnc12  # 2,1,3-benzothiadiazole-4,7-diyl
+[*:1]c1ccc2ccc([*:2])cc2c1  # naphthalene-2,6-diyl
+[*:1]c1cc(OC)c([*:2])cc1OC  # 2,5-dimethoxy-1,4-phenylene
+[*:1]c1ccc([*:2])c(C#N)c1  # 2-cyano-1,4-phenylene
+[*:1]c1cc(F)c([*:2])c(F)c1  # 2,6-difluoro-1,4-phenylene
+[*:1]c1ccc(-c2ccc([*:2])cc2)cc1  # biphenyl-4,4'-diyl
