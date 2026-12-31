@@ -303,14 +303,21 @@ def _is_dynamic_word(word: str, *, glob: bool = False) -> bool:
 
 
 def _simple_command(part: str, data: bool = False):
-    """``(words, wrappers)`` for one simple command's text, or None: leading
-    assignments, reserved words, redirections and wrappers stepped over,
-    the program as its base name. A part that does not parse is split on
-    white space."""
+    """``(words, wrappers)`` for one simple command's text, or None: see
+    :func:`_past_command_head`. A part that does not parse is split on white
+    space."""
     try:
         words = shlex.split(part)
     except ValueError:
         words = part.split()
+    return _past_command_head(words, data)
+
+
+def _past_command_head(words: list, data: bool = False):
+    """``(words, wrappers)`` for one simple command's words, or None: leading
+    assignments, reserved words, redirections and wrappers stepped over,
+    the program as its base name. Every reader of a command's program steps
+    over its head here (``_simple_commands_quoted`` in api_client too)."""
     wrappers: list[str] = []
     while words:
         head = words[0]
@@ -601,17 +608,16 @@ def _split_shell_segments(cmd: str) -> list[str]:
     return _scan_segments(cmd, AUTO_ALLOW)
 
 
-_HEREDOC_START_RE = re.compile(r"<<(-?)\s*(?:(['\"])([\w.-]+)\2|([\w.-]+))")
-
-
-
-def _heredoc_pattern(policy: "ScanPolicy | None", regex=None):
-    """The ``<<`` token's pattern for *policy*, or the caller's *regex*."""
-    if regex is not None:
-        return regex
-    if policy is None or policy.heredoc_start == "word":
-        return _HEREDOC_START_RE
-    return _HEREDOC_START_WIDE_RE
+def _heredoc_at(cmd: str, i: int, regex=None):
+    """``(tag, tabs, end)`` of the ``<<`` token at *i*, or None: the
+    delimiter as the shell reads it (:func:`_heredoc_delimiter`), or as a
+    caller's own *regex* reads it (the batch gate's)."""
+    if regex is None:
+        found = _heredoc_delimiter(cmd, i)
+        return found and (found[0], found[2], found[3])
+    m = regex.match(cmd, i)
+    tag = m and (m.group(3) or m.group(4))
+    return (tag, bool(m.group(1)), m.end()) if tag else None
 
 
 def _terminated_body(cmd: str, i: int, consumed, policy,
@@ -626,13 +632,13 @@ def _terminated_body(cmd: str, i: int, consumed, policy,
     if consumed is None:
         return None
     whole, end = consumed
-    m = _heredoc_pattern(policy, regex).match(cmd, i)
+    start = _heredoc_at(cmd, i, regex)
     nl = cmd.find("\n", i, end)
-    if m is None or nl == -1:
+    if start is None or nl == -1:
         return None
     last = whole.rsplit("\n", 1)[-1]
-    last = last.lstrip("\t") if m.group(1) else last
-    if last.strip() != (m.group(3) or m.group(4)):
+    last = last.lstrip("\t") if start[1] else last
+    if last.strip() != start[0]:
         return None
     return nl + 1, end
 
@@ -649,25 +655,21 @@ def _consume_heredoc(cmd: str, i: int, *, policy: "ScanPolicy | None" = None,
     shell would read, and stopping early would hand the caller a segment
     the shell never sees.
 
-    ``policy`` / ``regex`` choose the ``<<`` token's shape: this module's own
-    readers keep ``[\\w.-]+`` (as they always did), while a gate passes its
-    wider pattern through :func:`_consume_heredoc_with`.
+    The ``<<`` token is read by :func:`_heredoc_at`: the shell's own reading
+    of the delimiter, unless a gate passes its own *regex* through
+    :func:`_consume_heredoc_with`.
     """
     if cmd[i:i + 3] == "<<<":
         return None
-    m = _heredoc_pattern(policy, regex).match(cmd, i)
-    if m is None:
+    start = _heredoc_at(cmd, i, regex)
+    if start is None:
         return None
-    tag = m.group(3) or m.group(4)
-    if not tag:
-        return None
-    strip_tabs = bool(m.group(1))
-    rest = cmd[m.end():]
+    tag, strip_tabs, token_end = start
     # The body starts after the rest of the redirect's own line.
-    nl = rest.find("\n")
+    nl = cmd.find("\n", token_end)
     if nl == -1:
         return cmd[i:], len(cmd)
-    body_start = m.end() + nl + 1
+    body_start = nl + 1
     for line_start, line in _lines_from(cmd, body_start):
         candidate = line.lstrip("\t") if strip_tabs else line
         if candidate.strip() == tag:
@@ -721,8 +723,7 @@ def _strip_heredoc_bodies(cmd: str) -> str:
                 i += 1
                 continue
             _, end = consumed
-            m = _HEREDOC_START_RE.match(cmd, i)
-            token_end = m.end() if m is not None else i + 2
+            token_end = _heredoc_at(cmd, i)[2]
             nl = cmd.find("\n", token_end, end)
             out.append(" " * (token_end - i))      # the <<TAG token
             if nl == -1:
@@ -833,11 +834,6 @@ class ScanPolicy:
         ``"..."`` and outside quotes, and keeps the backslash verbatim in
         ``'...'``; reading an escaped quote inside single quotes as a close
         split a grep pattern into a pseudo-command (asked, 2026-09-25).
-    ``heredoc_start``
-        The ``<<`` token's shape. ``word`` is ``[\\w.-]+``; ``delimited`` is
-        any run that is not shell punctuation, which also reads ``<<$TAG`` and
-        ``<<${TAG}``. A gate that keeps its own pattern passes it in, because a
-        NARROWER reader is the fail-open direction there.
     """
 
     separators: str = ";&|\n"
@@ -851,7 +847,6 @@ class ScanPolicy:
     strip: bool = True
     drop_empty: bool = True
     backslash: str = "unquoted+double"
-    heredoc_start: str = "word"
 
     def splits_backslash(self, quote: str) -> bool:
         """Is ``\\`` an escape in *quote* (``""``, ``"'"``, ``'"'``, ``"$'"``)?
@@ -879,7 +874,7 @@ AUTO_ALLOW = ScanPolicy(separators=";|\n")
 #: text, a CRLF ending is one separator, and segments come back verbatim
 #: because the gate re-reads each one.
 GATE = ScanPolicy(lone_ampersand=True, crlf=True, strip=False,
-                  drop_empty=False, heredoc_start="delimited")
+                  drop_empty=False)
 
 #: :func:`_shell_segments` / :func:`_shell_segments_ops` (the read scan and
 #: shell_walk): a lone ``&`` separates, the ``&`` of a redirect does not, no
@@ -902,9 +897,6 @@ COMMAND_WORDS = ScanPolicy(separators=";&|\n()", heredoc=False, strip=False)
 READONLY = ScanPolicy(separators="|;\n", heredoc=False,
                       double_separators=("&&", "||", ";;"), strip=False)
 
-
-_HEREDOC_START_WIDE_RE = re.compile(
-    r"<<(-?)\s*(?:(['\"])([^'\"\s]+)\2|([^\s;&|()<>]+))")
 
 def _consume_heredoc_with(cmd: str, i: int, regex) -> tuple[str, int] | None:
     """A here-document under a CALLER's own ``<<`` pattern.

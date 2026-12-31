@@ -2146,14 +2146,14 @@ def _command_head(seg: str) -> str:
     return seg[pos:].strip()
 
 
-def _heredoc_end(text: str, m: "re.Match") -> int:
-    """Where the here-document whose ``<<tag`` *m* matched ends: after its
-    terminator line, or at the end of *text*. No slice of the rest is made,
-    so k here-documents cost their bodies, not k copies of the text."""
-    tag = m.group(3) or m.group(4)
-    strip_tabs = bool(m.group(1))
+def _heredoc_end(text: str, m: tuple) -> int:
+    """Where the here-document whose ``<<tag`` *m* (``_heredoc_delimiter``)
+    read ends: after its terminator line, or at the end of *text*. No slice
+    of the rest is made, so k here-documents cost their bodies, not k copies
+    of the text."""
+    tag, _quoted, strip_tabs, token_end = m
     n = len(text)
-    nl = text.find("\n", m.end())
+    nl = text.find("\n", token_end)
     if nl == -1:
         return n
     pos = nl + 1
@@ -2270,7 +2270,7 @@ def _shell_data_blanked(text: str) -> str:
         elif c == ")" and top == "(":
             stack.pop()
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
-            m = _HEREDOC_START_RE.match(text, i)
+            m = _heredoc_delimiter(text, i)
             if m:
                 nl = text.find("\n", i)
                 if nl != line_of:
@@ -2280,12 +2280,12 @@ def _shell_data_blanked(text: str) -> str:
                     # Too many to open one by one: leave the rest as text,
                     # so every line after is read as a command.
                     return "".join(out)
-                blank(i, m.end())
+                blank(i, m[3])
                 end = _heredoc_end(text, m)
                 if nl != -1 and end > nl + 1:
                     skip_from = nl + 1 if skip_from == -1 else skip_from
                     skip_to = max(skip_to, end)
-                i = m.end()
+                i = m[3]
                 continue
         i += 1
     return "".join(out)
@@ -2379,7 +2379,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
         if text.startswith("<<<", i):
             i = text.find("<<", i + 3)
             continue
-        m = _HEREDOC_START_RE.match(text, i)
+        m = _heredoc_delimiter(text, i)
         if m is None:
             i = text.find("<<", i + 2)
             continue
@@ -2396,7 +2396,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
             out.append(text[nl + 1:_heredoc_end(text, m)])
         # Past this line's bodies: the next heredoc is on a later line.
         ends = [_heredoc_end(text, h) for h in
-                (_HEREDOC_START_RE.match(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
+                (_heredoc_delimiter(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
                 if h is not None]
         if len(starts) > _HEREDOCS_PER_LINE:
             out.append(text[nl + 1:])
@@ -5310,13 +5310,12 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
             i += 3
             continue
         if cmd.startswith("<<", i):
-            m = _HEREDOC_START_RE.match(cmd, i)
-            if m and (m.group(3) or m.group(4)):
-                pending.append((m.group(3) or m.group(4), bool(m.group(1)),
-                                bool(m.group(2))))
-                i = m.end()
+            m = _heredoc_delimiter(cmd, i)
+            if m:
+                pending.append((m[0], m[2], m[1]))
+                i = m[3]
                 continue
-            return []        # `<<\EOF`, `<<END-X`: a body this does not read
+            return []        # an open quote: a body this does not read
         if c == "\n" and pending:
             pos = i + 1
             for tag, strip_tabs, quoted in pending:
@@ -38301,7 +38300,7 @@ from .shell_words import (
     _consume_heredoc,
     _strip_heredoc_bodies,
     _lines_from,
-    _HEREDOC_START_RE,
+    _heredoc_delimiter,
     _SHELL_BODY_RE,
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,

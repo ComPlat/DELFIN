@@ -156,7 +156,7 @@ def joined_lines(cmd: str) -> str:
     quotes and inside double quotes, not inside single quotes or `$'...'`,
     a comment, or a here-document body. Every scanner reads the result,
     so `cat ..\\<newline>/x` is the `cat ../x` bash runs."""
-    from .shell_words import _HEREDOC_START_RE, _lines_from
+    from .shell_words import _heredoc_delimiter, _lines_from
     if "\\\n" not in (cmd or ""):
         return cmd
     out, i, n, q = [], 0, len(cmd), ""
@@ -187,11 +187,11 @@ def joined_lines(cmd: str) -> str:
             out.append(cmd[i:end])      # a comment: no continuation in it
             i = end - 1
         elif c == "<" and cmd[i:i + 2] == "<<" and cmd[i:i + 3] != "<<<":
-            m = _HEREDOC_START_RE.match(cmd, i)
+            m = _heredoc_delimiter(cmd, i)
             if m:
-                pending.append((m.group(3) or m.group(4), bool(m.group(1))))
-                out.append(cmd[i:m.end()])
-                i = m.end() - 1
+                pending.append((m[0], m[2]))
+                out.append(cmd[i:m[3]])
+                i = m[3] - 1
             else:
                 out.append(c)
         elif c == "\n" and pending:
