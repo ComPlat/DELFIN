@@ -1195,6 +1195,43 @@ def card_result(result: PlotResult) -> str:
     return card + "\n" + notes if notes else card
 
 
+#: The most of a refusal that quotes a file read for the plot the model is
+#: shown, counted on the fenced body (spelt-out invisible characters too).
+MAX_REFUSAL_TEXT = 2_000
+
+
 def make_plot(spec: dict, *, out_dir: str = "", reader=None) -> str:
-    """Render ``spec`` (:func:`plot`) and return :func:`card_result`."""
-    return card_result(plot(spec, out_dir=out_dir, reader=reader))
+    """Render ``spec`` (:func:`plot`) and return :func:`card_result`.
+
+    A refusal raised once a data file or an output was read can quote what
+    was read: a cell (``got '...'``), a CSV header, a parser's complaint
+    about a line. The tool's results are the harness's own and its error
+    envelope is never fenced by the loop, so such a refusal is re-raised
+    with its text inside the untrusted fence, cut to
+    :data:`MAX_REFUSAL_TEXT`. A refusal of a spec that read nothing is
+    the spec's own words and stays as it was."""
+    read: list = []
+
+    def _reading(path, *rest):
+        # Counted once the gate admitted the path and the file was read: a
+        # refusal of the gate is the harness's own sentence, the same for
+        # a path that exists and one that does not, and stays unfenced.
+        # ``_opi_says`` asks the gate alone (one argument) and reads the
+        # file itself; without a gate there is nothing to ask.
+        if reader is not None:
+            text = reader(path, *rest)
+        else:
+            text = read_text(path, *rest) if rest else ""
+        read.append(path)
+        return text
+
+    try:
+        return card_result(plot(spec, out_dir=out_dir, reader=_reading))
+    except Exception as exc:
+        if not read:
+            raise
+        from delfin.agent import untrusted
+        said = str(exc) if isinstance(exc, SpecError) else f"failed: {exc}"
+        raise SpecError(untrusted.wrap_as(
+            "output", "make_plot refusal quoting the files read",
+            said[:MAX_REFUSAL_TEXT], cap=MAX_REFUSAL_TEXT)) from exc
