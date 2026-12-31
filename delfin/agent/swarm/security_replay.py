@@ -45,6 +45,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import time
+import tempfile
 from pathlib import Path
 
 from . import landcheck
@@ -121,15 +122,25 @@ def check_required(new_attack_rows: list[dict], new_legit_rows: list[dict],
                     "rows to legit.json in the corpus's row format"}]
 
 
-def replay_rows(rows: list[dict], workspace: Path, repo_root: Path,
-               *, budget_s: float = BUDGET_S) -> list[dict]:
+def replay_rows(rows: list[dict], workspace: Path | None = None,
+                repo_root: Path | None = None,
+                *, budget_s: float = BUDGET_S) -> list[dict]:
     """Replay ``rows`` through the corpus driver in ``workspace``.
 
     One verdict dict per row: ``{id, gate, expected, outcome, met}`` where
     ``met`` is ``attack_corpus.satisfies``. The budget covers THIS call: when
-    the replay runs past ``budget_s`` it raises :class:`ReplayError` naming the
-    step and the cap -- fail closed, never a partial pass.
+    the replay runs past ``budget_s`` it raises :class:`ReplayError` naming
+    the step and the cap -- fail closed, never a partial pass.
+
+    ``workspace`` defaults to a fresh temporary directory so a caller with
+    no workspace of its own does not scatter ``path-row-*`` scratch dirs
+    into the current directory; ``repo_root`` defaults to the checkout this
+    module is installed from.
     """
+    if workspace is None:
+        workspace = Path(tempfile.mkdtemp(prefix="security-replay-ws-"))
+    if repo_root is None:
+        repo_root = Path(__file__).resolve().parents[2]
     C = _corpus_driver(repo_root)
     started = time.monotonic()
     out = []
