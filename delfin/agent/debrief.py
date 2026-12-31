@@ -87,6 +87,10 @@ KINDS = (
 #: A finding carries at most this much evidence text.
 EVIDENCE_MAX = 300
 
+#: What a text carrying a credential shape becomes, whole. A fixed DELFIN
+#: sentence, so it says where the evidence went without quoting any of it.
+CREDENTIAL_WITHHELD = "[withheld: the text carried a credential]"
+
 #: The largest transcript ``_read_events`` reads whole, in bytes. A session
 #: log is the product's own output, and a runaway one can grow without
 #: bound: the cap bounds the parser's memory, and a log over it is refused
@@ -295,10 +299,20 @@ def redact_evidence(text: Any, *, max_len: int = EVIDENCE_MAX) -> str:
         # ``scrub_secrets_certified`` returns (value, certified); a pass that
         # could not run to completion is WITHHELD, not returned raw, so this
         # fails closed: an unscrubable value yields "" rather than the text.
+        # The scrubber is asked as a CHECK, never used as a rewrite: a text
+        # it would change carries a credential shape, and the whole text is
+        # replaced by ``CREDENTIAL_WITHHELD`` rather than kept with the key
+        # cut out. A partly scrubbed excerpt still holds whatever sat next to
+        # the key (a second value of a shape the scrubber does not know), and
+        # ``swarm.findings`` refuses a debrief carrying a credential shape
+        # for the same reason. What this function returns is therefore built
+        # from the input with only the non-credential rewrites below, so no
+        # value the scrubber produced is ever printed or kept.
         cleaned, certified = scrub_secrets_certified(s)
         if not certified:
             return ""
-        s = cleaned
+        if cleaned != s:
+            return CREDENTIAL_WITHHELD
         s = _URL.sub(lambda m: public_url(m.group(0)) or "<url>", s)
         s = _EMAIL.sub("<account>", s)
         # Home paths: output_guard's detector replaces the whole path with the
@@ -594,14 +608,17 @@ def _target_for(tool: str, args: dict) -> str:
     if command:
         try:
             from .friction_report import command_head
-            return command_head(command)
+            return redact_evidence(command_head(command), max_len=120)
         except Exception:
             return normalise_target(command.split()[0])
     for key in ("path", "file_path", "url", "pattern", "name", "session_id",
                 "key", "query", "calc_id", "task_id"):
         val = args.get(key)
         if isinstance(val, str) and val.strip():
-            return public_url(val) if key == "url" else normalise_target(val)
+            # A URL's PATH is kept by ``public_url`` and can carry a key as
+            # well as a query can, so it passes the same gate as any target.
+            return (redact_evidence(public_url(val), max_len=120)
+                    if key == "url" else normalise_target(val))
     return ""
 
 
@@ -1031,6 +1048,11 @@ def build_findings(marks: SessionMarks, *, running: dict = None,
 
     merged: dict[str, dict] = {}
     for s in sightings:
+        # A tool NAME and a turn id are the transcript's text too: a model can
+        # emit any name and the event log records it, so both pass the gate
+        # before the name becomes part of the stable key.
+        s.tool = redact_evidence(s.tool, max_len=120)
+        s.turn = redact_evidence(s.turn, max_len=120)
         sig = signature(s.kind, s.gate, s.tool, s.target)
         row = merged.get(sig)
         if row is None:
@@ -1149,11 +1171,72 @@ def write_debrief(data: dict) -> Path | None:
         return None
     try:
         path = ensure_dir(debrief_dir()) / f"{safe}.json"
+        kept = printable(data)
+        kept.pop("written", None)
         write_text_atomic(
-            path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            path, json.dumps(kept, ensure_ascii=False, indent=2) + "\n")
     except Exception:
         return None
     return path
+
+
+#: The fields of one finding a debrief carries, and of the debrief itself.
+_FINDING_TEXT = ("kind", "signature", "gate", "target", "evidence",
+                 "suggestion")
+_DEBRIEF_TEXT = ("session_id", "title", "log", "reason")
+
+
+def _ints(values: Any) -> list[int]:
+    out = []
+    for v in values if isinstance(values, (list, tuple)) else ():
+        try:
+            out.append(int(v))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def printable(data: dict, *, written: str = "") -> dict:
+    """The debrief as it is printed and kept: named fields, each one gated.
+
+    Built field by field from ``data`` -- never a copy of it -- so a key a
+    later change adds to ``data`` is not printed until it is named here. Every
+    text passes :func:`redact_evidence` again (idempotent on a text that
+    already passed it), numbers are numbers, and ``written`` is the path this
+    process composed under :func:`debrief_dir`. ``--json``, the terminal
+    rendering and the kept file are all this object.
+    """
+    def text(value: Any, limit: int = EVIDENCE_MAX) -> str:
+        return redact_evidence(value, max_len=limit)
+
+    view: dict[str, Any] = {
+        k: text(data.get(k), 120 if k == "title" else EVIDENCE_MAX)
+        for k in _DEBRIEF_TEXT if k in data}
+    view["ok"] = bool(data.get("ok"))
+    try:
+        view["created_at"] = float(data.get("created_at") or 0.0)
+    except (TypeError, ValueError):
+        view["created_at"] = 0.0
+    findings = []
+    for f in data.get("findings") or []:
+        if not isinstance(f, dict):
+            continue
+        row: dict[str, Any] = {k: text(f.get(k)) for k in _FINDING_TEXT}
+        row["count"] = max(1, (_ints([f.get("count")]) or [1])[0])
+        row["tools"] = [text(t, 120) for t in f.get("tools") or []]
+        row["turns"] = [text(t, 120) for t in f.get("turns") or []]
+        row["lines"] = _ints(f.get("lines"))
+        findings.append(row)
+    view["findings"] = findings
+    view["notes"] = [text(n) for n in data.get("notes") or []]
+    if "counts" in data:
+        counts = data.get("counts") or {}
+        view["counts"] = {k: (_ints([counts.get(k)]) or [0])[0]
+                          for k in KINDS}
+    if "turns" in data:
+        view["turns"] = (_ints([data.get("turns")]) or [0])[0]
+    view["written"] = str(written or "")
+    return view
 
 
 def render(data: dict) -> str:
@@ -1191,6 +1274,8 @@ __all__ = [
     "gate_of",
     "public_url",
     "redact_evidence",
+    "CREDENTIAL_WITHHELD",
+    "printable",
     "normalise_target",
     "signature",
     "read_session",

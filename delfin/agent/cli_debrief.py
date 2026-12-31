@@ -45,11 +45,13 @@ def cmd_debrief(args: argparse.Namespace) -> int:
                   f"{_deb.debrief_dir()}", file=sys.stderr)
             return 2
         written = str(path)
-    data["written"] = written
+    # Only the sanitised view is printed: named fields, each one through the
+    # debrief's privacy gate (``debrief.printable``), never ``data`` itself.
+    view = _deb.printable(data, written=written)
     if getattr(args, "json", False):
-        print(json.dumps(data, ensure_ascii=False, default=str))
+        print(json.dumps(view, ensure_ascii=False))
     else:
-        print(_deb.render(data))
+        print(_deb.render(view))
     return 0
 
 

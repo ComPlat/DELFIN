@@ -247,3 +247,62 @@ def test_a_refusal_target_carrying_a_home_path_is_redacted(home: Path):
         text = kept.read_text()
         assert _ACCT not in text, "the written debrief carried the account"
         assert _HOME_PATH not in text, "the written debrief carried the path"
+
+#: A password carried in a URL's user part. Split like the keys above.
+_URL_PASS = "hunter2" + "-Url-Pass"
+_URL_WITH_PASS = "https://alice:" + _URL_PASS + "@example.org/data"
+
+
+@pytest.mark.parametrize("mode", ["--json", "render"])
+def test_no_credential_in_a_transcript_reaches_the_printed_debrief(
+        home: Path, mode: str):
+    """A ``ghp_`` token, an ``AKIA`` key and a URL password never reach stdout.
+
+    Each is placed where a transcript can carry it into a printed field: the
+    first prompt (``title``), a tool error (``evidence``), a fetched URL (the
+    ``web_fetch`` target, whose path is kept by ``public_url``), and a tool
+    NAME (``tools`` and ``signature``, which no redaction read before this
+    fix: a model can emit any name, and the event log records it). Asserted
+    on what ``delfin-agent debrief`` prints, in ``--json`` and in the
+    terminal rendering, with and without the kept file.
+
+    RED on 16d2ead7e: the token in the tool name (``tools``, ``signature``)
+    and in the refused URL's path (``target`` of the repeat_refusal row)
+    reached stdout whole.
+    """
+    sid = f"leak-print-{mode.strip('-')}"
+    title = f"use {_GHP} and {_AKIA} at {_URL_WITH_PASS}"
+    _write_record(home, sid, title)
+    odd_tool = _GHP
+    token_url = "https://example.org/" + _GHP + "/" + _AKIA
+    events = [
+        {"type": "user.message", "text": title, "source": "user"},
+        {"type": "turn.started", "turnId": "t1", "source": "user"},
+    ]
+    for n in range(3):
+        events += _call(f"a{n}", odd_tool, {"x": 1})
+        events += _call(f"b{n}", "web_fetch", {"url": token_url},
+                        error="blocked: not on the auto-allow list.")
+        events += _call(f"c{n}", "web_fetch", {"url": _URL_WITH_PASS})
+        events += _call(f"d{n}", "bash", {"command": "curl -H 'x'"},
+                        error=(f"blocked: not on the auto-allow list. "
+                               f"{_GHP} {_AKIA} {_URL_WITH_PASS}"))
+    events += [
+        {"type": "text.ended", "turnId": "t1", "partId": "p1", "text": "done"},
+        {"type": "turn.ended", "turnId": "t1", "durationMs": 1,
+         "inputTokens": 1, "outputTokens": 1, "costUsd": 0.0, "toolCalls": 0},
+    ]
+    _write_log(home, sid, events)
+    argv = ["debrief", sid] + (["--json"] if mode == "--json" else [])
+    for extra in ([], ["--no-write"]):
+        rc, out, err = _drive(argv + extra)
+        assert rc == 0, err
+        assert "loop" in out, out          # the findings were produced
+        for leak in (_GHP, _AKIA, _URL_PASS):
+            assert leak not in out, f"{leak!r} reached stdout ({mode})"
+            assert leak not in err, f"{leak!r} reached stderr ({mode})"
+    kept = home / ".delfin" / "debriefs" / f"{sid}.json"
+    assert kept.is_file()
+    text = kept.read_text()
+    for leak in (_GHP, _AKIA, _URL_PASS):
+        assert leak not in text, f"{leak!r} reached the written debrief"
