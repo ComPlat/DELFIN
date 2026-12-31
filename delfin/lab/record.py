@@ -75,6 +75,7 @@ def build(cp: dict, manifest) -> dict:
                      "checksum": manifest.checksum},
         "plan": cp.get("workflow"),
         "plan_digest": plan_digest(cp.get("workflow") or {}),
+        "plan_approval": cp.get("plan_approval"),
         "actor": {"person": cp.get("person"),
                   "coordinator": cp.get("coordinator")},
         "started": _iso(cp.get("started")),

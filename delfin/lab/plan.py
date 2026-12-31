@@ -424,19 +424,59 @@ def run(manifest, proposal: Proposal, run_id: str, *, person: str,
     The refusal is the point of the separate call: a runner that accepts an
     unjudged document makes :func:`validate` advisory, and an advisory check
     on the path to a hotplate is a comment.
+
+    And a judged plan is not a run either: a person's approval of exactly
+    this plan's digest must exist first (GESAMTPLAN L4 -- a person approves
+    the whole plan and the approved plan cannot change). The gate files the
+    plan's approval request when none exists (so the id the person needs is
+    in the refusal), checks the grant before step 1, and stamps the run's
+    checkpoint with the approval it ran under, which the record links.
     """
     if not isinstance(proposal, Proposal):
         raise ValueError("run() needs a Proposal; call validate() first")
     if not proposal.ok:
         raise ValueError("this plan was not judged valid, so it is not run: "
                          + "; ".join(proposal.problems))
+    from . import approvals as _approvals
+    from . import audit as _audit
+    from . import store as _store
+    binding = _approvals.plan_binding(manifest, proposal.workflow,
+                                      person=person, run_id=run_id)
+    with _store.state() as doc:
+        rec = _approvals.file_plan_request(doc, digest_=binding, person=person,
+                                           run_id=run_id, now=_store.now())
+        _audit.record("approval_requested", id=rec["id"], device="",
+                      channel="plan", value=binding[:12],
+                      session=rec["session"], person=person)
+        grant, why = _approvals.plan_approval_for(doc, binding, person=person,
+                                                  now=_store.now())
+    if grant is None:
+        raise ValueError(why)
     from .workflow import Coordinator
     clients = clients_for(manifest, coordinator=coordinator, clock=clock,
                           nodes=nodes)
     coord = Coordinator(manifest, clients, person=person, name=coordinator,
                         **({"clock": clock} if clock else {}),
                         **({"sleep": sleep} if sleep else {}))
-    return coord.run(proposal.workflow, run_id, parallel=max(1, int(parallel)))
+    cp = coord.run(proposal.workflow, run_id, parallel=max(1, int(parallel)))
+    # The record links the approval the run ran under. The stamp lives on
+    # the checkpoint the coordinator wrote (its own _save), then the record
+    # is rebuilt from it: state before the act it describes, and a failed
+    # record write cannot lose the stamp (the checkpoint holds it) nor the
+    # grant (which lives in the store and outlives the run).
+    cp["plan_approval"] = {"id": grant["id"], "approver": grant["approver"],
+                           "digest": grant["digest"]}
+    try:
+        from .workflow import _save
+        _save(run_id, cp)
+        from . import record as _record
+        _record.write(cp, manifest)
+    except Exception:              # noqa: BLE001 - the record is derived
+        import logging
+        logging.getLogger(__name__).error(
+            "run %s: gate held, but the record was not rewritten with the "
+            "plan-approval stamp", run_id)
+    return cp
 
 
 __all__ = ["CMP_OPS", "OPS", "Proposal", "STEP_KEYS", "clients_for", "load",
