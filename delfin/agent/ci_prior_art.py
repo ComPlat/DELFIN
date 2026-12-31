@@ -263,72 +263,36 @@ def prior_art_text(body: str) -> str:
 # 1. Prior art of the definitions the range adds
 # ---------------------------------------------------------------------------
 
-def _by_path(defs: dict[str, dict], path: str) -> dict[str, dict]:
-    """The definitions of one file, keyed by bare qualname (``path::q`` ->
-    ``q``): the two sides are compared by LIKE keys, or every head
-    definition of a changed file reads as added and every base one as gone."""
-    return {key.split("::", 1)[1]: rec for key, rec in defs.items()
-            if rec["path"] == path}
-
-
 def _definition_findings(read: _Read, pr_body: str, allowed: dict[str, str]
                          ) -> tuple[list[str], list[str]]:
     """``(failures, info)`` for the definitions the range adds.
 
-    A PUBLIC match FAILS unless the body names the existing definition under
-    ``## Prior art`` (``prior_art.unexplained``'s rule) or the allowlist
-    accepts it; an underscore match is INFO. A definition the range removes
-    from a changed file (a file it deletes included) is ``gone``: a move is
-    not prior art.
+    The search (``prior_art.change_candidates``) and the verdict on each
+    candidate (``prior_art.verdicts``) are the ones the land gate applies to
+    a bundle: a PUBLIC match FAILS unless the body names the existing
+    definition under ``## Prior art`` or the allowlist accepts it; an
+    underscore match and a same-module sibling are INFO here (the land gate,
+    where nobody reviews the bundle's names, holds both). A definition the
+    range removes from a changed file (a file it deletes included) is
+    ``gone``: a move is not prior art.
     """
-    added: dict[str, dict] = {}
-    gone: set[str] = set()
-    for path in read.changed:
-        now = _by_path(read.head_defs, path)
-        was = _by_path(read.base_defs, path)
-        added.update({f"{path}::{q}": rec for q, rec in now.items() if q not in was})
-        gone.update(f"{path}::{q}" for q in was if q not in now)
-    if not added:
-        return [], []
-    # What main has AFTER the change, apart from what the change adds: an
-    # existing definition of a changed file is compared as it stands at head.
-    # A split moves a body's options out of ``build_parser`` into a new
-    # ``configure_parser``; the base ``build_parser`` still held them, so the
-    # new one "resembled" the very code it was cut from (#1651, measured
-    # 2026-12-31). One the change deletes keeps its base record: it still
-    # counts in the rarity of every name part and literal (the same counts
-    # as before the change), and ``gone`` keeps it from being compared.
-    existing = {k: v for k, v in read.base_defs.items() if k.startswith("delfin/")}
-    for path in read.changed:
-        if not path.startswith("delfin/"):
-            continue
-        was = _by_path(read.base_defs, path)
-        existing.update({f"{path}::{q}": rec
-                         for q, rec in _by_path(read.head_defs, path).items()
-                         if q in was})
-    found = pa.candidates(added, existing, frozenset(gone), per_def=99)
-    unexplained = {id(c) for c in pa.unexplained(found, pr_body)}
+    found = pa.change_candidates(read.changed, read.base_defs, read.head_defs)
     failures: list[str] = []
     info: list[str] = []
-    for c in found:
-        new_name = c["new"].split("::")[-1].split(".")[-1]
-        same_module = c["new"].split("::", 1)[0] == c["existing"].split(":", 1)[0]
-        if same_module:
-            # The question is "does ANOTHER module already have it" (the
-            # spec's words): a sibling in the same file is the file's own
-            # structure, which its reviewer reads anyway. Printed, not failed.
+    # A person reviews the pull request: the names it chose are read there.
+    for kind, c in pa.verdicts(found, pr_body, allowed, strict_names=False):
+        if kind == "same-module":
             info.append(f"note: {c['new']} resembles {c['existing']} in the "
                         f"same module ({c['why']})")
-        elif c["existing_name"] in allowed:
+        elif kind == "allowed":
             info.append(f"ALLOWED {c['new']} resembles {c['existing']} "
                         f"({c['why']}): {allowed[c['existing_name']]}")
-        elif new_name.startswith("_"):
-            # An underscore helper with a same-named helper elsewhere is a
-            # homonym as often as a duplicate; printed, never failed.
+        elif kind == "private":
+            new_name = c["new"].split("::")[-1].split(".")[-1]
             info.append(f"note: `{new_name}` ({c['new']}) has a same-named "
                         f"helper at {c['existing']}; a private homonym is not "
                         "a finding")
-        elif id(c) not in unexplained:
+        elif kind == "explained":
             info.append(f"explained {c['new']} resembles {c['existing']} "
                         f"({c['why']}); named under '## Prior art'")
         else:
@@ -419,6 +383,36 @@ def load_allowlist(root: Path) -> dict[str, str]:
         raise CheckError(str(exc)) from exc
 
 
+def load_allowlist_at(root: Path, rev: str) -> dict[str, str]:
+    """:func:`load_allowlist`'s rows as the list stands at *rev* -- the same
+    reader, the same refusals; a list absent at *rev* is empty.
+
+    The land gate reads main's reviewed copy this way: a row a bundle adds
+    or changes is the checked party supplying its own answer.
+    """
+    where = f"{rev}:{ALLOWLIST_RELPATH}"
+    listed = safe_git.run(["ls-tree", "--name-only", rev, "--", ALLOWLIST_RELPATH],
+                          root, timeout=GIT_TIMEOUT_S)
+    if listed.returncode != 0:
+        raise CheckError(f"git ls-tree {rev} failed: {(listed.stderr or '')[-200:]!r}")
+    if not (listed.stdout or "").strip():
+        return {}
+    shown = safe_git.run(["show", where], root, timeout=GIT_TIMEOUT_S)
+    if shown.returncode != 0:
+        raise CheckError(f"{where} cannot be read: {(shown.stderr or '')[-200:]!r}")
+    # Through the one reader (``load_allowlist``), not a second parser: the
+    # revision's copy is put where it reads files.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="prior-art-allow-") as tmp:
+        dest = Path(tmp) / ALLOWLIST_RELPATH
+        dest.parent.mkdir(parents=True)
+        dest.write_text(shown.stdout or "", encoding="utf-8")
+        try:
+            return load_allowlist(Path(tmp))
+        except CheckError as exc:
+            raise CheckError(f"{where}: {exc}") from exc
+
+
 # ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------
@@ -492,4 +486,5 @@ def run(root: Path, rev_range: str, pr_body: str,
 
 __all__ = ["ALLOWLIST_RELPATH", "CheckError", "batch_members", "check",
            "changed_product_files", "env_flag_findings", "load_allowlist",
+           "load_allowlist_at",
            "prior_art_findings", "prior_art_text", "run"]
