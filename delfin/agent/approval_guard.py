@@ -905,7 +905,8 @@ def marker_removal(cmd: str) -> Optional[str]:
     (``os.environ.pop``) is not read here: :func:`started_by_an_agent`
     still finds the marker in that process's start environment.
     """
-    from .shell_words import _GH_SEGMENT_SPLIT_RE, _with_shell_bodies
+    from .shell_words import (_GH_SEGMENT_SPLIT_RE, _quote_aware_parts,
+                              _with_shell_bodies)
     text = _with_shell_bodies(_without_file_heredocs(_ansi_c_decoded(cmd)))
     piped = [q for e in _ECHO_TO_SHELL_RE.finditer(text)
              for q in _QUOTED_RE.finditer(e.group(1))]  # echo '…' | bash
@@ -913,7 +914,15 @@ def marker_removal(cmd: str) -> Optional[str]:
         found = marker_removal(here.group(2))
         if found:
             return found
-    for part in _GH_SEGMENT_SPLIT_RE.split(text):
+    # The quote-aware walk keeps a quoted operator inside its word (``env -C
+    # 'x;y' -u ...``), where the line split cut the command and lost its
+    # program; the line split still reads what a quote the walk misreads
+    # would join. Both are read.
+    try:
+        parts = [part for part, _ in _quote_aware_parts(text)]
+    except Exception:
+        parts = []
+    for part in (*parts, *_GH_SEGMENT_SPLIT_RE.split(text)):
         found = _words_remove_marker(_split_words(part))
         if found:
             return found

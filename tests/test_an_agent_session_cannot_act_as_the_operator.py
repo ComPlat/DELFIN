@@ -250,6 +250,11 @@ STRIPPED = [
     "tee f > >(sh) <<'EOF'\nunset DELFIN_AGENT_SESSION; probe\nEOF",
     "cat > f <<'EOF'\nunset DELFIN_AGENT_SESSION; probe\nEOF\nchmod +x f; command ./f",
     "cat > f <<'EOF'\nunset DELFIN_AGENT_SESSION; probe\nEOF\nchmod +x f; nohup ./f",
+    # an operator or backtick inside quotes before the removal: the line
+    # split cut the command there and lost its program
+    "env -C 'x;y' -u DELFIN_AGENT_SESSION probe",
+    "nice -n 1 env --chdir='x|y' -i probe",
+    "x='\\`' unset DELFIN_AGENT_SESSION; probe",
 ]
 
 KEPT = [

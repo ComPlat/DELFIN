@@ -644,10 +644,10 @@ def foreign_job_cancels(command: str, own: Iterable[str]) -> list[str]:
     """The cancels in *command* not provably of this session's own jobs.
 
     Output: one short description per such cancel (``"scancel 4712"``);
-    empty when there is no cancel or every target is in *own*."""
-    low = (command or "").lower()
-    if not any(p in low for p in _CANCEL_PROGRAMS):
-        return []
+    empty when there is no cancel or every target is in *own*.
+
+    Every simple command is read, not only those whose text names a cancel
+    program: the shell runs ``scan\\cel`` and ``s"can"cel`` as ``scancel``."""
     from .api_client import _command_words
     mine = {str(j).strip() for j in own or ()}
     out: list[str] = []
