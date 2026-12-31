@@ -339,6 +339,62 @@ method are two different decisions, and the space keeps them apart: the
 source stays as wide as the published method, the gate carries the
 caller's chemistry, and the record carries both.
 
+## BRICS assembly — both parents taken apart and built back up
+
+`brics:build` cuts BOTH parents at the bonds medicinal chemistry breaks and
+reassembles molecules from the shared pool, under the published BRICS rules
+(Degen, Wagner, Lessel, Rarey, *ChemMedChem* **3**, 1503 (2008)) as RDKit
+implements them. It is the one source whose products may keep NEITHER parent
+whole: where the fragment source grafts one library piece into one cut and
+crossover exchanges one half for another, an assembly rebuilds the scaffold
+family itself — the biphenyl and terphenyl homologues of a stilbene, the
+swapped donor/acceptor pairings, the short direct push-pull.
+
+A rebuilt double bond comes back WITHOUT a configuration. RDKit cuts the
+stilbene bridge into two alkene halves and joins them as `C=C`, and a flat
+string folds the E and the Z molecule into one entry. Such a product is
+therefore entered as its configurations, each a molecule of its own, up to
+`MAX_BRICS_ISOMERS`; a product whose E isomer IS a parent contributes only
+its Z isomer, since no source returns a parent. On the molecule the builder
+hands over, RDKit answers no potential stereochemistry for the very bridge it
+has just rebuilt flat, so the product is read back through SMILES before its
+configurations are taken — without that, three of the measured products went
+into the space flat.
+
+### Measured: what an assembly of two chromophores is worth
+
+Seed and partner are the stilbene and its dicyanovinyl mutant; the pool is
+six BRICS pieces; the assembly answers 23 products. beta_HRS in 1e-30 esu on
+the response chain of this package (2026-12-31):
+
+| product | beta_HRS |
+| --- | --- |
+| parent, E-stilbene (seed) | 230.90 |
+| parent, dicyanovinyl mutant | 373.07 |
+| biphenyl bridge with the dicyanovinyl acceptor | 190.18 |
+| **Z isomer of the seed's own bridge** | **113.05** |
+| donor-biphenyl-nitro | 103.00 |
+| donor-terphenyl-nitro | 71.43 |
+| donor-quaterphenyl-nitro | 62.15 |
+| donor directly on dicyanovinyl | 50.43 |
+| 4-nitro-N,N-dimethylaniline | 27.36 |
+| 4,4'-dinitrostilbene (E) | 0.04 |
+| tetracyanoethylene | 0.01 |
+
+Two things to read from it. First, **no product beats either parent**: an
+assembly from a push-pull pool rebuilds the scaffold family, and 11 of the 23
+products are below 5 because the pool combines donor with donor and acceptor
+with acceptor as readily as donor with acceptor. BRICS earns its place as a
+source of BREADTH — scaffold homologues and pairings no single-parent method
+reaches — not as a source of better children; that is what crossover between
+two already-improved parents is for. A run that wants improvement pairs it
+with the gate or with a selector, which is the loop's business, not the
+source's.
+
+Second, the configuration is not a detail: **the Z isomer of the seed's own
+bridge measures 113.05 against the E isomer's 230.90**, a factor of two. A
+flat entry would have claimed one number for both molecules.
+
 ## Crossover — two parents, one child
 
 Every source above proposes from ONE molecule. `crossover:graph` recombines two:

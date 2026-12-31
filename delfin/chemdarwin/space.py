@@ -56,6 +56,11 @@ from .registry import OPERATORS, get_operator
 from .types import Candidate, OperatorOutcome
 
 __all__ = [
+    "BRICS_KINDS",
+    "BRICS_PREFIX",
+    "BricsSource",
+    "MAX_BRICS_ISOMERS",
+    "MAX_BRICS_PRODUCTS",
     "CROSSOVER_KINDS",
     "CROSSOVER_PREFIX",
     "CrossoverSource",
@@ -152,6 +157,11 @@ class SourceOutcome:
     #: a cap that truncated in silence let an exhaustive build claim
     #: "depth_reached" over 200 of 1060 eligible recombinations.
     omitted: int = 0
+    #: Whether a bound of the source's own stopped it WITHOUT a count: an
+    #: assembly reads a generator and knows it stopped early, not by how
+    #: much. It marks the space incomplete exactly as the omission count
+    #: does; what it does not do is claim a number no run produced.
+    bounded: bool = False
 
 
 class Gate:
@@ -1037,6 +1047,208 @@ class FragmentSource:
         return SourceOutcome(found=tuple(found), raw=attempts)
 
 
+#: How many assembled molecules one BRICS proposal returns at most. The
+#: assembly is combinatorial in the fragment pool -- two chromophores give a
+#: pool of six pieces and an unbounded enumeration keeps extending biphenyl
+#: chains -- so the source stops at a bound it names in the record.
+MAX_BRICS_PRODUCTS = 100
+
+#: How many configurations of ONE flat product are entered at most. BRICS
+#: rebuilds a double bond without a configuration; 4 covers the two
+#: configurations of two such bonds, which is what a push-pull chromophore
+#: with an extended bridge has.
+MAX_BRICS_ISOMERS = 4
+
+#: The BRICS operations this package offers, and what each does.
+BRICS_KINDS = {
+    "build": "reassemble the pieces of both parents under the BRICS rules",
+}
+
+#: The name prefix of the BRICS family: ``brics:<kind>``.
+BRICS_PREFIX = "brics:"
+
+
+class BricsSource:
+    """Both parents cut into BRICS pieces and reassembled: ``brics:build``.
+
+    The third published way this package offers to leave a seed: not a
+    curated rule, not one library piece grafted into one cut, but the parents
+    taken apart at the bonds medicinal chemistry breaks and built back up
+    from the pool. The rules are the published ones (Degen, Wagner, Lessel,
+    Rarey, *ChemMedChem* 3, 1503 (2008)) and the implementation is RDKit's
+    own ``rdkit.Chem.BRICS``: no second rule set appears here, and no
+    dependency is added.
+
+    What it reaches that the fragment source cannot: a product that keeps
+    NEITHER parent whole. Measured on the stilbene seed with its
+    dicyanovinyl mutant (2026-12-31): the pool is six pieces and the assembly
+    answers the donor directly on the dicyanovinyl acceptor, the biphenyl
+    homologues of both parents, and the seed itself.
+
+    CONFIGURATION is the catch, and the reason this source does more than
+    call RDKit. BRICS cuts the stilbene bridge into two alkene halves and
+    builds them back as ``C=C`` with no configuration at all, so the E and
+    the Z molecule would share one entry that no later reader could tell
+    apart -- and the two differ in exactly the properties this package
+    searches for. A product whose double bond came back unspecified is
+    therefore entered as its CONFIGURATIONS, each a molecule of its own, up
+    to :data:`MAX_BRICS_ISOMERS`; beyond that the proposal says it was
+    bounded.
+
+    The gate reference for an assembly is the first parent. A product built
+    from a shared pool descends from both, and "lost a protected group" has
+    no meaning against a pool; the first parent is the reading this source
+    declares, and a caller who needs more asks the forbidden half, which is
+    about what a product FORMS rather than what it kept.
+    """
+
+    #: What a space record adds for this source: the bounds it ran under.
+    record_provenance: dict
+
+    def __init__(self, kind: str = "build", *,
+                 max_products: int | None = None,
+                 max_isomers: int | None = None) -> None:
+        if kind not in BRICS_KINDS:
+            raise KeyError(f"no ChemDarwin BRICS operation {kind!r}; "
+                           f"available: {sorted(BRICS_KINDS)}")
+        self.kind = kind
+        self.name = f"{BRICS_PREFIX}{kind}"
+        self.parents_wanted = 2
+        self.needs_data = None
+        self.max_products = (MAX_BRICS_PRODUCTS if max_products is None
+                             else int(max_products))
+        self.max_isomers = (MAX_BRICS_ISOMERS if max_isomers is None
+                            else int(max_isomers))
+        self.record_provenance = {"kind": self.kind,
+                                  "max_products": self.max_products,
+                                  "max_isomers": self.max_isomers}
+
+    def _unspecified_double_bonds(self, mol) -> list[int]:
+        """Double bonds with two distinguishable sides and no configuration."""
+        from rdkit import Chem
+
+        return [element.centeredOn
+                for element in Chem.FindPotentialStereo(mol)
+                if element.type == Chem.StereoType.Bond_Double
+                and element.specified != Chem.StereoSpecified.Specified]
+
+    def _configurations(self, mol) -> tuple[list[str], bool]:
+        """The product as SMILES, or its configurations, and whether bounded.
+
+        Only DOUBLE BONDS are enumerated, not unspecified stereocentres: the
+        defect this answers is the flat bridge BRICS rebuilds, and
+        enumerating every centre of a large product would answer a
+        combinatorial list nobody asked for.
+        """
+        import itertools
+
+        from rdkit import Chem
+
+        flat = self._unspecified_double_bonds(mol)
+        if not flat:
+            return [Chem.MolToSmiles(mol)], False
+        bounded = False
+        width = 1
+        while width < len(flat) and 2 ** (width + 1) <= self.max_isomers:
+            width += 1
+        if width < len(flat):
+            # More flat bonds than the bound can configure: the ones left
+            # keep whatever RDKit wrote, and the proposal says it stopped.
+            bounded = True
+        out: list[str] = []
+        for choice in itertools.product(
+                (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ),
+                repeat=width):
+            copy = Chem.Mol(mol)
+            for index, stereo in zip(flat[:width], choice):
+                bond = copy.GetBondWithIdx(index)
+                begin, end = bond.GetBeginAtom(), bond.GetEndAtom()
+                left = next((n.GetIdx() for n in begin.GetNeighbors()
+                             if n.GetIdx() != end.GetIdx()), None)
+                right = next((n.GetIdx() for n in end.GetNeighbors()
+                              if n.GetIdx() != begin.GetIdx()), None)
+                if left is None or right is None:
+                    continue
+                bond.SetStereoAtoms(left, right)
+                bond.SetStereo(stereo)
+            smiles = Chem.MolToSmiles(copy)
+            if smiles not in out:
+                out.append(smiles)
+        return out, bounded
+
+    def propose(self, parents: Sequence[Candidate],
+                rng: random.Random) -> SourceOutcome:
+        from rdkit import Chem
+        from rdkit.Chem import BRICS
+
+        if len(parents) < 2:
+            return SourceOutcome(
+                reason=(f"{self.name}: an assembly needs two parents, got "
+                        f"{len(parents)}"))
+        first, second = parents[0].smiles, parents[1].smiles
+        pool: set[str] = set()
+        for smiles in (first, second):
+            mol = Chem.MolFromSmiles(smiles)
+            if mol is None:
+                return SourceOutcome(
+                    reason=f"{self.name}: RDKit cannot read {smiles!r}")
+            pool |= set(BRICS.BRICSDecompose(mol))
+        pieces = [Chem.MolFromSmiles(piece) for piece in sorted(pool)]
+        pieces = [piece for piece in pieces if piece is not None]
+        if len(pieces) < 2:
+            return SourceOutcome(
+                reason=(f"{self.name}: BRICS finds no bond it may cut in "
+                        f"{first} or {second}, so there is nothing to "
+                        f"reassemble"))
+        found: list[tuple[str, ...]] = []
+        seen: set[str] = set()
+        raw = 0
+        bounded = False
+        # scrambleReagents=False: the enumeration order is the pool order,
+        # which is sorted here, so the same two parents answer the same
+        # products in the same order on every machine.
+        for assembled in BRICS.BRICSBuild(pieces, scrambleReagents=False):
+            if len(found) >= self.max_products:
+                bounded = True
+                break
+            raw += 1
+            try:
+                assembled.UpdatePropertyCache(strict=False)
+                Chem.SanitizeMol(assembled)
+            except Exception:  # RDKit raises its own exception types
+                continue
+            # Read back through SMILES before anything is said about the
+            # product's stereochemistry: on the molecule the builder hands
+            # over, FindPotentialStereo answered nothing for the very bridge
+            # it had just rebuilt flat (measured 2026-12-31), and three
+            # products went into the space without a configuration.
+            assembled = Chem.MolFromSmiles(Chem.MolToSmiles(assembled))
+            if assembled is None:
+                continue
+            products, cut_short = self._configurations(assembled)
+            bounded = bounded or cut_short
+            for product in products:
+                if product in (first, second) or product in seen:
+                    continue
+                seen.add(product)
+                rebuilt = Chem.MolFromSmiles(product)
+                if rebuilt is None:
+                    continue
+                # The pieces the product is made of, in the same BRICS
+                # vocabulary the pool is written in: what a chemist checks
+                # the assembly against.
+                rule = ("brics: "
+                        + " + ".join(sorted(BRICS.BRICSDecompose(rebuilt))))
+                found.append((product, rule, (first, second)))
+        if not found:
+            return SourceOutcome(
+                raw=raw, bounded=bounded,
+                reason=(f"{self.name}: {raw} assembly/assemblies of "
+                        f"{len(pieces)} piece(s) from {first} and {second} "
+                        f"made nothing new"))
+        return SourceOutcome(found=tuple(found), raw=raw, bounded=bounded)
+
+
 #: How many cut pairs one crossover proposal grafts at most. Both parents
 #: are offered every cut matched-pair analysis finds, so the pairs are the
 #: product of two cut lists -- 8 by 1 on the measured stilbene pair, but a
@@ -1565,6 +1777,7 @@ def source_names() -> list[str]:
     _ensure_operators_registered()
     return sorted([f"operator:{name}" for name in OPERATORS]
                   + [f"crem:{kind}" for kind in CREM_KINDS]
+                  + [f"brics:{kind}" for kind in BRICS_KINDS]
                   + [f"crossover:{kind}" for kind in CROSSOVER_KINDS]
                   + [f"selfies:{kind}" for kind in SELFIES_KINDS]
                   + [f"model:{kind}" for kind in MODEL_KINDS]
@@ -1620,6 +1833,10 @@ def get_source(name: str, data: dict[str, str] | None = None) -> Source:
                 if error:
                     raise ValueError(error)
             return source
+    if name.startswith(BRICS_PREFIX):
+        kind = name.split(":", 1)[1]
+        if kind in BRICS_KINDS:
+            return BricsSource(kind)
     if name.startswith(CROSSOVER_PREFIX):
         kind = name.split(":", 1)[1]
         if kind in CROSSOVER_KINDS:
@@ -1864,6 +2081,8 @@ def _absorb(space: Space, row: dict, source: Source,
     # it found: a bounded source answers products AND an omission, and the
     # omission is what keeps the record from reading as a complete sweep.
     stats["omitted"] += int(getattr(outcome, "omitted", 0) or 0)
+    if getattr(outcome, "bounded", False):
+        stats["bounded"] = True
     if not outcome.found:
         _note_refusal(stats, outcome.reason)
         row["refused"] += 1
@@ -2033,7 +2252,8 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         rounds=[],
         per_source={s.name: {"proposed": 0, "new": 0, "rediscovered": 0,
                              "refused": 0, "blocked": 0, "over_cap": 0,
-                             "omitted": 0, "examples": [],
+                             "omitted": 0, "bounded": False,
+                             "examples": [],
                              "provenance": dict(
                                  getattr(s, "record_provenance", None) or {})}
                     for s in sources},
@@ -2094,7 +2314,8 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         space.rounds.append(row)
         if space.stopped:
             break
-    if any(stats.get("omitted") for stats in space.per_source.values()):
+    if any(stats.get("omitted") or stats.get("bounded")
+           for stats in space.per_source.values()):
         # A SOURCE that left combinations out makes the build incomplete
         # exactly as a sampling strategy does: the shells were whole, the
         # proposals inside them were not.
