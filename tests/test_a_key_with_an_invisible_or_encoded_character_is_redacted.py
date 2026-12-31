@@ -28,6 +28,7 @@ import unicodedata
 import pytest
 
 from delfin.agent import output_guard as og
+from delfin.agent import secret_fold as sf
 
 _B62 = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY1zA3"   # 36 characters, mixed
 
@@ -205,7 +206,7 @@ def test_the_folded_passes_are_linear(motif):
         text = (motif * (n // len(motif) + 1))[:n]
         best = float("inf")
         for _ in range(repeats):
-            og._LAST_FOLD = (None, None)    # each repeat folds the text again
+            sf._LAST_FOLD = (None, None)    # each repeat folds the text again
             t0 = time.perf_counter()
             for shape in og._FOLDED_SHAPES:
                 shape.sub(lambda m: "[r]", text)
@@ -281,14 +282,14 @@ def test_a_text_the_fold_leaves_alone_is_decided_on_its_non_ascii_runs(monkeypat
     result, measured against the scan without the fold)."""
     lookups = []
 
-    class Spy(og._FoldedChar):
+    class Spy(sf._FoldedChar):
         def __getitem__(self, ch):
             lookups.append(ch)
             return super().__getitem__(ch)
 
-    monkeypatch.setattr(og, "_FOLDED_CHAR", Spy())
+    monkeypatch.setattr(sf, "_FOLDED_CHAR", Spy())
     text = ("Bond length 1.42 \u00c5 at 298 \u00b0C, Gr\u00fc\u00dfe. " + "x" * 400 + "\n") * 50
-    assert og._fold_view(text) is None
+    assert sf._fold_view(text) is None
     assert len(lookups) < 50 * 8, len(lookups)
 
 

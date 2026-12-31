@@ -9393,12 +9393,10 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
        a shell-executing MCP tool runs REMOTELY and would otherwise
        bypass the native gate entirely;
     3. the registry call, with the agent session id riding in the
-       request rather than the spawn, and the result wrapped as
-       UNTRUSTED. That wrap stays for DELFIN's own servers too: a tool
-       DESCRIPTION is this repository's text (see
-       ``mcp_client.advertised_description``), and a RESULT is data
-       about the world -- a calculation's output, a file, a search
-       answer -- whoever served it;
+       request rather than the spawn, and the result -- or the error it
+       raised, which may quote the server -- wrapped as UNTRUSTED, for
+       DELFIN's own servers too: a RESULT is data about the world (a
+       calculation's output, a file, a search answer), whoever served it;
     4. the post-tool hooks, audit included, on the base name.
     """
     base = (name.rsplit("__", 1)[-1]
@@ -9437,7 +9435,9 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                     payload = _reg.call(name, arguments, agent_session_id=sid)
                 result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
-            result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
+            from . import untrusted
+            result = json.dumps({"error": "MCP dispatch failed: "
+                                 + untrusted.quoted("MCP dispatch", exc)})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
 
@@ -16895,7 +16895,7 @@ def _untrusted_json(text: str):
     except Exception:
         return None
     try:
-        return json.loads(inner)
+        return json.loads(untrusted.read_tag_spelling(inner))
     except (TypeError, ValueError):
         return None
 
@@ -17066,19 +17066,14 @@ def _observe_test_evidence(
 # the rounds after it stay warm until the budget is crossed again.
 _ELIDE_TO_FRACTION = 0.6
 
-#: Whole-request compaction cliff (shared with the engine's auto-compact):
-#: when the WHOLE request -- tool output + assistant reasoning + the system
-#: prompt -- reaches this share of the planning window, older rounds are
-#: summarised even if the tool-only budget is far from exhausted. The tool
-#: elider and the in-turn compactor both only measure role=="tool" content;
-#: this is the guard that keeps assistant-heavy turns over a model that
-#: could not hold them before the tool budget ran out.
-_WHOLE_REQUEST_COMPACT_PCT = 0.95
-
-#: Characters per token used to convert the token planning window into a
-#: char budget, kept consistent with _tool_context_char_budget's 4 chars/token
-#: so a whole-request comparison never mixes units (operator finding 1).
-_CHARS_PER_TOKEN = 4
+# The between-rounds compaction lives in round_compaction.py (size
+# ratchet); the names stay importable from here.
+from .round_compaction import (
+    _CHARS_PER_TOKEN as _CHARS_PER_TOKEN,
+    _WHOLE_REQUEST_COMPACT_PCT as _WHOLE_REQUEST_COMPACT_PCT,
+    _compact_between_rounds as _compact_between_rounds,
+    compact_after_overflow as _compact_after_overflow,
+)
 
 
 def _tool_context_char_budget(caps, model: str = "") -> int:
@@ -17132,109 +17127,6 @@ def _planning_window_for_turn(self, caps) -> int:
         return int(w)
     except Exception:
         return int(getattr(caps, "context_window", 0) or 0)
-
-
-def _compact_between_rounds(api_messages: list, budget_chars: int,
-                            turn_rows_base: int, session_id: str,
-                            planning_window: int = 0,
-                            system_chars: int = 0,
-                            schema_chars: int = 0,
-                            workspace=None) -> str:
-    """Compact older rounds of the running turn in place when the tool
-    output is still over budget after the elision; returns a one-line
-    notice when it did, "" otherwise. Never raises: a failed compaction
-    leaves the turn exactly as it was.
-
-    ``planning_window`` (tokens) also guards the WHOLE request: assistant
-    text and tool-call arguments can push a turn over the window while its
-    tool output sits far under the tool budget. The request is summed in
-    chars (``_CHARS_PER_TOKEN`` per token): every row's content and
-    tool-call arguments, ``schema_chars`` (the advertised tool schemas,
-    sent outside the rows) and ``system_chars`` -- the latter only when no
-    system/developer row is in ``api_messages``, since the client carries
-    the prompt as row 0 and would otherwise count it twice. Above
-    ``_WHOLE_REQUEST_COMPACT_PCT`` of the window the tool-only compactor is
-    given ``budget - non_tool`` (at least 1) as its tool-char budget, which
-    lies under the current tool chars, so it summarises old rounds.
-    """
-    try:
-        from . import in_turn_compaction as _itc
-        new, record = _itc.compact(
-            api_messages, budget_chars, turn_rows_base=turn_rows_base,
-            session_id=str(session_id or ""), workspace=workspace)
-    except Exception:
-        return ""
-    if record:
-        api_messages[:] = new
-        try:
-            from .compaction_log import record_compaction
-            record_compaction(
-                session_id, kind="in_turn",
-                messages_compacted=int(record.get("rounds_compacted", 0) or 0),
-                note=str(record.get("note", "") or ""))
-        except Exception:
-            pass
-        _note = (f"\n🗜️ Context compacted within the turn: "
-                 f"{int(record.get('rounds_compacted', 0) or 0)} older "
-                 "round(s) summarised; the working state and your goals are "
-                 "kept.\n")
-    else:
-        # No tool-only compaction fired. Do NOT return: the whole-request
-        # guard below still has to run -- an assistant-heavy turn can exceed
-        # the window with its tool output sitting far under the tool budget,
-        # and the tool compactor being silent is precisely that case.
-        _note = ""
-    try:
-        if planning_window > 0:
-            from . import in_turn_compaction as _itc2
-            whole = 0
-            has_system_row = False
-            for m in api_messages:
-                whole += len(str(m.get("content") or ""))
-                for tc in m.get("tool_calls") or []:
-                    try:
-                        whole += len(str(
-                            (tc.get("function") or {}).get("arguments") or ""))
-                    except Exception:
-                        pass
-                if m.get("role") in ("system", "developer"):
-                    has_system_row = True
-            if not has_system_row:
-                whole += int(system_chars or 0)
-            whole += int(schema_chars or 0)
-            capacity = int(int(planning_window) * _CHARS_PER_TOKEN)
-            budget = int(capacity * _WHOLE_REQUEST_COMPACT_PCT)
-            if whole > budget:
-                tool_chars = sum(
-                    len(str(m.get("content") or ""))
-                    for m in api_messages if (m.get("role") == "tool"))
-                non_tool = whole - tool_chars
-                tool_room = max(int(budget) - int(non_tool), 1)
-                new2, rec2 = _itc2.compact(
-                    api_messages, tool_room, turn_rows_base=turn_rows_base,
-                    session_id=str(session_id or ""), workspace=workspace)
-                if rec2:
-                    api_messages[:] = new2
-                    try:
-                        from .compaction_log import record_compaction
-                        record_compaction(
-                            session_id, kind="in_turn_whole_request",
-                            messages_compacted=(
-                                int(rec2.get("rounds_compacted", 0) or 0)),
-                            note=str(rec2.get("note", "") or ""))
-                    except Exception:
-                        pass
-                    _extra = (f"\n🗜️ Context compacted, the whole request was "
-                              f"over the window: "
-                              f"{int(rec2.get('rounds_compacted', 0) or 0)} older "
-                              "round(s) summarised.\n")
-                else:
-                    _extra = ""
-                _note = ((_note or "") + _extra)
-    except Exception:
-        # Never raises: a guard that broke leaves the turn as it was.
-        pass
-    return _note or ""
 
 
 _PENDING_JOBS_MARK = "\u2699 STILL PENDING"
@@ -31186,11 +31078,11 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     """Binds narrowing the shared git directory for a SWARM MEMBER: `git
     worktree prune` in any spelling unregistered the hidden worktrees
     (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
-    its branch's ``refs/heads/wave/<run>/`` and reflogs (git renames a lock
-    beside the ref). Each sibling ref and reflog there is held read-only over
-    itself (RT-36; renaming onto a mount point is EBUSY), a packed-only one
-    unpacked first. Own branch: the harness's label, not HEAD. Fails closed
-    to the read-only common directory; never raises."""
+    its own ref's directory (``member_refs``) + reflogs (git renames a lock
+    beside the ref). Held read-only over itself: each sibling ref and reflog
+    there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
+    first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own
+    branch: the harness's label, not HEAD. Fails closed (common dir ro)."""
     if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
@@ -31198,7 +31090,7 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
         return []
     args = ["--ro-bind", common, common]
     try:
-        writable, held = [str(Path(common) / "objects"), git_dir], []
+        writable, held = [str(Path(common) / "objects"), git_dir], [f"{git_dir}/locked"]
         from .reversibility import _this_members_branch
         ref = _this_members_branch()
         if not ref:
@@ -35042,7 +34934,7 @@ class OpenAIClient(_BaseClient):
                              else 0)
         except Exception:
             _schema_chars = 0
-
+        _round_in, _overflow_retried = 0, False  # last request's real count
         for _round in range(_MAX_TOOL_ROUNDS + 1):
             # A Stop the user pressed while a tool was running. The engine
             # only checks its flag between STREAM EVENTS, and everything
@@ -35193,7 +35085,8 @@ class OpenAIClient(_BaseClient):
                 str(getattr(self, "session_id", "") or ""),
                 planning_window=(_planning_window_for_turn(self, _caps)),
                 schema_chars=_schema_chars,
-                workspace=getattr(self, "workspace", None))
+                workspace=getattr(self, "workspace", None),
+                prompt_tokens=_round_in)
             if _in_turn_note:
                 # The notice below reaches the user and nothing else. What is
                 # still running goes into the summary message, which the
@@ -35453,7 +35346,7 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
-                _silent = _SilentRoundProgress(_round_t0)
+                _silent, _uhw = _SilentRoundProgress(_round_t0), _usage.StreamUsage()
                 try:
                     for chunk in _chunks_with_ticks(stream, _tick_s):
                         _say = _silent.due(time.monotonic(), _round_out)
@@ -35463,13 +35356,13 @@ class OpenAIClient(_BaseClient):
                             continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
-                        if chunk.usage:
-                            _total_in += chunk.usage.prompt_tokens or 0
-                            _round_in += chunk.usage.prompt_tokens or 0
-                            _total_out += chunk.usage.completion_tokens or 0
-                            _total_cached += _cached_tokens_of(chunk.usage)
-                            _round_out += chunk.usage.completion_tokens or 0
-                            _round_cached += _cached_tokens_of(chunk.usage)
+                        _di, _do, _dc = _uhw.step(chunk.usage, _cached_tokens_of)
+                        _total_in += _di
+                        _round_in += _di
+                        _total_out += _do
+                        _total_cached += _dc
+                        _round_out += _do
+                        _round_cached += _dc
 
                         if not chunk.choices:
                             continue
@@ -35814,13 +35707,21 @@ class OpenAIClient(_BaseClient):
                         finish_reason = None
                         continue
 
-                    # Context-window overflow is deterministic — retrying the
-                    # same request just fails again. End the turn cleanly with a
-                    # terminal stop instead of crashing the generator (which
-                    # would discard every round's progress); the engine compacts
-                    # before the next turn. Whatever text/tool results already
-                    # streamed this turn are preserved.
+                    # Context overflow: the same request fails again, so older
+                    # rounds are cut and the round re-sent ONCE (a headless run
+                    # has no next turn); a second overflow in a row ends it.
                     if _is_context_length_error(_stream_exc):
+                        _ovf = "" if _overflow_retried else _compact_after_overflow(
+                            api_messages, int(getattr(self, "_turn_rows_base", 0) or 0),
+                            str(getattr(self, "session_id", "") or ""),
+                            schema_chars=_schema_chars,
+                            workspace=getattr(self, "workspace", None))
+                        if _ovf:
+                            _overflow_retried = True
+                            _append_pending_jobs_to_summary(api_messages, self._pending_jobs_note())
+                            yield StreamEvent(type="notice", text=_ovf)
+                            _text_chunks, _tool_calls, _round_in, finish_reason = [], {}, 0, None
+                            continue
                         yield StreamEvent(type="notice", text=(
                             "\n⚠️ The request exceeded the model's context "
                             "window. Ending this turn; the conversation will be "
@@ -35939,8 +35840,8 @@ class OpenAIClient(_BaseClient):
 
             # Got a response (streamed or fallback): clear the transient-retry
             # budget so a later hiccup in this same (possibly long) turn gets a
-            # fresh set of retries rather than inheriting an exhausted count.
-            _stream_attempt = 0
+            # fresh set of retries (and an overflow its one compacted retry).
+            _stream_attempt, _overflow_retried = 0, False
 
             # The endpoint's current first-token time, for the watcher's
             # wait (_adaptive_classifier_wait), whether or not metrics are
@@ -36539,11 +36440,10 @@ class OpenAIClient(_BaseClient):
                                           _redacted, cap=_cap_here, label="tool_result"))
                     # The cut is judged on the result itself, before the
                     # fence adds its lines.
-                    _cut_len = len(context_result)
                     _seen_text = context_result
                     if _fence_this:
                         context_result = _result_fence.fence(
-                            fn_name, context_result)
+                            fn_name, context_result, _cap_here)
                     _note_untrusted_read(self._permissions, fn_name,
                                          context_result)
                     _tool_cut = ("truncated," in _redacted
@@ -36577,8 +36477,8 @@ class OpenAIClient(_BaseClient):
                         # is why nobody would notice, and written verbatim
                         # to a group-readable file that gets shipped.
                         tool_output=_ui_preview,
-                        output_truncated=(_cut_len != len(_redacted)
-                                          or _tool_cut),
+                        output_truncated=_tool_cut or _result_fence.was_cut(
+                            _seen_text, _redacted, _cap_here if _fence_this else None),
                         output_chars=len(_redacted),
                         output_notes=_result_notes,
                         seen_text=_seen_text,

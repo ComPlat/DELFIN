@@ -275,7 +275,7 @@ def test_the_scan_redacts_everything_the_base_scan_redacted():
     base = _base_checks()
     # Found by the fuzz with the in-a-word forms in the base's places.
     for text in ["token=abcxo" + "xp-1234567890abcdef", "pwd:gh" + "p_" + _B62 + "_rest9",
-                 "Bearer abc" + "AKIAIOSFODNN7EXAMPL3" + "xyz123"]:
+                 "Bearer abc" + "AKIA" + "IOSFODNN7EXAMPL3" + "xyz123"]:
         lost = _masked(base, text) - _masked(og._SECRET_CHECKS, text)
         assert not lost, (text, sorted(lost))
     pieces = _PIECES + ["token=", "password=", "Bearer ", "pwd:", "\"", "+",
