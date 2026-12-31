@@ -335,24 +335,19 @@ def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
 
     def _turn(kind: str, description: str, text: str, **kw: Any):
         """One delegate turn, its tool events forwarded to the callbacks."""
-        results: list = []
-
-        def _on_result(name: str, output: str) -> None:
-            results.append((str(name or ""), str(output or "")))
-            if on_tool_result is not None:
-                try:
-                    on_tool_result(name, output)
-                except Exception:
-                    pass
-
+        # model="parent": the pair measures the arm at ONE model. Cheap-tier
+        # routing (the product's default for read-only presets) would send
+        # the planner and aggregator to a different model than the solo arm
+        # answers at, and a score difference would then not be the split's.
         res = _sa.run_subagent(
             subagent_type=kind, description=description, prompt=text,
             parent_client=parent_client, parent_perms=parent_perms,
-            max_output_tokens=max_tokens, inherit_context=False, **kw)
-        return res, results
+            max_output_tokens=max_tokens, inherit_context=False,
+            model="parent", **kw)
+        return res
 
     # 1. Planner: the task list, as structured JSON.
-    plan_res, _ = _turn(
+    plan_res = _turn(
         SPLIT_PLANNER, "plan the task", prompt,
         output_schema=SPLIT_PLAN_SCHEMA)
     tasks = parse_plan_tasks(plan_res.final_text)
@@ -369,16 +364,26 @@ def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
     ex_in = ex_out = 0
     ex_elapsed = 0.0
     for i, task_text in enumerate(tasks, start=1):
-        ex_res, _ = _turn(
+        ex_res = _turn(
             SPLIT_EXECUTOR, f"executor task {i}/{len(tasks)}", task_text)
         reports.append(ex_res.final_text or ex_res.error or "")
         # The executor's own tool work is the arm's observed work: the
         # scorer reads tool_calls / tool_results, so they are carried,
-        # index-aligned exactly as cli._run_once aligns them.
+        # index-aligned exactly as cli._run_once aligns them. The runner
+        # pairs calls with results through the on_tool_result callback
+        # (pair_results), so each executor result is forwarded there too
+        # -- otherwise the pairing finds no results and the tool-error
+        # count reads zero for work that happened.
         for tc in (ex_res.tool_calls or []):
             tool_calls.append({"name": tc.get("name", ""),
                                "input": tc.get("input", "")})
-            tool_results.append(str(tc.get("output", "") or ""))
+            _out = str(tc.get("output", "") or "")
+            tool_results.append(_out)
+            if on_tool_result is not None:
+                try:
+                    on_tool_result(tc.get("name", ""), _out)
+                except Exception:
+                    pass
         ex_in += int(ex_res.input_tokens or 0)
         ex_out += int(ex_res.output_tokens or 0)
         ex_elapsed += float(ex_res.elapsed_s or 0.0)
@@ -389,8 +394,8 @@ def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
         + "\n\nThe executors reported:\n\n"
         + "\n\n---\n\n".join(
             f"[task {i}] {r}" for i, r in enumerate(reports, start=1)))
-    agg_res, _ = _turn(SPLIT_AGGREGATOR, "write the final answer",
-                       agg_prompt)
+    agg_res = _turn(SPLIT_AGGREGATOR, "write the final answer",
+                    agg_prompt)
 
     # The dict cli._run_once returns: the runner scores it unchanged.
     # Tokens and wall time are the delegates' own sums (every turn of the
