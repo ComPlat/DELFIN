@@ -1,11 +1,11 @@
 """The chemistry pack's unit vocabulary, declared to the core's one table.
 
 The core registers SI bases only (``J``, ``J/mol``, ``m``, ``s``, ``s-1``,
-``K``, ``mol``, ``kg``, ``g``, ``Pa``, ``V``, ``A``, ``W``, ``C m``, ``1``).
+``K``, ``mol``, ``kg``, ``g``, ``Pa``, ``V``, ``A``, ``W``, ``C.m``, ``1``).
 Everything a chemist writes instead of those is declared HERE, through
 :func:`delfin.ontology.core.units.register_unit` -- the same public call a
 materials or biology pack would use for ``GPa``, ``eV/atom``, ``Da`` or
-``mM``. That ``[Eh]``, ``kcal/mol``, ``cm-1``, ``Ang`` and ``D`` arrive this
+``mM``. That ``[Eh]``, ``kcal/mol``, ``cm-1``, ``Ao`` and ``D`` arrive this
 way and not from core is the whole point of item 1 of the rework, and
 ``tests/test_the_ontology_core_names_no_domain_vocabulary.py`` reads core's
 source to keep it that way.
