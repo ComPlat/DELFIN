@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import wave
+from . import member_refs, wave
 
 DELIVERY_RULES = """
 HOW THIS WAVE WORKS. Each rule comes from a defect that was measured, and
@@ -186,7 +186,7 @@ expected difference) that would show your change, for the integrator.
 #: is missing from every wave nobody remembered to patch (w42i/w48).
 LANDING_RULES = {
     "A": """ONE BRANCH. Build the bundle on this worktree's own branch \
-(wave/{land_ref}) and on no second branch: a wave that built the bundle on a \
+({land_branch}) and on no second branch: a wave that built the bundle on a \
 second branch left every reviewer's checkout with an empty diff, so four \
 reviews were written against nothing.""",
     "B": """NOTHING RED LANDS. A package whose test is red on the finished \
@@ -308,7 +308,9 @@ BUILD_RULES = ("G", "H", "I", "J", "K", "L", "M")
 
 def _rules_text(keys, *, land_ref: str, base: str) -> str:
     """The named rules as brief text, in the order named, filled in."""
-    return "\n\n".join(LANDING_RULES[k].format(land_ref=land_ref, base=base)
+    land_branch = _branch_of(land_ref)
+    return "\n\n".join(LANDING_RULES[k].format(land_ref=land_ref, base=base,
+                                               land_branch=land_branch)
                        for k in keys)
 
 REVIEW_FOCUS = {
@@ -387,12 +389,13 @@ def _family(model: str) -> str:
 
 
 def _branch_of(ref: str) -> str:
-    """The branch member ``run/tid`` worked on, as its run recorded it."""
+    """The branch member ``run/tid`` works on: as its run recorded it, else
+    as its run's ref layout names it (``member_refs.branch_for``)."""
     run, _, tid = ref.partition("/")
     try:
-        return wave.load_state(run)["agents"][tid]["branch"]
-    except (KeyError, wave.WaveError):
-        return f"wave/{ref}"
+        return member_refs.branch_for(run, tid)
+    except wave.WaveError:
+        return member_refs.branch_name(run, tid)
 
 
 def _validate_base(base: Any) -> str:
@@ -471,7 +474,7 @@ def reviewer_brief(key: str, *, run: str, land_ref: str, base: str) -> str:
     text = reviewer_focus(key)
     return f"""REVIEWER ({key}) of the bundle another model built.
 
-Your worktree is the lander's branch (wave/{land_ref}); its reports are in
+Your worktree is the lander's branch ({_branch_of(land_ref)}); its reports are in
 scratch/arms/zz-land/, and every integrator of this run reports in
 scratch/arms/<pkg>-int/ -- all of those directories are collected here, so
 the claims you check are the integrators' as well as the lander's. You CHANGE
@@ -614,7 +617,7 @@ The package:
                       "after_min": max(1, len(finals) - 1), "after_wait_s": quorum_wait_s,
                       "brief": f"""LANDER: one branch for the base, one CI run.
 
-{len(finals)} integrator(s) each produced one branch (wave/{run}/<pkg>-int) and a
+{len(finals)} integrator(s) each produced one branch ({_branch_of(f"{run}/<pkg>-int")}) and a
 report (scratch/arms/<pkg>-int/PR.md, with its real runs in
 scratch/arms/<pkg>-int/realrun/). Bundle what their reports say should land:
 
@@ -675,16 +678,16 @@ THE LANDING RULES -- each one is a landing that measured its absence:
         for i, key in enumerate(REVIEW_FOCUS):
             rid = f"zz-rev-{key}"
             revs.append(f"{run}/{rid}")
-            tasks.append({"id": rid, "base": f"wave/{land_ref}", "seconds": 10800, "turns": 150,
+            tasks.append({"id": rid, "base": _branch_of(land_ref), "seconds": 10800, "turns": 150,
                           **m(reviewers[i % len(reviewers)]), "after": [f"{land_ref}.final"],
                           "collect": [land_ref, *finals],
                           "no_realrun": True, "land": "none",
                         "brief": reviewer_brief(key, run=run, land_ref=land_ref, base=base)})
     if "fix" in stages and revs:
-        tasks.append({"id": "zz-fix", "base": f"wave/{land_ref}", "seconds": 14400, "turns": 200,
+        tasks.append({"id": "zz-fix", "base": _branch_of(land_ref), "seconds": 14400, "turns": 200,
                       **m(fixer), "after": revs, "collect": [land_ref] + revs,
                       "brief": f"""FIXER of the bundle. Your worktree starts on the lander's branch
-(wave/{land_ref}). Five reviewers read it; their reports are in
+({_branch_of(land_ref)}). Five reviewers read it; their reports are in
 scratch/arms/zz-rev-*/REVIEW.md, the lander's in scratch/arms/zz-land/.
 
 1. For every finding: confirm it yourself (run the command, read the
@@ -697,7 +700,7 @@ scratch/arms/zz-rev-*/REVIEW.md, the lander's in scratch/arms/zz-land/.
    lander's text updated, plus a table of every review finding and what
    was done with it. No account names, home paths or person names.
 
-Two of the landing rules bind every line you add to wave/{land_ref}:
+Two of the landing rules bind every line you add to {_branch_of(land_ref)}:
 
 {_rules_text(FIXER_RULES, land_ref=land_ref, base=base)}
 {real_runs}"""})

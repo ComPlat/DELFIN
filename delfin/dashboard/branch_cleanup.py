@@ -120,6 +120,27 @@ def worktrees(repo) -> list[dict]:
     return out
 
 
+#: The reason prefix ``swarm.wtlock.lock_member_worktree`` writes. A lock
+#: with it is the swarm harness holding a member's worktree, not a person's
+#: "not this one", and the two are named apart so neither is read as the other.
+HARNESS_LOCK_PREFIX = "swarm member "
+
+
+def lock_reason(row: dict) -> str:
+    """Why a locked worktree row is kept, naming who holds the lock.
+
+    ``git worktree list --porcelain`` gives ``locked <reason>`` (or a bare
+    ``locked``, parsed to True). A harness lock names the run and member and
+    says how it ends; any other lock is a person's.
+    """
+    reason = row.get("locked")
+    if isinstance(reason, str) and reason.startswith(HARNESS_LOCK_PREFIX):
+        who = reason[len(HARNESS_LOCK_PREFIX):]
+        return (f"locked by the swarm harness for member {who}: stop or close "
+                "that run, then `git worktree unlock` it")
+    return "locked (git worktree lock)"
+
+
 def _held_by(repo) -> dict[str, list[str]]:
     held: dict[str, list[str]] = {}
     for row in worktrees(repo):
@@ -463,7 +484,7 @@ def candidates(repo, *, gh: Optional[str] = "auto",
             kept.append(Kept("worktree", path, "a running branch preview"))
             continue
         if row.get("locked"):
-            kept.append(Kept("worktree", path, "locked (git worktree lock)"))
+            kept.append(Kept("worktree", path, lock_reason(row)))
             continue
         if row.get("prunable") or not os.path.isdir(path):
             vanished = vanished_refusal(repo, path, sha,

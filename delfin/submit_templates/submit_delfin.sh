@@ -141,6 +141,24 @@ if [ -z "${SLURM_JOB_ID:-}" ] && [ "${DELFIN_AUTO_RESOURCES:-0}" = "1" ]; then
     exit 0
 fi
 
+# A job whose inputs were approved by content (delfin.remote.jobs: the
+# digest of the approved sums, kept by sbatch in the job's environment)
+# starts only on those inputs: what a queue wait may have changed is not
+# run. A requeued job's folder holds its own results, so only the first
+# start is checked. Unset, nothing here runs.
+if [ -n "${DELFIN_APPROVED_SHA256:-}" ] && [ "${SLURM_RESTART_COUNT:-0}" = "0" ]; then
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        echo "ERROR: sha256sum (GNU coreutils) is not on this node: the job's inputs cannot be checked; the job does not run." >&2
+        exit 3
+    fi
+    if ! ( cd "${SLURM_SUBMIT_DIR:-$PWD}" \
+           && [ "$(sha256sum < .delfin-approved.sha256 | cut -d' ' -f1)" = "$DELFIN_APPROVED_SHA256" ] \
+           && sha256sum --quiet --strict -c .delfin-approved.sha256 >&2 ); then
+        echo "ERROR: the job's inputs are not the approved ones; the job does not run." >&2
+        exit 3
+    fi
+fi
+
 # ======================================================================
 # Section 1: Configuration
 # ======================================================================
