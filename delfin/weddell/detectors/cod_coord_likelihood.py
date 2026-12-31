@@ -545,14 +545,17 @@ def cached_frame_detail(table, syms, P) -> Dict[str, Any]:
     """:func:`score_frame_detail` of (syms, P) against *table*, read once per frame and table.
 
     The frame score and the fine order (``cod_fine``) read the same rows of the same frame: one
-    :func:`rx_coords` per frame when both switches are on.  The rows are shared, never changed."""
+    :func:`rx_coords` per frame when both switches are on.  The rows are shared, never changed.
+    The rows returned are always this frame's: the slot is read once into a local, so a second
+    thread that fills the slot in between cannot hand over another frame's rows."""
     arr = np.ascontiguousarray(np.asarray(P, float))
     key = (tuple(syms), arr.shape, arr.tobytes())
-    if _DETAIL[0] is not table or _DETAIL[1] != key:
-        _DETAIL[0] = _DETAIL[1] = _DETAIL[2] = None
-        rec = score_frame_detail(table, list(syms), arr)
-        _DETAIL[0], _DETAIL[1], _DETAIL[2] = table, key, rec
-    return _DETAIL[2]
+    slot = tuple(_DETAIL)
+    if slot[0] is table and slot[1] == key:
+        return slot[2]
+    rec = score_frame_detail(table, list(syms), arr)
+    _DETAIL[:] = [table, key, rec]
+    return rec
 
 
 def _cached_frame_score(syms, P) -> Optional[Dict[str, Any]]:

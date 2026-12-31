@@ -300,8 +300,8 @@ def order_by_realism(frames: Sequence[Dict[str, Any]],
     (scored first, then the lower F, F at the metal, the worst coordinate)
     comes after the score and before the build order.  Not for an ensemble
     whose every frame carries the energy of the program that made it (a
-    relaxed ensemble, :func:`file_energies`) while no energy is chosen: its
-    producer's order stays, as without F (user decision 27.12.;
+    relaxed ensemble, :func:`file_energies`) while no energy is chosen: it is
+    ordered as with the switch off, F has no effect (user decision 27.12. and 31.12.;
     :func:`reorder` says so).
 
     *energy* (``run_check(energy=...)``'s ``result["energy"]``) puts the clean
@@ -361,8 +361,10 @@ def _fine_sort_keys(frames: Sequence[Dict[str, Any]], relaxed_stays: bool = Fals
 def file_energies(frames: Sequence[Dict[str, Any]]) -> bool:
     """Whether every frame (at least two) carries in its label (the xyz comment line) a total
     energy as a conformer program writes it: a finite negative number
-    (:func:`delfin.dashboard.energy_labels.extract_comment_energy`).  Such an ensemble is
-    relaxed and arrives in its producer's energy order."""
+    (:func:`delfin.dashboard.energy_labels.extract_comment_energy`: the first decimal number of
+    the line, or an Epreopt value).  Such an ensemble is taken as relaxed.  Limits: relative
+    energies (the first frame 0.0) read as a builder ensemble, and a builder whose every label
+    carries a negative decimal number reads as relaxed."""
     if len(frames) < 2:
         return False
     from delfin.dashboard.energy_labels import extract_comment_energy

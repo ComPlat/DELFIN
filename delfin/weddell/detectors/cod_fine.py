@@ -35,6 +35,7 @@ implementation.
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -138,15 +139,31 @@ def fine_record(symbols: Sequence[str], coords: Any, table: Any = None) -> Optio
             round(rec["max"]["s"], FINE_DECIMALS), int(rec["n"])]
 
 
+#: Set once this process has warned that F could not be computed (verdict_fine).
+_WARNED_FAILED = [False]
+
+
+def _warn_failed_once(exc: BaseException) -> None:
+    """ONE warning per process: F could not be computed for a frame, so that frame (and every
+    other that fails the same way) is ordered without F."""
+    if not _WARNED_FAILED[0]:
+        _WARNED_FAILED[0] = True
+        logging.getLogger(__name__).warning(
+            "cod_fine: the fine number F could not be computed (%s: %s); such frames carry no "
+            "cod_fine and are ordered without F", type(exc).__name__, exc)
+
+
 def verdict_fine(symbols: Sequence[str], coords: Any) -> Optional[List[Any]]:
     """The ``cod_fine`` field of a verdict (None: leave it out).  Only a table of another spec
-    stops the verdict; anything else leaves the frame without a fine record."""
+    stops the verdict; anything else leaves the frame without a fine record and warns once per
+    process (:func:`_warn_failed_once`)."""
     from delfin.weddell.detectors.cod_coord_likelihood import CodTableSpecError
     try:
         return fine_record(symbols, coords)
     except CodTableSpecError:
         raise
-    except Exception:                                       # noqa: BLE001 - F never stops a verdict
+    except Exception as exc:                                # noqa: BLE001 - F never stops a verdict
+        _warn_failed_once(exc)
         return None
 
 

@@ -10,7 +10,7 @@ writes ``cod_fine = [F, F_met, max_s, n]`` into every reading it can score; SORT
 The shortlist floor compares against the order without the excess score AND without F (user decision
 D2, 27.12.2026: the floor stays as shipped).  The energy head (SELECTION_ENERGY) is unchanged: with an
 energy chosen the energy orders, F only breaks ties inside a basket (D1).  A relaxed ensemble in SORT
-FRAMES with no energy chosen keeps its producer's order (D3).  Off: every reading and both orders are
+FRAMES with no energy chosen is ordered as with the switch off, F has no effect (D3).  Off: every reading and both orders are
 byte-identical to origin/main (test 7 pins the md5 on the gold frames).
 
 The numbered tests follow WORK.md O1; COD data only (the two CC0 frames in tests/data/cod_coord_golden
@@ -401,6 +401,39 @@ def test_08_a_reading_cached_without_the_switch_is_never_served_with_it(setup, m
     assert again["frames"] == first["frames"]
 
 
+def test_08b_with_F_alone_the_record_and_the_cache_key_name_the_table_F_reads(setup, tmp_path):
+    """F reads the COD coordinate table: with WEDDELL2_FINE_ORDER=1 alone the result's record of its
+    tables names it (with its checksum when it is yours), so a table replaced at the same path
+    changes the cache key.  The line stays out (F does not read it); off and the likelihood alone
+    are recorded as before."""
+    import shutil
+
+    from delfin.common import weddell_judge as wj
+    from delfin.crystaltables import tables_provenance
+    rel_table, rel_line = "weddell/cod_coord_q.tsv.gz", "embedded/cod_coord_likelihood.P999.tsv"
+    shipped = os.path.join(ROOT, "delfin", "weddell", "calibration", "cod_coord_q.tsv.gz")
+    folder = tmp_path / "tables"
+    (folder / "weddell").mkdir(parents=True)
+    mine = folder / "weddell" / "cod_coord_q.tsv.gz"
+    shutil.copyfile(setup["table"], mine)
+    env = {"HOME": str(tmp_path), "DELFIN_CRYSTAL_TABLES_DIR": str(folder)}
+    off = tables_provenance(env)["tables"]
+    fine = tables_provenance(dict(env, **{SWITCH: "1"}))["tables"]
+    codlik = tables_provenance(dict(env, **{CODLIK: "1"}))["tables"]
+    assert rel_table not in off and rel_line not in off
+    assert fine[rel_table].startswith("folder:") and rel_line not in fine
+    assert codlik[rel_table] == fine[rel_table] and rel_line in codlik
+    assert {k: v for k, v in fine.items() if k != rel_table} == off
+    clean = {"HOME": str(tmp_path), "DELFIN_CRYSTAL_TABLES_DIR": str(tmp_path / "absent")}
+    assert tables_provenance(dict(clean, **{SWITCH: "1"}))["tables"][rel_table] == "shipped"
+    on_env = dict(env, **{SWITCH: "1"})
+    before = wj._judge_fingerprint("full", None, "default", on_env, tables_provenance(on_env))
+    shutil.copyfile(shipped, mine)                  # another table at the same path
+    after = wj._judge_fingerprint("full", None, "default", on_env, tables_provenance(on_env))
+    assert before != after, "a reading with the old F would be served from the cache"
+    assert tables_provenance(env)["tables"] == off  # off: the table is still not read, not recorded
+
+
 # -------------------------------------------------------------- 9. one implementation
 def test_09_the_bench_score_and_the_product_record_give_the_same_numbers(setup):
     import delfin.weddell.bench.fine_order as fo
@@ -420,6 +453,26 @@ def test_09_the_bench_score_and_the_product_record_give_the_same_numbers(setup):
         assert cf.fine_key({"cod_fine": rec}) == fo.fine_key(bench)
     assert cf.fine_record(["He"], np.zeros((1, 3)), table) is None
     assert fo.fine_key(fo.fine_score(["He"], np.zeros((1, 3)), table)) == cf.UNSCORED_KEY
+
+
+#: [F, F_met, max_s, n] of the six gold frames against the shipped COD table, by the bench
+#: fine_score of an export of origin/main 6a571ec0b (o1_base_fine.py), 6 decimals.  Regenerate
+#: only from a main tree, never from this branch.
+GOLD_F_BASE = ([0.844281, 1.278422, 4.987563, 53], [0.946501, 1.187288, 5.306559, 53],
+               [1.425405, 1.659196, 7.122804, 53], [1.817831, 1.712501, 8.667835, 71],
+               [1.798161, 2.171362, 8.667835, 67], [2.292555, 2.305469, 9.87276, 56])
+
+
+def test_09b_the_bench_score_and_the_product_record_give_the_numbers_of_the_base():
+    import delfin.weddell.bench.fine_order as fo
+    from delfin.weddell.detectors.cod_coord_likelihood import CodCoordTable
+    cf = _cf()
+    table = CodCoordTable(os.path.join(ROOT, "delfin", "weddell", "calibration", "cod_coord_q.tsv.gz"))
+    for (syms, pts), want in zip(gold.gold_frames(), GOLD_F_BASE):
+        s = fo.fine_score(syms, pts, table)
+        got = [s["F"], s["F_met"], s["max"]["s"], s["n"]]
+        assert got[3] == want[3] and all(abs(g - w) < 1e-6 for g, w in zip(got[:3], want[:3])), (got, want)
+        assert cf.fine_record(syms, pts, table) == [round(w, 3) for w in want[:3]] + [want[3]]
 
 
 # -------------------------------------------------------------- 10. invariance
@@ -514,25 +567,49 @@ def test_13_without_a_table_no_field_todays_order_and_only_a_spec_error_raises(s
     assert _cf().fine_record(syms, nan, CodCoordTable(setup["table"])) is None
 
 
-# ---------------------------------------------- D3: a relaxed ensemble keeps its producer's order
-def test_d3_a_relaxed_ensemble_without_a_chosen_energy_keeps_its_order_and_says_so():
+# ------------------------------- D3: a relaxed ensemble is ordered as without F (no energy chosen)
+def test_d3_a_relaxed_ensemble_without_a_chosen_energy_is_ordered_as_without_F_and_says_so():
+    """User decision 27.12./31.12.: a relaxed ensemble (every frame a file energy) with no energy
+    chosen is ordered as with the switch off -- by the sort number, F has no effect -- and the
+    panel says so.  Three orders that differ: the file's [0, 1, 2], without F (sort number)
+    [2, 1, 0], with F [1, 2, 0]."""
     from delfin.dashboard import weddell_check as wc
     fines = ([1.40, 1.20, 3.0, 40], [0.90, 0.80, 2.0, 40], [1.10, 1.00, 2.5, 40])
-    frames = [_fo_frame(0.02, fine=f, label=f" -45.{k}1234567 gnorm 0.0001") for k, f in enumerate(fines)]
+    gates = (0.05, 0.03, 0.01)                       # inside the dead zone: with F, F decides
+    frames = [_fo_frame(g, fine=f, label=f" -45.{k}1234567 gnorm 0.0001")
+              for k, (g, f) in enumerate(zip(gates, fines))]
+    plain = [{k: v for k, v in f.items() if k != "cod_fine"} for f in frames]
     assert wc.file_energies(frames)
-    assert wc.order_by_realism(frames) == [0, 1, 2], "the producer's order: F does not reorder"
+    assert wc.order_by_realism(plain) == [2, 1, 0]
+    assert wc.order_by_realism(frames) == [2, 1, 0], "as without F: neither F nor the file's order"
     result = {"notes": ["n"], "full": {"frames": frames}}
     shown = wc.reorder(result, wc.order_by_realism(frames))
     assert shown["notes"] == ["n", wc.FILE_ENERGY_NOTE]
     builder = [dict(f, label=f"candidate {k}") for k, f in enumerate(frames)]
     assert not wc.file_energies(builder) and wc.order_by_realism(builder) == [1, 2, 0]
     assert "notes" not in wc.reorder({"full": {"frames": builder}}, [1, 2, 0])
-    plain = [{k: v for k, v in f.items() if k != "cod_fine"} for f in frames]
-    assert wc.reorder({"full": {"frames": plain}}, [0, 1, 2]).get("notes") is None
+    assert wc.reorder({"full": {"frames": plain}}, [2, 1, 0]).get("notes") is None
     energy = {"frames": [{"index": k, "energy_kcal": {"1": 0.0}} for k in (1, 2, 0)],
               "multiplicities": [1], "first_multiplicity": 1, "tie_kcal": 10.0, "applied": True}
     assert wc.order_by_realism(frames, energy) == [1, 2, 0], "an energy chosen: F breaks the tie"
     assert wc.fine_note({"full": {"frames": frames}, "energy": energy}) is None
+
+
+def test_d3_relative_energies_read_as_a_builder_ensemble_the_stated_limit():
+    """The limit the README states: relative energies (the first frame 0.0) are no file energies,
+    so F orders such an ensemble; a builder whose every label carries a negative decimal number
+    reads as relaxed."""
+    from delfin.dashboard import weddell_check as wc
+    fines = ([1.40, 1.20, 3.0, 40], [0.90, 0.80, 2.0, 40], [1.10, 1.00, 2.5, 40])
+    gates = (0.05, 0.03, 0.01)
+    relative = [_fo_frame(g, fine=f, label=f" {e:.4f} kcal/mol") for g, f, e in zip(gates, fines, (0.0, 0.31, 0.77))]
+    assert not wc.file_energies(relative)
+    assert wc.order_by_realism(relative) == [1, 2, 0]
+    assert wc.fine_note({"full": {"frames": relative}}) is None
+    placeholder = [dict(f, label="energy 0.0") for f in relative]      # a builder writing 0.0 everywhere
+    assert not wc.file_energies(placeholder) and wc.order_by_realism(placeholder) == [1, 2, 0]
+    negative = [_fo_frame(g, fine=f, label=f"candidate shift -{k + 1}.5") for k, (g, f) in enumerate(zip(gates, fines))]
+    assert wc.file_energies(negative) and wc.order_by_realism(negative) == [2, 1, 0]
 
 
 def test_d3_sort_energies_takes_its_head_from_the_order_with_F(monkeypatch):
@@ -547,6 +624,46 @@ def test_d3_sort_energies_takes_its_head_from_the_order_with_F(monkeypatch):
     frames = _fo_reader_frames(True)
     wc.sort_energies(frames, [["H 0 0 0"]] * 3, {"method": "gfn2", "k": 2})
     assert seen["head"] == [1, 2]
+
+
+def test_13b_a_failure_of_F_warns_once_per_process_and_leaves_the_frame_without_the_field(
+        monkeypatch, caplog):
+    import logging
+    cf = _cf()
+    calls = []
+
+    def _fo_broken(symbols, coords, table=None):
+        calls.append(1)
+        raise ValueError("broken rows")
+    monkeypatch.setattr(cf, "fine_record", _fo_broken)
+    monkeypatch.setattr(cf, "_WARNED_FAILED", [False])
+    with caplog.at_level(logging.WARNING, logger=cf.__name__):
+        assert cf.verdict_fine(["Cu"], np.zeros((1, 3))) is None
+        assert cf.verdict_fine(["Cu"], np.zeros((1, 3))) is None
+    warned = [r for r in caplog.records if r.name == cf.__name__ and "could not be computed" in r.getMessage()]
+    assert len(calls) == 2 and len(warned) == 1 and "broken rows" in warned[0].getMessage()
+
+
+def test_12b_the_shared_rows_are_always_those_of_the_frame_asked_for(setup, monkeypatch):
+    """cached_frame_detail returns the rows it read, not whatever the slot holds by then: another
+    thread that fills the slot right after this one wrote it cannot hand over its frame's rows."""
+    from delfin.weddell.detectors import cod_coord_likelihood as L
+    table = L.CodCoordTable(setup["table"])
+    (sa, pa), (sb, pb) = setup["frames"][0], setup["frames"][3]
+    other = L.score_frame_detail(table, list(sb), np.asarray(pb, float))
+    arr_b = np.ascontiguousarray(np.asarray(pb, float))
+    key_b = (tuple(sb), arr_b.shape, arr_b.tobytes())
+
+    class _FoRacingSlot(list):
+        """The slot as a second thread sees it: right after any write, it stores frame b."""
+        def __setitem__(self, idx, value):
+            super().__setitem__(idx, value)
+            if isinstance(idx, slice):
+                super().__setitem__(slice(None), [table, key_b, other])
+    monkeypatch.setattr(L, "_DETAIL", _FoRacingSlot([None, None, None]))
+    got = L.cached_frame_detail(table, list(sa), pa)
+    assert got == L.score_frame_detail(table, list(sa), np.asarray(pa, float)) and got != other
+    assert L.cached_frame_detail(table, list(sb), pb) is other      # the slot serves its own frame
 
 
 def test_paths_are_files_of_this_tree():

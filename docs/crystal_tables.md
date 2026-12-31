@@ -238,6 +238,9 @@ SORT FRAMES after the sort number with a dead zone (a gate score up to 0.087,
 the 95th percentile of clean COD dev crystals, counts as 0), the funnel before
 the tool preference. The floor above stays as it is: it compares against the
 order without the score and without F. Replace the table and F follows it.
+With F on, a result's record of its tables names this table even without the
+likelihood (the line only when the likelihood is on or you override it), so a
+cached reading is never served after the table changed.
 
 DELFIN ships the table built from COD (CC0) as
 `delfin/weddell/calibration/cod_coord_q.tsv.gz`: gzipped text with a
