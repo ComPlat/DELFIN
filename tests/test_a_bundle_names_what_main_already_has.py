@@ -418,3 +418,28 @@ def test_a_malformed_allow_list_on_main_holds_the_landing(repo):
     assert "allowlist" in (result.get("prior_art_error") or ""), result.get("prior_art_error")
     assert any("prior-art search could not run" in f for f in result["findings"])
     assert not result["ok"]
+
+
+def test_an_allow_copy_git_cannot_show_is_a_refusal(tmp_path, monkeypatch):
+    """The file is listed at the revision but ``git show`` refuses it: that
+    is a refusal too, never the empty list."""
+    import subprocess
+    from delfin.agent import ci_prior_art, safe_git
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    allow = tmp_path / _ALLOW
+    allow.parent.mkdir(parents=True)
+    allow.write_text(_ROW)
+    subprocess.run(["git", "-C", str(tmp_path), "add", _ALLOW], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c",
+                    "user.email=t@t", "commit", "-qm", "a"], check=True)
+    real = safe_git.run
+
+    def refusing(args, cwd, **kw):
+        if args and args[0] == "show":
+            return subprocess.CompletedProcess(list(args), 128, "", "fatal: refused")
+        return real(args, cwd, **kw)
+
+    monkeypatch.setattr(ci_prior_art.safe_git, "run", refusing)
+    with pytest.raises(ci_prior_art.CheckError, match="cannot be read"):
+        ci_prior_art.load_allowlist_at(tmp_path, "HEAD")
