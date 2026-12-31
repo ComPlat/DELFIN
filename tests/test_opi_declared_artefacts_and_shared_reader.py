@@ -339,3 +339,53 @@ class TestDiscoveryDoesNotReexec:
             reg._REGISTRY.clear()
             reg._REGISTRY.update(saved_registry)
             reg._DISCOVERED = saved_discovered
+
+    def test_a_recorded_fake_is_not_resurrected_as_a_shipped_adapter(self):
+        # The guard on _registry.py:122 (the e-opi-artefacts point-C fix):
+        # discovery re-populates an empty registry from the record ONLY for a
+        # recorded adapter whose module is a shipped adapters/<stem>.py file.
+        # A registered adapter whose __module__ is spoofed into the shipped
+        # namespace with NO matching file (the measured defect:
+        # test_one_step_name_one_adapter's "_collision_probe") must NOT be
+        # re-served, or a later discovery inflates the shipped count and
+        # reports an uncategorized entry.
+        #
+        # Driven through the product entry point register(): it records the
+        # adapter for discovery to re-serve.  RED on the base (no record, so
+        # re-discovery leaves the registry empty and the name is absent — the
+        # measured batch-order defect) and RED on the negated guard (the fake
+        # IS re-served); GREEN on the fix (the guard skips it, and the shipped
+        # adapters are still re-served).
+        import delfin.tools._registry as reg
+
+        class _SpoofedFake:
+            """A stand-in adapter whose module claims a shipped stem."""
+
+            def __init__(self):
+                self.name = "fake_spoofed_opi"
+
+            # _origin reads __module__ off the CLASS; the stem has NO matching
+            # adapters/<stem>.py file (as the real "_collision_probe" did), so
+            # shipped_mods does not contain it and the guard skips it.
+            __module__ = "delfin.tools.adapters._no_such_shipped_file"
+
+        saved_registry = dict(reg._REGISTRY)
+        saved_recorded = dict(getattr(reg, "_RECORDED", {}))
+        saved_discovered = reg._DISCOVERED
+        try:
+            fake = _SpoofedFake()
+            reg.register(fake)  # product entry point: records it for discovery
+            reg._REGISTRY.clear()
+            reg._DISCOVERED = False
+            names = reg.list_steps()
+            # The fix re-serves the SHIPPED adapters but not the fake: its
+            # module is not a shipped adapters/<stem>.py file.
+            assert "orca_opt_opi" in names
+            assert "fake_spoofed_opi" not in names
+        finally:
+            reg._REGISTRY.clear()
+            reg._REGISTRY.update(saved_registry)
+            if hasattr(reg, "_RECORDED"):
+                reg._RECORDED.clear()
+                reg._RECORDED.update(saved_recorded)
+            reg._DISCOVERED = saved_discovered
