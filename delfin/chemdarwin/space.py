@@ -145,6 +145,13 @@ class SourceOutcome:
     found: tuple[tuple[str, ...], ...] = ()
     reason: str = ""
     raw: int = 0
+    #: How many proposals the source did NOT make because a bound of its
+    #: own bit -- a cap on how many combinations it grafts, say. A space
+    #: whose source omitted reachable products is not a complete space, so
+    #: the number is counted per source and the build stops as "sampled";
+    #: a cap that truncated in silence let an exhaustive build claim
+    #: "depth_reached" over 200 of 1060 eligible recombinations.
+    omitted: int = 0
 
 
 class Gate:
@@ -379,13 +386,19 @@ class SourceOperator:
             if canon in seen:
                 continue
             if self._gate is not None and not self._gate.empty:
-                # The gate asks the molecule this operator was applied to --
-                # parents[0] by the operator contract -- never the first
-                # participant the source reports: with a two-parent rule the
-                # engine names the partner, and a product that consumed the
-                # primary parent's protected group would then be checked
-                # against the partner that never carried it.
-                refusal = self._gate.refusal(used[0].smiles, canon)
+                # The gate asks the parent THIS product was grown from:
+                # the first participant the source names for it, and
+                # parents[0] when it names none. A source that reports the
+                # partner alone was the reason this used parents[0] --
+                # since the rule-set source names the applied-to molecule
+                # first, the two readings agree there, and they differ for
+                # a recombination, which answers products from both sides
+                # of a pair in one proposal. Measured on the stilbene pair
+                # with the nitro group protected: gating every product
+                # against parents[0] admitted into a BREEDING run the three
+                # children the space build refused.
+                reference = took_part[0] if took_part else used[0].smiles
+                refusal = self._gate.refusal(reference, canon)
                 if refusal:
                     filtered.append(refusal)
                     continue
@@ -1197,10 +1210,15 @@ class CrossoverSource:
             return SourceOutcome(
                 reason=(f"{self.name}: the cuts of {first} and {second} "
                         f"leave no two halves of the same arity"))
-        if len(pairs) > self.max_pairs:
+        omitted = max(0, len(pairs) - self.max_pairs)
+        if omitted:
             # Drawn, not truncated: taking the first N would make the
             # products depend on the cutter's iteration order, which is
             # neither the caller's choice nor reproducible as a sample.
+            # The number left out travels with the answer -- measured on a
+            # pair of substituted hexyl phenols, 1060 eligible pairs and
+            # 200 grafted, which a silent cap let a depth-one build report
+            # as a complete sweep.
             pairs = rng.sample(pairs, self.max_pairs)
         found: list[tuple[str, ...]] = []
         seen: set[str] = set()
@@ -1223,10 +1241,11 @@ class CrossoverSource:
             found.append((product, rule, (keeper, donor)))
         if not found:
             return SourceOutcome(
-                raw=len(pairs),
+                raw=len(pairs), omitted=omitted,
                 reason=(f"{self.name}: {len(pairs)} recombination(s) of "
                         f"{first} and {second} made nothing new"))
-        return SourceOutcome(found=tuple(found), raw=len(pairs))
+        return SourceOutcome(found=tuple(found), raw=len(pairs),
+                             omitted=omitted)
 
 
 #: The string-level operations this package offers, and what each does.
@@ -1841,6 +1860,10 @@ def _absorb(space: Space, row: dict, source: Source,
     stops on it, so a capped space never half-fills another round.
     """
     stats = space.per_source[source.name]
+    # What the source itself left out, before anything is said about what
+    # it found: a bounded source answers products AND an omission, and the
+    # omission is what keeps the record from reading as a complete sweep.
+    stats["omitted"] += int(getattr(outcome, "omitted", 0) or 0)
     if not outcome.found:
         _note_refusal(stats, outcome.reason)
         row["refused"] += 1
@@ -2010,7 +2033,7 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         rounds=[],
         per_source={s.name: {"proposed": 0, "new": 0, "rediscovered": 0,
                              "refused": 0, "blocked": 0, "over_cap": 0,
-                             "examples": [],
+                             "omitted": 0, "examples": [],
                              "provenance": dict(
                                  getattr(s, "record_provenance", None) or {})}
                     for s in sources},
@@ -2071,6 +2094,11 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         space.rounds.append(row)
         if space.stopped:
             break
+    if any(stats.get("omitted") for stats in space.per_source.values()):
+        # A SOURCE that left combinations out makes the build incomplete
+        # exactly as a sampling strategy does: the shells were whole, the
+        # proposals inside them were not.
+        sampled = True
     if not space.stopped:
         # "sampled" outranks "depth_reached": a space that drew fewer
         # molecules than its shells held stopped incomplete even though

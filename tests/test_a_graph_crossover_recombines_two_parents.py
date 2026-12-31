@@ -297,3 +297,66 @@ def test_the_space_verb_reaches_the_crossover_source(tmp_path):
     text = json.dumps(record)
     assert "crossover:graph" in text
     assert _canonical("CN(C)c1ccc(C#N)cc1") in text, text[:2000]
+
+
+def test_a_breeding_run_gates_a_child_against_its_own_keeper():
+    """The GA path asks the same parent the space build asks.
+
+    ``SourceOperator`` is how a source reaches the scoring loop. With the
+    frontier molecule as the fixed reference, a child grown from the
+    partner was measured against a molecule it does not descend from: on
+    this pair, with the nitro group protected, the three children the space
+    build refused were admitted into a breeding run and would have cost
+    oracle calls.
+    """
+    from delfin.chemdarwin.space import Gate, SourceOperator, get_source
+
+    operator = SourceOperator(get_source("crossover:graph"),
+                              Gate(protected=("[N+](=O)[O-]",)))
+    outcome = operator.apply(_parents(PARTNER, SEED), random.Random(7))
+    lost = _canonical("CN(C)c1ccc(/C=C/c2ccc(C#N)cc2)cc1")
+    bred = {candidate.smiles for candidate in outcome.candidates}
+    assert lost not in bred, sorted(bred)
+    assert bred, outcome.reason
+
+
+def test_a_capped_proposal_says_how_much_it_left_out():
+    """A cap that truncates in silence lets a build claim completeness.
+
+    Measured on two substituted hexyl phenols (2026-12-31): 1060 pairs of
+    compatible cuts, of which the default bound grafts 200. The proposal
+    carries the number it omitted, the space counts it per source, and an
+    exhaustive depth-one build over it stops as "sampled" rather than
+    "depth_reached".
+    """
+    from delfin.chemdarwin.space import (CrossoverSource, ExhaustiveStrategy,
+                                         build_space)
+
+    first, second = "CCCCCCOc1ccc(CCCCCC)cc1", "CCCCCCNc1ccc(CCCCCO)cc1"
+    parents = _parents(first, second)
+    bounded = CrossoverSource().propose(parents, random.Random(7))
+    whole = CrossoverSource(max_pairs=10000).propose(parents, random.Random(7))
+    assert bounded.omitted > 0
+    assert bounded.raw + bounded.omitted == whole.raw
+    assert len(whole.found) > len(bounded.found)
+    space = build_space([first, second], [CrossoverSource()],
+                        ExhaustiveStrategy(), depth=1, max_molecules=2000,
+                        rng=random.Random(7))
+    assert space.stopped == "sampled", space.stopped
+    assert space.per_source["crossover:graph"]["omitted"] > 0
+
+
+def test_a_proposal_within_the_bound_omits_nothing():
+    """The control: the stilbene pair is under the cap, so nothing is left
+    out and an exhaustive build still reports the depth it reached."""
+    from delfin.chemdarwin.space import (CrossoverSource, ExhaustiveStrategy,
+                                         build_space)
+
+    outcome = CrossoverSource().propose(_parents(SEED, PARTNER),
+                                        random.Random(7))
+    assert outcome.omitted == 0
+    space = build_space([SEED, PARTNER], [CrossoverSource()],
+                        ExhaustiveStrategy(), depth=1, max_molecules=50,
+                        rng=random.Random(7))
+    assert space.stopped == "depth_reached", space.stopped
+    assert space.per_source["crossover:graph"]["omitted"] == 0
