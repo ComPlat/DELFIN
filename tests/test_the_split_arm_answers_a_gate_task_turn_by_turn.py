@@ -361,18 +361,36 @@ def test_the_split_arm_answers_three_gate_tasks_turn_by_turn(
 
 def test_the_solo_arm_still_answers_one_turn_per_task(
         endpoint, runs_dir, tmp_path, monkeypatch):
-    """The CONTROL, green on BOTH sides: the shipped runner with the
-    default factory (no arm seam at all — nothing here names an arm)
-    answers one gate task as one agent turn; no planner, no executor,
-    no aggregator request reaches the endpoint. That the control passes
-    on both sides is what says the split sequence is a difference of
-    the arm, not of the harness."""
-    from delfin.agent import benchmark_runner as br
+    """The CONTROL — its meaning is green on both sides, its ASSERTIONS
+    are the change. The control question is unchanged: the shipped runner
+    (no arm seam at all — nothing here names an arm) answers one gate
+    task as ONE agent turn; no planner, no executor, no aggregator
+    request reaches the endpoint. On origin/main that passes as plain
+    behaviour; on the branch it must still pass through the NEW seam:
+    the default run shape is the one the seam returns for a non-split
+    arm. That is what says the split sequence is a difference of the
+    arm, not of the harness — and on the base the seam does not exist
+    (``resolve_run_arm`` there takes two arguments, returns two values),
+    so the control is RED there for exactly that reason."""
+    from delfin.agent import bench_arms, benchmark_runner as br
+    from delfin.agent.cli import _run_once as shipped_run_once
+
+    class _Args:
+        bench_arm = "full"
+
+    # The arm seam as the product caller uses it: the shipped single turn
+    # is the DEFAULT shape, and the seam hands it back for a non-split arm.
+    arm, _factory, run_once = bench_arms.resolve_run_arm(
+        _Args(), _split_factory(endpoint), shipped_run_once)
+    assert run_once is shipped_run_once, (
+        "the default run shape must be the shipped single turn; "
+        f"got {run_once!r}")
+    assert arm == "full"
 
     tasks = _three_gate_tasks()[:1]
     results = br.run_suite(tasks, model="fake-model", provider="kit",
                            engine_factory=_split_factory(endpoint),
-                           repeats=1)
+                           run_once=run_once, repeats=1)
     roles = endpoint.requests
     assert "planner" not in roles, (
         f"the shipped arm produced a planner turn: {roles}")
@@ -382,13 +400,18 @@ def test_the_solo_arm_still_answers_one_turn_per_task(
 
 
 def test_the_arm_vocabulary_is_unchanged_where_it_was():
-    """The CONTROL, green on BOTH sides: the two names that existed
-    before the split arm keep their meaning — empty means 'full', and
-    the full arm's factory is the base factory unwrapped. On origin/main
-    this passes as it is written here; on the branch it must still pass,
-    because no product default changed."""
+    """The CONTROL — same meaning as on the base, assertions on the NEW
+    vocabulary. The old vocabulary (empty -> 'full', 'full' -> 'full',
+    'baseline' -> 'baseline', the full factory unwrapped) keeps its
+    meaning on the branch: no product default changed. The change this
+    package adds to the vocabulary is also asserted: 'solo' is the
+    pair's name for the answering arm and resolves to 'full', 'split'
+    is a new arm name, and the split factory is NOT the base one. On
+    origin/main the vocabulary has no 'solo' and no 'split' — this test
+    is RED there for the reason it names."""
     from delfin.agent import bench_arms
 
+    # The old vocabulary, unchanged.
     assert bench_arms.validate_arm_name("") == "full"
     assert bench_arms.validate_arm_name("full") == "full"
     assert bench_arms.validate_arm_name("baseline") == "baseline"
@@ -397,3 +420,10 @@ def test_the_arm_vocabulary_is_unchanged_where_it_was():
         return "engine"
 
     assert bench_arms.engine_factory_for("full", base) is base
+
+    # The new vocabulary: the pair's names resolve, and 'split' exists.
+    assert bench_arms.ARM_SOLO == "solo"
+    assert bench_arms.ARM_SPLIT == "split"
+    assert bench_arms.validate_arm_name("solo") == "full"
+    assert bench_arms.validate_arm_name("split") == "split"
+    assert bench_arms.split_engine_factory(base) is not base
