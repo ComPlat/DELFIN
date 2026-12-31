@@ -115,8 +115,10 @@ _RESERVED_HEADS = frozenset({"{", "}", "!", "if", "then", "else", "elif",
 
 #: Programs that run a here-document's body as shell commands
 #: (``bash <<EOF``, ``cat <<EOF | sh``).
-_SHELL_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash",
-                             "busybox", "eval", "source", "."})
+_SHELL_PROGRAMS = frozenset({"sh", "bash", "rbash", "zsh", "dash", "ksh",
+                             "ksh93", "mksh", "lksh", "ash", "yash", "posh",
+                             "fish", "csh", "tcsh", "ssh", "busybox", "eval",
+                             "source", "."})
 
 
 #: How deep command substitutions may nest in the quote-aware reader. Deeper
@@ -211,6 +213,28 @@ def _heredoc_delimiter(text: str, i: int):
     return word, quoted, tabs, j
 
 
+def _arithmetic_end(text: str, i: int) -> int:
+    """Just past the ``))`` that closes the ``((`` at *i*, or the ``]`` that
+    closes the ``$[`` there, on the same line; *i* when there is none. bash
+    reads ``((...))`` as arithmetic when its parentheses close as ``))``,
+    and as two subshells when the first closes alone (``((cd x); ...)``)."""
+    opening, closing = ("[", "]") if text.startswith("$[", i) else ("(", ")")
+    depth = 0
+    for j in range(i + 2, len(text)):
+        ch = text[j]
+        if ch == "\n":
+            break
+        if ch == opening:
+            depth += 1
+        elif ch == closing and depth:
+            depth -= 1
+        elif ch == closing:
+            if closing == "]":
+                return j + 1
+            return j + 2 if text.startswith("))", j) else i
+    return i
+
+
 def _heredoc_body(text: str, pos: int, tag: str, quoted: bool,
                   tabs: bool) -> tuple[str, int]:
     """``(body, stop)`` for the here-document whose body starts at *pos*:
@@ -268,6 +292,10 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
     pending: list[tuple[str, bool, bool]] = []
     quote: "str | None" = '"' if body else None
     depth, n = 1, len(text)
+    # Where an arithmetic ``((...))`` or ``$[...]`` ends: a ``<<`` before
+    # that is a shift, not a here-document (``((x=1<<2))`` took the rest of
+    # the line for a body, read as data).
+    arith = 0
     while i < n:
         ch = text[i]
         if ch == "\\" and quote not in ("'", _ANSI_C):
@@ -313,6 +341,9 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             out.append(_ANSI_C)
             i += 2
             continue
+        if i >= arith and (text.startswith("$[", i) or (
+                text.startswith("((", i) and text[i - 1:i] != "$")):
+            arith = _arithmetic_end(text, i)
         if ch in "'\"":
             quote = ch
         elif closing and ch == "(":
@@ -322,7 +353,7 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             if depth == 0:
                 return "".join(out), runs, docs, i + 1
         elif ch == "<" and text.startswith("<<", i) and not text.startswith(
-                "<<<", i):
+                "<<<", i) and i >= arith:
             start = _heredoc_delimiter(text, i)
             if start:
                 tag, quoted, tabs, i = start
@@ -436,10 +467,13 @@ def _quote_aware_parts(cmd: str) -> list:
         # A here-document body is read as commands either way (a reader of
         # literal words keeps seeing them); unless a shell on the line runs
         # it, it is DATA -- prose, a program -- and its commands carry "<<".
-        programs = [found[0][0] for found in map(_simple_command, parts)
-                    if found]
-        shell = any(p in _SHELL_PROGRAMS or _is_dynamic_word(p, glob=True)
-                    for p in programs)
+        # A shell anywhere on the line counts, not only as a program: a
+        # launcher that is no wrapper here hands the body on (``| setsid
+        # sh``, ``| flock f bash``).
+        found = [f for f in map(_simple_command, parts) if f]
+        shell = any(_is_dynamic_word(f[0][0], glob=True) for f in found) or any(
+            os.path.basename(w) in _SHELL_PROGRAMS for f in found
+            for w in f[0])
         items.extend((r, data) for r in runs)
         items.extend((d, data or not shell) for d, _ in docs)
     return out

@@ -392,3 +392,40 @@ def test_a_continued_line_ends_the_body_where_bash_does(member_repo, head):
     dyn = head + "x=git; $x branch origin/main"
     assert R.git_history_refusal(shell_reach.joined_lines(dyn))
     assert _gate(member_repo, dyn) is not None
+
+
+#: A ``<<`` the reader took for a here-document where bash reads a shift,
+#: and a shell the reader did not know running a body (measured on
+#: 76990aa3b): the lines after were read as data, and a dynamic git call
+#: there passed the whole gate while bash ran it.
+DATA_MISREADS = [
+    "((x=1<<2))\necho \"it's\"\n{}",
+    "for ((i=1<<2; i<0; i++)); do :; done\n{}",
+    "echo $[1<<2]\n{}",
+    "cat <<'EOF' | setsid sh\n{}\nEOF",
+    "cat <<'EOF' | rbash\n{}\nEOF",
+    "cat <<'EOF' | env -i PATH=/usr/bin:/bin bash\n{}\nEOF",
+]
+
+
+@pytest.mark.parametrize("shape", DATA_MISREADS)
+def test_a_shift_or_an_unknown_shell_hides_no_dynamic_git(member_repo, shape):
+    probe = subprocess.run(["bash", "-c", shape.format("echo RAN")],
+                           cwd=str(member_repo), capture_output=True,
+                           text=True).stdout
+    assert "RAN" in probe.splitlines()
+    cmd = shape.format("x=git; $x branch origin/main")
+    assert R.git_history_refusal(cmd), cmd
+    assert _gate(member_repo, cmd) is not None, cmd
+
+
+def test_two_subshells_keep_their_here_document():
+    """``((cd x); cat <<'EOF' ...)`` is two subshells to bash, not
+    arithmetic: its body is a here-document, and its apostrophe opens
+    nothing."""
+    cmd = "((cd .); cat <<'EOF'\nit's\nEOF\n)\necho RAN"
+    assert (["echo", "RAN"], ()) in _walk(cmd)
+    out = subprocess.run(["bash", "-c", cmd], capture_output=True,
+                         text=True).stdout
+    assert out.splitlines()[-1] == "RAN"
+    assert ["cat"] in [w for w, _ in _walk("((x=1<<2)); cat <<'EOF'\nit's\nEOF")]
