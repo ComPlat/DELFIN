@@ -4,7 +4,7 @@ The vocabulary claim of the core (``delfin/ontology/core/units.py``: "Codes are
 UCUM where UCUM defines one") was prose with nothing behind it: the chemistry
 pack registered ``Ang``, ``C^3 m^3 J-2`` and ``[Eh]``, none of which UCUM
 v2.x writes -- UCUM spells the angstrom ``Ao``, writes exponents WITHOUT the
-caret (``m3``, ``J-2``), separates products with ``.`` or a space, and reserves
+caret (``m3``, ``J-2``), writes a product with ``.`` and never a space, and reserves
 ``[...]`` for UCUM-defined atoms (``[Eh]`` is not one of them).
 
 What this file pins:
@@ -92,6 +92,8 @@ _REJECTED = (
     ("J/3", "the denominator must be a unit term, not a bare number"),
     ("3", "a code that is only a bare number is not a unit"),
     ("C/mol.K", "the denominator after a / is one term, not a product"),
+    ("C m", "UCUM writes a product with '.', never with a space"),
+    ("kcal mol-1", "UCUM codes carry no whitespace"),
 )
 
 

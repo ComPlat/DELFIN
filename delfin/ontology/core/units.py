@@ -135,15 +135,18 @@ def ucum_grammar_error(code: object) -> str:
     * a term is a unit atom, optionally with a prefix fused to it
       (``nm``, ``mg``), optionally followed by an exponent -- an optionally
       signed digit string written WITHOUT any caret (``m3``, ``J-2``);
-    * terms are multiplied by juxtaposition (``C m``) or by ``.``
-      (``C3.m3.J-2``);
+    * terms are multiplied by ``.`` (``C.m``, ``C3.m3.J-2``) and by
+      nothing else: UCUM writes no whitespace, so ``C m`` is not a code;
     * ``/`` divides: what follows it is one denominator term, and everything
       before the last ``/`` is the numerator (``J/mol``; a second ``/`` in a
       denominator is refused, not guessed at);
-    * ``[...]`` is reserved for UCUM-defined atoms -- a bracketed code is NOT
-      UCUM grammar, whatever it brackets;
-    * spaces are only product separators: a space between a unit and a bare
-      number (``J 3``) is refused, because an exponent must follow its unit.
+    * ``[...]`` is reserved for UCUM-defined atoms (``[ppm]``, ``[in_i]``);
+      a lexical check cannot tell one of those from an invented one
+      (``[Eh]``), so this subset admits no bracketed code under the label
+      UCUM -- it fails closed, and such a unit is declared under another
+      vocabulary;
+    * an exponent follows its unit directly (``m3``); a bare number is not
+      a term (``J.3``, ``J/3``).
 
     The check is LEXICAL, not a vocabulary list: it does not know which atoms
     UCUM defines (``degC`` passes the grammar and fails the vocabulary claim,
@@ -157,17 +160,19 @@ def ucum_grammar_error(code: object) -> str:
     if not text:
         return "the code is empty"
     if "[" in text or "]" in text:
-        return ("square brackets are reserved for UCUM-defined atoms; a "
-                "bracketed code is not a UCUM code")
+        return ("square brackets are reserved for UCUM-defined atoms, which "
+                "this lexical check cannot verify; a bracketed code is not "
+                "admitted under the vocabulary UCUM")
     if "^" in text:
         return ("UCUM writes an exponent as digits after the unit; the caret "
                 "'^' is not part of a UCUM code")
-    if any(ch.isspace() is False and ch not in _UCUM_ALLOWED
-           for ch in text):
-        bad = sorted({ch for ch in text
-                      if not ch.isspace() and ch not in _UCUM_ALLOWED})
+    if any(ch.isspace() for ch in text):
+        return ("UCUM writes no whitespace; a product is written with '.' "
+                "(C.m, not C m)")
+    if any(ch not in _UCUM_ALLOWED for ch in text):
+        bad = sorted({ch for ch in text if ch not in _UCUM_ALLOWED})
         return f"the code contains characters UCUM does not write: {bad!r}"
-    # Split on '/', then each side into terms separated by '.' or a space.
+    # Split on '/', then each side into terms separated by '.'.
     slashes = text.split("/")
     if len(slashes) > 2:
         return ("a '/' introduces one denominator term; a second '/' is "
@@ -197,16 +202,16 @@ def _ucum_terms(side: str) -> tuple[list[str], str]:
     """One numerator/denominator side as ``(terms, error)``; ``error`` is ""
     when the side is well-formed.
 
-    Terms are separated by ``.`` or by a space; each is a prefix+atom with an
+    Terms are separated by ``.``; each is a prefix+atom with an
     optional exponent. A side of nothing, an empty term, a bare number or a
     term with no atom is malformed. Pure: no shared state, safe for two
     callers at once.
     """
     if not side:
         return [], "a side of the code has no term"
-    if side[0] in ". " or side[-1] in ". ":
+    if side[0] == "." or side[-1] == ".":
         return [], "the code starts or ends with a separator"
-    terms = [t for t in re.split(r"[.\s]+", side) if t]
+    terms = side.split(".")
     if not terms:
         return [], "a side of the code has no term"
     for term in terms:
