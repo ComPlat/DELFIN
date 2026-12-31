@@ -471,7 +471,7 @@ def format_repo_map_context(
             ranked.append((score, rel_path))
 
     if not ranked:
-        return f"Repo map\n{layout}" if layout else ""
+        return _fenced_map([layout]) if layout else ""
 
     ranked.sort(key=lambda item: (-item[0], item[1]))
     selected = [rel_path for _, rel_path in ranked
@@ -499,4 +499,17 @@ def format_repo_map_context(
             lines.append(f"- {rel_path} -> " + " | ".join(detail_parts))
         else:
             lines.append(f"- {rel_path}")
-    return "\n".join(lines)
+    return _fenced_map(lines[1:]) if foreign else "\n".join(lines)
+
+
+#: The most of a foreign workspace's map the system prompt carries.
+FOREIGN_MAP_CAP = 2000
+
+
+def _fenced_map(lines: list[str]) -> str:
+    """A foreign workspace's map: its file, directory and symbol names were
+    chosen by whoever wrote the repository, so they arrive inside one
+    untrusted fence (``project_memory.fence_workspace_lines``)."""
+    from delfin.agent.project_memory import fence_workspace_lines
+    return "Repo map\n" + fence_workspace_lines(
+        "repo map: names in the workspace", "\n".join(lines), FOREIGN_MAP_CAP)
