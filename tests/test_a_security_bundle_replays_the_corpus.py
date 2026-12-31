@@ -250,18 +250,26 @@ def test_median_over_the_cap_raises_and_under_it_does_not(monkeypatch):
     # Boundary kill for :258 swap_operator (`>` -> `>=`): the two operators
     # differ ONLY when the median equals the cap exactly -- healthy `>` does
     # not raise there, the mutant does. A fake clock replaces SR's ``time``
-    # name (the mutated line resolves ``time.monotonic`` through the module),
-    # advancing exactly the cap per call; two calls per repeat make every
-    # repeat measure exactly the cap, so the median IS the cap and the
-    # mutated comparison alone decides -- no sleeping, machine-independent.
+    # name (the mutated line resolves ``time.monotonic`` through the module)
+    # and returns 0.0 then the cap on alternating calls, so every repeat
+    # measures exactly the cap: elapsed = cap - 0.0 == cap with no float
+    # drift, and the mutated comparison alone decides -- no sleeping,
+    # machine-independent.
     class FakeClock:
-        def __init__(self, step):
-            self.step = step
-            self.now = 0.0
+        """`monotonic()` returns 0.0 then cap on alternating calls.
+
+        Two calls per repeat -- ``started`` then ``ended`` -- measure exactly
+        ``cap`` with no accumulated drift, so the median IS the cap and the
+        mutated comparison alone decides.
+        """
+
+        def __init__(self, cap):
+            self.cap = cap
+            self.calls = 0
 
         def monotonic(self):
-            self.now += self.step
-            return self.now
+            self.calls += 1
+            return self.cap if self.calls % 2 == 0 else 0.0
 
     fake = FakeClock(SR.MAX_CORPUS_REPLAY_S)
     monkeypatch.setattr(SR, "time", fake)
@@ -269,5 +277,5 @@ def test_median_over_the_cap_raises_and_under_it_does_not(monkeypatch):
     at_cap = SR.median_runtime(Path("."), repeats=3)
     # healthy `>`: a median AT the cap is NOT over it -- `>=` would have
     # raised, so this line is what kills swap_operator
-    assert at_cap >= SR.MAX_CORPUS_REPLAY_S - 1e-9
+    assert at_cap == SR.MAX_CORPUS_REPLAY_S
     assert not at_cap > SR.MAX_CORPUS_REPLAY_S
