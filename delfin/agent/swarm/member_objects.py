@@ -33,13 +33,21 @@ shared store with ``index-pack --strict``: every id is computed from the
 content it receives, so an object whose content is not its id never arrives
 under that id, and the walk from the tip (``rev-list --objects``) refuses
 the tip. Before the import a member ref names objects the shared store does
-not have yet: the harness reads the member's branch only after it.
+not have yet: the harness reads the member's branch only after it. What the
+member's worktree names besides its branches -- the index (a blob only
+staged), a detached ``HEAD``, its reflogs (an amended commit) -- is taken
+the same way (:func:`worktree_missing`): the operator's ``gc`` and ``fsck``
+walk every worktree's index and reflogs, and stopped on an object only the
+member's store held.
 
 THE INTERIM CHECK. :func:`verify_shared` rehashes what changed in the shared
 store since the last check (loose objects and packs by inode change time,
 which ``touch`` cannot set back), and verifies the commit-graph and
 multi-pack-index when they changed. It is the control while members still
-write the shared store, and stays as the belt afterwards.
+write the shared store, and stays as the belt afterwards. While it fails
+(:func:`shared_store_held`) the tick starts no task and advances no stage
+of a run on that repository, ``land`` lands none of its members and the
+review verb refuses: each would read the shared store.
 
 No import of ``wave`` at module level: the cage side (``api_client``) reads
 :func:`cage_objects` without the harness.
@@ -192,9 +200,9 @@ def cage_env(common) -> dict:
 
 # -- the import -----------------------------------------------------------------
 
-def _git(cwd, *args: str, timeout: float = 300, input=None):
+def _git(cwd, *args: str, timeout: float = 300, input=None, env=None):
     from delfin.agent import safe_git
-    return safe_git.run(list(args), cwd, timeout=timeout, input=input)
+    return safe_git.run(list(args), cwd, timeout=timeout, input=input, env=env)
 
 
 def _regular(p: Path):
@@ -311,7 +319,7 @@ def _bases(repo) -> list[str]:
     return sorted(set(out.stdout.split())) if out.returncode == 0 else []
 
 
-def import_tips(repo, common, priv, tips: list[str], view) -> dict:
+def import_tips(repo, common, priv, tips: list[str], view, extra=()) -> dict:
     """Take ``tips`` (object ids) and what they reach from member store
     ``priv`` into the shared repository ``repo`` with every object's id
     computed from its content. ``view`` is a directory the harness owns.
@@ -324,7 +332,11 @@ def import_tips(repo, common, priv, tips: list[str], view) -> dict:
     proves the shared store holds all of it. A forged object arrives, if at
     all, under the id of its real content, and its tip is refused. No ref of
     the shared repository is consulted, so another member's branch that
-    still names missing objects does not stop this import."""
+    still names missing objects does not stop this import.
+
+    ``extra``: ids the member's worktree names (:func:`worktree_missing`),
+    taken by the same path when the member's store has them; how many
+    arrived is ``"extra"``, and they refuse no tip."""
     view, priv = Path(view), Path(priv)
     try:
         fmt = _object_format(repo)
@@ -340,7 +352,11 @@ def import_tips(repo, common, priv, tips: list[str], view) -> dict:
                 pack.unlink(missing_ok=True)
                 pack.with_suffix(".idx").unlink(missing_ok=True)
         bases = _bases(repo)
-        revs = "".join(f"{t}\n" for t in tips) + "".join(f"^{b}\n" for b in bases)
+        gone = _missing(view, list(extra))      # not in the member's store either
+        extra = [x for x in extra if x not in gone]
+        if not tips and not extra:
+            return {"imported": [], "refused": [], "why": "", "extra": 0}
+        revs = "".join(f"{t}\n" for t in [*tips, *extra]) + "".join(f"^{b}\n" for b in bases)
         from delfin.agent import safe_git
         packed = safe_git.run(["pack-objects", "--revs", "--stdout", "--thin", "-q"],
                               view, timeout=600, text=False, input=revs.encode())
@@ -355,7 +371,8 @@ def import_tips(repo, common, priv, tips: list[str], view) -> dict:
                     "why": taken.stderr.decode(errors="replace").strip()[-300:]}
     except Exception as exc:  # noqa: BLE001 -- one member's import, said
         return {"imported": [], "refused": list(tips), "why": f"{type(exc).__name__}: {exc}"[:300]}
-    out: dict = {"imported": [], "refused": [], "why": ""}
+    out: dict = {"imported": [], "refused": [], "why": "",
+                 "extra": len(extra) - len(_missing(repo, list(extra)))}
     for tip in tips:               # each tip alone: one bad branch keeps no good one out
         walk = _git(repo, "rev-list", "--objects", "--missing=error", "--quiet", tip,
                     "--not", *bases, timeout=600)
@@ -376,6 +393,152 @@ def _missing(repo, shas: list[str]) -> set[str]:
     if out.returncode:
         return set(shas)
     return {ln.split()[0] for ln in out.stdout.splitlines() if ln.endswith(" missing")}
+
+
+#: The most bytes read of one reflog file of a member (its own: it can make
+#: it any size; an entry past this is not imported and only warns in gc).
+MAX_REFLOG = 4 << 20
+#: Per run: ``{tid: stamp}`` of each member's index and reflogs at the last
+#: scan (:func:`worktree_missing`), in the run directory.
+_SCANNED = ".objects-worktrees.json"
+
+
+def _ids_in(path: Path, hexlen: int) -> tuple[set, list]:
+    """The object ids reflog file ``path`` names (no link followed, at most
+    :data:`MAX_REFLOG` bytes) and its ``[size, mtime_ns]``; empty for none."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return set(), []
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            return set(), []
+        data = fh.read(MAX_REFLOG).decode("ascii", errors="replace")
+    ids = {w for ln in data.splitlines() for w in ln.split()[:2]
+           if len(w) == hexlen and set(w) <= _HEX and w.strip("0")}
+    return ids, [st.st_size, st.st_mtime_ns]
+
+
+def _member_reflogs(admin: Path, common: Path, run: str, tid: str) -> list[Path]:
+    """The member's reflogs: its worktree's ``HEAD`` and those of its own
+    branches (``refs/heads/wave/<run>/<tid>[/...]``), no directory link
+    followed."""
+    found = [admin / "logs" / "HEAD"]
+    own = common / "logs" / "refs" / "heads" / "wave" / run / tid
+    if os.path.islink(own):              # os.walk follows a link at its top
+        return found
+    for top, subs, files in os.walk(own, followlinks=False):
+        found += [Path(top) / f for f in sorted(files)]
+        subs.sort()
+    return found
+
+
+def _copy_index(admin: Path, dst: Path) -> bool:
+    """Copy the member's index (no link followed, no FIFO waited on, at most
+    :data:`MAX_REFLOG` * 16 bytes: 64 MiB) to ``dst``, the harness's own;
+    False for none or a larger one."""
+    top = _open_dir(admin)
+    if top is None:
+        return False
+    try:
+        fd = _open_at(top, "index")
+    finally:
+        os.close(top)
+    if fd is None or fd is False:
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(fd, "rb") as fin:
+        data = fin.read(MAX_REFLOG * 16 + 1)
+    if len(data) > MAX_REFLOG * 16:
+        return False
+    dst.write_bytes(data)
+    return True
+
+
+def _scan_member(run, repo, common: Path, d: Path, tid: str, a, snap: dict, seen: dict,
+                 hexlen: int, regs: dict):
+    """``(ids the shared store lacks, stamp)`` for member ``tid`` of
+    :func:`worktree_missing`; stamp [] when it has nothing to scan, None
+    when its index could not be walked (scanned again next tick). ``regs``
+    holds the one read of the registrations a pass makes, when it needs it."""
+    from . import ref_guard
+    wt = str((a or {}).get("worktree") or "")
+    if not wt or not private_dir(d, tid).is_dir() or not os.path.isdir(wt):
+        return set(), []
+    rec = snap.get(tid) if isinstance(snap.get(tid), dict) else {}
+    admin = str(rec.get("admin") or "")
+    if not admin or not ref_guard._still_names(admin, wt):
+        if "all" not in regs:
+            regs["all"] = ref_guard._registrations(common)
+        admin = ref_guard._admin_of(regs["all"], wt)
+    if not admin:
+        return set(), []
+    named, stamp = set(), []
+    for log in _member_reflogs(Path(admin), common, run, tid):
+        ids, st = _ids_in(log, hexlen)
+        named |= ids
+        stamp.append([str(log), *st])
+    head, st = _ids_in(Path(admin) / "HEAD", hexlen)
+    named |= head
+    ist = _regular(Path(admin) / "index")
+    stamp += [st, [ist.st_size, ist.st_mtime_ns] if ist else []]
+    if seen.get(tid) == stamp:
+        return set(), stamp
+    lacks = set(_missing(repo, sorted(named)))
+    # git reads the harness's copy: the member's index could turn into a FIFO.
+    index = d / f".{tid}.objects-import" / "index"
+    if ist is not None and _copy_index(Path(admin), index):
+        walk = _git(repo, "rev-list", "--objects", "--missing=print", "--single-worktree",
+                    "--indexed-objects", "--not", *_bases(repo), timeout=60,
+                    env={"GIT_INDEX_FILE": str(index)})
+        if walk.returncode:
+            return lacks, None
+        lacks |= {ln[1:].split()[0] for ln in walk.stdout.splitlines() if ln.startswith("?")}
+    return lacks, stamp
+
+
+def worktree_missing(run: str, repo, common, state: dict, d: Path) -> dict:
+    """``{tid: [ids]}``: what each member's worktree names that the shared
+    store lacks -- its index (entries and cache-tree), a detached ``HEAD``,
+    its reflogs. A blob only staged in a member's index made the operator's
+    ``git gc`` stop ("unable to read") and ``fsck`` fail for as long as the
+    member lived (measured 2026-12-31). One ``rev-list --single-worktree
+    --indexed-objects`` per member whose index or reflogs changed since the
+    last scan (``_SCANNED``); never raises."""
+    from . import ref_guard
+    common = Path(common)
+    hexlen = 40 if _object_format(repo) == "sha1" else 64
+    try:
+        snap = json.loads((d / ref_guard._SNAPSHOT).read_text())
+    except (OSError, ValueError):
+        snap = {}
+    snap = snap if isinstance(snap, dict) else {}
+    try:
+        seen = json.loads((d / _SCANNED).read_text())
+    except (OSError, ValueError):
+        seen = {}
+    seen = seen if isinstance(seen, dict) else {}
+    out: dict = {}
+    regs: dict = {}
+    for tid, a in sorted((state.get("agents") or {}).items()):
+        try:
+            lacks, stamp = _scan_member(run, repo, common, d, tid, a, snap, seen, hexlen, regs)
+        except Exception:  # noqa: BLE001 -- one member's scan, the tick goes on
+            lacks, stamp = set(), None
+        if lacks:                   # scanned again next tick until they arrived
+            out[tid] = sorted(lacks)
+        if lacks or stamp is None:
+            seen.pop(tid, None)
+        elif stamp:
+            seen[tid] = stamp
+    try:
+        tmp = d / (_SCANNED + ".tmp")
+        tmp.write_text(json.dumps(seen, sort_keys=True))
+        os.replace(tmp, d / _SCANNED)
+    except OSError:
+        pass
+    return out
 
 
 def import_run(run: str, state: dict | None = None) -> dict:
@@ -402,12 +565,17 @@ def import_run(run: str, state: dict | None = None) -> dict:
             got = by_member.setdefault(parts[2], [])
             if sha not in got:
                 got.append(sha)
+    try:
+        extras = worktree_missing(run, repo, common, state, d) if common is not None else {}
+    except Exception:  # noqa: BLE001 -- the tips are imported all the same
+        extras = {}
     out: dict = {}
-    for tid, shas in by_member.items():
+    for tid in sorted(set(by_member) | set(extras)):
         priv = private_dir(d, tid)
         if not priv.is_dir() or common is None:
             continue
-        res = import_tips(repo, common, priv, shas, d / f".{tid}.objects-import")
+        res = import_tips(repo, common, priv, by_member.get(tid, []),
+                          d / f".{tid}.objects-import", extra=extras.get(tid, ()))
         out[tid] = res
         if res["refused"]:
             try:
@@ -440,40 +608,56 @@ def tick(runs) -> dict:
 
 # -- the interim check of the shared store ----------------------------------------
 
-def _rehash_loose(path: Path, name: str, fmt: str) -> bool:
-    """Whether loose object file ``path`` holds the object named ``name``."""
+def _open_at(dfd, name: str):
+    """A read fd of regular file ``name`` of directory fd ``dfd`` (no link
+    followed, a FIFO never waited on); None when nothing is there, False
+    for a link or anything that is not a regular file."""
+    if dfd is None:
+        return None
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return False
+    return fd
+
+
+def _rehash_loose(dfd: int, name: str, oid: str, fmt: str):
+    """Whether loose object file ``name`` of directory fd ``dfd`` holds the
+    object ``oid``; None when it is gone (a prune between listing and read:
+    git reads it no more either)."""
+    fd = _open_at(dfd, name)
+    if fd is None or fd is False:
+        return fd
     h = hashlib.sha1() if fmt == "sha1" else hashlib.sha256()
     dec = zlib.decompressobj()
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as fh:
+    with os.fdopen(fd, "rb") as fh:
+        try:
             while True:
                 chunk = fh.read(1 << 20)
                 if not chunk:
                     break
                 h.update(dec.decompress(chunk))
             h.update(dec.flush())
-    except (OSError, zlib.error):
-        return False
-    return dec.eof and not dec.unused_data and h.hexdigest() == name
+        except (OSError, zlib.error):
+            return False
+    return dec.eof and not dec.unused_data and h.hexdigest() == oid
 
 
-def _changed_since(p: Path, since_ns: int):
+def _changed_since(dfd, name: str, since_ns: int):
+    """The lstat of ``name`` in directory fd ``dfd`` when its inode changed at
+    or after ``since_ns``; None when it did not or is not there."""
+    if dfd is None:
+        return None
     try:
-        st = os.lstat(p)
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
     except OSError:
         return None
     return st if st.st_ctime_ns >= since_ns else None
-
-
-def _dir_ident(p: Path):
-    """``[dev, ino]`` of directory ``p``; "link" for anything else that is
-    there (a link, a file); None when nothing is."""
-    try:
-        st = os.lstat(p)
-    except OSError:
-        return None
-    return [st.st_dev, st.st_ino] if stat.S_ISDIR(st.st_mode) else "link"
 
 
 def verify_shared(repo, record=None) -> dict:
@@ -482,10 +666,14 @@ def verify_shared(repo, record=None) -> dict:
     everything). ``{"ok", "bad": [...], "checked": {...}, "seconds"}``.
 
     A directory of the store (``objects/``, each loose object directory,
-    ``pack/``, ``info/``, ``info/commit-graphs/``) is recorded by its inode:
-    one swapped in by rename keeps the old ctime of every file it holds, so
-    a directory that is not the one recorded is checked whole, and a link
-    in its place is refused."""
+    ``pack/``, ``info/``, ``info/commit-graphs/``) is opened once (no link
+    followed) and recorded by the inode of THAT fd; everything in it is
+    listed, stat'ed and read through the fd, never by its path again. One
+    swapped in by rename keeps the old ctime of every file it holds, so a
+    directory that is not the one recorded is checked whole, and a link in
+    its place is refused. What an honest gc or fetch removes between the
+    listing and the read (a pruned loose object, an old pack) and a pack
+    whose index is not written yet are passed over: git reads none of them."""
     t0 = time.monotonic()
     started = time.time_ns()
     bad: list[str] = []
@@ -508,67 +696,86 @@ def verify_shared(repo, record=None) -> dict:
     since = int(last.get("ns", 0))
     seen = last.get("dirs") if isinstance(last.get("dirs"), dict) else {}
     dirs: dict = {}
+    fds: list[int] = []
 
-    def since_for(rel: str, p: Path, base: int) -> int:
-        """The watermark for directory ``p``: 0 when it is not the one recorded."""
-        ident = _dir_ident(p)
-        if ident is None:
-            return base
-        if ident == "link":
+    def open_dir(rel: str, name: str, parent, base: int):
+        """``(fd, watermark)`` of directory ``name`` in fd ``parent``: fd None
+        when nothing (or no directory) is there, watermark 0 when it is not
+        the directory recorded."""
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        except FileNotFoundError:
+            return None, base
+        except OSError:
             bad.append(f"objects/{rel} is not a directory of the store (a link?)")
-            return 0
-        dirs[rel] = ident
-        return base if seen.get(rel) == ident else 0
+            return None, 0
+        fds.append(fd)
+        st = os.fstat(fd)
+        dirs[rel] = [st.st_dev, st.st_ino]
+        return fd, (base if seen.get(rel) == dirs[rel] else 0)
+
+    def listing(fd) -> list[str]:
+        try:
+            return sorted(os.listdir(fd)) if fd is not None else []
+        except OSError:
+            return []
 
     fmt = _object_format(repo)
     hexlen = 40 if fmt == "sha1" else 64
-    for name in ("alternates", "http-alternates"):
-        if os.path.lexists(objects / "info" / name):
-            bad.append(f"objects/info/{name} exists: another store is read as this one")
-    top = since_for(".", objects, since)
-    for d in sorted(os.listdir(objects)):
-        if not (len(d) == 2 and set(d) <= _HEX):
-            continue
-        d_since = since_for(d, objects / d, top)
-        for n in os.listdir(objects / d) if d in dirs else []:
-            p = objects / d / n
-            st = _changed_since(p, d_since)
-            if st is None:
+    try:
+        top_fd, top = open_dir(".", str(objects), None, since)
+        if top_fd is None:
+            bad.append("objects/ cannot be opened")
+        for d in listing(top_fd):
+            if not (len(d) == 2 and set(d) <= _HEX):
                 continue
-            if not (len(n) == hexlen - 2 and set(n) <= _HEX):
-                continue                  # a temporary file of git's own
-            checked["loose"] += 1
-            if not stat.S_ISREG(st.st_mode) or not _rehash_loose(p, d + n, fmt):
-                bad.append(f"loose object {d}{n}: content is not its id")
-    pack_dir = objects / "pack"
-    p_since = since_for("pack", pack_dir, top)
-    for n in sorted(os.listdir(pack_dir)) if "pack" in dirs else []:
-        if not n.endswith(".pack"):
-            if n.endswith(".bitmap") and _changed_since(pack_dir / n, p_since):
-                bad.append(f"pack/{n}: a bitmap index changed (not verifiable here)")
-            continue
-        pack = pack_dir / n
-        sides = [pack, pack.with_suffix(".idx"), pack.with_suffix(".rev")]
-        if not any(_changed_since(s, p_since) for s in sides):
-            continue
-        checked["packs"] += 1
-        if not _pack_matches(repo, pack):
-            bad.append(f"pack/{n}: its index does not match its content")
-    i_since = since_for("info", objects / "info", top)
-    graphs = objects / "info" / "commit-graphs"
-    g_since = since_for("info/commit-graphs", graphs, i_since)
-    layers = ([graphs / n for n in os.listdir(graphs)]
-              if "info/commit-graphs" in dirs else [])
-    for part, args in (("graph", ("commit-graph", "verify", "--no-progress")),
-                       ("midx", ("multi-pack-index", "verify", "--no-progress"))):
-        watched = ([(objects / "info" / "commit-graph", i_since), (graphs, i_since)]
-                   + [(p, g_since) for p in layers] if part == "graph"
-                   else [(pack_dir / "multi-pack-index", p_since)])
-        if any(_changed_since(p, w) for p, w in watched):
-            checked[part] = True
-            out = _git(repo, *args, timeout=600)
-            if out.returncode:
-                bad.append(f"{args[0]} verify: {(out.stderr or '').strip()[-200:]}")
+            dfd, d_since = open_dir(d, d, top_fd, top)
+            for n in listing(dfd):
+                if not (len(n) == hexlen - 2 and set(n) <= _HEX):
+                    continue                  # a temporary file of git's own
+                st = _changed_since(dfd, n, d_since)
+                if st is None:
+                    continue
+                checked["loose"] += 1
+                if _rehash_loose(dfd, n, d + n, fmt) is False:
+                    bad.append(f"loose object {d}{n}: content is not its id")
+        pack_fd, p_since = (open_dir("pack", "pack", top_fd, top) if top_fd is not None
+                            else (None, 0))
+        for n in listing(pack_fd):
+            if not n.endswith(".pack"):
+                if n.endswith(".bitmap") and _changed_since(pack_fd, n, p_since):
+                    bad.append(f"pack/{n}: a bitmap index changed (not verifiable here)")
+                continue
+            stem = n[:-len(".pack")]
+            if not any(_changed_since(pack_fd, s, p_since)
+                       for s in (n, stem + ".idx", stem + ".rev")):
+                continue
+            got = _pack_matches(repo, pack_fd, n, objects / "pack")
+            if got is None:
+                continue                      # gone, or its index not written yet
+            checked["packs"] += 1
+            if not got:
+                bad.append(f"pack/{n}: its index does not match its content")
+        info_fd, i_since = (open_dir("info", "info", top_fd, top) if top_fd is not None
+                            else (None, 0))
+        for name in ("alternates", "http-alternates"):
+            if info_fd is not None and _changed_since(info_fd, name, 0) is not None:
+                bad.append(f"objects/info/{name} exists: another store is read as this one")
+        g_fd, g_since = (open_dir("info/commit-graphs", "commit-graphs", info_fd, i_since)
+                         if info_fd is not None else (None, 0))
+        for part, args in (("graph", ("commit-graph", "verify", "--no-progress")),
+                           ("midx", ("multi-pack-index", "verify", "--no-progress"))):
+            watched = ([(info_fd, "commit-graph", i_since), (info_fd, "commit-graphs", i_since)]
+                       + [(g_fd, n, g_since) for n in listing(g_fd)] if part == "graph"
+                       else [(pack_fd, "multi-pack-index", p_since)])
+            if any(_changed_since(f, n, w) for f, n, w in watched):
+                checked[part] = True
+                out = _git(repo, *args, timeout=600)
+                if out.returncode:
+                    bad.append(f"{args[0]} verify: {(out.stderr or '').strip()[-200:]}")
+    finally:
+        for fd in fds:
+            os.close(fd)
     ok = not bad
     if record is not None and ok:
         rec[key] = {"ns": started, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -580,23 +787,46 @@ def verify_shared(repo, record=None) -> dict:
             "seconds": round(time.monotonic() - t0, 3)}
 
 
-def _pack_matches(repo, pack: Path) -> bool:
-    """Whether ``pack``'s index (and reverse index) are what git computes
-    from the pack's content: ids from content, so a forged entry differs."""
+def _read_at(dfd: int, name: str):
+    """The bytes of regular file ``name`` in fd ``dfd``; None when absent,
+    b"" for a link or anything else (never equal to an index)."""
+    fd = _open_at(dfd, name)
+    if fd is None or fd is False:
+        return None if fd is None else b""
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
+def _pack_matches(repo, pack_fd: int, name: str, pack_dir: Path):
+    """Whether pack ``name`` (in directory fd ``pack_fd``) has the index and
+    reverse index git computes from its content: ids from content, so a
+    forged entry differs. None when the pack is gone or has no index yet.
+    The pack is opened once and git reads THAT file (``/proc/<pid>/fd``);
+    where no ``/proc`` exists, its path."""
     import tempfile
-    with tempfile.TemporaryDirectory(prefix="delfin-pack-") as tmp:
-        idx = Path(tmp) / "p.idx"
-        out = _git(repo, "index-pack", "--rev-index", "-o", str(idx), str(pack),
-                   timeout=1800)
-        if out.returncode:
-            return False
-        try:
-            if idx.read_bytes() != pack.with_suffix(".idx").read_bytes():
+    pfd = _open_at(pack_fd, name)
+    if pfd is None or pfd is False:
+        return pfd
+    try:
+        stem = name[:-len(".pack")]
+        idx_have = _read_at(pack_fd, stem + ".idx")
+        if idx_have is None:
+            return None
+        rev_have = _read_at(pack_fd, stem + ".rev")
+        proc = f"/proc/{os.getpid()}/fd"
+        src = f"{proc}/{pfd}" if os.path.isdir(proc) else str(pack_dir / name)
+        with tempfile.TemporaryDirectory(prefix="delfin-pack-") as tmp:
+            idx = Path(tmp) / "p.idx"
+            out = _git(repo, "index-pack", "--rev-index", "-o", str(idx), src, timeout=1800)
+            if out.returncode:
                 return False
-            have = pack.with_suffix(".rev")
-            return not have.exists() or have.read_bytes() == idx.with_suffix(".rev").read_bytes()
-        except OSError:
-            return False
+            try:
+                return idx_have == idx.read_bytes() and (
+                    rev_have is None or rev_have == idx.with_suffix(".rev").read_bytes())
+            except OSError:
+                return False
+    finally:
+        os.close(pfd)
 
 
 #: {real common dir: (monotonic time, result)} of this process's last check.

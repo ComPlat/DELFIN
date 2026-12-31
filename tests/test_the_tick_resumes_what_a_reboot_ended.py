@@ -247,9 +247,14 @@ def test_a_second_ending_after_the_same_boot_is_not_resumed_again(waves, monkeyp
     assert resumed_pid != before, "the case's premise: the member was resumed"
 
     # Killed again, writing nothing: the log is untouched, so it is still
-    # older than the boot, and the member is gone.
+    # older than the boot, and the member is gone. The stand-in may have
+    # ended by itself while the tick finished its pass (the tick also scans
+    # the member's worktree for objects): gone is gone.
     import signal
-    os.kill(int(resumed_pid), signal.SIGKILL)
+    try:
+        os.kill(int(resumed_pid), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     deadline = time.time() + 30
     while time.time() < deadline and wave.alive(resumed_pid):
         time.sleep(0.05)

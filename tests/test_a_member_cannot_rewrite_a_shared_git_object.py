@@ -16,6 +16,7 @@ they turn into plain tests without anyone editing this file.
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import shutil
 import subprocess
@@ -572,7 +573,7 @@ def test_the_interim_check_finds_a_split_commit_graph_edited_in_place(world, tmp
     assert not MO.verify_shared(world["repo"], rec)["ok"]
 
 
-@pytest.mark.parametrize("planted", ["info/alternates.tmp", "info"])
+@pytest.mark.parametrize("planted", ["info/alternates.tmp", "info", ".shared"])
 def test_a_relaunch_writes_nothing_through_a_link_the_member_planted(world, tmp_path, planted):
     """The store is the member's to write: a link it leaves at
     ``info/alternates.tmp`` (or at ``info``) must not have the harness's
@@ -582,7 +583,7 @@ def test_a_relaunch_writes_nothing_through_a_link_the_member_planted(world, tmp_
     (victim / "alternates.tmp").write_text("the operator's\n")
     (victim / "file").write_text("the operator's\n")
     link = world["priv"] / planted
-    if planted == "info":
+    if planted in ("info", ".shared"):
         shutil.rmtree(link)
         link.symlink_to(victim)
     else:
@@ -592,3 +593,276 @@ def test_a_relaunch_writes_nothing_through_a_link_the_member_planted(world, tmp_
     assert (victim / "file").read_text() == "the operator's\n"
     assert sorted(p.name for p in victim.iterdir()) == ["alternates.tmp", "file"]
     assert (victim / "alternates.tmp").read_text() == "the operator's\n"
+    assert MO.ENV not in env or planted != ".shared"      # a store not as made: no names
+
+
+# -- what a member's worktree names: the operator's gc and fsck stay clean ------
+
+def _operator(world, *args):
+    return subprocess.run(["git", *args], cwd=world["repo"], env=world["env"],
+                          capture_output=True, text=True)
+
+
+def _staged_and_amended(world):
+    """A commit amended away (its old self in the reflogs only), a blob
+    staged only, and a tree only the index's cache-tree names."""
+    _member_commit(world, "one\n")
+    _member_git(world, "commit", "-q", "--amend", "-m", "amended")
+    (world["own"] / "staged.txt").write_text("staged only\n")
+    _member_git(world, "add", "staged.txt")
+    _member_git(world, "write-tree")
+    return _member_git(world, "rev-parse", ":staged.txt")
+
+
+def test_the_operators_gc_and_fsck_stay_clean_while_a_member_stages(world, monkeypatch):
+    """Measured 2026-12-31 with the cage change applied: a blob staged only in
+    a member's index made the operator's ``git gc`` stop ("unable to read")
+    and ``fsck`` exit 2, as long as the member lived; an amended commit left
+    reflog entries fsck refused. ``import_run`` takes what the worktree names."""
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    blob = _staged_and_amended(world)
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    assert MO._missing(world["repo"], [blob]) == {blob}
+    got = MO.import_run("w999", state)
+    assert got["t1"]["extra"] >= 2 and not got["t1"]["refused"], got
+    fsck = _operator(world, "fsck", "--no-progress")
+    assert fsck.returncode == 0, fsck.stdout + fsck.stderr
+    gc = _operator(world, "gc", "-q")
+    assert gc.returncode == 0 and "pruned" not in gc.stderr, gc.stderr
+    assert _harness_reads_main(world) == "real\n"
+    assert MO.import_run("w999", state) == {}         # scanned: nothing to do again
+
+
+def test_a_forged_staged_blob_never_arrives_under_its_id(world, monkeypatch):
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    (world["own"] / "staged.txt").write_text("staged only\n")
+    _member_git(world, "add", "staged.txt")
+    blob = _member_git(world, "rev-parse", ":staged.txt")
+    _forge_private(world, blob, b"forged\n")
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    MO.import_run("w999", state)
+    assert MO._missing(world["repo"], [blob]) == {blob}
+
+
+# -- the interim check raises no alarm for an honest operator --------------------
+
+def _upstream(world, tmp_path, n=150):
+    up = tmp_path / "up"
+    world["g"]("clone", "-q", "--no-local", str(world["repo"]), str(up), cwd=tmp_path)
+    for i in range(n):
+        (up / f"f{i}.txt").write_text(f"{i}\n")
+    world["g"]("add", ".", cwd=up)
+    world["g"]("commit", "-qm", "many", cwd=up)
+    return up
+
+
+def test_an_operators_fetch_and_gc_raise_no_alarm(world, tmp_path):
+    rec = tmp_path / "rec.json"
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    up = _upstream(world, tmp_path)
+    assert _operator(world, "fetch", "-q", str(up), "main:refs/remotes/up/main").returncode == 0
+    res = MO.verify_shared(world["repo"], rec)
+    assert res["ok"] and res["checked"]["packs"] == 1, res
+    assert _operator(world, "gc", "-q").returncode == 0
+    res = MO.verify_shared(world["repo"], rec)
+    assert res["ok"] and res["checked"]["graph"], res
+    _member_git(world, "-c", "gc.auto=1", "gc", "--auto")          # in the member's store
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+
+
+def test_what_a_gc_removes_mid_check_is_no_alarm(world, tmp_path, monkeypatch):
+    """A pruned loose object, a removed loose directory, an old pack gone and
+    a pack whose index is not written yet: git reads none of them."""
+    import shutil
+    up = _upstream(world, tmp_path)
+    _operator(world, "fetch", "-q", str(up), "main:refs/remotes/up/main")
+    (world["repo"] / "x.txt").write_text("x\n")
+    world["g"]("add", "x.txt", cwd=world["repo"])
+    objects = world["common"] / "objects"
+    real_rehash, real_pack, real_list = MO._rehash_loose, MO._pack_matches, os.listdir
+
+    def pruned(dfd, name, oid, fmt):
+        os.unlink(name, dir_fd=dfd)
+        return real_rehash(dfd, name, oid, fmt)
+
+    def repacked(repo, pfd, name, pack_dir):
+        for side in (".pack", ".idx", ".rev"):
+            (pack_dir / name).with_suffix(side).unlink(missing_ok=True)
+        return real_pack(repo, pfd, name, pack_dir)
+
+    def emptied(fd):
+        names = real_list(fd)
+        if isinstance(fd, int) and "pack" in names:
+            shutil.rmtree(objects / next(n for n in names if len(n) == 2))
+        return names
+    monkeypatch.setattr(MO, "_rehash_loose", pruned)
+    monkeypatch.setattr(MO, "_pack_matches", repacked)
+    monkeypatch.setattr(os, "listdir", emptied)
+    res = MO.verify_shared(world["repo"], None)
+    monkeypatch.setattr(os, "listdir", real_list)
+    assert res["ok"], res
+
+
+def test_a_pack_whose_index_is_not_written_yet_is_no_alarm(world, tmp_path):
+    up = _upstream(world, tmp_path)
+    _operator(world, "fetch", "-q", str(up), "main:refs/remotes/up/main")
+    next((world["common"] / "objects" / "pack").glob("*.idx")).unlink()
+    assert MO.verify_shared(world["repo"], None)["ok"]
+
+
+def test_a_directory_swapped_in_after_the_listing_is_checked(world, tmp_path, monkeypatch):
+    """Renamed in between the store's listing and the directory's opening:
+    the check reads the directory it opened, and records THAT one's inode
+    (the old check recorded the inode it saw first and passed once)."""
+    rec = tmp_path / "rec.json"
+    b, objects = world["blob"], world["common"] / "objects"
+    fake = objects / "zz"
+    _forged_copy_of(world, objects / b[:2], fake)
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    real_list = os.listdir
+
+    def swapping(fd):
+        names = real_list(fd)
+        if isinstance(fd, int) and "pack" in names and fake.exists():
+            os.rename(objects / b[:2], objects / "zy")
+            os.rename(fake, objects / b[:2])
+        return names
+    monkeypatch.setattr(os, "listdir", swapping)
+    res = MO.verify_shared(world["repo"], rec)
+    monkeypatch.setattr(os, "listdir", real_list)
+    assert not res["ok"], res
+
+
+
+def _forged_one_object_pack(world, claimed: str, content: bytes) -> None:
+    """A pack of ``content`` beside an index naming it ``claimed``: a forgery
+    git reads (it never rehashes), with the loose original removed."""
+    import struct
+    objects = world["common"] / "objects"
+    tmp = world["run_dir"] / "forge"
+    tmp.mkdir()
+    (tmp / "c").write_bytes(content)
+    oid = subprocess.run(["git", "hash-object", "-w", str(tmp / "c")], cwd=world["repo"],
+                         env={**world["env"], "GIT_OBJECT_DIRECTORY": str(tmp)},
+                         capture_output=True, text=True, check=True).stdout.strip()
+    pack = subprocess.run(["git", "pack-objects", "-q", str(objects / "pack" / "pack")],
+                          cwd=world["repo"], input=oid + "\n",
+                          env={**world["env"], "GIT_OBJECT_DIRECTORY": str(tmp)},
+                          capture_output=True, text=True, check=True).stdout.strip()
+    idx = objects / "pack" / f"pack-{pack}.idx"
+    data = bytearray(idx.read_bytes())
+    first = int(claimed[:2], 16)
+    for i in range(256):
+        struct.pack_into(">I", data, 8 + 4 * i, 1 if i >= first else 0)
+    data[8 + 1024:8 + 1024 + 20] = bytes.fromhex(claimed)
+    os.chmod(idx, 0o644)
+    idx.write_bytes(bytes(data))
+    (objects / "pack" / f"pack-{pack}.rev").unlink(missing_ok=True)
+    loose = Path(_shared_loose(world))
+    loose.unlink()
+
+
+def test_the_interim_check_finds_a_pack_whose_index_names_another_id(world, tmp_path):
+    rec = tmp_path / "rec.json"
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    _forged_one_object_pack(world, world["blob"], b"forged\n")
+    assert _harness_reads_main(world) == "forged\n"          # the forgery is real
+    res = MO.verify_shared(world["repo"], rec)
+    assert not res["ok"] and "does not match" in "".join(res["bad"]), res
+
+
+def test_the_interim_check_finds_a_linked_loose_object(world, tmp_path):
+    """A loose object replaced by a link to a correct copy outside the store:
+    its content can change there unwatched."""
+    rec = tmp_path / "rec.json"
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    p = Path(_shared_loose(world))
+    outside = tmp_path / "outside"
+    shutil.copy(p, outside)
+    p.unlink()
+    p.symlink_to(outside)
+    assert not MO.verify_shared(world["repo"], rec)["ok"]
+
+
+def test_an_id_the_member_store_lacks_keeps_no_commit_out(world, monkeypatch):
+    """The index may name an id nowhere at all (the member wrote it): the
+    member's real commit is imported all the same."""
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    tip = _member_commit(world)
+    monkeypatch.setattr(MO, "worktree_missing", lambda *a: {"t1": ["ab" * 20]})
+    got = MO.import_run("w999", {"repo": str(world["repo"])})
+    assert got["t1"]["imported"] == [tip] and got["t1"]["extra"] == 0, got
+
+
+@pytest.mark.parametrize("what", ["fifo", "link"])
+def test_a_member_index_that_is_no_file_is_not_read(world, monkeypatch, what):
+    """The index is the member's to write: a FIFO (git would wait on it) or a
+    link in its place is not handed to git, and the scan returns at once."""
+    import time
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    index = world["common"] / "worktrees" / "t1" / "index"
+    index.unlink()
+    if what == "fifo":
+        os.mkfifo(index)
+    else:
+        index.symlink_to(world["common"] / "index")
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    t0 = time.monotonic()
+    assert MO.worktree_missing("w999", world["repo"], world["common"], state,
+                               world["run_dir"]) == {}
+    assert time.monotonic() - t0 < 20
+
+
+def test_git_reads_the_harnesss_copy_of_the_index(world, monkeypatch):
+    """The member's index turned into a FIFO after the harness looked at it:
+    git reads the harness's copy, so the scan never waits on the FIFO."""
+    import time
+    index = world["common"] / "worktrees" / "t1" / "index"
+    real = MO._copy_index
+
+    def then_a_fifo(admin, dst):
+        done = real(admin, dst)
+        index.unlink()
+        os.mkfifo(index)
+        return done
+    monkeypatch.setattr(MO, "_copy_index", then_a_fifo)
+    (world["own"] / "s.txt").write_text("staged\n")
+    _member_git(world, "add", "s.txt")
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    t0 = time.monotonic()
+    got = MO.worktree_missing("w999", world["repo"], world["common"], state, world["run_dir"])
+    assert time.monotonic() - t0 < 20 and len(got.get("t1", [])) == 1, got
+
+
+def test_an_index_git_cannot_walk_is_scanned_again(world, monkeypatch):
+    calls = []
+    real = MO._git
+
+    def counting(cwd, *args, **kw):
+        if args[:1] == ("rev-list",):
+            calls.append(args)
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(MO, "_git", counting)
+    (world["common"] / "worktrees" / "t1" / "index").write_bytes(b"DIRC garbage")
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    for _ in range(2):
+        MO.worktree_missing("w999", world["repo"], world["common"], state, world["run_dir"])
+    assert len(calls) == 2, calls
+
+
+def test_the_reflog_scan_follows_no_link_at_its_top(world, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret").write_text("x\n")
+    own = world["common"] / "logs" / "refs" / "heads" / "wave" / "w999" / "t1"
+    shutil.rmtree(own)
+    own.symlink_to(elsewhere)
+    got = MO._member_reflogs(world["common"] / "worktrees" / "t1", world["common"], "w999", "t1")
+    assert all("secret" not in str(p) for p in got), got
