@@ -35,7 +35,7 @@ from __future__ import annotations
 
 __all__ = [
     "HARNESS_RESULT_TOOLS", "FENCED_AT_SOURCE", "JSON_OUTPUT_TOOLS",
-    "needs_fence", "fence", "overhead",
+    "needs_fence", "fence", "overhead", "was_cut",
 ]
 
 #: Results the harness writes itself. Named one by one: a status envelope
@@ -120,18 +120,21 @@ def fence(fn_name: str, text: str, cap: int | None = None) -> str:
     and re-sent as it is, so the cached prefix does not move).
 
     ``cap`` is the budget the loop cut ``text`` to. The fence spells an
-    invisible code point out (a Unicode Tag character as ten characters),
-    so a body that spelling makes longer than ``cap`` is cut again, head
-    and tail kept (the shape check reads the spelling back,
-    ``untrusted.read_tag_spelling``). Text without such a code point is
-    fenced exactly as without ``cap``."""
+    invisible code point out (a Unicode Tag character as ten characters)
+    and holds the spelt-out body to that budget, head and tail kept
+    (``untrusted.spelt_out``, the one cut every fenced route shares; the
+    shape check reads the spelling back, ``untrusted.read_tag_spelling``).
+    Text without such a code point is fenced exactly as without ``cap``."""
     from . import untrusted
-    body = untrusted.escape_invisible(text)
-    if cap is not None and body is not text and len(body) > max(cap,
-                                                                 len(text)):
-        from .api_client import _smart_truncate
-        text = _smart_truncate(body, cap, "tool_result")
-    return untrusted.wrap_as("output", _base(fn_name), text)
+    return untrusted.wrap_as("output", _base(fn_name), text, cap=cap)
+
+
+def was_cut(seen: str, redacted: str, cap: int | None) -> bool:
+    """Whether the model is shown less than the tool returned: the loop cut
+    ``redacted`` to ``seen``, or the fence (``cap``: the budget of a fenced
+    result, ``None`` for an unfenced one) cut the spelt-out ``seen``."""
+    from . import untrusted
+    return len(seen) != len(redacted) or untrusted.spelt_past(seen, cap)
 
 
 def overhead(fn_name: str) -> int:
