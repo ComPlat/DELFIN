@@ -1,0 +1,50 @@
+# Isosteric and ladder replacements for push-pull chromophores, one rule
+# per line:  SMARTS  # what the rule does (the comment names the operator).
+# Blank lines and lines that are only a comment carry no rule.
+#
+# Two bodies of published work meet in this file.
+#
+# The LADDERS come from the structure-property work on donor-acceptor
+# chromophores: an acceptor or donor is exchanged for the next one of its
+# kind, which is the change a synthesis actually makes (an aldehyde is
+# condensed with malononitrile; a methoxy is replaced by a dialkylamino).
+#   Kanis, Ratner, Marks, Chem. Rev. 94, 195 (1994)
+#   Marder et al., Science 263, 511 (1994)
+#   Bures, RSC Adv. 4, 58826 (2014)
+#   Dalton, Sullivan, Bale, Chem. Rev. 110, 25 (2010)  (the furan acceptor)
+#
+# The CLASSIC ISOSTERES come from the medicinal-chemistry replacement
+# tables, restricted here to the ones that keep a chromophore conjugated:
+#   Patani, LaVoie, Chem. Rev. 96, 3147 (1996)
+#   Meanwell, J. Med. Chem. 54, 2529 (2011)
+#
+# Every rule is a one-reactant reaction SMARTS, so a space source reads it
+# with no further configuration: ruleset:<this file>.
+# The count below is checked when this file loads, so a truncated or
+# half-edited copy fails at import instead of running short.
+# rules: 24
+
+[c:1][N+](=O)[O-]>>[c:1]C#N  # acceptor ladder: nitro to nitrile
+[c:1][C:2]#[N:3]>>[c:1][N+:3](=O)[O-]  # acceptor ladder: nitrile to nitro
+[c:1][N+](=O)[O-]>>[c:1][CH]=O  # acceptor ladder: nitro to formyl
+[c:1][CH:2]=[O:3]>>[c:1][CH:2]=C(C#N)C#N  # acceptor ladder: formyl to dicyanovinyl (Knoevenagel with malononitrile)
+[c:1][CH:2]=[C:3]([C:4]#[N:5])[C:6]#[N:7]>>[c:1][C:2](C#N)=[C:3]([C:4]#[N:5])[C:6]#[N:7]  # acceptor ladder: dicyanovinyl to tricyanovinyl
+[c:1][N+](=O)[O-]>>[c:1]S(=O)(=O)C  # acceptor exchange: nitro to methylsulfonyl
+[c:1][CH:2]=[O:3]>>[c:1][CH:2]=C(C#N)C(=O)OC  # acceptor ladder: formyl to cyanoacrylate ester
+[c:1][CH:2]=[O:3]>>[c:1][CH:2]=C1C(=O)NC(=S)NC1=O  # acceptor ladder: formyl to thiobarbituric acceptor
+[c:1][CH:2]=[O:3]>>[c:1][CH:2]=CC1=C(C#N)C(C)(C)OC1=C(C#N)C#N  # acceptor ladder: formyl to the tricyanofuran acceptor
+[c:1][C:2]#[N:3]>>[c:1][C:2](F)(F)F  # acceptor weakening: nitrile to trifluoromethyl
+[c:1]OC>>[c:1]N(C)C  # donor ladder: methoxy to dimethylamino
+[c:1]N(C)C>>[c:1]N(c1ccccc1)c1ccccc1  # donor exchange: dimethylamino to diphenylamino
+[c:1]N(C)C>>[c:1]N1CCCC1  # donor ladder: dimethylamino to pyrrolidino
+[c:1][NH2]>>[c:1]N(C)C  # donor ladder: primary arylamine to dimethylamino
+[c:1]N(C)C>>[c:1]N1c2ccccc2-c2ccccc21  # donor exchange: dimethylamino to carbazol-9-yl
+[c:1]N(C)C>>[c:1]N1CCOCC1  # donor weakening: dimethylamino to morpholino
+[c:1][CH:2]=[CH:3][c:4]>>[c:1][N:2]=[N:3][c:4]  # bridge isostere: vinylene to azo
+[c:1][CH:2]=[CH:3][c:4]>>[c:1][CH:2]=[N:3][c:4]  # bridge isostere: vinylene to imine
+[c:1][CH:2]=[CH:3][c:4]>>[c:1][C:2]#[C:3][c:4]  # bridge isostere: vinylene to ethynylene
+[c:1][CH]=[CH][c:2]>>[c:1]c1ccc([c:2])s1  # bridge isostere: vinylene to thiophene-2,5-diyl
+[C:1]=[O:2]>>[C:1]=[S:2]  # classic isostere: carbonyl to thiocarbonyl
+[C:1](=[O:2])[O:3][CH3]>>[C:1](=[O:2])[NH:3]C  # classic isostere: methyl ester to N-methyl amide
+[CH3][C:1]([CH3])([CH3])[c:2]>>[F][C:1](F)(F)[c:2]  # classic isostere: tert-butyl to trifluoromethyl
+[c:1][C:2]#[N:3]>>[c:1][c:2]1[n:3]nn[nH]1  # classic isostere: nitrile to tetrazole

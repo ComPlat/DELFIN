@@ -340,6 +340,92 @@ method are two different decisions, and the space keeps them apart: the
 source stays as wide as the published method, the gate carries the
 caller's chemistry, and the record carries both.
 
+## Isosteres and ladders — the replacements a synthesis actually makes
+
+`isosteres.txt` (24 rules) is the third shipped rule file beside
+`organic.txt` and `morphing_default.txt`, and it needed no new code at all:
+a curated reaction-SMARTS file is already a space source (`ruleset:<path>`)
+and already registers as GA operators. What it adds is the chemistry the
+other two do not carry.
+
+Two published bodies of work meet in it. The **ladders** come from the
+structure-property work on donor-acceptor chromophores (Kanis, Ratner and
+Marks, Chem. Rev. 94, 195 (1994); Marder et al., Science 263, 511 (1994);
+Bures, RSC Adv. 4, 58826 (2014); Dalton, Sullivan and Bale, Chem. Rev. 110,
+25 (2010)): one acceptor or donor is exchanged for the next of its kind, and
+each rule is a step a synthesis makes — an aldehyde condensed with
+malononitrile, a methoxy replaced by a dialkylamino. The **classic
+isosteres** come from the medicinal-chemistry replacement tables (Patani and
+LaVoie, Chem. Rev. 96, 3147 (1996); Meanwell, J. Med. Chem. 54, 2529
+(2011)), restricted to the ones that keep a chromophore conjugated.
+
+A rule file has one failure mode the loader cannot catch. A malformed line
+is refused with its line number; a line that compiles to a pattern matching
+nothing a chromophore has loads cleanly, registers as an operator, and
+contributes nothing to every space built from the file. So the suite fires
+each rule at the reference systems the header cites and fails the rule that
+reaches none of them: a dead rule cannot ship.
+
+### Measured: the ladder from DANS and from its aldehyde
+
+beta_HRS in 1e-30 esu, response chain of this package, 2026-12-31, single
+embedded conformer. Two seeds (DANS and the aldehyde that replaces its nitro
+group), one rule each, 25 products, every one measured:
+
+| product of one rule | beta_HRS |
+| --- | --- |
+| **thiobarbituric acceptor (from the aldehyde)** | **622.07** |
+| dicyanovinyl acceptor (Knoevenagel, from the aldehyde) | 373.07 |
+| imine bridge, donor nitrogen first (D-N=CH-A) | 353.57 |
+| diphenylamino donor | 315.94 |
+| thiophene-2,5-diyl instead of the vinylene bridge | 304.30 |
+| pyrrolidino donor | 255.01 |
+| tricyanofuran acceptor (from the aldehyde) | 246.44 |
+| morpholino donor | 237.84 |
+| DANS — the seed | 230.90 |
+| thiocarbonyl instead of the aldehyde | 229.71 |
+| cyanoacrylate ester (from the aldehyde) | 224.75 |
+| azo bridge | 222.78 |
+| ethynylene bridge | 167.42 |
+| the aldehyde — the second seed | 136.24 |
+| carbazol-9-yl donor | 115.55 |
+| nitrile acceptor | 98.85 |
+| imine bridge, acceptor nitrogen first (D-CH=N-A) | 76.31 |
+| methylsulfonyl acceptor | 63.74 |
+
+Four things in that table are worth more than the ordering.
+
+**The best product is 2.7 times the seed**, and it comes from two rules in
+series: the nitro group is replaced by an aldehyde (down to 136.24), and the
+aldehyde is condensed to the thiobarbituric acceptor (622.07). A ladder that
+goes down before it goes up is exactly what a single greedy step cannot
+find, and the rule file makes both steps available in one space.
+
+**One rule, two directions, a factor of 4.6.** The imine rule has two
+products on the same parent, because an imine is directional: with the
+nitrogen on the donor ring 353.57, with it on the acceptor ring 76.31. The
+rule does not choose; the space holds both and the oracle decides.
+
+**A standard TADF donor is a poor NLO donor, measured.** Carbazol-9-yl is
+the donor of half the TADF literature, and on this chromophore it measures
+115.55 — half the dimethylamino seed. The same reason explains both: the
+carbazole nitrogen is twisted out of the ring plane and conjugates weakly,
+which is what a small singlet-triplet gap wants and what a large first
+hyperpolarisability does not. One library serves both tasks because the
+oracle, not the library, says which exchange was good.
+
+**The chain agrees with itself across campaigns.** The dicyanovinyl product
+here measures 373.07, the same molecule measured 373.07 as a crossover
+parent in the section below, from a different seed and a different source.
+
+Two caveats stay with the table. Every value is one embedded conformer, so
+the flexible products (the cyanoacrylate ester, the tricyanofuran) deserve a
+conformer search before their numbers are quoted; the tricyanofuran acceptor
+at 246.44 is below where the published ordering would put it, and the longer
+bridge it brings is the first thing to check. And the response chain is a
+non-resonant estimate at 1064 nm on an xTB geometry: it ranks, it does not
+predict a measurement.
+
 ## Scaffold hopping — a whole ring system, exchanged
 
 Replacing a ring system in the conjugated path needed **no new source and no
