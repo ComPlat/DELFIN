@@ -242,7 +242,6 @@ def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
     is over the SENT sequence AND the server it is sent to: a person approves
     what will happen, where, and the skipped steps are reported in the refusal
     list of the same document.
-
     The model comes through ``record.to_chemotion`` -- the SAME named model
     ``write_import`` writes to ``chemotion_import.zip`` and the upload's
     docstring names; calling ``chemotion.build_import`` directly here left
