@@ -21,8 +21,9 @@ each member's worktree.
 * ``a_resumed_member_keeps_its_policy`` -- ``_launch_resume`` re-binds the
   policy; the file still holds the patterns after a resume. RED on main:
   nothing is ever written, so there is nothing to keep.
-* controls that pass on BOTH trees (an ordinary member id is refused for its
-  real reason, not the policy's; the settings merge itself is tighten-only).
+* controls that pass on BOTH trees (an ordinary member id is NOT refused by
+  the fail-closed rule AND carries the common policy -- measured through the
+  written file; the settings merge itself is tighten-only).
 
 Every claim is read back from the file the product wrote, through
 ``kit_settings.load`` on the worktree -- the same read the member's own
@@ -35,7 +36,7 @@ import json
 import pytest
 
 from delfin.agent import kit_settings
-from delfin.agent.swarm import launch, policy, wave
+from delfin.agent.swarm import launch, policy, stages, wave
 from delfin.agent.swarm import mcp_server as M
 
 # The fixture and the task builder, reused under their own names so pytest
@@ -122,6 +123,30 @@ def test_a_resumed_member_keeps_its_policy(waves, monkeypatch):
         "the resumed member lost its role policy")
 
 
+def test_the_policy_file_the_launch_writes_is_not_uncommitted_work(waves):
+    """The stage must not read the settings file this package writes as
+    uncommitted work: a member whose only change is the policy file goes
+    final, not resumed.
+
+    RED on the base for the reason this file names: ``stages.uncommitted``
+    counted ``<worktree>/.delfin/settings.json`` as work left uncommitted, so
+    every ended member was resumed instead of going final. The exemption
+    that fixes it (``stages.py`` line 602) is measured here: with the
+    condition negated, the settings file is listed and the assertion below
+    fails -- the mutant is killed by this test alone.
+    """
+    tasks = [_task("zz-dirty-check", "build", role="builder")]
+    out = M.h_start("rd", tasks, str(waves["repo"]), stages_on=False)
+    assert '"error"' not in out, out
+    wt = wave.run_dir("rd") / "zz-dirty-check"
+    # the launch wrote the policy file: the one thing the worktree now holds
+    assert (wt / ".delfin" / "settings.json").exists(), (
+        "the policy file was never written")
+    dirty = stages.uncommitted(str(wt), "main")
+    assert not any(p.startswith(".delfin/") for p in dirty), (
+        f"the stage reads the policy file as uncommitted work: {dirty}")
+
+
 # -- controls: green on BOTH trees ------------------------------------------------
 
 def test_an_unknown_role_key_is_not_silently_the_builder(waves):
@@ -164,15 +189,22 @@ def _settings_by_path(wt) -> list:
 
 def test_an_ordinary_member_id_is_not_refused_by_the_policy(waves):
     """The wave vocabulary's ordinary member (an id of no known shape, e.g.
-    ``m1``) is NOT refused by the fail-closed rule: the start succeeds.
+    ``m1``) is NOT refused by the fail-closed rule: the start succeeds, and
+    the member carries the common policy set written into its worktree.
 
-    A CONTROL that is green on BOTH trees: on the base every member starts
-    without any policy, so the start succeeds; on the branch the ordinary
-    member carries the common policy set and still starts. What it kills is
-    a mutant that refuses ordinary members (or every id) -- the fail-closed
-    rule must not swallow the members the wave vocabulary does not name a
-    role for. The role-specific patterns are proven by the tests above, not
-    here, so this stays green where the base is green."""
+    A CONTROL that is green on BOTH trees: the start succeeds where the base
+    also starts (there, without any policy). What it kills is a mutant that
+    refuses ordinary members -- the fail-closed rule must not swallow the
+    members the wave vocabulary does not name a role for. The role-specific
+    patterns are proven by the tests above; measured here is only that the
+    ordinary member starts AND that the settings file this package writes
+    exists for it (the base writes no file at all, so this half is red
+    there -- the reason this file names).
+    """
     out = M.h_start("ro", [_task("m1", "work")], str(waves["repo"]), stages_on=False)
     assert '"error"' not in out, f"the ordinary member was refused: {out}"
     assert "m1" in wave.load_state("ro")["agents"], "the ordinary member did not start"
+    deny = _settings(waves, "ro", "m1")["deny_patterns"]
+    for pattern in policy.deny_patterns_for("builder"):
+        assert pattern in deny, (
+            f"the ordinary member lacks the common pattern {pattern!r}")
