@@ -33,6 +33,7 @@ from . import (
     friction,
     guard,
     landing_state,
+    member_objects,
     resume_refusal,
     run_gate,
     run_orphans,
@@ -256,6 +257,7 @@ def h_review(run: str, member: str) -> str:
             raise wave.WaveError(f"{run}/{member} was never started")
         wt = Path(a["worktree"])
         base = str((a.get("task") or {}).get("base") or "origin/main")
+        member_objects.import_run(run, st)     # its commits, every id rehashed
 
         def git(*args):
             from delfin.agent import safe_git

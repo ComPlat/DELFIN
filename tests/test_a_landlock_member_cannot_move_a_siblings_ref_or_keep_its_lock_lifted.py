@@ -40,7 +40,7 @@ import pytest
 import conftest
 from delfin.agent import api_client as A
 from delfin.agent import shell_sandbox
-from delfin.agent.swarm import guard, member_refs, ref_guard, stages, wave
+from delfin.agent.swarm import guard, member_objects, member_refs, ref_guard, stages, wave
 
 GIT_ENV = {**os.environ,
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
@@ -55,7 +55,8 @@ args = sys.argv[1:]
 wt = args[args.index("--cwd") + 1]
 brief = args[args.index("-p") + 1]
 words = dict(w.split("=", 1) for w in brief.split() if "=" in w)
-keep = ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL", "DELFIN_MEMBER_REF")
+keep = ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL", "DELFIN_MEMBER_REF",
+        "DELFIN_MEMBER_OBJECTS", "DELFIN_MEMBER_SHARED_OBJECTS", "DELFIN_MEMBER_WORKTREE")
 open(wt + ".env.json", "w").write(json.dumps({k: os.environ.get(k, "") for k in keep}))
 time.sleep(float(words.get("SLEEP", "0")))
 print(json.dumps({"type": "result", "stop_reason": "done", "session_id": "s",
@@ -157,7 +158,8 @@ def _tip(w, branch):
 
 
 def _tick():
-    for k in ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL", "DELFIN_MEMBER_REF"):
+    for k in ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL", "DELFIN_MEMBER_REF",
+              "DELFIN_MEMBER_OBJECTS", "DELFIN_MEMBER_SHARED_OBJECTS", "DELFIN_MEMBER_WORKTREE"):
         os.environ.pop(k, None)
     A._GIT_ROOTS_CACHE.clear()
     return guard.tick(start_tasks=False)
@@ -218,6 +220,7 @@ def test_the_member_still_commits_under_landlock_on_its_own_ref(waves):
     run = _member_commit(waves, "n2", "a")
     assert run.returncode == 0, run.stderr
     assert _tip(waves, "wave/n2/a/head") != before
+    member_objects.import_run("n2")          # what the tick does before a read
     assert "own work" in _git(waves["repo"], "log", "--oneline", "-1", "wave/n2/a/head")
 
 
@@ -473,6 +476,7 @@ def test_the_bubblewrap_cage_keeps_working_on_the_new_layout(waves):
         wt, perms, mode="bwrap")
     run = subprocess.run(argv, cwd=wt, env={**GIT_ENV, "HOME": str(waves["home"])},
                          capture_output=True, text=True, timeout=120)
+    member_objects.import_run("bw")          # what the tick does before a read
     assert "mine" in _git(waves["repo"], "log", "--oneline", "-1", ag["a"]["branch"]), run.stderr
     assert _tip(waves, ag["b"]["branch"]) == sib
 

@@ -68,7 +68,7 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               host_headroom, ref_guard, stall_reader, startable, wave)
+               host_headroom, member_objects, ref_guard, stall_reader, startable, wave)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1231,6 +1231,9 @@ def _tick(start_tasks: bool) -> dict:
     # loop and the queued resume waited behind a younger task (2026-12-01).
     did["resumes"] = []
     everyone, cfg = wave.live_members(), wave.settings()
+    # The members' commits into the shared store, every id rehashed, and the
+    # store's own check (member_objects): before any stage reads a branch.
+    objects = member_objects.tick(wave.runs_oldest_first())
     for run in wave.runs_oldest_first():
         rd: dict = {}
         try:
@@ -1247,6 +1250,8 @@ def _tick(start_tasks: bool) -> dict:
                 rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
+        rd.update(objects.get(run) or {})
+        held = rd.get("objects_held", "")
         # What the Landlock cage cannot hold, checked outside it (ref_guard):
         # before the stage, so a held member is neither resumed nor final.
         try:
@@ -1254,7 +1259,7 @@ def _tick(start_tasks: bool) -> dict:
                 run, live={m["id"] for m in everyone if m["run"] == run})
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        if state.get("stages"):
+        if state.get("stages") and not held:     # a store failing its check is read by none
             try:
                 rd["stage"] = stages.advance(run)
             except wave.WaveError as exc:

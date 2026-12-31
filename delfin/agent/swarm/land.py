@@ -56,6 +56,7 @@ from typing import NamedTuple, Optional
 #: the same function. Read as a module, not ``from ... import name``, so a
 #: test that patches the derivation patches it for both callers.
 from . import gate_python
+from . import member_objects
 from delfin.agent import pre_pr_check as _whole_tree_guards
 #: The ONE trailer policy: this stage checks and composes through it rather
 #: than carrying a second definition of the line.
@@ -4214,6 +4215,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             log(f"{run}: skipped -- the run says land: none")
             continue
         repo = Path(st.get("repo") or ".")
+        member_objects.import_run(run, st)     # the members' commits, every id rehashed
         for tid, a in sorted(st["agents"].items()):
             if only and tid not in only:
                 continue
