@@ -258,6 +258,9 @@ def h_review(run: str, member: str) -> str:
         wt = Path(a["worktree"])
         base = str((a.get("task") or {}).get("base") or "origin/main")
         member_objects.import_run(run, st)     # its commits, every id rehashed
+        held = member_objects.shared_store_held(st.get("repo"))
+        if held:
+            raise wave.WaveError(f"the shared git objects fail their check: {held}")
 
         def git(*args):
             from delfin.agent import safe_git

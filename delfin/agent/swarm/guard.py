@@ -1241,17 +1241,17 @@ def _tick(start_tasks: bool) -> dict:
         except Exception as exc:                  # a drain that cannot run is said
             did["resumes"].append({"error": f"{type(exc).__name__}: {str(exc)[:160]}"})
         state = wave.load_state(run)
+        rd.update(objects.get(run) or {})
+        held = rd.get("objects_held", "")      # a store failing its check is read by none
         # Only a run started through this interface (wave_start sets it) is
         # driven: the root may hold runs another tool started, and their
-        # queued tasks are not this tick's to launch.
-        if start_tasks and state.get("driven") is True:
+        # queued tasks are not this tick's to launch. A start checks out.
+        if start_tasks and state.get("driven") is True and not held:
             try:
                 tasks = json.loads((wave.run_dir(run) / "tasks.json").read_text())
                 rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
-        rd.update(objects.get(run) or {})
-        held = rd.get("objects_held", "")
         # What the Landlock cage cannot hold, checked outside it (ref_guard):
         # before the stage, so a held member is neither resumed nor final.
         try:
@@ -1259,7 +1259,7 @@ def _tick(start_tasks: bool) -> dict:
                 run, live={m["id"] for m in everyone if m["run"] == run})
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        if state.get("stages") and not held:     # a store failing its check is read by none
+        if state.get("stages") and not held:
             try:
                 rd["stage"] = stages.advance(run)
             except wave.WaveError as exc:

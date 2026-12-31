@@ -737,6 +737,80 @@ def test_a_directory_swapped_in_after_the_listing_is_checked(world, tmp_path, mo
     assert not res["ok"], res
 
 
+# -- a store failing its check is read by nothing: start, stage, land, review ---
+
+def _quiet_tick(monkeypatch, tmp_path, held: str) -> dict:
+    """``guard._tick`` up to its runs' loop with every other pass stubbed,
+    one driven run with a queued task and a stage; what the loop called."""
+    from delfin.agent.swarm import (autoscale, guard, host_headroom, ref_guard,
+                                    stages, startable, wave)
+    called: dict = {"start": 0, "stage": 0}
+
+    class Past(Exception):
+        pass
+
+    (tmp_path / "tasks.json").write_text("[]")
+    for mod, name, fn in (
+            (wave, "_sweep_real_runs", lambda: []), (guard, "_load", lambda: {}),
+            (guard, "_limits", lambda: {}), (guard, "_flag", lambda: tmp_path / "no-flag"),
+            (guard, "store_unreadable", lambda: False), (wave, "root", lambda: tmp_path),
+            (guard, "outside_envelope", lambda: ""), (wave, "live_members", lambda: []),
+            (guard, "own_cpu_share", lambda *a: 0.0),
+            (autoscale, "shared_index", lambda: {}), (autoscale, "tick_step", lambda *a, **k: {}),
+            (guard, "_honeytoken", lambda: {}), (host_headroom, "tick", lambda m: {}),
+            (guard, "_capacity_it", lambda *a, **k: {}), (guard, "_member_scan", lambda now: []),
+            (guard, "_holds", lambda *a, **k: {}), (guard, "_save", lambda st: None),
+            (guard, "_resume_after_a_reboot", lambda st: []), (wave, "settings", lambda: {}),
+            (wave, "runs_oldest_first", lambda: ["w999"]), (wave, "drain_resumes", lambda: []),
+            (wave, "load_state", lambda run: {"driven": True, "stages": [{"x": 1}]}),
+            (wave, "run_dir", lambda run: tmp_path),
+            (MO, "tick", lambda runs: {"w999": {"objects_held": held}} if held else {}),
+            (startable, "start_or_why_not",
+             lambda *a: called.__setitem__("start", called["start"] + 1) or {}),
+            (ref_guard, "check_run", lambda *a, **k: []),
+            (stages, "advance", lambda run: called.__setitem__("stage", called["stage"] + 1)),
+            (wave, "observe", lambda run: [])):
+        monkeypatch.setattr(mod, name, fn)
+
+    def past(*a, **k):
+        raise Past()
+    monkeypatch.setattr(guard, "find_stalls", past)
+    with pytest.raises(Past):
+        guard._tick(True)
+    return called
+
+
+def test_a_held_store_starts_no_task_and_advances_no_stage(monkeypatch, tmp_path):
+    """A start checks a worktree out of the shared store: held, it waits like
+    the stage (the tick held only ``stages.advance``)."""
+    assert _quiet_tick(monkeypatch, tmp_path, "") == {"start": 1, "stage": 1}
+    assert _quiet_tick(monkeypatch, tmp_path, "loose object x: forged") == {"start": 0, "stage": 0}
+
+
+def test_a_held_store_lands_nothing(monkeypatch, tmp_path):
+    from delfin.agent.swarm import land
+    (tmp_path / "w999").mkdir()
+    (tmp_path / "w999" / "state.json").write_text(json.dumps(
+        {"repo": str(tmp_path), "agents": {"t1": {"worktree": str(tmp_path / "nowhere")}}}))
+    monkeypatch.setattr(land, "ROOT", tmp_path)
+    monkeypatch.setattr(MO, "import_run", lambda run, st: {})
+    monkeypatch.setattr(MO, "shared_store_held", lambda repo: "loose object x: forged")
+    got = land.land(["w999"], log=lambda *a: None)
+    assert got == [{"run": "w999", "id": "t1", "outcome": "skipped",
+                    "why": "loose object x: forged"}], got
+
+
+def test_a_held_store_is_not_reviewed(monkeypatch, tmp_path):
+    from delfin.agent.swarm import mcp_server, run_gate, wave
+    monkeypatch.setattr(run_gate, "require_started", lambda run: tmp_path)
+    monkeypatch.setattr(wave, "load_state", lambda run: {
+        "repo": str(tmp_path), "agents": {"t1": {"worktree": str(tmp_path), "branch": "b",
+                                                 "log": str(tmp_path / "log")}}})
+    monkeypatch.setattr(MO, "import_run", lambda run, st: {})
+    monkeypatch.setattr(MO, "shared_store_held", lambda repo: "loose object x: forged")
+    got = json.loads(mcp_server.h_review("w999", "t1"))
+    assert "fail their check" in got.get("error", ""), got
+
 
 def _forged_one_object_pack(world, claimed: str, content: bytes) -> None:
     """A pack of ``content`` beside an index naming it ``claimed``: a forgery

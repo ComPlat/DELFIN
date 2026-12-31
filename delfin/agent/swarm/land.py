@@ -4216,6 +4216,12 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             continue
         repo = Path(st.get("repo") or ".")
         member_objects.import_run(run, st)     # the members' commits, every id rehashed
+        held = member_objects.shared_store_held(st.get("repo"))
+        if held:                               # a store failing its check is read by none
+            log(f"{run}: held -- {held}")
+            results += [{"run": run, "id": tid, "outcome": "skipped", "why": held}
+                        for tid in sorted(st["agents"]) if not only or tid in only]
+            continue
         for tid, a in sorted(st["agents"].items()):
             if only and tid not in only:
                 continue
