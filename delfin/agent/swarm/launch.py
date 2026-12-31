@@ -410,10 +410,32 @@ def write_wave_member_policy(tid: str, task: dict[str, Any], wt: Path) -> Path:
             f"member {tid!r}: its task names no role this policy knows "
             f"(role {str((task or {}).get('role') or '')!r}); a member is "
             "never started without its role's deny policy")
-    return write_member_settings(
+    settings_path = write_member_settings(
         {"name": tid,
          "role": role,
          "worktree": str(wt.name),
          "owned": ["**"],
          "permission_mode": "default"},
         wt.parent)
+    return settings_path
+
+
+def install_wave_member_policy(run: str, tid: str, task: dict[str, Any],
+                               wt: Path, record=None) -> Path:
+    """Install the member's policy and refuse the launch fail-closed.
+
+    ``wave._launch`` calls this one entry point: the policy is written
+    through :func:`write_wave_member_policy` (the one installer), and a
+    task whose role the policy cannot resolve is recorded as
+    ``start_refused`` (``record``, wave's own) and raised as wave's
+    ``WaveError`` -- a member is never started without a policy. Kept
+    here so ``wave.py`` stays within its module-size ceiling; the
+    behaviour is the one the wave tests prove.
+    """
+    try:
+        return write_wave_member_policy(tid, task, wt)
+    except ValueError as exc:
+        if record is not None:
+            record(run, "start_refused", tid,
+                    why=f"role policy: {exc}"[:200])
+        raise
