@@ -154,7 +154,7 @@ def test_choices_with_nothing_to_choose_are_off_and_say_why(tab):
 def test_the_start_smiles_goes_with_the_builders_converter(tab, capsys):
     refs, ctx = tab
     _built(refs)
-    refs['build_method'].value = 'CONVERT'
+    refs['build_method'].value = 'QUICK'
     compute = refs['compute']
     compute.buttons['smiles'].value = True
     assert compute.chosen == 'smiles'
@@ -162,9 +162,9 @@ def test_the_start_smiles_goes_with_the_builders_converter(tab, capsys):
     assert len(ctx.backend.calls) == 1, _out(refs, capsys)
     assert (ctx.calc_dir / 'w' / 'input.txt').read_text().strip() == 'O'
     control = (ctx.calc_dir / 'w' / 'CONTROL.txt').read_text()
-    assert 'smiles_converter=NORMAL' in control
+    assert 'smiles_converter=QUICK' in control
     # The CONTROL in the form is the user's: only the job's copy carries it.
-    assert 'smiles_converter=NORMAL' not in refs['control_widget'].value
+    assert 'smiles_converter=QUICK' not in refs['control_widget'].value
 
 
 def test_an_edit_stays_with_its_frame_and_is_what_is_sent(tab, capsys):

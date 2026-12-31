@@ -30,9 +30,9 @@ DELFIN_ENTRY = "delfin"
 BUILD_VALUES = [value for _label, value, _button, _converter in BUILD_METHODS]
 
 #: The CONTROL's ``smiles_converter`` value -> the builder it stands for:
-#: ``NORMAL`` is CONVERT's converter, ``AUTO`` its own builder, and a builder
-#: without a converter (UFF) never reaches the CONTROL (submit_form.py:352 —
-#: "None where none does").
+#: ``AUTO`` is its own builder, and a preview-only method (Convert,
+#: Convert + UFF: no converter) never reaches the CONTROL (submit_form
+#: BUILD_METHODS, "None where none does"); a line set to NORMAL names itself.
 _CONVERTER_TO_BUILD: Dict[str, str] = {
     converter_for(value): value for value in BUILD_VALUES
     if converter_for(value)
@@ -112,7 +112,8 @@ def control_builder(control_text: str) -> str:
     unset, the PRESET's fill (``control_validator.preset_fills``, which the
     validator applies before anything reads the key); unset without a PRESET,
     NORMAL — the pipeline's default (``pipeline._resolve_smiles_converter``).
-    Named as the step-② builder it stands for (NORMAL is CONVERT); a value
+    Named as the step-② builder it stands for (a converter without one,
+    NORMAL since Convert is a preview only, names itself); a value
     the converter vocabulary does not hold is named as written.
     """
     text = str(control_text or "")
@@ -132,13 +133,20 @@ def builder_into(control_text: str, step2_method: str) -> str:
     One truth (user, 24.12.2026): the CONTROL's ``smiles_converter`` line is
     the builder. Only where that line is still open (absent, empty or a
     ``[choice list]``) does the step-② builder go in, so a SMILES never
-    meets a choice list at validation; a set line, and a method without a
-    job converter (UFF), leave the text byte for byte.
+    meets a choice list at validation; a set line leaves the text byte for
+    byte.  A preview-only method (Convert, Convert + UFF: no job converter)
+    puts no builder of its own in: an open line gets the builder the CONTROL
+    names without it, its PRESET's (AUTO under STANDARD, ``control_builder``),
+    and stays open without a PRESET.
     """
     text = str(control_text or "")
-    converter = converter_for(step2_method)
-    if not converter or value_of(text, "smiles_converter"):
+    if value_of(text, "smiles_converter"):
         return text
+    converter = converter_for(step2_method)
+    if not converter:
+        converter = str(preset_fills(parse(text)).get("smiles_converter") or "")
+        if not converter:
+            return text
     return set_control_value(text, "smiles_converter", converter)
 
 
@@ -172,8 +180,8 @@ def why_step2_and_the_line_differ(step2_method: str, control_text: str) -> str:
     line = value_of(control_text, "smiles_converter")
     if converter_for(step2_method) or not line:
         return ""
-    return (f"Step ② {step2_method} builds here only; a SMILES the job builds "
-            f"uses smiles_converter={line}")
+    return (f"Step ② {step2_method} is a preview: it builds here only; a SMILES "
+            f"the job builds uses smiles_converter={line}")
 
 
 def job_route(batch: bool, batch_has_smiles: Callable[[], bool], compute: str,

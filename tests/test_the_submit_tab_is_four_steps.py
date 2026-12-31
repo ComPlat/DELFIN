@@ -95,7 +95,8 @@ def test_the_job_name_is_the_formula_in_a_free_folder():
 def test_every_build_method_names_a_button_and_a_converter():
     values = [value for _l, value, _b, _c in sf.BUILD_METHODS]
     assert values[0] == "AUTO" and len(set(values)) == len(values)
-    assert sf.converter_for("CONVERT") == "NORMAL" and sf.converter_for("UFF") is None
+    # Convert and Convert + UFF are previews only (31.12.2026): no job converter
+    assert sf.converter_for("CONVERT") is None and sf.converter_for("UFF") is None
     assert sf.offers_the_cluster("MANTA", True) and not sf.offers_the_cluster("MANTA", False)
     assert not sf.offers_the_cluster("QUICK", True)
 
@@ -316,10 +317,12 @@ def test_step2_writes_the_builder_line_of_the_field(tab):
     control = refs["control_widget"]
     refs["build_method"].value = "MANTA"
     assert _converter_lines(control.value) == ["smiles_converter=MANTA"]
-    refs["build_method"].value = "CONVERT"
-    assert _converter_lines(control.value) == ["smiles_converter=NORMAL"]
-    refs["build_method"].value = "UFF"                     # no job converter: no write
-    assert _converter_lines(control.value) == ["smiles_converter=NORMAL"]
+    refs["build_method"].value = "QUICK"
+    assert _converter_lines(control.value) == ["smiles_converter=QUICK"]
+    refs["build_method"].value = "UFF"                     # a preview: no write
+    assert _converter_lines(control.value) == ["smiles_converter=QUICK"]
+    refs["build_method"].value = "CONVERT"                 # a preview: no write
+    assert _converter_lines(control.value) == ["smiles_converter=QUICK"]
 
 
 def test_the_builder_line_of_the_field_moves_step2(tab):
@@ -327,8 +330,11 @@ def test_the_builder_line_of_the_field_moves_step2(tab):
     control, method = refs["control_widget"], refs["build_method"]
     control.value = set_control_value(control.value, "smiles_converter", "RXEMBED")
     assert method.value == "RXEMBED"
+    control.value = set_control_value(control.value, "smiles_converter", "QUICK")
+    assert method.value == "QUICK"
+    # NORMAL has no step-② builder since Convert is a preview: step ② stays
     control.value = set_control_value(control.value, "smiles_converter", "NORMAL")
-    assert method.value == "CONVERT"
+    assert method.value == "QUICK"
     control.value = set_control_value(control.value, "smiles_converter", "GUPPY")
     assert method.value == "MANTA"
     assert _converter_lines(control.value) == ["smiles_converter=GUPPY"]  # not rewritten
