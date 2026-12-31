@@ -464,6 +464,7 @@ def _bang_tokens(
     qmmm_range: Optional[Tuple[int, int]],
     broken_sym: str,
     pass_wavefunction: str,
+    n_atoms: Optional[int] = None,
 ) -> List[str]:
     """The '!' line tokens, in the classic writer's assembly order.
 
@@ -477,7 +478,7 @@ def _bang_tokens(
     """
     from delfin.common.solvation import build_solvation_keyword
     from delfin.common.control_validator import resolve_occupier_compare
-    from delfin.occupier import _is_composite_3c
+    from delfin.occupier import _is_composite_3c, occupier_geometry_keywords
 
     found_metals = list(config.get("_found_metals") or [])
     main_basis, _metal_basis, rel_token, aux_jk_token = _occupier_fob_level_of_theory(
@@ -488,6 +489,8 @@ def _bang_tokens(
     initial_guess = (str(config.get("initial_guess", "")).split() or [""])[0]
     freq_flag = "FREQ" if resolve_occupier_compare(dict(config)) == "G" else ""
     functional_str = str(config["functional"])
+    # geom_opt_OCCUPIER; for a single atom a single point (occupier.py)
+    geometry = occupier_geometry_keywords(config, n_atoms if n_atoms is not None else 0)
 
     tokens: List[str] = []
     if qmmm_range:
@@ -497,7 +500,7 @@ def _bang_tokens(
         tokens.append(functional_str)
         for extra in (
             implicit,
-            str(config.get("geom_opt_OCCUPIER", config.get("geom_opt", ""))),
+            geometry,
             str(config.get("ri_jkx", "")),
         ):
             if extra:
@@ -511,7 +514,7 @@ def _bang_tokens(
             str(config.get("ri_jkx", "")),
             aux_jk_token,
             implicit,
-            str(config.get("geom_opt_OCCUPIER", config.get("geom_opt", ""))),
+            geometry,
         ])
     if freq_flag:
         tokens.append(freq_flag)
@@ -707,6 +710,7 @@ def write_occupier_fob_opi_input(
         qmmm_range=qmmm_range,
         broken_sym=broken_sym,
         pass_wavefunction=pass_wavefunction,
+        n_atoms=len(atoms),
     )
 
     # ---- assemble the OPI Input --------------------------------------
