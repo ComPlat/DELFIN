@@ -155,3 +155,10 @@ def test_only_the_named_write_tools_are_judged_by_their_quote():
     staged = json.dumps({"status": "staged", "diff_excerpt": diff})
     assert F.needs_fence("notebook_edit", staged)
     assert not F.needs_fence("task_get", staged)
+    # A staged new file's excerpt starts at its file headers: the
+    # ``--- a/`` line is a header, not a removed line of the file.
+    staged_new = json.dumps({"status": "staged", "diff_excerpt": (
+        "--- a/fresh.md\n+++ b/fresh.md\n@@ -0,0 +1,2 @@\n+a\n+b")})
+    assert not F.needs_fence("write_file", staged_new)
+    # An envelope is read past leading whitespace.
+    assert F.needs_fence("edit_file", "\n" + staged)
