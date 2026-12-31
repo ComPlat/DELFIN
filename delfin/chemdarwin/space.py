@@ -1054,6 +1054,122 @@ class FragmentSource:
         return SourceOutcome(found=tuple(found), raw=attempts)
 
 
+#: How many products one matched-pair proposal returns at most. A mined
+#: table applied to a parent is combinatorial in (cuts x replacements): a
+#: table mined from a few dozen chromophores already offers hundreds, so
+#: the source stops at a bound it names in the record through ``omitted``.
+MAX_MATCHED_PAIR_PRODUCTS = 200
+
+MMP_PREFIX = "mmp:"
+
+
+class MatchedPairSource:
+    """A molecule SET as a space source: ``mmp:<path>``.
+
+    The counterpart of ``ruleset:<path>``. A rule file says which
+    replacements the literature makes; this source works out which
+    replacements a DATA SET makes, by matched molecular pair analysis
+    (Hussain and Rea 2010; the indexing and the size discipline follow
+    mmpdb, Dalke, Hert and Kramer 2018), and offers those. The mining is
+    in :mod:``delfin.chemdarwin.matched_pairs``; what is here is the
+    source contract around it.
+
+    Why it is worth having beside the curated file: the file carries what
+    somebody wrote down, and a user's own series carries what their group
+    actually makes -- including the replacements nobody published. The two
+    are the same KIND of knowledge and the space records which it used, so
+    a mined product is never mistaken for a cited one: the rule in the
+    record carries the support, the number of distinct contexts the
+    transformation was seen in.
+
+    The support floor is what keeps the space worth measuring. A
+    transformation seen in ONE context is an observation about one
+    molecule; the default floor of two is the lowest number that is not
+    that, and the record names the floor the space was built with.
+
+    ``needs_data`` refuses a caller who named no file, the same contract
+    the rule-set, fragment and CReM sources have.
+    """
+
+    #: What a space record adds for this source: the file it mined, the
+    #: sha256 of its bytes, the floor and the size bound it mined under,
+    #: and what the mining found.
+    record_provenance: dict
+
+    def __init__(self, path: "str | Path | None" = None, *,
+                 min_support: int | None = None,
+                 max_variable_heavy: int | None = None,
+                 max_products: int = MAX_MATCHED_PAIR_PRODUCTS) -> None:
+        from .matched_pairs import (DEFAULT_MAX_VARIABLE_HEAVY,
+                                    DEFAULT_MIN_SUPPORT)
+
+        self.name = (f"{MMP_PREFIX}{path}" if path is not None
+                     else MMP_PREFIX.rstrip(":") + ":")
+        self.parents_wanted = 1
+        self.max_products = int(max_products)
+        self.min_support = (DEFAULT_MIN_SUPPORT if min_support is None
+                            else int(min_support))
+        self.max_variable_heavy = (
+            DEFAULT_MAX_VARIABLE_HEAVY if max_variable_heavy is None
+            else int(max_variable_heavy))
+        self.record_provenance = {}
+        self.transformations = None
+        if path is None:
+            self.needs_data = ("the path to a file of molecules, one SMILES "
+                               f"per line, as in {MMP_PREFIX}/path/to/"
+                               "series.smi")
+            return
+        from .matched_pairs import (load_molecules_with_digest,
+                                    mine_transformations)
+        # Read and mined HERE, at construction, in ONE read: a line RDKit
+        # cannot read is refused with its file and 1-based number before
+        # the build touches a seed, and the digest in the record is of the
+        # bytes these transformations were mined from -- not of a second
+        # read of a path somebody replaced in between.
+        molecules, digest = load_molecules_with_digest(path)
+        self.transformations = mine_transformations(
+            molecules, min_support=self.min_support,
+            max_variable_heavy=self.max_variable_heavy)
+        self.needs_data = None
+        self.record_provenance = {
+            "file": str(path),
+            "sha256": digest,
+            "molecules": self.transformations.molecules,
+            "shared_contexts": self.transformations.contexts,
+            "transformations": self.transformations.pairs,
+            "min_support": self.min_support,
+            "max_variable_heavy": self.max_variable_heavy,
+        }
+
+    def propose(self, parents: Sequence[Candidate],
+                rng: random.Random) -> SourceOutcome:
+        from .matched_pairs import apply_transformations
+
+        parent = parents[0]
+        if self.transformations is None:
+            return SourceOutcome(
+                reason=f"{self.name}: no molecule file was named")
+        if not self.transformations.table:
+            return SourceOutcome(
+                reason=(f"{self.name}: the file holds no transformation "
+                        f"seen in {self.min_support} or more contexts"))
+        products, attempted, omitted = apply_transformations(
+            parent.smiles, self.transformations,
+            max_products=self.max_products)
+        if not products:
+            return SourceOutcome(
+                raw=attempted,
+                reason=(f"{self.name}: none of the "
+                        f"{self.transformations.pairs} mined "
+                        f"transformation(s) applies to {parent.smiles}"))
+        # The support travels WITH the transformation: a reader of the
+        # record must be able to tell a replacement seen in two contexts
+        # from one seen in twenty, because that is the whole difference
+        # between a mined rule and a guess.
+        found = tuple((product, f"{rule}  # support {support}")
+                      for product, rule, support in products)
+        return SourceOutcome(found=found, raw=attempted, omitted=omitted)
+
 #: How many assembled molecules one BRICS proposal returns at most. The
 #: assembly is combinatorial in the fragment pool -- two chromophores give a
 #: pool of six pieces and an unbounded enumeration keeps extending biphenyl
@@ -1926,6 +2042,21 @@ def fragment_path(name: str) -> str | None:
     return None
 
 
+def mmp_path(name: str) -> str | None:
+    """The molecule-file path an ``mmp:<path>`` source name carries.
+
+    ``None`` for every other name AND for the unconfigured spellings
+    (``mmp`` / ``mmp:``), exactly as :func:``ruleset_path`` does for its
+    family.
+    """
+    if name == MMP_PREFIX.rstrip(":") or name == MMP_PREFIX:
+        return None
+    if name.startswith(MMP_PREFIX):
+        path = name[len(MMP_PREFIX):]
+        return path if path else None
+    return None
+
+
 def operator_sources() -> tuple[OperatorSource, ...]:
     """Every registered operator as a source, in sorted name order."""
     _ensure_operators_registered()
@@ -1955,7 +2086,8 @@ def source_names() -> list[str]:
                   + [f"selfies:{kind}" for kind in SELFIES_KINDS]
                   + [f"model:{kind}" for kind in MODEL_KINDS]
                   + [RULESET_PREFIX.rstrip(":") + ":<path>",
-                     FRAGMENT_PREFIX.rstrip(":") + ":<path>"])
+                     FRAGMENT_PREFIX.rstrip(":") + ":<path>",
+                     MMP_PREFIX.rstrip(":") + ":<path>"])
 
 
 def get_source(name: str, data: dict[str, str] | None = None) -> Source:
@@ -1994,6 +2126,12 @@ def get_source(name: str, data: dict[str, str] | None = None) -> Source:
     if name == RULESET_PREFIX.rstrip(":") or name.startswith(RULESET_PREFIX):
         path = ruleset_path(name)
         return RuleSetSource(path) if path else RuleSetSource(None)
+    if name == MMP_PREFIX.rstrip(":") or name.startswith(MMP_PREFIX):
+        # Mined at selection time, like a rule file is parsed at selection
+        # time: an unreadable file answers with its line before the build
+        # starts, and the digest in the record is of what was mined.
+        path = mmp_path(name)
+        return MatchedPairSource(path) if path else MatchedPairSource(None)
     if name.startswith(MODEL_PREFIX):
         kind = name.split(":", 1)[1]
         if kind in MODEL_KINDS:

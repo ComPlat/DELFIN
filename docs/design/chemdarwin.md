@@ -972,6 +972,82 @@ because xTB reads the restart file it left there. That predates the guard
 and is why each structure gets its own directory; a fresh work directory
 reproduces to every digit.
 
+## Mined pairs — the transformations a series already made
+
+`ruleset:<path>` offers what the literature wrote down. `mmp:<path>` offers
+what a SET OF MOLECULES did: matched molecular pair analysis (Hussain and
+Rea, *J. Chem. Inf. Model.* **50**, 339 (2010); the indexing and the size
+discipline follow mmpdb, Dalke, Hert and Kramer, *J. Chem. Inf. Model.*
+**58**, 902 (2018)) over the user's own series, which is where the
+replacements nobody published live. The algorithm is theirs, the
+implementation is this package's own over RDKit's `rdMMPA` fragmenter, and
+no new dependency enters for it.
+
+```
+delfin chemdarwin space --seed "CN(C)c1ccc(/C=C/c2ccc([N+](=O)[O-])cc2)cc1" \
+    --source "mmp:/home/me/series/our-chromophores.smi" \
+    --depth 2 --max-molecules 400 --rng-seed 7 --out spaces/mined
+```
+
+The input is a file of SMILES, one per line, with `#` comments — the
+separator being a SPACE and a hash, because a bare `#` is a triple bond and
+splitting on it truncated every nitrile in the first file this read
+(measured on the isostere campaign's own output). The file is read and
+mined ONCE, at selection time: an unreadable line is refused with its
+1-based number before the build touches a seed, and the sha256 in the
+record is of the bytes the transformations were mined from.
+
+Four steps, and the fourth is the one that matters: cut every molecule at
+each single acyclic bond; call the larger half the context and the smaller
+the variable part; index the variable parts by context; and count in how
+many DISTINCT contexts each ordered pair of variable parts was seen — its
+**support**.
+
+### Measured: the support floor is the difference between a space and a pile
+
+Mined from the 27 molecules the isostere campaign produced:
+
+| support floor | transformations offered |
+| --- | --- |
+| 1 | 102 |
+| 2 (the default) | 26 |
+| 3 | 6 |
+| 5 | 4 |
+
+A transformation seen in ONE context is an observation about one molecule.
+The 76 that the default floor removes are exactly that, and they are the
+junk this package exists not to generate. The floor is in the record, so a
+space built at a different one is a different space and says so.
+
+What the mined table then recovers, applied back to the seed it came from:
+the donor ladder (pyrrolidino, morpholino, diphenylamino, carbazol-9-yl)
+and the nitro → formyl acceptor step — **the curated rules, found in the
+data instead of written down**, with the support beside each one (the
+acceptor step at 10 contexts, the donor steps at 2).
+
+### Measured: it travels, and it only travels so far
+
+The table mined from a dimethylamino-stilbene series applied to molecules
+OUTSIDE that series:
+
+| target | products |
+| --- | --- |
+| thiophene-bridged chromophore | 5, all new |
+| 4-nitroaniline | 1 (nitro → formyl) |
+| a carbazolyl-benzonitrile TADF emitter | 0 |
+
+The first row is the point of mining: the donor ladder transplanted onto a
+bridge the series never contained. The third row is its limit, and it is
+the honest reason to mine the user's OWN series — a table mined from one
+family does not reach another family, because the contexts it learned do
+not occur there. Nothing about that is a failure of the method; it is what
+a matched pair is.
+
+**Not built here:** multi-cut pairs (mmpdb indexes two and three cuts,
+which need the context to carry several attachment points), property deltas
+(this package measures the property itself, so a mined delta would be a
+second answer to the question the oracle answers), and any database format —
+the input is a file of SMILES, because that is what a user has.
 ## Conformers — how much of beta is the geometry?
 
 Every beta in this document above this line was measured on ONE embedded
