@@ -44,7 +44,9 @@ def _stub_orca_version(monkeypatch, version_text: str) -> None:
 
     text = (FIXTURES / version_text).read_text(encoding="utf-8")
     monkeypatch.setattr(qm_runtime, "orca_version_output", lambda *a, **k: text)
-    smart_recalc.set_program_version_stamp(None)
+    # reset the process cache; raising=False keeps the helper usable where the
+    # attribute does not exist yet (the base measurement)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
 
 
 def _job(tmp_path: Path) -> tuple[Path, Path]:
@@ -208,7 +210,7 @@ def test_an_unreadable_version_is_stamped_unknown(tmp_path, monkeypatch):
     from delfin import qm_runtime
 
     monkeypatch.setattr(qm_runtime, "orca_version_output", lambda *a, **k: None)
-    smart_recalc.set_program_version_stamp(None)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
     assert smart_recalc.program_version_stamp() == "program=orca version=unknown"
 
 
@@ -227,7 +229,7 @@ def test_unknown_version_reruns_a_job_skipped_under_a_known_version(tmp_path, mo
     from delfin import qm_runtime
 
     monkeypatch.setattr(qm_runtime, "orca_version_output", lambda *a, **k: None)
-    smart_recalc.set_program_version_stamp(None)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
 
     assert run(str(inp), str(out)) is True
     assert len(calls) == 1, "unknown version never skips against a known-version fingerprint"
@@ -249,7 +251,7 @@ def test_unknown_version_reruns_an_old_sidecar_with_a_known_recorded_version(tmp
     from delfin import qm_runtime
 
     monkeypatch.setattr(qm_runtime, "orca_version_output", lambda *a, **k: None)
-    smart_recalc.set_program_version_stamp(None)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
 
     assert run(str(inp), str(out)) is True
     assert len(calls) == 1, "unknown now vs known recorded is not a match"
@@ -260,6 +262,8 @@ def test_unknown_version_reruns_an_old_sidecar_with_a_known_recorded_version(tmp
 # ---------------------------------------------------------------------------
 
 def test_an_unchanged_job_is_skipped(tmp_path, monkeypatch):
+    # CONTROL: passes on main and on the branch -- an unchanged job with an
+    # unchanged input is skipped on both (uses only the API main has).
     _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
     inp, out = _job(tmp_path)
     smart_recalc.store_fingerprint(inp)
