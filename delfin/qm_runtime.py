@@ -721,12 +721,11 @@ def orca_version_output(orca: str | Path | None = None, *,
 
 def orca_version(orca: str | Path | None = None) -> Optional[tuple]:
     """The version of an ORCA, e.g. ``(6, 1, 1)``; ``None`` when there is
-    no ORCA or it does not say. Input as :func:`orca_version_output`."""
-    import re
+    no ORCA or it does not say. Input as :func:`orca_version_output`;
+    the header is read by :func:`delfin.orca_knowledge.versions.banner_version`."""
+    from delfin.orca_knowledge.versions import banner_version
 
-    text = orca_version_output(orca)
-    m = re.search(r"Program Version\s+(\d+)\.(\d+)\.(\d+)", text or "")
-    return tuple(int(g) for g in m.groups()) if m else None
+    return banner_version(orca_version_output(orca), patch_required=True)
 
 
 def check_tools(names: Optional[Sequence[str]] = None) -> list[tuple[str, Optional[ResolvedTool]]]:

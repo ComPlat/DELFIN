@@ -699,6 +699,18 @@ jobs:
           pip install -c .github/ci/constraints-ci.txt pyyaml
           python scripts/claims.py --check
 
+      - name: No licensed program output and no CCDC material in the tree
+        # scripts/license_guard.py over every tracked file of the checked-out
+        # commit (on a pull request the merge with its base, so the files the
+        # change adds are in it). The pre-commit hook runs the same guard on
+        # staged files only where it is installed; this step holds where it
+        # is not. A step here rather than a job: standard library only, under
+        # a minute, and this job also runs on a draft. Exit 1 (a refusal: an
+        # ORCA output, a .gbw/.hess, a CCDC import or data file) fails the
+        # job; single-signature advisories are printed and exit 0.
+        # tests/test_license_guard_runs_on_every_pull_request.py holds the step.
+        run: python scripts/license_guard.py --package
+
   coverage-shard:
     # Nightly and on demand, never on a push. The question it answers --
     # which parts of 344,000 lines no test reaches -- does not change

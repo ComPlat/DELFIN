@@ -4242,7 +4242,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
     -- ``skipped`` for a member whose process is still running (its tree can
     change under the lander; nothing is written into it, it is seen again
-    next pass).
+    next pass), and for a land-line stage not yet its run's cut (landline).
 
     A dry run DOES write the generated members section into the member's
     ``scratch/PR.md``. That is deliberate and was previously silent: the
@@ -4288,6 +4288,9 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 if os.path.lexists(wt / "scratch" / "PR.md"):
                     done("refused", "scratch/PR.md is not a regular file reached through "
                                     "no link; the lander does not follow it")
+                continue
+            from . import landline  # a land-line stage lands only as its run's cut
+            if landline.blocks_landing(run, tid, results, log):
                 continue
             # A member still running can change its tree under the lander
             # (swap a link in between a check and a use); its branch is
