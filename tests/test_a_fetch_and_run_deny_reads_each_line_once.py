@@ -120,7 +120,7 @@ def test_the_fixture_holds_the_rows_it_claims():
     assert len(lost) == data["lost_by_wave_count"] == 587
     assert {modes for _c, modes, _l in rows} <= {"both", "per_command",
                                                  "whole_text"}
-    assert FETCH_ENTRIES == [37, 38, 39], FETCH_ENTRIES
+    assert FETCH_ENTRIES == [37, 38, 39, 40, 41, 42, 43, 47, 48, 49], FETCH_ENTRIES
 
 
 def test_every_command_refused_on_main_is_still_refused(perms):

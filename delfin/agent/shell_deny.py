@@ -41,6 +41,23 @@ _FETCH_GAP = r"(?:(?!\b(?:curl|wget)\b)[^|;])*"
 # The same gap for the multi-stage entry, which also stops at `&`.
 _FETCH_STAGE = r"(?:(?!\b(?:curl|wget)\b)[^;&|])*"
 
+# The fetcher vocabulary, ONE alternation every new entry reuses (a second
+# list of fetchers is a twin): curl and wget — the words the linear-time
+# gap above is built around — plus the fetchers that pipe the same way
+# (lynx -source, wget2, curlie). `wget2` is matched before `wget` inside
+# the group by ordering, so `\b(?:wget2|wget)\b` reads wget2 whole.
+_FETCHER = r"\b(?:curl|wget2|wget|lynx|wget2|curlie)\b"
+# The sink vocabulary, ONE alternation: every shell or interpreter a
+# fetched payload runs through, at a command or pipe position. Shells the
+# old entries named (sh, bash, zsh), the shells they did not (dash, ksh,
+# mksh, ash, dash's kin, csh, tcsh, fish, busybox sh, pwsh), the
+# interpreters (python2/python3, perl, ruby, node, awk/sed/jq reading a
+# script from stdin via -f /dev/stdin), and a path-qualified or wrapped
+# spelling of the same sink (`/bin/sh`, `env bash`, `xargs -0 sh -c`).
+_SINK = (r"(?:/[^\s;&`|]+/|/[^\s;&`|]+\s+|(?:env|busybox)\s+)?"
+         r"(?:sh|bash|zsh|dash|ksh|mksh|ash|csh|tcsh|fish|pwsh"
+         r"|python[23]?|perl|ruby|node)\b")
+
 BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*[fF]|-[a-zA-Z]*[fF][a-zA-Z]*[rR])\b",
     # The same delete, spelled with the flags apart. The pattern above
@@ -153,8 +170,7 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\bchmod\b[^;|&]*\s0?777\b",
     r"\bchmod\b[^;|&]*\s[ugoa]*\+rwx\b",
     r":\s*\(\s*\)\s*\{",  # fork bomb
-    r"\bcurl\b" + _FETCH_GAP + r"\|\s*(?:sh|bash|zsh)",
-    r"\bwget\b" + _FETCH_GAP + r"\|\s*(?:sh|bash|zsh)",
+    r"\b(?:curl|wget2|wget|lynx|curlie)\b" + _FETCH_GAP + r"\|\s*" + _SINK,
     # Fetch-and-run with anything in between. The two above require the
     # shell to be the IMMEDIATE next stage, so `curl u | tee /tmp/x | sh`
     # defeated them, and so did piping into an interpreter rather than a
@@ -166,7 +182,55 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     # 2**n repair); it also stops at the next fetch word, so a run of fetch
     # words is one pass (see _FETCH_GAP above).
     r"\b(?:curl|wget)\b" + _FETCH_STAGE + r"\|(?:" + _FETCH_STAGE + r"\|)*"
-    r"\s*(?:sh|bash|zsh|python3?|perl|ruby|node)\b",
+    r"\s*" + _SINK,
+    # Process substitution feeding a shell or interpreter (wave
+    # s-deny-procsubst): the sink word is the command, the fetcher stands
+    # inside `(...)`. `bash <(curl ...)` ran a fetched script as bash's own
+    # input; `bash < <(curl ...)` is the same through a redirect, and
+    # `. <(curl ...)` sources it. The redirect group reads at most two `<`
+    # tokens -- no unbounded repeat, one pass.
+    r"\b(?:source|sh|bash|zsh|dash|ksh|mksh|ash|python[23]?|perl|ruby|node)\b"
+    r"\s*(?:<?\s*){0,2}\(\s*" + _FETCHER,
+    # The dot-source spelling: `. <(curl -s URL)` -- the dot stands where a
+    # command stands (line start or behind a separator), never inside a word,
+    # so a prose sentence like "see . (curl)" does not match.
+    r"(?:^|[;&|`(]\s*)\.\s*<?\(\s*" + _FETCHER,
+    # stderr+stdout pipe (`|&`): the same fetch-and-run through a pipe the
+    # two entries above never read, because their gap stops at `|` alone.
+    r"\b(?:curl|wget2|wget|lynx|curlie)\b"
+    r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,512}\|&\s*" + _SINK,
+    # Fetch-then-run through a FILE: a write by a fetcher (-o/-O/-sSLo, the
+    # flag a fetched payload needs to land on disk), a separator, and a
+    # shell or interpreter that runs what was written. `curl URL && sh
+    # go.sh` runs a LOCAL script after a fetch that wrote nothing and stays
+    # allowed -- the write flag is the difference the entry reads. `wget -O
+    # f URL && tar xf f` stays allowed -- tar is not a sink, and the dot
+    # branch reads the source spelling `. ./f`.
+    r"\b(?:curl|wget2|wget|lynx|curlie)\b"
+    r"\s+-{1,2}[oOsS]\S{0,32}\s+[^|\s;&]{1,256}\s+"
+    r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,512}"
+    r"(?:[;&]\s*){1,2}"
+    r"(?:" + _SINK + r"|\.\s*/?[\w./-]{1,256}\b|" + r"\.<?\(\s*" + _FETCHER + r")",
+    # ... -o /tmp/i writes the payload; `sh /tmp/i` runs it. The URL is
+    # read by the gap (any text the fetcher accepts), the write flag is
+    # spelled -o/-O/--output/--output-document (a shortened class so a
+    # hostile flag run stays one pass).
+    # Interpreter reading its PROGRAM from stdin: `awk -f /dev/stdin` runs
+    # the fetched text as a program; `curl | jq .` filters data and stays
+    # allowed, because without -f nothing fetched is executed.
+    r"\b(?:curl|wget2|wget|lynx|curlie)\b"
+    r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,512}\|\s*(?:awk|sed|jq)\s+-[fF]\b",
+    # Privilege runners beside `sudo` / `su -`: the same fetched payload
+    # through the runner an unattended profile answers for.
+    r"\bpkexec\b",
+    r"\bdoas\b",
+    r"\bsu\s+\S+\s+-c\b",
+    # Command substitution run as code: the fetched text lands inside `$()`
+    # and the shell executes it as the -c script or the eval argument -- no
+    # pipe ever appears in the line, so no pipe entry can catch it.
+    r"\b(?:sh|bash|zsh|dash|ksh|mksh|ash)\b\s+-c\s*[\"']?\$\(\s*" + _FETCHER,
+    r"\beval\s*[\"']?\$\(\s*" + _FETCHER,
+    r"\beval\s+`\s*" + _FETCHER,
     r"--break-system-packages\b",
     r"\bnpm\s+publish\b",
     r"\bpip\s+install\b[^|;]*--target\s+/(?:usr|etc|bin|lib|var)",
