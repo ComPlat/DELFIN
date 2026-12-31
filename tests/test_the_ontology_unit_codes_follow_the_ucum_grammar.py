@@ -72,7 +72,7 @@ def _grammar_error(code):
 #: SI codes and the corrected chemistry pack codes.
 _ACCEPTED = (
     "1", "J", "J/mol", "m", "nm", "s", "s-1", "K", "mol", "kg", "g", "Pa",
-    "V", "A", "W", "Hz", "C", "C m",          # core
+    "V", "A", "W", "Hz", "C", "C.m",          # core
     "Ao", "C3.m3.J-2", "eV", "kJ/mol", "kcal/mol", "cm-1", "D",  # chemistry
 )
 
@@ -184,6 +184,14 @@ def test_the_old_si_product_code_resolves_to_the_ucum_code():
     assert canonical("C^3 m^3 J-2") == "C3.m3.J-2"
     assert definition("C^3 m^3 J-2").factor == 1.0
     assert definition("C^3 m^3 J-2").base is True
+
+
+def test_the_old_dipole_spelling_resolves_to_the_ucum_code():
+    """Core's ``C m`` correction: the old spelling is an alias for ``C.m``."""
+    assert canonical("C m") == "C.m"
+    assert definition("C m") is definition("C.m") or (
+        definition("C m").code == definition("C.m").code)
+    assert convert(1.0, "C m", "C.m") == pytest.approx(1.0)
 
 
 def test_the_chemist_spellings_resolve_to_the_new_codes():

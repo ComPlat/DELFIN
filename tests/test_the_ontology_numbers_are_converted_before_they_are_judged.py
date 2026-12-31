@@ -91,6 +91,7 @@ def test_the_chemistry_pack_still_answers_the_spellings_a_chemist_writes():
 
     assert units.canonical("hartree") == "[Eh]"
     assert units.canonical("eV") == "eV"
+    # UCUM's angstrom code is Ao; "angstrom" resolves through the alias rows.
     assert units.canonical("angstrom") == "Ao"
     assert units.canonical("debye") == "D"
     assert units.canonical("cm^-1") == "cm-1"

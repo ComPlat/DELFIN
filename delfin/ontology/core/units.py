@@ -12,7 +12,7 @@ The codes registered here are the SI bases and derived units every science
 shares: ``J``, ``J/mol`` (a dimension of its own: "1 J for one particle" and
 "1 J/mol for a mole of particles" differ by N_A and are different statements), ``m``, ``nm``,
 ``s``, ``s-1``, ``K``, ``mol``, ``kg``, ``g``, ``Pa``, ``V``, ``A``, ``W``,
-``Hz``, ``C``, ``C m`` and ``1``.
+``Hz``, ``C``, ``C.m`` and ``1``.
 
 Nothing else belongs here. A domain declares its own vocabulary with
 :func:`register_unit` -- also what
@@ -304,6 +304,7 @@ _ALIASES: dict[str, str] = {
     "ampere": "A", "amp": "A",
     "watt": "W",
     "unity": "1", "dimensionless": "1",
+    "C m": "C.m",
 }
 
 
@@ -386,9 +387,11 @@ def _register_all() -> None:
                 derivation="J/s, the SI derived unit"),
         UnitDef("C", "charge", 1.0, base=True,
                 derivation="the SI unit of charge, A s"),
-        # 1 C m: the SI product the dipole-moment dimension is based on. A
-        # domain's own dipole unit is its code, registered by the domain.
-        UnitDef("C m", "electric_dipole_moment", 1.0, base=True,
+        # C.m: the SI product the dipole-moment dimension is based on, in
+        # UCUM grammar (the multiplication sign is the full stop, no space).
+        # The spelling ``C m`` below keeps stored records reading.
+        # A domain's own dipole unit is its code, registered by the domain.
+        UnitDef("C.m", "electric_dipole_moment", 1.0, base=True,
                 derivation="coulomb metre, the SI product of charge and length"),
     ):
         register_unit(unit)

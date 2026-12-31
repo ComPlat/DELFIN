@@ -93,12 +93,11 @@ CHEMISTRY_UNITS = (
                        "calorie (exact), per mole"),
     UnitDef("cm-1", "molar_energy", WAVENUMBER_MOLAR_J,
             derivation="h * c * (100 m^-1) times N_A"),
-    # ---- length (base: m, registered by core) -----------------------------
     # UCUM v2 writes the angstrom as "Ao"; the old code "Ang" stays as an
     # alias below so stored records keep resolving.
     UnitDef("Ao", "length", 1e-10, derivation="the angstrom (UCUM code Ao) "
                                               "= 1e-10 m"),
-    # ---- electric dipole moment (base: C m, registered by core) -----------
+    # ---- electric dipole moment (base: C.m, registered by core) -----------
     UnitDef("D", "electric_dipole_moment", DEBYE_C_M,
             derivation="Debye = 1e-18 statC cm = 3.335640952e-30 C m "
                        "= 1e-21 / c, c in m/s"),
