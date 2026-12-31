@@ -64,6 +64,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from delfin.common.paths import is_within
+
 from . import safe_git
 
 #: How many names of one section the text puts on screen. The FULL count is
@@ -329,10 +331,9 @@ def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
     root = dest.resolve()
     targets: list[tuple[Path, bytes]] = []
     for rel, data in rev_blobs(repo, rev):
-        target = (dest / rel).resolve()
-        if root not in target.parents:
+        if not is_within(dest / rel, root, include_root=False):
             raise ValueError(f"git ls-tree {rev}: a path leaves the export: {rel!r}")
-        targets.append((target, data))
+        targets.append(((dest / rel).resolve(), data))
     for target, data in targets:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)

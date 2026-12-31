@@ -32,6 +32,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from delfin.common.paths import is_within
+
 from . import verification_claims as _claims
 from . import verify_commands as _vc
 
@@ -513,7 +515,8 @@ class TurnVerification:
             from pathlib import Path
             base = Path(self.workspace or ".").resolve()
             p = (base / rel).resolve()
-            if base not in p.parents or not p.is_file() or \
+            if not is_within(base / rel, base, include_root=False) \
+                    or not p.is_file() or \
                     p.stat().st_size > 262_144:
                 return ""
             return p.read_text(encoding="utf-8", errors="replace")

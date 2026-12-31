@@ -22,6 +22,7 @@ from . import text_view as _text_view
 from . import upload_limits as _upload_limits
 from .select_state import replace_options as _replace_options
 from .widget_lifecycle import replace_children
+from delfin.common.paths import is_within
 
 
 def _spawn(fn) -> None:
@@ -164,12 +165,9 @@ def _resolve_literature_path(root: Path, rel_path: str | Path = '') -> Path:
     else:
         rel_text = str(rel_path or '').strip()
         candidate = root_resolved if rel_text in {'', '/'} else root_resolved / rel_text.lstrip('/')
-    resolved = candidate.resolve()
-    try:
-        resolved.relative_to(root_resolved)
-    except ValueError as exc:
-        raise ValueError('Path must remain inside literature root.') from exc
-    return resolved
+    if not is_within(candidate, root_resolved):
+        raise ValueError('Path must remain inside literature root.')
+    return candidate.resolve()
 
 
 def _literature_relpath(root: Path, path: Path) -> str:

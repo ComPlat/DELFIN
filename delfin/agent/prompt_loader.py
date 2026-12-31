@@ -7,6 +7,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from delfin.common.paths import is_within
 
 if TYPE_CHECKING:
     # Type-only: `role_specs` imports this module lazily at call time, so a
@@ -437,12 +438,11 @@ class PromptLoader:
             if rel in seen:
                 continue
             seen.add(rel)
-            target = (base / rel).resolve()
+            target = base / rel
             try:
-                if not target.is_file():
-                    continue
                 # Defence-in-depth: don't read outside the memory dir
-                target.relative_to(base.resolve())
+                if not target.is_file() or not is_within(target, base):
+                    continue
                 body = target.read_text(encoding="utf-8", errors="replace").strip()
             except (OSError, ValueError):
                 continue

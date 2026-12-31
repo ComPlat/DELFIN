@@ -48,6 +48,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from delfin.common.paths import is_within
+
 from .schedules import ScheduleError
 
 #: Default and shortest look interval.
@@ -160,10 +162,10 @@ def command_argv(command: str) -> list[str]:
 
 def _inside(workspace: str, path: str) -> Path:
     root = Path(os.path.realpath(workspace))
-    target = Path(os.path.realpath(os.path.join(root, os.path.expanduser(path))))
-    if target != root and root not in target.parents:
+    joined = os.path.join(root, os.path.expanduser(path))
+    if not is_within(joined, root):
         raise ScheduleError(f"{path} is outside the schedule's folder", "path")
-    return target
+    return Path(os.path.realpath(joined))
 
 
 def _path_args(argv: list[str]) -> list[str]:

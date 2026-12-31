@@ -57,6 +57,8 @@ from pathlib import Path
 from .state_paths import state_root
 from typing import Any
 
+from delfin.common.paths import is_within
+
 
 _FALLBACK_DIR = state_root() / "agent_bugs"
 # Conventional sub-folder appended to the configured transfer remote_path
@@ -276,14 +278,12 @@ def _resolve_referenced(
     escaped = False
     for via, base in bases:
         try:
-            base_res = base.resolve()
-            candidate = (base / raw).resolve()
+            if not (base / raw).is_file():
+                continue
+            if is_within(base / raw, base):
+                return (base / raw).resolve(), via
         except Exception:
             continue
-        if not candidate.is_file():
-            continue
-        if candidate.is_relative_to(base_res):
-            return candidate, via
         escaped = True
     return (None, "outside-workspace") if escaped else (None, "")
 
