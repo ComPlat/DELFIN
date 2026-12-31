@@ -97,6 +97,13 @@ _WRAPPER_VALUE_OPTS: dict[str, frozenset] = {
 }
 
 
+#: Every launcher the head walk steps over: the wrappers above, each
+#: command of :data:`_WRAPPER_VALUE_OPTS` (``ionice -c3 gh ...``, ``chrt``,
+#: ``taskset``, as ``patch_targets`` reads them) and ``setsid``, each of which
+#: execs the rest of its words.
+_HEAD_WRAPPERS = _COMMAND_WRAPPERS | frozenset(_WRAPPER_VALUE_OPTS) | {"setsid"}
+
+
 _GH_OPTS_WITH_VALUE = frozenset({"--hostname", "--repo", "-R"})
 
 
@@ -418,7 +425,7 @@ def _past_command_head(words: list, data: bool = False):
     wrappers: list[str] = []
     while words:
         head = words[0]
-        if os.path.basename(head) in _COMMAND_WRAPPERS:
+        if os.path.basename(head) in _HEAD_WRAPPERS:
             # The wrapper's options, each with the SEPARATE value it takes
             # (``env -u FOO``, ``timeout -s KILL``, ``xargs -I {}``):
             # dropped one word at a time, the value became the program.
