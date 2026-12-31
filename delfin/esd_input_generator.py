@@ -16,7 +16,7 @@ from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
-from delfin.utils import resolve_level_of_theory
+from delfin.utils import def2_ecp_tag, metal_basis_for_element, resolve_level_of_theory
 
 logger = get_logger(__name__)
 
@@ -514,6 +514,7 @@ def _resolve_temperature_K(config: Dict[str, Any], default: float = 298.15) -> f
 def _format_basis_block_for_metals(
     metals: List[str],
     metal_basisset: Optional[str],
+    config: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Generate a %basis block for metals when using xyzfile (no inline coords).
 
@@ -523,6 +524,8 @@ def _format_basis_block_for_metals(
     Args:
         metals: List of metal symbols (e.g., ['Ir', 'Pt'])
         metal_basisset: Basis set for metals (e.g., 'SARC-ZORA-TZVP')
+        config: the run's configuration; with relativity=none on a heavy metal
+            a def2 metal basis gets its def2-ECP line (utils.def2_ecp_tag)
 
     Returns:
         %basis block string, or empty string if no metals/basis
@@ -537,7 +540,11 @@ def _format_basis_block_for_metals(
 
     lines = ["%basis"]
     for metal in unique_metals:
-        lines.append(f'  NewGTO {metal} "{metal_basisset}" end')
+        # a basis that exists for this metal (SARC from Rb on only)
+        basis = metal_basis_for_element(metal, metal_basisset, list(metals), config or {})
+        lines.append(f'  NewGTO {metal} "{basis}" end')
+        if def2_ecp_tag(metal, basis, list(metals), config or {}):
+            lines.append(f'  NewECP {metal} "def2-ECP" end')
     lines.append("end")
 
     return "\n".join(lines) + "\n"
@@ -1018,7 +1025,7 @@ def _create_state_input_delta_scf(
             f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
             # Add %basis block for metals when using xyzfile
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write(f"\n{basis_block}")
 
@@ -1066,7 +1073,7 @@ def _create_state_input_delta_scf(
             f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
             # Add %basis block for metals when using xyzfile
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write("\n")
                 f.write(basis_block)
@@ -1115,7 +1122,7 @@ def _create_state_input_delta_scf(
             f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
             # Add %basis block for metals when using xyzfile
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write("\n")
                 f.write(basis_block)
@@ -1374,7 +1381,7 @@ def _create_state_input_hybrid1(
         f.write("end\n")
 
         # Add %basis block for metals when using xyzfile
-        basis_block = _format_basis_block_for_metals(metals, metal_basisset)
+        basis_block = _format_basis_block_for_metals(metals, metal_basisset, config)
         if basis_block:
             f.write(f"\n{basis_block}")
 
@@ -1580,7 +1587,7 @@ def _create_state_input_tddft(
             _write_output_blocks(f)
             _write_tddft_block(f, triplets=True)
             f.write("\n")
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write(basis_block)
                 f.write("\n")
@@ -1653,7 +1660,7 @@ def _create_state_input_tddft(
                 # TDDFT block for check job
                 f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
-                basis_block = _format_basis_block_for_metals(metals, metal_basis)
+                basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
                 if basis_block:
                     f.write("\n")
                     f.write(basis_block)
@@ -2622,7 +2629,10 @@ def append_properties_of_interest_jobs(
             if metals and metal_basis:
                 f.write("\n%basis\n")
                 for metal in metals:
-                    f.write(f'  NewGTO {metal} "{metal_basis}" end\n')
+                    basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                    f.write(f'  NewGTO {metal} "{basis}" end\n')
+                    if def2_ecp_tag(metal, basis, list(metals), config):
+                        f.write(f'  NewECP {metal} "def2-ECP" end\n')
                 f.write("end\n")
 
             # Geometry - use xyzfile to reference optimized geometry (filename only, no path)
@@ -2643,8 +2653,15 @@ def append_reorganisation_energy_jobs(
     main_basisset: str,
     metal_basisset: str,
     mode: str,
+    neutral_broken_sym: str = "",
 ) -> None:
-    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file."""
+    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file.
+
+    The appended job is the neutral species at the charged geometry, so it
+    carries the neutral's spin state: ``neutral_multiplicity`` and, when the
+    neutral is a broken-symmetry solution, ``neutral_broken_sym`` (an
+    ``%scf BrokenSym a,b end`` line, as the main inputs carry it).
+    """
     if not reorganisation_energy:
         return
 
@@ -2698,11 +2715,17 @@ def append_reorganisation_energy_jobs(
         handle.write(f"%pal nprocs {pal} end\n")
         handle.write(f"%maxcore {maxcore}\n")
         handle.write(f"%scf maxiter {maxiter} end\n")
+        broken_sym_line = str(neutral_broken_sym or "").strip()
+        if broken_sym_line:
+            handle.write(f"{broken_sym_line}\n")
 
         if metals and metal_basis:
             handle.write("\n%basis\n")
             for metal in metals:
-                handle.write(f'  NewGTO {metal} "{metal_basis}" end\n')
+                basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                handle.write(f'  NewGTO {metal} "{basis}" end\n')
+                if def2_ecp_tag(metal, basis, list(metals), config):
+                    handle.write(f'  NewECP {metal} "def2-ECP" end\n')
             handle.write("end\n")
 
         handle.write(f"\n* xyzfile {neutral_charge} {neutral_multiplicity} {xyz_filename}\n")

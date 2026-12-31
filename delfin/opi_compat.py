@@ -53,8 +53,11 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-#: The oldest ORCA whose output DELFIN hands to OPI's typed readers.
-MIN_ORCA_VERSION = (6, 1, 1)
+#: The oldest ORCA whose output DELFIN hands to OPI's typed readers: the
+#: ``opi_output_reader`` row of :data:`delfin.orca_knowledge.versions.FEATURES`.
+from delfin.orca_knowledge.versions import since as _since  # noqa: E402
+
+MIN_ORCA_VERSION = _since("opi_output_reader")
 
 
 def keyword_type() -> type:

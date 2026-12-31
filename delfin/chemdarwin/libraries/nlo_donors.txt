@@ -1,0 +1,40 @@
+# Electron-donating end groups for second-order nonlinear optics, one per
+# line, attachment point [*:1] where the group joins the bridge. Ring-locked
+# amines (julolidine, indoline, tetrahydroquinoline) hold the lone pair in
+# the plane of the ring, which is the published reason they outperform the
+# freely rotating dialkylamino donors.
+#
+# Sources for the classes collected here:
+#   Liu, Gao, Bo et al., Phys. Chem. Chem. Phys. 16, 20697 (2014) --
+#     julolidine donor with a thiophene bridge and a TCF acceptor; r33 of
+#     72 pm/V at 1310 nm, about twice that of the FTC reference.
+#   Davies, Dalton, Jen et al., J. Am. Chem. Soc. 130, 10565 (2008) --
+#     julolidinyl versus dialkylaminophenyl donors; static first
+#     hyperpolarisability raised several-fold.
+#   Beverina, Pagani et al., New J. Chem. 48, 6017 (2024) -- julolidine and
+#     isojuloline donors; indoline, benzoindoline and benzothiazoline named
+#     as the more reactive nucleophiles towards TCF electrophiles.
+# attach: [c,$([CX3]=[CX3])]
+# The line above is the context these pieces belong in: an aromatic or a
+# vinylic carbon. A cut that exposes anything else -- the nitrogen of a
+# dialkylamino donor, a quaternary sp3 carbon -- is not offered to this
+# library.
+# fragments: 18
+[*:1]N(C)C  # dimethylamino
+[*:1]N(CC)CC  # diethylamino
+[*:1]N(CCO)CCO  # bis(2-hydroxyethyl)amino
+[*:1]N(c1ccccc1)c1ccccc1  # diphenylamino
+[*:1]N(C)c1ccccc1  # N-methylanilino
+[*:1]N1CCCC1  # pyrrolidin-1-yl
+[*:1]N1CCOCC1  # morpholin-4-yl
+[*:1]N  # amino
+[*:1]O  # hydroxy
+[*:1]OC  # methoxy
+[*:1]SC  # methylthio
+[*:1]n1c2ccccc2c2ccccc21  # carbazol-9-yl
+[*:1]N1c2ccccc2Oc2ccccc21  # phenoxazin-10-yl
+[*:1]N1c2ccccc2Sc2ccccc21  # phenothiazin-10-yl
+[*:1]c1ccc2N(C)CCc2c1  # 1-methylindolin-5-yl
+[*:1]c1ccc2N(C)CCCc2c1  # 1-methyl-1,2,3,4-tetrahydroquinolin-6-yl
+[*:1]c1cc2CCCN3CCCc(c1)c23  # julolidin-9-yl
+[*:1]c1ccc(N(C)C)cc1  # 4-(dimethylamino)phenyl

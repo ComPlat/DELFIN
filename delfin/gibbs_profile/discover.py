@@ -47,6 +47,10 @@ from typing import Optional, Sequence
 from delfin.agent.energy_profile import (
     _ELECTRONIC_LINES, _FREE_LINES, _last, last_frequency_block,
 )
+from delfin.agent.run_evidence import (
+    XTB_ABNORMAL_END as _XTB_ABNORMAL_END,
+    XTB_NORMAL_END as _XTB_NORMAL_END,
+)
 from delfin.gibbs_profile.orca_text import (
     input_echo, level_of_theory, normal_mode,
 )
@@ -227,6 +231,39 @@ _XTB_GIBBS_EH = _FREE_LINES
 #: ``TOTAL ENERGY   -12.5 Eh`` -- xtb's electronic energy line, read from
 #: ``delfin.agent.energy_profile._ELECTRONIC_LINES`` like the free energy.
 _XTB_E_EH = _ELECTRONIC_LINES
+
+#: ``*** FAILED TO CONVERGE GEOMETRY OPTIMIZATION ***`` -- xtb's own verdict
+#: when its optimiser gives up. Only the negative is read: a run without an
+#: optimisation (``--hess``) prints no verdict, so the absence of
+#: ``GEOMETRY OPTIMIZATION CONVERGED`` is not a failure.
+_XTB_OPT_FAILED = "FAILED TO CONVERGE GEOMETRY OPTIMIZATION"
+
+#: The line xtb prints when it ends normally, the marker
+#: ``delfin.agent.run_evidence.XTB_TERMINATED_NORMALLY`` reads (the committed
+#: real output tests/fixtures/energy_profile/xtb_BH3.out.gz carries it).
+#: The reader used to look for "normal end of the xtb program", which xtb
+#: never prints, so every real xtb record was warned as cut off.
+#: Anchored to a whole line: "abnormal termination of xtb" contains the
+#: plain phrase as a substring and must never read as a normal end.
+#: The patterns live in delfin.agent.run_evidence (one place), imported
+#: above as _XTB_NORMAL_END / _XTB_ABNORMAL_END.
+
+#: xtb writes the (ab)normal-termination line to STDERR; an output saved
+#: as ``xtb mol.xyz > out`` holds only stdout, whose last block is
+#: `` * finished run on <date>``. That line is accepted as the end of a
+#: finished run, but only when no abnormal-termination line and no failed
+#: optimisation are in the text.
+_XTB_FINISHED_RUN = re.compile(r"^\s*\*\s*finished run on\b", re.M)
+
+
+def _xtb_terminated(text: str) -> bool:
+    """True when the xtb output ended normally (stderr or stdout evidence)."""
+    if _XTB_ABNORMAL_END.search(text):
+        return False
+    if _XTB_NORMAL_END.search(text):
+        return True
+    return (_XTB_FINISHED_RUN.search(text) is not None
+            and _XTB_OPT_FAILED not in text)
 
 #: ``Total Charge           Charge          ....    0`` is read by
 #: :func:`delfin.agent.energy_profile.total_charge`;
@@ -591,16 +628,23 @@ def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRec
     warnings.extend(kind_warnings)
 
     # ---- the disposition of the run: one verdict, wherever it is read ----
-    terminated = _TERMINATED in text
-    if program == "xtb" and "normal end of the xtb program" not in text:
-        terminated = False
+    if program == "xtb":
+        terminated = _xtb_terminated(text)
+    else:
+        terminated = _TERMINATED in text
     converged: Optional[bool] = None
     if program == "ORCA":
         converged, note = _converged_verdict(text, terminated)
         if note:
             warnings.append(note)
-    elif program == "xtb" and not terminated:
-        warnings.append("xtb output did not end normally")
+    elif program == "xtb":
+        if _XTB_OPT_FAILED in text:
+            converged = False
+            warnings.append("xtb optimization did not converge")
+        elif _XTB_ABNORMAL_END.search(text):
+            warnings.append("xtb output reports abnormal termination")
+        elif not terminated:
+            warnings.append("xtb output did not end normally")
 
     # ---- G, T and the entropy treatment: ONE block ----
     reading, temperatures = _thermochemistry(path, program, temperature_k,
@@ -646,7 +690,11 @@ def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRec
     # Gibbs energy to draw: the block prices a geometry it did not accept.
     # The warning above already said WHY it is not a state; this one says
     # what happened to the number, so a reader of g_eh=None finds the reason.
-    if (program == "ORCA" and g_eh is not None
+    # Both programs: an xtb run that ended abnormally, or shows neither
+    # "normal termination of xtb" (stderr) nor " * finished run on"
+    # (stdout), may print a TOTAL FREE ENERGY for a geometry it never
+    # finished with.
+    if (program in ("ORCA", "xtb") and g_eh is not None
             and (converged is False or not terminated)):
         why = ("the optimization did not converge" if converged is False
                else "the output did not terminate normally")

@@ -98,6 +98,7 @@ pip install -e .
 
 ```bash
 pip install -e ".[agent,docs,dev]"      # the agent, the MCP servers, the test tools
+pip install -e ".[office]"              # formula results, .ods/.odt reading (formulas: EUPL-1.1+, odfpy: GPL in part; not in [agent])
 pip install -e ".[analysis,mlp]"        # analysis wrappers and ML potentials
 pip install -e ".[pymol]"               # PyMOL: ESP, dipole and orbital pictures in the reports
 ```
@@ -500,11 +501,38 @@ log says so) and the rest of the run goes ahead.
 |-----|---------|-------------|
 | `thermodynamics` | `no` | Enable thermodynamics workflow |
 | `thermodynamics_mode` | (empty) | Mode: `auto` or `reaction` |
-| `thermodynamics_reaction` | the template's own pattern | Reaction SMILES: `a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}...` |
+| `thermodynamics_reaction` | the template's own pattern | Reaction SMILES: `a*{SMILES}+b*{SMILES}...>>>c*{SMILES}+d*{SMILES}...`; spin per species with `{SMILES\|m=3}`, `{SMILES\|occ=yes}`, `{SMILES\|m=1\|bs=1,1}` (see below) |
 | `n_explicit_solvent` | `6` | Number of explicit solvent molecules |
 | `logK_exp` | (empty) | Experimental log K for comparison |
 | `thdy_smiles_converter` | `NORMAL` | Converter: `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `RXEMBED`, `MOLASSEMBLER`, `METALLOGEN` or `MECOBI` |
 | `thdy_preopt` | `xtb` | Pre-optimisation: `none`, `xtb`, `crest` or `goat` |
+
+**Charge and spin of each species in `thermodynamics_reaction`.** The charge is
+the sum of the formal charges written in the SMILES (`[Fe+2]`, `[O-]`). The
+spin is chosen per species, after the SMILES and inside the braces:
+
+| Written | Meaning |
+|---------|---------|
+| `{SMILES}` | default: with a metal OCCUPIER finds the spin, without a metal the species is a singlet (m=1) |
+| `{SMILES\|m=3}` | multiplicity set by hand (here a triplet); no OCCUPIER run for this species |
+| `{SMILES\|occ=yes}` | OCCUPIER finds the spin, also for a species without a metal |
+| `{SMILES\|m=5\|occ=no}` | the same as `m=5`, said explicitly |
+| `{SMILES\|m=1\|bs=1,1}` | broken symmetry NA,NB as in the OCCUPIER sequences (m = \|NA-NB\|+1) |
+| `{input}` | the main calculation of this CONTROL.txt; takes no options |
+
+Example, a high-spin complex and triplet O2 giving a peroxo adduct whose spin
+OCCUPIER determines:
+
+```ini
+thermodynamics_reaction={[Fe+2](N)(N)(N)(N)|m=5} + {[O][O]|m=3} >>> {[Fe+2]1(N)(N)(N)(N)OO1|occ=yes}
+```
+
+Nothing is guessed. A species without a metal and with an odd number of
+electrons (a radical such as `{[CH3]}`) is reported before the run: give `m=2`
+(or `m=4`), or `occ=yes`. The same holds for a multiplicity that does not fit
+the electron count, for `m=` together with `occ=yes`, and for an unknown
+option. The report `STABILITY.txt` lists for every species its charge,
+multiplicity, broken symmetry and where the spin came from.
 
 ### Electrical Properties
 
@@ -574,7 +602,7 @@ or `ESD_PHOSP_NROOTS`.
 | `functional` | `PBE0` | Exchange-correlation functional |
 | `disp_corr` | `D4` | Dispersion correction |
 | `ri_jkx` | `RIJCOSX` | RI approximation |
-| `relativity` | `ZORA` | Relativistic method: `ZORA`, `X2C`, `DKH`, `DKH2` or `none` |
+| `relativity` | `ZORA` | Relativistic method: `ZORA`, `X2C`, `DKH`, `DKH2` or `none` (with `none` a 4d/5d/4f metal gets the def2 bases with the def2-ECP written on its atom line and `def2/J`, not the `_rel` bases; a `metal_basisset` that is not def2 is kept as given, without an ECP) |
 | `aux_jk` | `def2/J` | Auxiliary basis (non-relativistic) |
 | `aux_jk_rel` | `SARC/J` | Auxiliary basis (relativistic) |
 | `main_basisset` | `def2-SVP` | Main basis set |
@@ -623,11 +651,11 @@ you want and the report gains an "Experimental properties" section.
 | `maxcore` | `4500` | Memory per core (MB) |
 | `parallel_workflows` | `yes` | Run ox/red workflows in parallel (auto-splits PAL) |
 | `pal_jobs` | `4` | Number of parallel job slots |
-| `enable_job_timeouts` | `no` | Enable job timeouts |
-| `job_timeout_hours` | `36` | Default job timeout |
-| `opt_timeout_hours` | `14` | Geometry optimisation timeout |
-| `frequency_timeout_hours` | `36` | Frequency calculation timeout |
-| `sp_timeout_hours` | `3` | Single-point timeout |
+| `enable_job_timeouts` | `no` | Stop jobs that pass their limit. Not set means off. The limit counts computing time (CPU time per allocated core), not wall-clock time, so a job that uses fewer CPUs than its cores reaches it later. Any job, also one waiting without CPU, is stopped after ten times its limit in wall-clock time; that backstop is the only limit for a job whose processes DELFIN does not see (started from a helper thread or a workflow's local pool, or not through DELFIN's process registry). No job declares its kind yet, so every job gets the largest of the four limits: with yes and the defaults a single point may run 36 h (it was cut at 3 h before). The four limits are hours above zero (fractions allowed); any other value is ignored with a warning and its default is used. The defaults apply on every path, also to configs built without the keys |
+| `job_timeout_hours` | `36` | Limit of a job that declares no kind (all jobs at present); such a job gets the largest of this and the three limits below |
+| `opt_timeout_hours` | `14` | Limit of a job declared a geometry optimisation; at present only raises the limit of undeclared jobs |
+| `frequency_timeout_hours` | `36` | Limit of a job declared a frequency calculation; at present only raises the limit of undeclared jobs |
+| `sp_timeout_hours` | `3` | Limit of a job declared a single point; at present only raises the limit of undeclared jobs |
 
 ### MANTA Settings
 
@@ -1202,9 +1230,9 @@ on the command line (`delfin-manta --help`).
 | MACE | Every epic-MACE stereomer of every geometry that fits the donor sites, ten conformers each, geometry by geometry, lowest energy first | Metal complexes, hapto ligands |
 | rxembed, Molassembler, MetalloGen, MeCoBi | Every frame the tool returns, with isomer navigation | Metal complexes |
 
-On a login node the metal-complex constructors offer **Build it in the job**: it sets
-`smiles_converter` in the CONTROL to the chosen method, and the submitted job builds the
-SMILES itself on the cluster.
+On a login node the metal-complex constructors say that a large complex builds faster in
+the job: the method chosen in step ② is already the `smiles_converter` of the CONTROL, so
+Compute = Start SMILES sends the SMILES and the job builds it on the cluster.
 
 **WEDDELL** appears under the build as soon as a structure is on screen -- built by any
 method, pasted or uploaded as XYZ (one frame or many), edited, or handed over from a
@@ -1280,7 +1308,7 @@ delfin-voila --port 9000 --dark
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening or CO2 coordination; PAL, MaxCore, time limit; VALIDATE and SUBMIT, which checks first) |
+| **Submit Job** | Four steps: ① the molecule (job name suggested from its formula; SMILES, Draw or Batch), ② its 3D structure (one method, one BUILD; WEDDELL), ③ CONTROL.txt (checked while you type), ④ the run (DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening, thermodynamics (stability constant) or CO2 coordination; PAL, MaxCore, time limit; SUBMIT, which checks first) |
 | **Recalc** | Edit and resubmit existing CONTROL.txt (smart recalc: what the edit changes is computed) |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |

@@ -39,6 +39,7 @@ import argparse
 import csv
 import math
 import random
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -86,11 +87,20 @@ def load_pairs(csv_path, column_pairs):
     return np.array(calc, dtype=float), np.array(exp, dtype=float)
 
 
-def describe(calc, exp):
+def describe(calc, exp, label=None):
     """N, MD, MAE, RMSE, max |error| and R² of calc against exp."""
+    name = label or "this set"
     diff = calc - exp
+    if diff.size == 0:
+        raise ValueError(f"No data available for {name}")
     ss_res = float(np.sum(diff ** 2))
     ss_tot = float(np.sum((exp - np.mean(exp)) ** 2))
+    if ss_tot == 0.0:
+        raise ValueError(
+            f"No data available for {name} to compute R2: "
+            f"the experimental values are identical or there is one point "
+            f"(N={diff.size})"
+        )
     return {
         "N": int(diff.size),
         "MD": float(np.mean(diff)),
@@ -131,25 +141,27 @@ def compute():
     pooled_treated_calc, pooled_treated_exp = [], []
     for label, rel, pairs in GROUND_STATE_SETS:
         calc, exp = load_pairs(STATS_DIR / rel, pairs)
-        raw[label] = describe(calc, exp)
+        raw[label] = describe(calc, exp, label)
         t_calc, t_exp, offset = treat(calc, exp)
-        treated[label] = describe(t_calc, t_exp)
+        treated[label] = describe(t_calc, t_exp, f"{label} (treated)")
         offsets[label] = offset
         pooled_calc.append(calc)
         pooled_exp.append(exp)
         pooled_treated_calc.append(t_calc)
         pooled_treated_exp.append(t_exp)
     all_calc, all_exp = np.concatenate(pooled_calc), np.concatenate(pooled_exp)
-    raw["Pooled"] = describe(all_calc, all_exp)
-    treated["Pooled"] = describe(np.concatenate(pooled_treated_calc), np.concatenate(pooled_treated_exp))
+    raw["Pooled"] = describe(all_calc, all_exp, "Pooled")
+    treated["Pooled"] = describe(
+        np.concatenate(pooled_treated_calc), np.concatenate(pooled_treated_exp),
+        "Pooled (treated)")
     ci = bootstrap_mae(np.abs(all_calc - all_exp))
 
     other_raw, other_treated = {}, {}
     for label, pairs in PPRPP_OTHER_COLUMNS:
         calc, exp = load_pairs(STATS_DIR / "PPRPP" / "PPRPP.csv", pairs)
-        other_raw[label] = describe(calc, exp)
+        other_raw[label] = describe(calc, exp, label)
         t_calc, t_exp, _ = treat(calc, exp)
-        other_treated[label] = describe(t_calc, t_exp)
+        other_treated[label] = describe(t_calc, t_exp, f"{label} (treated)")
     return {
         "raw": raw,
         "treated": treated,
@@ -197,10 +209,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--markdown", action="store_true", help="print the tables of docs/methodology.md")
     args = parser.parse_args(argv)
-    if args.markdown:
-        print(markdown())
-        return 0
-    s = compute()
+    try:
+        if args.markdown:
+            print(markdown())
+            return 0
+        s = compute()
+    except ValueError as exc:
+        print(f"redox_benchmark_stats: {exc}", file=sys.stderr)
+        return 1
     for kind in ("raw", "treated"):
         print(f"{kind}:")
         for label, r in s[kind].items():

@@ -296,7 +296,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     metals_list = list(ctx.metals) if isinstance(ctx.metals, (list, tuple, set)) else ([ctx.metals] if ctx.metals else [])
 
@@ -687,7 +687,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -841,7 +841,7 @@ def run_manual_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'))
+        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -2159,6 +2159,16 @@ START_INFO_KEYS = (
     "smiles",
 )
 
+#: Keys written after the schema only when the payload carries them: a result
+#: a time limit cut short says so (``deadline_truncated`` and what each cut
+#: stage reached); every other file is byte-identical to the schema alone.
+START_INFO_OPTIONAL_KEYS = (
+    "deadline_truncated",
+    "deadline_cuts",
+    # which built frame won a cut run (pool place, tool, emitted order, hash)
+    "winner_frame",
+)
+
 
 def write_start_info_json(start_path: Path, payload: Dict[str, Any]) -> Path:
     """Write ``start_info.json`` beside *start_path* and return its path.
@@ -2179,10 +2189,9 @@ def write_start_info_json(start_path: Path, payload: Dict[str, Any]) -> Path:
         raise ValueError(f"start_info.json is missing '{missing[0]}'")
 
     info_path = start_path.parent / "start_info.json"
-    info_path.write_text(
-        json.dumps({key: payload[key] for key in START_INFO_KEYS}, indent=2, default=str),
-        encoding="utf-8",
-    )
+    record = {key: payload[key] for key in START_INFO_KEYS}
+    record.update({key: payload[key] for key in START_INFO_OPTIONAL_KEYS if key in payload})
+    info_path.write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
     logger.info("Wrote %s (constructor %s, frame %s).", info_path.name,
                 payload["constructor"], payload["frame_label"])
     return info_path

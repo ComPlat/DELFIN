@@ -136,6 +136,13 @@ the cost of ignoring it is written next to it.
     naming the models that wrote the commits. No model, provider or site
     name anywhere else in that text.
 
+21. THE TOOLS ON YOUR PATH ARE ALL THE TOOLS THERE ARE. The operator's
+    toolchains (node, npm, cargo, go, and bun where this host has it) are
+    first on your PATH. If `command -v bun` prints nothing, this cage has
+    no bun: do not look for it in the home directory or anywhere else --
+    24,213 such looks were refused, none found one. Say in PR.md which
+    check you could not run.
+
 WHAT IS NOT SCORED: the number of things you change. One change with a
 before/after measurement beats five without.
 """

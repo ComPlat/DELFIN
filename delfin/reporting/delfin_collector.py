@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from delfin.common.logging import get_logger
-from delfin.common.units import HARTREE_TO_EV
+from delfin.common.units import HARTREE_TO_EV, HARTREE_TO_KCAL_MOL
 from delfin.orca_read import _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS
 from delfin.smart_recalc import _OPT_GAVE_UP_MARKER
 from delfin.uv_vis_spectrum import parse_absorption_spectrum
@@ -1259,6 +1259,7 @@ def parse_occupier_folder(folder: Path) -> Optional[Dict[str, Any]]:
             "preferred_index": None,
             "electron_number": None,
             "lowest_energy_hartree": None,
+            "decided_by": None,
             "entries": []
         }
 
@@ -1279,6 +1280,8 @@ def parse_occupier_folder(folder: Path) -> Optional[Dict[str, Any]]:
                 m = re.search(r"Preferred Index:\s*(\d+)", ln)
                 if m:
                     data["preferred_index"] = int(m.group(1))
+            if ln.startswith("(Decided by:"):
+                data["decided_by"] = ln.strip()[len("(Decided by:"):-1].strip()
             if "LOWEST FINAL SINGLE POINT ENERGY" in ln:
                 m = re.search(r'LOWEST FINAL SINGLE POINT ENERGY:\s*([-\d.]+)', ln)
                 if m:
@@ -1324,6 +1327,14 @@ def parse_occupier_folder(folder: Path) -> Optional[Dict[str, Any]]:
 
         if block:
             data["entries"].append(block)
+
+        # dE to the lowest compared state, as OCCUPIER.txt prints it (older
+        # reports without the column get it from their energies too).
+        energies = [e["energy_hartree"] for e in data["entries"]]
+        if energies:
+            lowest = min(energies)
+            for entry in data["entries"]:
+                entry["dE_kcal_mol"] = round((entry["energy_hartree"] - lowest) * HARTREE_TO_KCAL_MOL, 4)
 
         if data["entries"] and data["preferred_index"] is None:
             # Fallback: mark first preferred flag

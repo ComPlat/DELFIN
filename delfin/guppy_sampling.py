@@ -22,6 +22,7 @@ so the energy is the second column as requested.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -431,9 +432,32 @@ def gxtb_screen_energy_binary() -> str:
     return gxtb.require()
 
 
+#: g-xTB single points already computed in this process, keyed by
+#: (build, coordinate sha256, charge, uhf): the selection's energy head
+#: (SELECTION_ENERGY=gxtb) and this screen ask the same question of the same
+#: frame, and the second asker gets the first answer.  Bounded, oldest out.
+GXTB_SCREEN_CACHE_MAX = 2048
+_GXTB_SCREEN_CACHE: Dict[Tuple[str, str, int, int], float] = {}
+_GXTB_SCREEN_CACHE_LOCK = threading.Lock()
+
+
 def gxtb_screen_energy(xyz: str, *, charge: int = 0, uhf: int = 0) -> float:
-    """One g-xTB single point on ``xyz``, gas phase, through the shared helper."""
+    """One g-xTB single point on ``xyz``, gas phase, through the shared helper.
+
+    ``xyz`` may be the bare ``Sym x y z`` rows the screen holds: the build
+    reads ``frame.xyz`` as an xyz file and stops ("abnormal termination")
+    without the atom-count line, so the rows get one here.
+    """
     binary = gxtb_screen_energy_binary()
+    first = xyz.lstrip().split("\n", 1)[0].strip()
+    if not first.isdigit():
+        rows = [line for line in xyz.strip().splitlines() if line.strip()]
+        xyz = f"{len(rows)}\n\n" + "\n".join(rows) + "\n"
+    key = (binary, hashlib.sha256(xyz.encode()).hexdigest(), int(charge), int(uhf))
+    with _GXTB_SCREEN_CACHE_LOCK:
+        cached = _GXTB_SCREEN_CACHE.get(key)
+    if cached is not None:
+        return cached
     tmpdir = tempfile.mkdtemp(prefix="guppy-screen-gxtb-")
     try:
         xyz_path = os.path.join(tmpdir, "frame.xyz")
@@ -441,9 +465,13 @@ def gxtb_screen_energy(xyz: str, *, charge: int = 0, uhf: int = 0) -> float:
             handle.write(xyz)
         energy, _ = gxtb.run(binary, xyz_path, timeout=3600.0,
                              charge=int(charge), uhf=int(uhf))
-        return energy
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+    with _GXTB_SCREEN_CACHE_LOCK:
+        _GXTB_SCREEN_CACHE[key] = energy
+        while len(_GXTB_SCREEN_CACHE) > GXTB_SCREEN_CACHE_MAX:
+            _GXTB_SCREEN_CACHE.pop(next(iter(_GXTB_SCREEN_CACHE)), None)
+    return energy
 
 
 def _screen_start_geometries(
@@ -1694,6 +1722,8 @@ def _run_topk_refinement(
 
     if use_pool and pool is not None:
         estimated_runtime = float(max(300, int(os.environ.get("GUPPY_GOAT_EST_RUNTIME_S", "2400"))))
+        refine_job_ids: list[str] = []
+        refine_started: set = set()
         for rank, candidate in enumerate(candidates, start=1):
             run_idx = candidate[3]
             candidate_dir = workdir / label / f"candidate_{rank:02d}_run_{run_idx:02d}"
@@ -1704,6 +1734,7 @@ def _run_topk_refinement(
                 cur_candidate=candidate,
                 **kwargs,
             ) -> None:
+                refine_started.add(cur_rank)
                 allocated = kwargs.get("cores", per_job_pal)
                 try:
                     assigned = max(1, int(allocated))
@@ -1726,8 +1757,17 @@ def _run_topk_refinement(
             )
             pool_job.suppress_pool_logs = True
             pool.submit_job(pool_job)
+            refine_job_ids.append(pool_job.job_id)
 
-        pool.wait_for_completion()
+        # Wait for these refinement jobs, not for every job on the shared pool.
+        if not pool.wait_for_completion(job_ids=refine_job_ids):
+            # A job the pool cancelled (shutdown, interrupt) never ran and left
+            # no result: it is a failed run, so the ranking says it is partial.
+            for rank, candidate in enumerate(candidates, start=1):
+                if rank not in refine_started:
+                    goat_failed_runs.append(f"{candidate[3]:02d}")
+                    logger.error("MANTA %s refinement run %02d never ran (cancelled by the "
+                                 "pool); the ranking is PARTIAL", label, candidate[3])
     else:
         with ThreadPoolExecutor(max_workers=resolved_parallel_jobs) as executor:
             futures = [
@@ -2322,6 +2362,8 @@ def run_funnel(
 
         if use_pool and pool is not None:
             estimated_runtime = float(max(300, int(os.environ.get("GUPPY_EST_RUNTIME_S", "1800"))))
+            run_job_ids: list[str] = []
+            runs_started: set = set()
             for run_idx, start_coords, start_label, start_source in start_geometries:
                 run_dir = workdir / f"run_{run_idx:02d}"
 
@@ -2334,6 +2376,7 @@ def run_funnel(
                     cur_mult=job_multiplicity.get(run_idx),
                     **kwargs,
                 ) -> None:
+                    runs_started.add(cur_idx)
                     allocated = kwargs.get("cores", per_job_pal)
                     try:
                         assigned = max(1, int(allocated))
@@ -2357,8 +2400,17 @@ def run_funnel(
                 )
                 pool_job.suppress_pool_logs = True
                 pool.submit_job(pool_job)
+                run_job_ids.append(pool_job.job_id)
 
-            pool.wait_for_completion()
+            # Wait for these runs, not for every job on the shared pool.
+            if not pool.wait_for_completion(job_ids=run_job_ids):
+                # A run the pool cancelled never ran: a failed run (allow_partial
+                # decides what follows), never a silent gap in the ranking.
+                for run_idx, *_rest in start_geometries:
+                    if run_idx not in runs_started:
+                        failed_runs.append(f"{run_idx:02d}")
+                        logger.error("[run %02d] never ran (cancelled by the pool); the "
+                                     "ranking is PARTIAL", run_idx)
         else:
             with ThreadPoolExecutor(max_workers=resolved_parallel_jobs) as executor:
                 futures = [
