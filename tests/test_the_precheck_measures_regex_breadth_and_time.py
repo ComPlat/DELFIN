@@ -108,6 +108,7 @@ def test_a_nested_quantifier_pattern_is_the_time_finding(repo):
            if f["cls"] == "regex-superlinear" and f["file"] == "delfin/pat.py"]
     assert got, result["prechecks"]
     assert got[0]["blocking"] is True
+    assert "nested quantifier" in got[0]["text"]
 
 
 def test_an_unchanged_pattern_is_no_finding(repo):
