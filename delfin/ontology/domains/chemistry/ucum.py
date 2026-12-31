@@ -99,3 +99,15 @@ def _term_is_grammatical(term: str) -> bool:
 def ucum_labelled(table: dict) -> list:
     """The registered definitions whose vocabulary is UCUM, read from ``table``."""
     return [d for d in table.values() if d.vocabulary == "UCUM"]
+
+
+def enforce_ucum_grammar(unit) -> None:
+    """Refuse a UCUM-labelled unit whose code fails the UCUM grammar.
+
+    ``register()`` calls this for every unit before it enters the table, so
+    an invalid code is refused at the layer that runs, never only checked
+    in a test. A unit whose vocabulary is not UCUM (``[Eh]``, the hartree,
+    vocabulary DELFIN) passes untouched.
+    """
+    if unit.vocabulary == "UCUM":
+        check_ucum_grammar(unit.code)

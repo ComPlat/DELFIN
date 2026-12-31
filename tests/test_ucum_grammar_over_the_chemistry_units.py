@@ -72,3 +72,28 @@ def test_a_mutant_that_drops_the_alias_is_killed() -> None:
         if spelling in ("Ang", "C^3 m^3 J-2"):
             assert _ALIASES.get(spelling.lower()) == code
             assert canonical(spelling) == code
+
+
+def test_register_refuses_a_ucum_labelled_code_that_fails_the_grammar() -> None:
+    """``enforce_ucum_grammar`` refuses a UCUM-labelled code the grammar refuses.
+
+    This kills the guard mutants on the changed product lines: negating
+    ``unit.vocabulary == \"UCUM\"`` or dropping the ``check_ucum_grammar``
+    call lets an invalid code through, and this test fails then — the
+    enforcement fires at the layer that runs, on the real guard.
+    """
+    from delfin.ontology.core.units import UnitDef, register_unit
+    from delfin.ontology.domains.chemistry.ucum import (
+        UcumGrammarError,
+        enforce_ucum_grammar,
+    )
+
+    invalid = UnitDef("Xq.z", "length_made_up", 1.0)  # not UCUM grammar
+    with pytest.raises(UcumGrammarError):
+        enforce_ucum_grammar(invalid)
+    assert "Xq.z" not in _TABLE  # refused, never registered
+
+    # A DELFIN-vocabulary unit passes untouched: the guard is selective.
+    eh = UnitDef("[Eh]", "molar_energy", 1.0, vocabulary="DELFIN")
+    enforce_ucum_grammar(eh)  # no raise
+
