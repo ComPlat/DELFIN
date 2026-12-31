@@ -337,6 +337,17 @@ def test_the_share_waits_its_turn(swarm, monkeypatch):
     assert [(r["run"], r["id"]) for r in did["resumes"] if r.get("resumed")] == [("old", "a")]
 
 
+def test_a_tick_that_may_not_start_tasks_gives_no_share(swarm, monkeypatch):
+    """Starting turned off (``tick(start_tasks=False)``) while the share is
+    due and "new" waits with a ready task: the share hands out no place and
+    no member of "new" starts."""
+    _fill_and_queue(swarm, monkeypatch)
+    did = guard.tick(start_tasks=False)
+    assert did["start_share"] == [], did["start_share"]
+    assert wave.load_state("new")["agents"] == {}
+    assert not [m for m in wave.live_members() if m["run"] == "new"]
+
+
 def test_the_share_is_one_member(swarm, monkeypatch):
     """Three places free, a never-started run composed for three at once: the
     share gives it one member; the rest is the run loop's, as before."""
