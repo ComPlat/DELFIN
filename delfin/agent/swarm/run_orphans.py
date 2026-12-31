@@ -32,10 +32,17 @@ The rule used to exist only as a Python heredoc inside the operator's
   live member and no queued resume, stays ``orphan`` -- the real orphan: no
   tick will ever start it.
 
+  A run no member has started or ended yet is ``waiting-start`` while the
+  tick drives it (``state.json`` ``driven``: it starts when a place frees)
+  or for ``WAITING_START_S`` after its birth (an undriven run held by the
+  host's quiet window or the size cap); after that it is classified as any
+  other.
+
 * :func:`main` prints exactly the lines ``wave_start.sh`` reads: stdout
   ``<run> ORPHAN`` per orphan plus the ``ORPHANS <n> (...)`` summary (its
   ``sed -n 's/^ORPHANS \\([0-9]*\\).*/\\1/p'`` keeps working), stderr
-  ``<run> WAITING-SLOT <why>`` per waiting-slot run.
+  ``<run> WAITING-SLOT <why>`` per waiting-slot run and ``<run>
+  WAITING-START`` per waiting-start run.
 
 Read-only by construction: it reads state, tasks, events, markers, the
 resume queue and ``/proc`` pid existence, and writes, starts and signals
@@ -60,6 +67,11 @@ SKIP_SUFFIXES = ("-2112", "-1912")
 
 #: A run born more than this many seconds ago is skipped (heredoc: 14 days).
 MAX_AGE_S = 14 * 86400.0
+
+#: A run no member has started yet that the tick does not drive waits this
+#: long after its birth before it counts (the operator heredoc's rule,
+#: 2026-12-30: a fresh run held by the host's quiet window blocked starts).
+WAITING_START_S = 12 * 3600.0
 
 #: Markers that turn a last ``ended`` member's ``done`` into an orphan instead
 #: of a waiting-slot (the heredoc's marker list; distinct from
@@ -161,7 +173,7 @@ def _waiting_tasks(run: str, st: dict) -> list[dict]:
 
 
 def classify(run: str) -> dict:
-    """``{"run", "verdict": "live"|"waiting-slot"|"orphan"|"skipped", "why"}``
+    """``{"run", "verdict": "live"|"waiting-start"|"waiting-slot"|"orphan"|"skipped", "why"}``
     for one run under the configured waves root. A run whose name cannot
     name a directory is ``skipped`` -- the jam report never saw one, and
     ``h_runs`` calls ``classify`` directly, so a bad name answers instead
@@ -181,6 +193,7 @@ def classify(run: str) -> dict:
     # non-blank line, answer the age from it, and skip BEFORE the full parse;
     # a run that is not old still gets the line-by-line good-prefix parse.
     first_found, first = _first_event(d)
+    born = 0.0
     if first_found:
         if not isinstance(first, dict):
             # A scalar/list first line: the whole-parse path answered this via
@@ -217,6 +230,15 @@ def classify(run: str) -> dict:
     if live:
         return {"run": run, "verdict": "live",
                 "why": f"{len(live)} member(s) live"}
+    # Not started yet (no member ever started or ended): a run the tick
+    # drives is queued, it starts when a place frees; an undriven one waits
+    # WAITING_START_S after its birth before it counts.
+    if not any(str(ev.get("kind") or "") in ("started", "ended") for ev in events) \
+            and (st.get("driven") is True
+                 or (born and time.time() - born < WAITING_START_S)):
+        return {"run": run, "verdict": "waiting-start",
+                "why": "no member started yet"
+                       + (" (the tick drives it)" if st.get("driven") is True else "")}
     if _land_selfcheck_held(events):
         return {"run": run, "verdict": "skipped",
                 "why": "land selfcheck running"}
@@ -312,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
                     orphans.append(run)
                 elif r["verdict"] == "waiting-slot":
                     print(f"{run} WAITING-SLOT {r['why']}", file=sys.stderr)
+                elif r["verdict"] == "waiting-start":
+                    print(f"{run} WAITING-START", file=sys.stderr)
             for run in orphans:
                 print(f"{run} ORPHAN")
             print(f"ORPHANS {len(orphans)} "
