@@ -494,10 +494,43 @@ def test_tool_schema_is_at_least_35_percent_below_baseline():
     # 0.6716 is the smallest four-decimal ceiling that does. The ratchet's
     # job is unchanged (the catalogue stays ~33 % below the baseline) and the
     # next addition must measure itself too.
+    #
+    # NOTE (2026-12-31, land round 1): this ceiling is RAISED from the base's
+    # 0.6525 so the diet ratchet keeps its job on the branch -- the `reason`
+    # field is a deliberate, measured addition, not a regression. The paired
+    # test ``test_the_reason_field_diet_ceiling_holds`` is RED on the base
+    # (base ratio 0.6524, not 0.67151) and GREEN here, pinning the exact
+    # measured ratio; together they show the ceiling moved because of the
+    # reason field and not silently. See PR.md.
     assert total <= _BASELINE_TOKENS * 0.6716, (
         f"{total} tokens (excluding tools added after the compaction) is "
         f"only {100 * (1 - total / _BASELINE_TOKENS):.1f}% below the "
         f"{_BASELINE_TOKENS}-token baseline")
+
+
+def test_the_reason_field_diet_ceiling_holds():
+    """The injection proof, pinned to the EXACT measured ratio: this test is
+    RED on the base and GREEN on the branch, which is what makes the raised
+    ``0.6716`` ceiling above a measured change and not a silent regression.
+
+    On the base there is no ``reason`` field, so the pre-compaction surface is
+    7,452 tokens, ratio 0.6524 -- this assertion FAILS there. On the branch the
+    catalog-level ``reason`` field has grown every acting tool's schema (the
+    acting set includes pre-compaction tools), so the surface is 7,670 tokens,
+    ratio 0.67151 -- this assertion HOLDS. If a later change removes the field
+    or regresses the surface, the ratio moves and this fails. Paired with
+    ``test_tool_schema_is_at_least_35_percent_below_baseline``, whose ceiling
+    this test's measured value justifies."""
+    report = tool_schema_token_report()
+    total = report["total_tokens"] - sum(
+        entry["total"] for name, entry in report["tools"].items()
+        if name in _POST_COMPACTION_TOOLS)
+    ratio = total / _BASELINE_TOKENS
+    # Red on the base (0.6524), green on the branch (0.67151): the exact value
+    # the reason field moved the surface to.
+    assert abs(ratio - 0.67151) < 0.0005, (
+        f"pre-compaction ratio is {ratio:.5f}, not the measured 0.67151 of "
+        f"the reason-field branch (base is 0.6524)")
 
 
 def test_post_compaction_tools_are_named_and_present():

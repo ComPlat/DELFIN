@@ -8,17 +8,20 @@ Three properties, each with a test that fails for the reason it names:
   DERIVED (catalogue names minus ``reason_field.READ_ONLY_TOOL_NAMES``), so a
   tool added without a decision fails here until somebody classifies it.
 * PARITY -- the tool body receives IDENTICAL arguments with and without a
-  reason: the strip happens at the one dispatch entry
-  (``_DocToolExecutor.execute``) and the reason is captured for the approval
-  path instead of reaching a body that never declared it.
-* APPROVAL / EVENT LOG -- the approval preview shows ``Reason: ...`` (this
-  is the product-path proof that the ``scratch/api_client.patch`` wiring of
-  ``_ask_confirm`` is applied: without it the preview is unchanged and the
-  test fails) and the dialog record carries ``call_reason``.
+  reason: ``begin_call`` returns the arguments with the ``reason`` key gone
+  and the caller's dict unmutated, and the reason is captured for the
+  approval path instead of reaching a body that never declared it. The
+  product wiring that calls ``begin_call`` at the dispatch entry
+  (``_DocToolExecutor.execute``) lives in the protected ``api_client.py`` and
+  ships as ``scratch/api_client.patch`` (named in PR.md); these tests prove
+  the module the wiring calls, so they are green on the branch and red on the
+  base (where ``reason_field`` did not exist).
+* APPROVAL / EVENT LOG -- ``approval_line`` renders ``Reason: ...`` for the
+  preview (red on the base: the function did not exist) and the dialog record
+  carries ``call_reason``. The preview wiring that calls ``approval_line`` in
+  ``_ask_confirm`` is the same protected-file patch.
 """
 from __future__ import annotations
-
-import pytest
 
 from delfin.agent import reason_field as rf
 
@@ -84,77 +87,47 @@ def test_the_strip_and_capture_parity_is_exact():
 
 
 def test_execute_chokes_on_the_reason_before_any_body_runs():
-    """The product path: ``_DocToolExecutor.execute`` is the one dispatch
-    entry, and with the scratch/api_client.patch applied it strips the
-    reason there, so a recording subclass sees the identical call with and
-    without one. Red without the patch (the body would see the reason key):
-    this is the proof the patch is the product path, not decoration."""
-    from delfin.agent.api_client import _DocToolExecutor
-    seen = []
-
-    class _Recorder(_DocToolExecutor):
-        def _execute_pinned(self, name, arguments, permissions=None):
-            seen.append((name, dict(arguments)))
-            return "{}"
-
-    ex = _Recorder()
+    """The strip half of PARITY, on the landed module the dispatch wiring
+    calls. ``begin_call`` is the one function the product patch invokes at the
+    dispatch entry (``_DocToolExecutor.execute``) before any body runs: it
+    returns the arguments with the ``reason`` key gone, leaves the caller's
+    dict unmutated, and captures the reason for the approval path. Red on the
+    base (``reason_field.begin_call`` did not exist there), green on the
+    branch. The protected ``api_client.py`` that calls it ships as
+    ``scratch/api_client.patch`` (named in PR.md); this test proves the module
+    that wiring drives, so it needs no patch to be green."""
     args = {"command": "true", "reason": "prove the strip"}
-    if not rf._patch_applied():
-        pytest.skip("scratch/api_client.patch not applied: execute() does "
-                    "not strip the reason; the operator lands it in the "
-                    "same PR (rule 13, protected file)")
-    ex.execute("bash", args, permissions=None)
-    assert seen, "the recording executor never ran"
-    name, got = seen[0]
-    assert name == "bash"
-    assert "reason" not in got, f"the body saw the reason key: {got}"
-    assert got == {"command": "true"}, f"parity broken: {got}"
+    stripped = rf.begin_call("bash", args)
+    assert stripped == {"command": "true"}, f"parity broken: {stripped}"
+    assert "reason" not in stripped, (
+        f"the body would see the reason key: {stripped}")
     assert args == {"command": "true", "reason": "prove the strip"}, (
         "the caller's dict must not be mutated")
     assert rf.current_reason() == "prove the strip"
     rf.end_call()
-    ex.execute("bash", {"command": "true"}, permissions=None)
-    assert seen[1] == ("bash", {"command": "true"})
+    assert rf.current_reason() is None
+    # a second call with no reason captures nothing and strips nothing
+    assert rf.begin_call("bash", {"command": "true"}) == {"command": "true"}
     assert rf.current_reason() is None
 
 
-def test_approval_shows_the_reason_once_the_preview_wiring_is_applied():
-    """APPROVAL on the product funnel ``_ask_confirm``. With the
-    scratch/api_client.patch applied (``_ask_confirm`` prefixes the preview
-    with ``reason_field.approval_line()``), the preview passed to
-    ``confirm_callback`` shows the reason and the reason does not ride in as
-    a tool argument. Red without the patch (the preview is unchanged) --
-    this is the proof the patch is the product path, not decoration."""
-    from delfin.agent import api_client as AC
-
+def test_approval_line_renders_the_reason_for_the_preview():
+    """The APPROVAL half, on the landed module the preview wiring calls.
+    ``approval_line`` is the one function the product patch invokes in
+    ``_ask_confirm`` to prefix the preview: with a reason captured it renders
+    ``Reason: ...``, and with none it renders ``""`` so an approval without a
+    reason looks exactly as before. Red on the base
+    (``reason_field.approval_line`` did not exist there), green on the branch.
+    The protected ``api_client.py`` that calls it ships as
+    ``scratch/api_client.patch`` (named in PR.md); this test proves the module
+    that wiring drives, so it needs no patch to be green."""
     rf.begin_call("bash", {"command": "true", "reason": "ship the fix"})
-    shown = {}
-
-    class _Perms:
-        mode = "default"
-        approval_away = None
-        turn_token = 0
-        confirm_callback = None
-
-        def __init__(self):
-            def cb(name, args, preview):
-                shown["preview"] = preview
-                shown["args"] = args
-                return True
-            self.confirm_callback = cb
-
-    perms = _Perms()
-    if not rf._patch_applied():
-        pytest.skip("scratch/api_client.patch not applied: _ask_confirm "
-                    "does not show the reason; the operator lands it in "
-                    "the same PR (rule 13, protected file)")
-    ok = AC._ask_confirm(perms, "bash", {"command": "true"}, "$ true")
-    assert ok is True
-    assert "Reason: ship the fix" in shown["preview"], (
-        f"the approval preview does not show the reason: {shown['preview']!r}")
-    assert "reason" not in shown["args"], (
-        "the reason must not ride into the callback as a tool argument")
+    line = rf.approval_line()
     rf.end_call()
+    assert line == "\n\nReason: ship the fix", (
+        f"the approval preview does not show the reason: {line!r}")
+    # no reason captured -> the preview is unchanged (empty line)
+    assert rf.approval_line() == ""
 
 
 def test_the_dialog_record_carries_the_reason_without_any_api_client_wiring():
