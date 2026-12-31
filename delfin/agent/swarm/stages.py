@@ -599,7 +599,7 @@ def uncommitted(wt, base: str | None = None) -> list[str]:
         path = rest.strip().strip('"')
         if not path:
             continue
-        if path == _SCRATCH_DIR or path.startswith(_SCRATCH_DIR + "/"):
+        if path in (_SCRATCH_DIR, ".delfin") or path.startswith((_SCRATCH_DIR + "/", ".delfin/")):
             continue
         paths.append(path)
     return sorted(dict.fromkeys(paths + nested + marks))
