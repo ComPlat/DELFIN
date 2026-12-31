@@ -44,10 +44,10 @@ when the harness first sees the member, so a member that rewrites its own
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
+from ..state_file import read_json_for_write, write_json_atomic
 from . import member_refs
 
 #: The ``by`` of a stop this guard makes, and the marker it writes.
@@ -135,17 +135,17 @@ def _owner_moved_it(admin: str, prev: str, tip: str) -> bool:
 
 
 def _load(path: Path) -> dict:
-    try:
-        got = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return got if isinstance(got, dict) else {}
+    """The snapshot to check against and then rewrite. A damaged one (not
+    JSON, not an object) is moved aside by ``state_file`` -- its bytes kept
+    for a person -- and the check starts from an empty snapshot, as for a
+    run it has never seen: every member is snapshotted again, nobody held."""
+    snap, _aside = read_json_for_write(path, default={},
+                                       valid=lambda d: isinstance(d, dict))
+    return dict(snap)
 
 
 def _save(path: Path, snap: dict) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(snap, indent=1, sort_keys=True))
-    os.replace(tmp, path)
+    write_json_atomic(path, snap, indent=1, sort_keys=True, ensure_ascii=True)
 
 
 def check_run(run: str, *, state: dict | None = None, live: set | None = None,

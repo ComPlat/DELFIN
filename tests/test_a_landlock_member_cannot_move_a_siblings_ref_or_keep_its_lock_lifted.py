@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+import conftest
 from delfin.agent import api_client as A
 from delfin.agent import shell_sandbox
 from delfin.agent.swarm import guard, member_refs, ref_guard, stages, wave
@@ -61,9 +62,10 @@ print(json.dumps({"type": "result", "stop_reason": "done", "session_id": "s",
                   "tool_calls": [], "text": "ok"}))
 '''
 
-landlock_only = pytest.mark.skipif(
-    not shell_sandbox._landlock_functional(),
-    reason="needs Landlock: the claim is about it")
+#: The claim is about Landlock: without it the cases skip, and where the
+#: environment promised a cage (CI) they fail instead.
+landlock_only = conftest.requires_a_cage_layer(
+    shell_sandbox._landlock_functional(), "Landlock")
 
 
 def _git(cwd, *args, check=True):
@@ -454,7 +456,7 @@ def test_a_composed_brief_names_the_landers_branch_in_its_runs_layout(waves):
 _REAL_BWRAP = shell_sandbox._bwrap_functional
 
 
-@pytest.mark.skipif(not _REAL_BWRAP(), reason="needs a functional bwrap")
+@conftest.requires_a_working_sandbox
 def test_the_bubblewrap_cage_keeps_working_on_the_new_layout(waves):
     """The same layout under bubblewrap: the member commits, and its cage
     binds only its own ref directory and its own lock."""
@@ -497,6 +499,22 @@ def test_a_member_running_before_the_harness_locked_worktrees_is_locked_not_held
     _git(waves["repo"], "worktree", "unlock", str(wave.run_dir("dp") / "a"))
     _tick()
     assert _held("dp", "a") and not _held("dp", "b")
+
+
+def test_a_damaged_snapshot_is_moved_aside_and_the_check_starts_again(waves):
+    """The snapshot is written through ``state_file``: a damaged one (a kill
+    mid-write, a full disk) is moved aside with its bytes kept, and the check
+    snapshots every member again -- nobody held, the ref still guarded."""
+    ag = _start("dm", ("a", "SLEEP=60"))
+    snap = wave.run_dir("dm") / ref_guard._SNAPSHOT
+    snap.write_text('{"a": {"ref": ')
+    assert ref_guard.check_run("dm", live={"a"}, stop=False) == []
+    aside = sorted(snap.parent.glob(snap.name + ".unreadable-*"))
+    assert [p.read_text() for p in aside] == ['{"a": {"ref": '], aside
+    got = json.loads(snap.read_text())
+    assert got["a"]["ref"] == ag["a"]["branch"]
+    assert got["a"]["sha"] == _tip(waves, ag["a"]["branch"])
+    assert not _held("dm", "a")
 
 
 def test_the_registrations_are_read_once_per_check_not_once_per_member(waves, monkeypatch):
