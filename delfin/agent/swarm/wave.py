@@ -58,7 +58,7 @@ from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
-from .launch import hidden_cage_paths, install_wave_member_policy
+from .launch import cage_hide_env, hidden_cage_paths, install_wave_member_policy
 from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -122,7 +122,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice properties, headroom, temp
+    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice, headroom, temp, run order
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
@@ -1089,7 +1089,6 @@ def _member_file(wt, rel: str) -> bool:
 
 
 def _hidden(task: dict, run: str = "", cfg: dict | None = None) -> list[str]:
-    """The member's cage-hide list (see launch.hidden_cage_paths)."""
     return hidden_cage_paths(task, cfg or settings(), run=run, record=record)
 
 
@@ -1330,8 +1329,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1", DELFIN_MEMBER_REF=f"refs/heads/{branch}",
                DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
-               DELFIN_CAGE_HIDE=os.pathsep.join(
-                   list(dict.fromkeys(_hidden(task, run, cfg) + denied_local_paths(repo, cfg)))))
+               DELFIN_CAGE_HIDE=cage_hide_env(task, run, cfg, repo))
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
     host_headroom.member_env(cfg, run, tid, env)      # TMPDIR, frozen-interval file
@@ -1542,11 +1540,12 @@ def _write_task_list(d: Path, tasks: list[dict]) -> None:
 
 
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
-          wait: bool = True, poll_s: float = 30.0) -> dict:
+          wait: bool = True, poll_s: float = 30.0, share: bool = False) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
     time and within each provider's cap; with ``wait`` until every task has
     started. A task already in the state is not started twice, so a start
-    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
+    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``.
+    ``share`` (the tick's minimum share, ``run_order``): one launch, ahead of queued resumes."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
     refuse_launch(run)                       # the one start path, every caller
@@ -1625,7 +1624,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         # the head when the place is there; a start loop in a process
         # without the tick lock waits instead of racing it.
         queued_for = _queue_providers()
-        if queued_for:
+        if queued_for and not share:
             queue = [t for t in queue
                      if str(t.get("provider") or "") not in queued_for]
         if (len(running) < parallel and (not max_live or len(everyone) < max_live)
@@ -1709,7 +1708,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                 host_room.note_room(run, room_ok, room_why, launched,
                                     any(ready(t) for t in queue))
                 break
-            continue
+            if share:        # one launch; else on to the next (deadline unused)
+                break
         if not launched:
             left = wait_deadline - time.monotonic()
             if left <= 0.0:

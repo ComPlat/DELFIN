@@ -462,3 +462,15 @@ def hidden_cage_paths(task: dict[str, Any], cfg: dict[str, Any], *,
     else:
         hide.append(str(operator_dir()))
     return list(dict.fromkeys(hide))
+
+
+def cage_hide_env(task: dict[str, Any], run: str, cfg: dict[str, Any],
+                  repo) -> str:
+    """The member's ``DELFIN_CAGE_HIDE`` launch value: the cage-hide list
+    (``wave._hidden`` -> :func:`hidden_cage_paths`) merged with the repo's
+    denied local paths, deduplicated and joined with ``os.pathsep``. Kept
+    here so ``wave.py`` stays within its module-size ceiling (the same move
+    as :func:`install_wave_member_policy` and :func:`hidden_cage_paths`)."""
+    from . import wave as _wave
+    return os.pathsep.join(list(dict.fromkeys(
+        _wave._hidden(task, run, cfg) + _wave.denied_local_paths(repo, cfg))))
