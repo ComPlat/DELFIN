@@ -1,2 +1,2 @@
-def tested_func():
+def helper_func():
     return 42

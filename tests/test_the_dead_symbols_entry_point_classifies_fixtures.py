@@ -109,7 +109,7 @@ def test_fixture_classes_are_right():
     assert by_name["dead_one"] == "own_use", by_name
     assert by_name["exported"] == "referenced", by_name
     assert by_name["f"] == "referenced", by_name
-    assert by_name["tested_func"] == "test_only", by_name
+    assert by_name["helper_func"] == "test_only", by_name
     assert by_name["only_named_in_docs"] == "docs_only", by_name
     assert skipped == [], skipped
 
