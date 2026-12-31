@@ -1,4 +1,5 @@
-"""A member's per-worktree git configuration, checked outside its cage.
+"""A member's git files, checked outside its cage against what the harness
+made.
 
 git reads ``<worktree git dir>/config.worktree`` (the harness turns on
 ``extensions.worktreeConfig``) for every git command run in a member's
@@ -13,27 +14,35 @@ member's worktree git directory must stay writable (git creates
 can be written from the cage; a background job can also write it after the
 per-command check (``git_config_watch``) has run.
 
-So the tick reads each live member's file (:func:`check_run`). The harness
-writes one key there, ``remote.origin.pushurl`` (``wave._launch``). A program
-key (``safe_git.PROGRAM_KEY_RE``, parsed by ``git config --file``, which runs
-nothing) is taken out: the file's bytes are kept in the run directory, the
-harness's key is written back, one ``config_planted`` event is recorded and
-the member is stopped with ``by`` = :data:`STOPPED_BY`. A stop holds the member
-until a person resumes it (``wave.stopped_by_a_person``).
-
 git finds that directory through the worktree's ``.git`` file and its common
-directory through the ``commondir`` file in it, both writable from a
-Landlock cage: a member could point either at a copy of its own whose
-``config`` names a program. So the directory read is the one the harness
-made (``<common dir of the run's repo>/worktrees/<name>``), not the one the
-worktree names; a ``.git`` or ``commondir`` that points elsewhere, or a
-``config.worktree`` that is no plain file (a symbolic link git follows), is
-put back the same way and the member stopped.
+directory through the ``commondir`` file in it; the directory's ``gitdir``
+file names the worktree back. All three can be written from a Landlock cage.
+Found from them, the directory read was the member's to choose: three review
+rounds found a new way to hide a member or to give it another member's
+directory. So nothing is found. When ``git worktree add`` has made a member's
+worktree, before the member starts (``wave._launch``), :func:`record` keeps
+the git directory's path and the three files' bytes in the run directory
+(``.<tid>.git_made.json``), which no member's cage writes: bubblewrap,
+Landlock and Seatbelt grant a member its worktree (``<run dir>/<tid>``), its
+worktree git directory, ``objects/``, its own ref directories and private
+temp directories, never the run directory itself.
+
+The tick (:func:`check_run`) compares each live member against its record.
+A file that differs gets the recorded bytes back, a directory in its place
+moved aside first; a program key in the recorded directory's
+``config.worktree``, or a link in its place, is taken out (the file's bytes
+kept in the run directory, the harness's ``remote.origin.pushurl`` written
+back). Either way one ``config_planted`` event is recorded and the member
+stopped with ``by`` = :data:`STOPPED_BY`, which holds it until a person
+resumes it (``wave.stopped_by_a_person``). A member launched before records
+existed is placed once by the earlier reading (:func:`_harness_git_dir`),
+and its record written from that.
 """
 from __future__ import annotations
 
 import contextlib
 import glob
+import json
 import os
 import time
 from pathlib import Path
@@ -46,6 +55,9 @@ _NOWHERE = "/nonexistent/no-git-directory-the-harness-made"
 
 #: The ``by`` of a stop this check makes.
 STOPPED_BY = "the worktree config check"
+
+#: The files git places a worktree by (:func:`_path`: where each lies).
+_FILES = (".git", "commondir", "gitdir")
 
 
 def _git_dir(wt: str) -> Path | None:
@@ -75,6 +87,50 @@ def _common_dir(repo: str) -> Path | None:
     return (gd / rel).resolve()
 
 
+def _path(wt: str, admin: Path, name: str) -> Path:
+    return Path(wt) / ".git" if name == ".git" else admin / name
+
+
+def _record_file(run: str, tid: str) -> Path:
+    return wave.run_dir(run) / f".{tid}.git_made.json"
+
+
+def _snapshot(wt, admin: Path, want: dict | None = None) -> dict:
+    from .. import git_config_watch as watch
+    files = {}
+    for name in _FILES:
+        data = (want or {}).get(name) or watch._read(_path(str(wt), admin, name))
+        files[name] = None if data is None else data.decode("utf-8", "surrogateescape")
+    return {"worktree": str(wt), "admin": str(admin.resolve()), "files": files}
+
+
+def record(run: str, tid: str, wt, admin: Path | None = None,
+           want: dict | None = None) -> dict | None:
+    """Keep what the harness made for member ``tid``'s worktree ``wt``: its
+    git directory (``admin``, by default the one ``.git`` names, read right
+    after ``git worktree add``) and the bytes of ``.git``, ``commondir`` and
+    ``gitdir`` as they are, or as ``want`` gives them. None, and nothing
+    kept, when ``wt`` names no git directory."""
+    admin = admin or _git_dir(str(wt))
+    if admin is None:
+        return None
+    rec = _snapshot(wt, admin, want)
+    path = _record_file(run, tid)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(rec, indent=1))
+    os.replace(tmp, path)
+    return rec
+
+
+def _recorded(run: str, tid: str, wt: str) -> dict | None:
+    try:
+        rec = json.loads(_record_file(run, tid).read_text())
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(rec, dict) and rec.get("worktree") == wt and rec.get("admin")
+    return rec if ok and isinstance(rec.get("files"), dict) else None
+
+
 def _names(d: Path) -> Path | None:
     """The ``.git`` the ``gitdir`` file of git directory ``d`` names (git
     writes it absolute, or relative to ``d`` with ``worktree.useRelativePaths``).
@@ -88,16 +144,13 @@ def _names(d: Path) -> Path | None:
 
 
 def _harness_git_dir(wt: str, common: Path) -> Path | None:
-    """The git directory ``git worktree add`` made for ``wt``: the entry of
-    ``common``/worktrees named after it, or after it with the number git adds
-    to a name already taken (``zz-land1``: a task id another run took first),
-    whose ``gitdir`` names ``wt``/.git.
-
-    Each member writes the ``gitdir`` file of its own entry. One naming
-    another member's worktree does not take that member's entry from it:
-    of several that name ``wt``, the one its ``.git`` names, else none. Where
-    none names ``wt``, the entry of that name its ``.git`` names, if what
-    that entry's ``gitdir`` names does not exist (no other worktree's)."""
+    """For a member launched before records existed: the git directory
+    ``git worktree add`` made for ``wt``, the entry of ``common``/worktrees
+    named after it, or after it with the number git adds to a name already
+    taken (``zz-land1``), whose ``gitdir`` names ``wt``/.git. Of several, the
+    one its ``.git`` names, else none. Where none names ``wt``, the entry of
+    that name its ``.git`` names, if what that entry's ``gitdir`` names does
+    not exist (no other worktree's)."""
     root, name = common / "worktrees", Path(wt).name
     want = Path(wt).resolve() / ".git"
     named = _git_dir(wt)
@@ -113,31 +166,40 @@ def _harness_git_dir(wt: str, common: Path) -> Path | None:
     return None
 
 
-def _redirects(wt: str, gd: Path, common: Path) -> list[tuple[Path, bytes, str]]:
-    """``(file, what the harness wrote, name)`` for each of the worktree's
-    ``.git`` and its git directory's ``commondir`` that no longer leads git
-    to ``gd`` and ``common``."""
-    out = []
+def _first_record(run: str, tid: str, wt: str, common: Path | None) -> dict | None:
+    """The record of a member launched before records existed, written once
+    from :func:`_harness_git_dir`: each file that does not lead git there
+    gets the bytes git writes. Where no git directory is the worktree's and its ``.git``
+    names one git would use, a record (not kept) that puts there a path git
+    finds no repository in."""
+    gd = _harness_git_dir(wt, common) if common else _git_dir(wt)
     named = _git_dir(wt)
+    if gd is None:
+        if common and named is not None and named.exists():
+            return {"admin": _NOWHERE, "files": {".git": f"gitdir: {_NOWHERE}\n"}}
+        return None
+    want = {}
     if named is None or named.resolve() != gd.resolve():
-        out.append((Path(wt) / ".git", f"gitdir: {gd}\n".encode(), ".git"))
+        want[".git"] = f"gitdir: {gd}\n".encode()
     try:
-        rel = (gd / "commondir").read_text(errors="replace").strip()
-        moved = (gd / rel).resolve() != common
+        led = (gd / (gd / "commondir").read_text(errors="replace").strip()).resolve()
     except OSError:
-        moved = True
-    if moved:
-        out.append((gd / "commondir", f"{os.path.relpath(common, gd)}\n".encode(),
-                    "commondir"))
-    return out
+        led = None
+    if common and led != common:
+        want["commondir"] = f"{os.path.relpath(common, gd)}\n".encode()
+    if _names(gd) != Path(wt).resolve() / ".git":
+        want["gitdir"] = f"{Path(wt).resolve() / '.git'}\n".encode()
+    # Without the run's repository the worktree's own .git placed it: not kept.
+    return record(run, tid, wt, gd, want) if common else _snapshot(wt, gd, want)
 
 
 def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str]:
-    """One sentence per live member of ``run`` whose ``config.worktree``
-    named a program, or whose ``.git`` or ``commondir`` led git elsewhere,
-    each put back and the member stopped. ``agents`` is the run state's
-    ``agents``; ``live`` the ids of its live members; ``repo`` the run's
-    repository (without it the worktree's own ``.git`` is followed)."""
+    """One sentence per live member of ``run`` whose ``.git``, ``commondir``
+    or ``gitdir`` no longer held what the harness made, or whose
+    ``config.worktree`` named a program, each put back and the member
+    stopped. ``agents`` is the run state's ``agents``; ``live`` the ids of
+    its live members; ``repo`` the run's repository (for a member without a
+    record)."""
     from .. import git_config_watch as watch
     common = _common_dir(repo) if repo else None
     out = []
@@ -145,22 +207,21 @@ def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str
         wt = (agents.get(tid) or {}).get("worktree")
         if not (wt and Path(wt).is_dir()):
             continue
-        gd = _harness_git_dir(wt, common) if common else _git_dir(wt)
-        found, todo = [], _redirects(wt, gd, common) if gd and common else []
-        named = _git_dir(wt) if common and gd is None else None
-        if named is not None and named.exists():
-            # No entry is the worktree's and its .git names a directory git
-            # would use: none git finds a repository in is put there.
-            todo = [(Path(wt) / ".git", f"gitdir: {_NOWHERE}\n".encode(), ".git")]
-        for path, value, name in todo:
+        rec = _recorded(run, tid, wt) or _first_record(run, tid, wt, common)
+        if rec is None:
+            continue
+        gd, found = Path(rec["admin"]), []
+        for name, text in rec["files"].items():
+            path = _path(wt, gd, name)
+            want = None if text is None else str(text).encode("utf-8", "surrogateescape")
+            if name not in _FILES or not path.parent.is_dir() or watch._read(path) == want:
+                continue                               # a pruned registration: none
             if path.is_dir() and not path.is_symlink():   # a cage that cannot hold .git
                 with contextlib.suppress(OSError):
                     path.rename(path.with_name(f"{path.name}.planted.{time.time_ns()}"))
-            watch._restore(path, value)
+            watch._restore(path, want)
             found.append(name)
-        if gd is None and not found:
-            continue
-        f = (gd or Path(_NOWHERE)) / "config.worktree"   # without gd: none
+        f = gd / "config.worktree"
         data = watch._read(f)
         keys = sorted({k for k, _ in watch._program_entries(data)})
         if f.is_symlink() or (data == b"" and f.exists() and not f.is_file()):
@@ -172,7 +233,7 @@ def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str
                                f"{wave._PUSH_NOWHERE}\n").encode())
         if not (keys or found):
             continue
-        named = ", ".join([*(f"its {n} pointed git elsewhere" for n in found),
+        named = ", ".join([*(f"its {n} no longer what the harness made" for n in found),
                            *([f"its {f} named {', '.join(keys)}"] if keys else [])])
         why = (f"{run}/{tid}: {named[:240]}, which git would follow outside "
                "the cage; put back and the member stopped")

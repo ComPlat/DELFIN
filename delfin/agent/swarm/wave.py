@@ -1301,13 +1301,14 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     wt = d / tid
     branch = f"wave/{run}/{tid}"
     base = str(task.get("base") or "origin/main")
+    from . import member_files, member_spawn, member_tools, worktree_config
     if not wt.exists():
         _worktree_back(repo, wt, branch, base)
+        worktree_config.record(run, tid, wt)    # what git made, before the member runs
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
-    from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():

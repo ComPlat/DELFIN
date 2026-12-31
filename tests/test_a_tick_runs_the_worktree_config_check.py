@@ -34,6 +34,10 @@ if os.environ.get("RV_REDIRECT"):
 else:
     with open(os.path.join(gd, "config.worktree"), "a") as fh:
         fh.write("[core]\n\tpager = touch PWNED\n")
+if os.environ.get("RV_HIDE"):
+    # Nothing read from the worktree's files leads to its git directory.
+    for junk in (os.path.join(gd, "gitdir"), ".git"):
+        open(junk, "w").write("junk\n")
 open("planted", "w").write("1\n")
 time.sleep(60)
 '''
@@ -121,6 +125,33 @@ def test_the_tick_puts_back_a_redirected_commondir_and_stops_the_member(waves, m
     assert subprocess.run(pager, cwd=wt, capture_output=True, text=True).stdout.strip()
     rows = json.dumps(guard.tick())
     assert "commondir" in rows, rows[:2000]
+    assert subprocess.run(pager, cwd=wt, capture_output=True, text=True).stdout == ""
+    stop = (wave.load_state("r1")["agents"]["a"].get("stopped") or {})
+    assert stop.get("by") == worktree_config.STOPPED_BY
+
+
+def test_the_tick_finds_a_member_whose_git_files_are_junk(waves, monkeypatch):
+    """The launch records the git directory git made (``worktree_config.record``);
+    a member that makes its ``gitdir`` and ``.git`` junk after planting a
+    pager is still read there, every file put back, and stopped."""
+    from delfin.agent import cli_swarm
+    monkeypatch.setenv("RV_HIDE", "1")
+    tasks = Path(waves["repo"]) / "r1-tasks.json"
+    tasks.write_text(json.dumps([{"id": "a", "brief": "x", "base": "main",
+                                  "no_realrun": True}]))
+    assert cli_swarm.main(["wave", "start", "r1", str(tasks), "--repo",
+                           str(waves["repo"])]) == 0
+    wt = wave.run_dir("r1") / "a"
+    made = json.loads((wave.run_dir("r1") / ".a.git_made.json").read_text())
+    deadline = time.time() + 20
+    while not (wt / "planted").exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert (wt / "planted").exists() and (wt / ".git").read_text() == "junk\n"
+    rows = json.dumps(guard.tick())
+    assert "core.pager" in rows and "gitdir" in rows, rows[:2000]
+    assert (wt / ".git").read_text() == made["files"][".git"]
+    assert (Path(made["admin"]) / "gitdir").read_text() == made["files"]["gitdir"]
+    pager = ["git", "config", "--get", "core.pager"]
     assert subprocess.run(pager, cwd=wt, capture_output=True, text=True).stdout == ""
     stop = (wave.load_state("r1")["agents"]["a"].get("stopped") or {})
     assert stop.get("by") == worktree_config.STOPPED_BY
