@@ -382,7 +382,8 @@ UNREVIEWED_ALLOW = "allow row added by the bundle: needs the operator's review"
 
 def verdicts(found: list[dict], pr_text: str,
              allowed: dict[str, str] | None = None,
-             unreviewed: frozenset[str] = frozenset()) -> list[tuple[str, dict]]:
+             unreviewed: frozenset[str] = frozenset(), *,
+             strict_names: bool = True) -> list[tuple[str, dict]]:
     """Each candidate of :func:`candidates` with the one verdict both entry
     points give it, in ``found`` order. Only :data:`BLOCKING` kinds block.
 
@@ -392,6 +393,13 @@ def verdicts(found: list[dict], pr_text: str,
     check passes none (a person reviews the row in the pull request's diff),
     the land gate passes the rows a bundle added (nobody reads them there).
 
+    ``strict_names`` (the default, the land gate's): ``"same-module"`` and
+    ``"private"`` are not given. Both rest on what the checked party chose --
+    where it put the copy and what it named it -- so at the land gate, where
+    nobody reviews that choice, only a ``## Prior art`` line or a reviewed row
+    answers the candidate (as before the two entry points shared this rule).
+    The CI check passes ``False``: a person reviews the pull request there.
+
     * ``"same-module"``: the question is whether ANOTHER module already has
       it; a sibling in the same file is the file's own structure, which its
       reviewer reads anyway;
@@ -399,8 +407,8 @@ def verdicts(found: list[dict], pr_text: str,
       ``allowed``) names the existing definition;
     * ``"unreviewed-allow"``: unexplained, and the only row that names it is
       one the checked party added or changed (``unreviewed``): blocks, with
-      :data:`UNREVIEWED_ALLOW` as the reason (a private homonym, a
-      same-module sibling or a ``## Prior art`` answer needs no row);
+      :data:`UNREVIEWED_ALLOW` as the reason (a ``## Prior art`` answer
+      needs no row, nor, in CI, a private homonym or a same-module sibling);
     * ``"private"``: an underscore helper with a similar helper elsewhere is a
       homonym as often as a duplicate (measured 2026-12-27/28: 4 of 4 such
       blocks in a local edit hook were false alarms; #1651's ``_doctor_repair``
@@ -414,11 +422,11 @@ def verdicts(found: list[dict], pr_text: str,
     out: list[tuple[str, dict]] = []
     for c in found:
         new_name = c["new"].split("::")[-1].split(".")[-1]
-        if c["new"].split("::", 1)[0] == c["existing"].split(":", 1)[0]:
+        if not strict_names and c["new"].split("::", 1)[0] == c["existing"].split(":", 1)[0]:
             kind = "same-module"
         elif c["existing_name"] in allowed and c["existing_name"] not in unreviewed:
             kind = "allowed"
-        elif new_name.startswith("_"):
+        elif not strict_names and new_name.startswith("_"):
             kind = "private"
         elif id(c) not in open_:
             kind = "explained"

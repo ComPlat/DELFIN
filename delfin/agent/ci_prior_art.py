@@ -271,14 +271,16 @@ def _definition_findings(read: _Read, pr_body: str, allowed: dict[str, str]
     candidate (``prior_art.verdicts``) are the ones the land gate applies to
     a bundle: a PUBLIC match FAILS unless the body names the existing
     definition under ``## Prior art`` or the allowlist accepts it; an
-    underscore match and a same-module sibling are INFO. A definition the
+    underscore match and a same-module sibling are INFO here (the land gate,
+    where nobody reviews the bundle's names, holds both). A definition the
     range removes from a changed file (a file it deletes included) is
     ``gone``: a move is not prior art.
     """
     found = pa.change_candidates(read.changed, read.base_defs, read.head_defs)
     failures: list[str] = []
     info: list[str] = []
-    for kind, c in pa.verdicts(found, pr_body, allowed):
+    # A person reviews the pull request: the names it chose are read there.
+    for kind, c in pa.verdicts(found, pr_body, allowed, strict_names=False):
         if kind == "same-module":
             info.append(f"note: {c['new']} resembles {c['existing']} in the "
                         f"same module ({c['why']})")

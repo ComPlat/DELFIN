@@ -223,10 +223,12 @@ def test_a_search_that_cannot_run_is_a_finding(repo, monkeypatch):
 
 
 def test_the_land_gate_gives_the_ci_verdict():
-    """One verdict for both entry points (``prior_art.verdicts``): a private
-    homonym (#1651's ``_doctor_repair`` against ``doctor_repair_plan``), a
-    same-module sibling and an allowlisted row do not block; a public
-    cross-module match blocks until the ``## Prior art`` section names it."""
+    """One rule for both entry points (``prior_art.verdicts``). In CI
+    (``strict_names=False``) a private homonym (#1651's ``_doctor_repair``
+    against ``doctor_repair_plan``), a same-module sibling and an allowlisted
+    row do not block; a public cross-module match blocks until the
+    ``## Prior art`` section names it. At the land gate the first two block
+    too."""
     def c(new, existing, name):
         return {"new": new, "existing": existing, "existing_name": name, "why": "x"}
     found = [c("delfin/a.py::_doctor_repair", "delfin/r.py:3 doctor_repair_plan",
@@ -235,17 +237,23 @@ def test_the_land_gate_gives_the_ci_verdict():
              c("delfin/a.py::Cache", "delfin/b.py:1 Cache", "Cache"),
              c("delfin/a.py::apply_plan", "delfin/cleanup.py:3 delete", "delete"),
              c("delfin/a.py::push_rows", "delfin/c.py:5 send_rows", "send_rows")]
-    got = _prior_art().verdicts(found, "## Prior art\n- send_rows: different wire\n",
-                                {"Cache": "two caches on purpose"})
+    text, rows = "## Prior art\n- send_rows: different wire\n", {"Cache": "two caches on purpose"}
+    got = _prior_art().verdicts(found, text, rows, strict_names=False)
     assert [k for k, _ in got] == ["private", "same-module", "allowed",
                                    "unexplained", "explained"]
     assert [x for _, x in got] == found
+    # The land gate (the default, strict): nobody reviews the bundle's names
+    # there, so a name the bundle chose is no answer -- only ``## Prior art``
+    # or a reviewed row is.
+    got = _prior_art().verdicts(found, text, rows)
+    assert [k for k, _ in got] == ["unexplained", "unexplained", "allowed",
+                                   "unexplained", "explained"]
 
 
-def test_a_private_copy_does_not_hold_the_landing(repo):
-    """The land gate gives the CI check's verdict: the same copy as an
-    underscore helper is INFO there, so it does not hold a bundle here either
-    (the public copy above does)."""
+def test_a_private_copy_holds_the_landing(repo):
+    """The copy renamed to an underscore helper is INFO in CI, where a person
+    reviews the pull request; at the land gate the bundle chose that name
+    itself, so it is held until ``## Prior art`` names ``delete``."""
     repo.advance_main("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
     repo.change("delfin/sprawl.py", "def git(*a):\n    pass\n"
                 + _BUNDLE_APPLY.replace("def apply_plan", "def _apply_plan"))
@@ -255,8 +263,32 @@ def test_a_private_copy_does_not_hold_the_landing(repo):
     repo.commit()
     result = _duty(repo)
     assert [c for c in result["prior_art"] if "_apply_plan" in c["new"]], result["prior_art"]
-    assert not [f for f in result["findings"] if f.startswith("possible duplicate")], \
-        result["findings"]
+    assert any(f.startswith("possible duplicate") and "_apply_plan" in f
+               for f in result["findings"]), result["findings"]
+    assert not result["ok"]
+    member_files.write_text(repo.wt, "scratch/PR.md",
+                            "## Prior art\n- cleanup.delete: kept; the plan file is new.\n",
+                            make_dirs=True)
+    assert not [f for f in _duty(repo)["findings"] if f.startswith("possible duplicate")]
+
+
+def test_a_copy_in_the_same_module_holds_the_landing(repo):
+    """A twin added next to the original is a note in CI; at the land gate the
+    bundle chose where to put it, so it is held like any other copy."""
+    import subprocess
+    repo.advance_main("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo.wt, check=True,
+                   capture_output=True)
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE
+                + "\n" + _BUNDLE_APPLY)
+    repo.change("tests/test_sprawl.py",
+                "import delfin.cleanup as s\n\n\ndef test_it_imports():\n"
+                "    assert s.apply_plan\n")
+    repo.commit()
+    result = _duty(repo)
+    assert any(f.startswith("possible duplicate") and "cleanup.py::apply_plan" in f
+               for f in result["findings"]), result["findings"]
+    assert not result["ok"]
 
 
 def test_every_candidate_of_a_change_is_kept():
@@ -340,8 +372,11 @@ def test_an_unreviewed_row_blocks_only_what_nothing_else_answers():
              c("delfin/a.py::push_rows", "named_rows")]
     rows = {"move_rows": "r", "send_rows": "r", "named_rows": "r"}
     got = _prior_art().verdicts(found, "## Prior art\n- named_rows: no\n", rows,
-                                frozenset(rows))
+                                frozenset(rows), strict_names=False)
     assert [k for k, _ in got] == ["unreviewed-allow", "private", "explained"]
+    got = _prior_art().verdicts(found, "## Prior art\n- named_rows: no\n", rows,
+                                frozenset(rows))
+    assert [k for k, _ in got] == ["unreviewed-allow", "unreviewed-allow", "explained"]
     assert _prior_art().BLOCKING == {"unexplained", "unreviewed-allow"}
 
 

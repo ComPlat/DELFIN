@@ -962,6 +962,35 @@ def test_a_sibling_in_the_same_module_only_informs(tmp_path: Path):
     assert any("in the same module" in line for line in lines), lines
 
 
+def test_a_public_twin_renamed_private_only_informs_in_ci(tmp_path: Path):
+    """In CI a person reviews the pull request: a public mechanism copied as
+    an underscore helper into another module is a note there. The land gate,
+    where nobody reads the bundle's names, holds the same pair
+    (``prior_art.verdicts``' default)."""
+    root = _repo(tmp_path, {"delfin/alpha.py": _TWIN_B}, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/beta.py": _TWIN_C.replace(
+        "def gather_report_rows", "def _gather_report_rows")}, "a private copy")
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    assert any("_gather_report_rows" in line and "homonym" in line for line in lines), lines
+    from delfin.agent.swarm import landcheck, prior_art as pa
+    found = landcheck.prior_art(root, base, head)
+    assert [k for k, _ in pa.verdicts(found, "")] == ["unexplained"], found
+
+
+def test_a_sibling_is_held_at_the_land_gate(tmp_path: Path):
+    """The control of ``test_a_sibling_in_the_same_module_only_informs``: the
+    same pair is a note in CI and blocks at the land gate."""
+    root = _repo(tmp_path, {"delfin/alpha.py": _TWIN_B}, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, {"delfin/alpha.py": _TWIN_B + "\n\n" + _TWIN_C}, "a sibling")
+    from delfin.agent.swarm import landcheck, prior_art as pa
+    found = landcheck.prior_art(root, base, head)
+    assert [k for k, _ in pa.verdicts(found, "", strict_names=False)] == ["same-module"]
+    assert [k for k, _ in pa.verdicts(found, "")] == ["unexplained"]
+
+
 # ---------------------------------------------------------------------------
 # Merge-train batches and the description's every section
 # ---------------------------------------------------------------------------
