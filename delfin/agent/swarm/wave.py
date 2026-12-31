@@ -70,6 +70,9 @@ _DEFAULTS = {
     # Members alive across ALL runs; 0 is no limit. max_parallel is one
     # run's: three runs started side by side ran 21 members (2026-11-24).
     "max_live": 0,
+    # Free places for runs that wait (swarm/run_order.py): one ageing level per
+    # step of waiting, one place in N for a run that never started; 0 is off.
+    "start_age_step_s": 7200, "start_share_every": 4,
     # The swarm's size decided from what its members measured, instead of a
     # number a person keeps adjusting: {"min": 1, "max": 100, "interval_s":
     # 300, "per_key": 8, "slow_s": 120}. Unset (None) is OFF and the shipped
@@ -1531,11 +1534,12 @@ def _write_task_list(d: Path, tasks: list[dict]) -> None:
 
 
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
-          wait: bool = True, poll_s: float = 30.0) -> dict:
+          wait: bool = True, poll_s: float = 30.0, share: bool = False) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
     time and within each provider's cap; with ``wait`` until every task has
     started. A task already in the state is not started twice, so a start
-    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
+    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``.
+    ``share`` (the tick's minimum share, ``run_order``): one launch, ahead of queued resumes."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
     refuse_launch(run)                       # the one start path, every caller
@@ -1614,7 +1618,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         # the head when the place is there; a start loop in a process
         # without the tick lock waits instead of racing it.
         queued_for = _queue_providers()
-        if queued_for:
+        if queued_for and not share:
             queue = [t for t in queue
                      if str(t.get("provider") or "") not in queued_for]
         if (len(running) < parallel and (not max_live or len(everyone) < max_live)
@@ -1697,6 +1701,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                 _roster.refuse_start(run, queue, listed)
                 host_room.note_room(run, room_ok, room_why, launched,
                                     any(ready(t) for t in queue))
+                break
+            if share:
                 break
             continue
         if not launched:
