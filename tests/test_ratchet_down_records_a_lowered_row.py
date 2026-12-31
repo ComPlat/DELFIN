@@ -107,6 +107,31 @@ def _floor(measured: Census, recorded: Census) -> None:
             "re-record with `delfin-dev dup --write`)")
 
 
+def test_the_floor_is_derived_not_a_constant():
+    """TOOTH 3, RED on main: the guard is derived, not hand-edited.
+
+    On origin/main the ratchet's own guard compares the fixture against a
+    hand-edited constant (``len(recorded.clusters) >= 94`` at line 208; it
+    was ``>= 99`` before that -- OPEN-ITEMS recorded the drift). This test
+    reads the ratchet test's own text and refuses the constant form: the
+    floor must come from the measured count, so a legitimate lowering
+    records without re-editing a number by hand.
+
+    RED on the base (the constant is there); GREEN here (the derived form
+    ``len(recorded.clusters) > 0`` replaced it). This is the one tooth that
+    runs on BOTH sides and flips: the base refuses the lowered fixture, the
+    branch records it.
+    """
+    ratchet = (ROOT / "tests" / "test_the_duplication_census_freezes_its_number.py"
+               ).read_text(encoding="utf-8")
+    assert "len(recorded.clusters) >= 94" not in ratchet, (
+        "the ratchet's guard is still the hand-edited constant >= 94; "
+        "a merge that removes a cluster is refused instead of recorded")
+    assert "len(recorded.clusters) > 0" in ratchet, (
+        "the guard must refuse an EMPTIED baseline (derived), not a "
+        "hand-edited floor")
+
+
 def _seeded_cluster():
     """A cluster row shaped like the recorded ones, for the higher-count case."""
     from delfin.agent.dup_census import Cluster
