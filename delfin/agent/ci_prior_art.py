@@ -381,6 +381,36 @@ def load_allowlist(root: Path) -> dict[str, str]:
         raise CheckError(str(exc)) from exc
 
 
+def load_allowlist_at(root: Path, rev: str) -> dict[str, str]:
+    """:func:`load_allowlist`'s rows as the list stands at *rev* -- the same
+    reader, the same refusals; a list absent at *rev* is empty.
+
+    The land gate reads main's reviewed copy this way: a row a bundle adds
+    or changes is the checked party supplying its own answer.
+    """
+    where = f"{rev}:{ALLOWLIST_RELPATH}"
+    listed = safe_git.run(["ls-tree", "--name-only", rev, "--", ALLOWLIST_RELPATH],
+                          root, timeout=GIT_TIMEOUT_S)
+    if listed.returncode != 0:
+        raise CheckError(f"git ls-tree {rev} failed: {(listed.stderr or '')[-200:]!r}")
+    if not (listed.stdout or "").strip():
+        return {}
+    shown = safe_git.run(["show", where], root, timeout=GIT_TIMEOUT_S)
+    if shown.returncode != 0:
+        raise CheckError(f"{where} cannot be read: {(shown.stderr or '')[-200:]!r}")
+    # Through the one reader (``load_allowlist``), not a second parser: the
+    # revision's copy is put where it reads files.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="prior-art-allow-") as tmp:
+        dest = Path(tmp) / ALLOWLIST_RELPATH
+        dest.parent.mkdir(parents=True)
+        dest.write_text(shown.stdout or "", encoding="utf-8")
+        try:
+            return load_allowlist(Path(tmp))
+        except CheckError as exc:
+            raise CheckError(f"{where}: {exc}") from exc
+
+
 # ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------
@@ -454,4 +484,5 @@ def run(root: Path, rev_range: str, pr_body: str,
 
 __all__ = ["ALLOWLIST_RELPATH", "CheckError", "batch_members", "check",
            "changed_product_files", "env_flag_findings", "load_allowlist",
+           "load_allowlist_at",
            "prior_art_findings", "prior_art_text", "run"]

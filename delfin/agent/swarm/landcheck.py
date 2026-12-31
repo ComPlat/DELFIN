@@ -1863,8 +1863,9 @@ def blocking_findings(result: dict) -> list[str]:
     # second copy of a mechanism -- the commonest rework reason (2026-12-07).
     for c in result.get("prior_art_unexplained") or []:
         out.append(f"possible duplicate: new {c['new']} resembles existing "
-                   f"{c['existing']} ({c['why']}); name it under '## Prior art' "
-                   f"in scratch/PR.md with why it is not reused")
+                   f"{c['existing']} ({c['why']}); {c.get('blocked_because', '')}"
+                   f"{'; ' if c.get('blocked_because') else ''}name it under "
+                   f"'## Prior art' in scratch/PR.md with why it is not reused")
     if result.get("prior_art_error"):
         out.append(f"the prior-art search could not run: {result['prior_art_error']} "
                    f"-- NOT measured, not 'nothing resembles it'")
@@ -2108,18 +2109,20 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
         except OSError:
             text = ""
-        # The verdict is the CI check's (``prior_art.verdicts``): a private
-        # homonym, a same-module sibling and an allowlisted row do not hold
-        # a bundle the pull request would pass with.
+        # The CI check's verdict (``prior_art.verdicts``). A row the bundle
+        # added or changed against main is unreviewed: in CI a person reads it
+        # in the diff, here nobody does, so it blocks.
         try:
-            from delfin.agent.ci_prior_art import CheckError, load_allowlist
-            allowed = load_allowlist(Path(wt))
-        except CheckError as exc:
-            allowed = {}
+            from delfin.agent.ci_prior_art import load_allowlist, load_allowlist_at
+            allowed, main_rows = load_allowlist(Path(wt)), load_allowlist_at(Path(wt), base_sha)
+        except Exception as exc:
+            allowed, main_rows = {}, {}
             result["prior_art_error"] = f"allowlist: {str(exc)[:200]}"
+        new_rows = frozenset(k for k, why in allowed.items() if main_rows.get(k) != why)
         result["prior_art_unexplained"] = [
-            c for kind, c in pa.verdicts(result["prior_art"], text, allowed)
-            if kind == "unexplained"]
+            {**c, "blocked_because": pa.UNREVIEWED_ALLOW} if kind == "unreviewed-allow" else c
+            for kind, c in pa.verdicts(result["prior_art"], text, allowed, new_rows)
+            if kind in pa.BLOCKING]
     result["findings"] = blocking_findings(result)
     # A finding a person waived with a reason line in scratch/PR.md is not a
     # blocking finding. The waiver is READ, not promised (see :func:`waived`).

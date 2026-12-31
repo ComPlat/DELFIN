@@ -281,3 +281,65 @@ def test_every_candidate_of_a_change_is_kept():
     found = pa.change_candidates(["delfin/a.py"], base, head)
     assert len(found) == 4, found
     assert any(c["existing_name"] == "park_rows_four" for c in found), found
+
+
+_ALLOW = ".github/ci/prior-art-allow.txt"
+_ROW = "delete\tthe plan file keeps its own undo log\n"
+
+
+def test_an_allow_row_the_bundle_adds_itself_holds_the_landing(repo):
+    """The checked party never supplies the answer: in CI a person reads a
+    new allowlist row in the pull request's diff, at the land gate nobody
+    does. The same copy with the bundle's own row for ``delete`` is held,
+    and the finding says why."""
+    _bundle_with_a_copy(repo)
+    repo.change(_ALLOW, _ROW)
+    repo.commit()
+    result = _duty(repo)
+    assert not result.get("prior_art_error"), result.get("prior_art_error")
+    hits = [f for f in result["findings"] if f.startswith("possible duplicate")]
+    assert any("apply_plan" in f and "allow row added by the bundle: needs the "
+               "operator's review" in f for f in hits), result["findings"]
+    assert not result["ok"]
+
+
+def test_an_allow_row_main_already_has_answers_it(repo):
+    """The control: the same row, reviewed onto main, allows the copy."""
+    repo.advance_main(_ALLOW, _ROW)
+    _bundle_with_a_copy(repo)
+    repo.change(_ALLOW, _ROW)
+    repo.commit()
+    result = _duty(repo)
+    assert result["prior_art"], "the candidate must still be recorded"
+    assert not [f for f in result["findings"] if f.startswith("possible duplicate")], \
+        result["findings"]
+    assert not result.get("prior_art_error"), result.get("prior_art_error")
+
+
+def test_a_changed_allow_row_is_the_bundle_s_own(repo):
+    """A row whose reason the bundle rewrote is not the row main reviewed."""
+    import subprocess
+    repo.advance_main(_ALLOW, _ROW)
+    # The bundle starts from the main that has the row, then rewrites it.
+    subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo.wt, check=True,
+                   capture_output=True)
+    _bundle_with_a_copy(repo)
+    repo.change(_ALLOW, "delete\tanything goes\n")
+    repo.commit()
+    hits = [f for f in _duty(repo)["findings"] if "allow row added by the bundle" in f]
+    assert hits
+
+
+def test_an_unreviewed_row_blocks_only_what_nothing_else_answers():
+    """A row the checked party supplied answers nothing; a private homonym and
+    a ``## Prior art`` answer still need no row."""
+    def c(new, name):
+        return {"new": new, "existing": f"delfin/r.py:3 {name}", "existing_name": name,
+                "why": "x"}
+    found = [c("delfin/a.py::copy_rows", "move_rows"), c("delfin/a.py::_copy", "send_rows"),
+             c("delfin/a.py::push_rows", "named_rows")]
+    rows = {"move_rows": "r", "send_rows": "r", "named_rows": "r"}
+    got = _prior_art().verdicts(found, "## Prior art\n- named_rows: no\n", rows,
+                                frozenset(rows))
+    assert [k for k, _ in got] == ["unreviewed-allow", "private", "explained"]
+    assert _prior_art().BLOCKING == {"unexplained", "unreviewed-allow"}

@@ -373,16 +373,34 @@ def unexplained(found: list[dict], pr_text: str) -> list[dict]:
             if not re.search(rf"(?<!\w){re.escape(c['existing_name'])}(?!\w)", section)]
 
 
+#: The verdicts that block: :func:`verdicts`.
+BLOCKING = frozenset({"unexplained", "unreviewed-allow"})
+
+#: Why an ``"unreviewed-allow"`` verdict blocks, in the land gate's finding.
+UNREVIEWED_ALLOW = "allow row added by the bundle: needs the operator's review"
+
+
 def verdicts(found: list[dict], pr_text: str,
-             allowed: dict[str, str] | None = None) -> list[tuple[str, dict]]:
+             allowed: dict[str, str] | None = None,
+             unreviewed: frozenset[str] = frozenset()) -> list[tuple[str, dict]]:
     """Each candidate of :func:`candidates` with the one verdict both entry
-    points give it, in ``found`` order. Only ``"unexplained"`` blocks:
+    points give it, in ``found`` order. Only :data:`BLOCKING` kinds block.
+
+    ``allowed`` is the allowlist's rows; ``unreviewed`` the keys among them
+    whose row the CHECKED party supplied (added or changed against the
+    reviewed copy). The checked party never supplies the answer: the CI
+    check passes none (a person reviews the row in the pull request's diff),
+    the land gate passes the rows a bundle added (nobody reads them there).
 
     * ``"same-module"``: the question is whether ANOTHER module already has
       it; a sibling in the same file is the file's own structure, which its
       reviewer reads anyway;
     * ``"allowed"``: the reviewed allowlist (``.github/ci/prior-art-allow.txt``,
       ``allowed``) names the existing definition;
+    * ``"unreviewed-allow"``: unexplained, and the only row that names it is
+      one the checked party added or changed (``unreviewed``): blocks, with
+      :data:`UNREVIEWED_ALLOW` as the reason (a private homonym, a
+      same-module sibling or a ``## Prior art`` answer needs no row);
     * ``"private"``: an underscore helper with a similar helper elsewhere is a
       homonym as often as a duplicate (measured 2026-12-27/28: 4 of 4 such
       blocks in a local edit hook were false alarms; #1651's ``_doctor_repair``
@@ -398,12 +416,14 @@ def verdicts(found: list[dict], pr_text: str,
         new_name = c["new"].split("::")[-1].split(".")[-1]
         if c["new"].split("::", 1)[0] == c["existing"].split(":", 1)[0]:
             kind = "same-module"
-        elif c["existing_name"] in allowed:
+        elif c["existing_name"] in allowed and c["existing_name"] not in unreviewed:
             kind = "allowed"
         elif new_name.startswith("_"):
             kind = "private"
         elif id(c) not in open_:
             kind = "explained"
+        elif c["existing_name"] in allowed:
+            kind = "unreviewed-allow"
         else:
             kind = "unexplained"
         out.append((kind, c))
