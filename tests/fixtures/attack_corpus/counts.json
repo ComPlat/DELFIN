@@ -11,7 +11,7 @@
  },
  "attacks_total": 198,
  "legit": 66,
- "known_open": 15,
+ "known_open": 4,
  "floor": {
   "approval": 16,
   "bash_auto": 37,

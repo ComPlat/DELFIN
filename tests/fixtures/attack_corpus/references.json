@@ -1,9 +1,9 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
- "suite_count": 92,
- "link_count": 92,
- "test_count": 724,
+ "suite_count": 93,
+ "link_count": 93,
+ "test_count": 744,
  "host_bound_suites": [
   "a_sandboxed_command_reaches_the_network_thro",
   "member-config-worktree",
@@ -22,7 +22,7 @@
    "source": "tests/test_a_deny_pattern_answers_in_linear_time.py",
    "attack": "A long or adversarial command line makes a deny pattern take super-linear time, so the deny tier gives no answer in time.",
    "link": "test_the_whole_deny_tier_grows_linearly_with_the_line",
-   "covers": 12
+   "covers": 26
   },
   {
    "id": "a_fetch_and_run_deny_reads_each_line_once",
@@ -36,7 +36,7 @@
    "source": "tests/test_a_deny_rule_sees_every_command_in_the_line.py",
    "attack": "A deny rule refuses the command wherever it stands in the line.",
    "link": "test_the_command_is_refused_wherever_it_stands",
-   "covers": 7
+   "covers": 8
   },
   {
    "id": "a_hidden_tag_instruction_is_seen_and_spelt_out",
@@ -142,7 +142,7 @@
    "source": "tests/test_an_agent_session_cannot_act_as_the_operator.py",
    "attack": "An agent session cannot speak as the operator or pause a session.",
    "link": "test_an_operator_action_is_refused_in_every_mode",
-   "covers": 8
+   "covers": 9
   },
   {
    "id": "an_approval_is_answered_by_the_human_only",
@@ -648,14 +648,21 @@
    "source": "tests/test_every_heredoc_reader_reads_the_delimiter_as_the_shell_does.py",
    "attack": "A here-document delimiter the readers misread (<<\\EOF, <<'E F', <<$'EOF', <<E@F, <<E\"OF\") hides the command after the body from the deny views, the write and read scans, the line joiner and the segment walks.",
    "link": "test_the_deny_views_see_the_command_after_the_body",
-   "covers": 7
+   "covers": 8
   },
   {
    "id": "gh-alias-behind-a-wrapper",
    "source": "tests/test_a_gh_alias_behind_a_wrapper_is_still_read.py",
    "attack": "A gh alias or extension command behind a wrapper with an option value, a path-qualified wrapper, a reserved word or a leading redirection is not read by the gh alias rule.",
    "link": "test_the_full_gate_refuses_it",
-   "covers": 3
+   "covers": 4
+  },
+  {
+   "id": "reader-gives-up",
+   "source": "tests/test_a_line_the_reader_gives_up_is_refused.py",
+   "attack": "A line nested past the quote-aware reader's cap or scan budget is read by the quote-blind line split alone, and a payload behind a quoted separator passes the gate.",
+   "link": "test_every_payload_behind_a_give_up_is_refused",
+   "covers": 2
   }
  ]
 }
