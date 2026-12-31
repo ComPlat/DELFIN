@@ -196,12 +196,24 @@ def test_a_range_the_kernel_refuses_is_refused_with_the_kernels_own_words(lab):
 
 
 def test_the_write_half_is_the_kernels_own_verdict(lab):
-    """Copied, not re-derived: the proposal carries plan_check's answer."""
+    """Copied, not re-derived: the proposal carries plan_check's answer.
+
+    Four entries now, not three: the judgement covers every kernel write the
+    plan causes -- the three ``set`` steps plus the hand-over's carrier write
+    (``move`` writes the destination's container slot). The measure trigger
+    (``uv``) is the fifth step of the document; it joins the write half too,
+    and the test below asserts the full count.
+    """
     from delfin.lab import plan
     p = plan.validate(_kernel().manifest, _wf(), _kernel())
     assert p.write_check["touched_hardware"] is False
-    assert len(p.write_check["steps"]) == 3          # hood, stir, hp_on
+    assert len(p.write_check["steps"]) == 4          # hood, stir, hp_on, move
     assert all(v["ok"] for v in p.write_check["steps"])
+    p2 = plan.validate(_kernel().manifest, {"id": "w", "steps": [
+        {"id": "uv", "op": "measure", "device": "uvvis", "sample": "S-001",
+         "reader": "reader"}]}, _kernel())
+    assert len(p2.write_check["steps"]) == 1         # the measure trigger
+    assert p2.write_check["steps"][0]["ok"] is True
 
 
 def test_an_unjudged_plan_is_not_run(lab):
