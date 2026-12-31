@@ -56,6 +56,7 @@ from typing import Any, Iterable
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
+from . import worktree_config
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 from .wtlock import unlock_member_worktree
@@ -983,8 +984,7 @@ _CONFIG_BUSY_TRIES = 6
 _CONFIG_BUSY_PAUSE_S = 5.0
 
 
-def _git_config_set(repo: Path, key: str, value: str, *, cwd: Path | None = None,
-                    worktree: bool = False, sleep=time.sleep) -> None:
+def _git_config_set(repo: Path, key: str, value: str, *, cwd: Path | None = None, sleep=time.sleep) -> None:
     """Set one git configuration key, writing only when it differs.
 
     The read comes first: a value already set (``extensions.worktreeConfig``
@@ -993,13 +993,12 @@ def _git_config_set(repo: Path, key: str, value: str, *, cwd: Path | None = None
     that meets a busy file is tried again ``_CONFIG_BUSY_TRIES`` times; any
     other failure, and the last busy one, raise as before.
 
-    The read names the scope it writes (``--local`` or ``--worktree``): an
-    unscoped ``--get`` also answers from ``/etc/gitconfig`` and
-    ``~/.gitconfig``, so a global ``extensions.worktreeConfig = true`` made
-    the write look done while the repository never got the key, and the
-    next ``--worktree`` write failed. The write runs with ``LC_ALL=C`` so
-    the busy message is matched in git's own English on every host."""
-    scope = ["--worktree"] if worktree else ["--local"]
+    The read names its scope (``--local``): an unscoped ``--get`` also reads
+    ``/etc/gitconfig`` and ``~/.gitconfig``, so a global key made the write
+    look done while the repository never got it. ``LC_ALL=C``: the busy
+    message is matched in git's English. A member worktree's key goes through
+    ``worktree_config`` (``git config --worktree`` follows a planted link)."""
+    scope = ["--local"]
     try:
         if _git(repo, "config", *scope, "--get", key, cwd=cwd) == value:
             return
@@ -1315,7 +1314,8 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
-    _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
+    # The member's own config.worktree, never through a link it planted there.
+    worktree_config.set_member_key(repo, wt, "remote.origin.pushurl", _PUSH_NOWHERE, git=_git)
     from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()

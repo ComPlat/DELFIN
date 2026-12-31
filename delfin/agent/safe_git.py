@@ -21,7 +21,9 @@ with the user's rights and outside every sandbox layer.
   passes the content through instead of failing the command. The user's
   global and the system configuration are trusted and left alone;
 - a key whose name cannot be overridden on the command line (a
-  subsection containing ``=``) refuses the call instead of running it;
+  subsection containing ``=``), or whose first value wins over every
+  override (``remote.<name>.uploadpack``/``receivepack``), refuses the
+  call instead of running it;
 - ``diff``/``log``/``show`` get ``--no-textconv --no-ext-diff``,
   ``blame``/``grep`` ``--no-textconv``; ``status``/``diff`` ignore submodules (a submodule is
   another repository with its own configuration);
@@ -70,12 +72,22 @@ from typing import Optional, Sequence
 PROGRAM_KEY_RE = re.compile(
     r"(?:core\.(?:hookspath|fsmonitor|sshcommand|pager|editor|askpass|"
     r"gitproxy|alternaterefscommand)"
-    r"|sequence\.editor|gpg\.(?:.+\.)?program|credential\.(?:.+\.)?helper"
+    r"|sequence\.editor|gpg\.(?:.+\.)?program|gpg\.ssh\.defaultkeycommand"
+    r"|credential\.(?:.+\.)?helper|trailer\..+\.(?:command|cmd)"
     r"|diff\.external|diff\..+\.(?:textconv|command)"
     r"|filter\..+\.(?:clean|smudge|process)|merge\..+\.driver"
     r"|(?:difftool|mergetool)\..+\.cmd|interactive\.difffilter"
     r"|remote\..+\.(?:uploadpack|receivepack)|submodule\..+\.update"
     r"|pager\..+|alias\..+|include\.path|includeif\..+\.path)")
+
+#: Program keys git reads FIRST-value-wins, so no ``-c`` override reaches
+#: them: ``remote.c`` keeps the first ``uploadpack``/``receivepack`` it sees
+#: and only warns "more than one uploadpack given, using the first"
+#: (measured on git 2.43: with ``-c remote.u.uploadpack=`` the repository's
+#: program still ran on ``fetch``). A repository that defines one is refused,
+#: whatever the subcommand: a partial clone's lazy fetch reaches the remote
+#: from a plain read, too.
+FIRST_VALUE_WINS_RE = re.compile(r"remote\..+\.(?:uploadpack|receivepack)")
 
 #: Overrides that hold whatever the repository or the caller says.
 FIXED_OVERRIDES: tuple[str, ...] = (
@@ -220,7 +232,7 @@ def repository_program_overrides(cwd: str, *, timeout: float = 10.0,
             # the including scope, so a program key in an included file is
             # overridden like any other.
             continue
-        if "=" in key:
+        if "=" in key or FIRST_VALUE_WINS_RE.fullmatch(key.lower()):
             raise Refused(f"the repository's configuration names a program "
                           f"under a key DELFIN cannot override: {key[:80]!r}")
         if key in seen:
