@@ -117,6 +117,46 @@ PROPERTY_KINDS = (
     PropertyKind(
         "dipole_moment", "D",
         "The magnitude of the molecular dipole moment."),
+    # ---- the step-2 result adapters (NMR, UV-vis, IR, redox, OCCUPIER,
+    # CREST, energetic span). Each kind below is the unit its READER states
+    # the value in; an adapter never converts what the program printed.
+    PropertyKind(
+        "chemical_shift", "ppm",
+        "An NMR chemical shift delta = sigma_ref - sigma_calc, in ppm, with "
+        "the TMS reference it was computed against as a condition -- "
+        "nmr_spectrum.NMRShielding.chemical_shift. A shieldings summary "
+        "without that reference is a number against an unstated zero."),
+    PropertyKind(
+        "transition_energy", "eV",
+        "One electronic excitation energy as the TDDFT absorption spectrum "
+        "prints it (uv_vis_spectrum.Transition.energy_ev), against the "
+        "wavelength_nm and the oscillator strength the same line carries."),
+    PropertyKind(
+        "oscillator_strength", "1",
+        "The oscillator strength f of one electronic transition: a pure "
+        "number, the dimensionless ratio a dipole-length f is stated in."),
+    PropertyKind(
+        "infrared_intensity", "km/mol",
+        "An IR mode's absorption intensity in km/mol, the unit ORCA's IR "
+        "SPECTRUM table prints it in (ir_spectrum.IRMode.intensity_km_mol)."),
+    PropertyKind(
+        "spin_contamination", "1",
+        "<S**2> minus the ideal S*(S+1) of an open-shell run, the deviation "
+        "OCCUPIER reads through delfin.parser "
+        "(occupier._orca_s2_deviation). A pure number: <S**2> itself is in "
+        "no unit."),
+    PropertyKind(
+        "relative_energy", "kcal/mol",
+        "One CREST conformer's energy relative to the lowest frame of the "
+        "ensemble, in kcal/mol -- the CENSO convention "
+        "(crest_ensemble.relative_kcal), not the absolute Eh of the frame. "
+        "The absolute value stays in the frame's [Eh] record."),
+    PropertyKind(
+        "energetic_span", "kcal/mol",
+        "The energetic span of one catalytic pathway (Kozuch & Shaik): the "
+        "effective barrier G(TDTS) - G(TDI) plus the cycle wrap-around, in "
+        "the route's unit, kcal/mol (gibbs_profile.analysis.energetic_span "
+        "-> types.Span.delta_e)."),
 )
 
 #: The kinds decision E2 names for the first two reference specialists.
