@@ -232,4 +232,23 @@ def open_journal(path: Path | str, *, tasks: Iterable[Any], model: str,
 
 
 __all__ = ["ResumeJournal", "ResumeRefused", "STAMP_KEY",
-           "open_journal", "resume_stamp"]
+           "open_journal", "resume_stamp", "read_journal"]
+
+
+def read_journal(path: Path | str) -> ResumeJournal:
+    """Read (never create) the journal at ``path``.
+
+    The read-only entry point: an operator or a test asks what a journal
+    holds without the write side of :func:`open_journal` (no stamp line
+    is ever created here). A journal that does not exist, or whose stamp
+    line cannot be read, raises :class:`ResumeRefused` saying why --
+    fail closed, never an empty journal pretending to be clean.
+    """
+    p = Path(path).expanduser()
+    if not p.exists():
+        raise ResumeRefused(
+            f"the resume journal {p} does not exist; there is nothing "
+            "to read -- run the suite first (or drop --resume)")
+    stamp, rows, skipped = _read(p)
+    return ResumeJournal(path=p, stamp=stamp, rows=rows,
+                         skipped_lines=skipped)

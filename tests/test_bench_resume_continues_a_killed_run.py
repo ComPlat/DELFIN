@@ -156,7 +156,9 @@ def test_a_changed_task_set_is_refused_with_the_axis_named(tmp_path):
         br.run_suite(other, model="m1", engine_factory=_fake_factory,
                      run_once=_CountingEndpoint(10**9),
                      resume=str(journal))
-    assert "task_set" in str(excinfo.value)
+    # The exact refusal branch: the STAMP-CHECK refusal names the axis
+    # ("the task_set changed"), not any other refusal wording.
+    assert "the task_set changed" in str(excinfo.value)
 
 
 def test_a_changed_model_is_refused_with_the_axis_named(tmp_path):
@@ -170,7 +172,8 @@ def test_a_changed_model_is_refused_with_the_axis_named(tmp_path):
         br.run_suite(tasks, model="m2", engine_factory=_fake_factory,
                      run_once=_CountingEndpoint(10**9),
                      resume=str(journal))
-    assert "model" in str(excinfo.value)
+    # The exact refusal branch: the stamp-check refusal for "model".
+    assert "the model changed" in str(excinfo.value)
 
 
 def test_a_torn_journal_line_is_skipped_but_a_torn_stamp_refuses(tmp_path):
@@ -185,7 +188,10 @@ def test_a_torn_journal_line_is_skipped_but_a_torn_stamp_refuses(tmp_path):
                      run_once=endpoint, resume=str(journal))
     lines = journal.read_text(encoding="utf-8").splitlines(keepends=True)
     assert len(lines) == 3  # stamp + t0 + t1
-    # Corrupt the middle row: it must be skipped, not fatal.
+    # Corrupt the middle row: it must be skipped, not fatal. The
+    # stub keeps the row's text unparseable as JSON, so the mutant
+    # that drops the skip-and-continue must make the resumed run
+    # FAIL here (a torn row may never abort a verified journal).
     lines[2] = "{\"task_id\": \"t1\", \"pay\n"
     journal.write_text("".join(lines), encoding="utf-8")
     results = br.run_suite(tasks, model="m1",
@@ -194,14 +200,17 @@ def test_a_torn_journal_line_is_skipped_but_a_torn_stamp_refuses(tmp_path):
                            resume=str(journal))
     assert len(results) == 3
 
-    # Now corrupt the stamp line: nothing can be verified.
+    # Now corrupt the stamp line: nothing can be verified. The
+    # refusal's wording is the branch being tested: "no readable
+    # stamp line" is the torn-stamp refusal, not a stamp-check one.
     lines = journal.read_text(encoding="utf-8").splitlines(keepends=True)
     lines[0] = "{not json\n"
     journal.write_text("".join(lines), encoding="utf-8")
-    with pytest.raises(bmr.ResumeRefused):
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
         br.run_suite(tasks, model="m1", engine_factory=_fake_factory,
                      run_once=_CountingEndpoint(10**9),
                      resume=str(journal))
+    assert "no readable stamp line" in str(excinfo.value)
 
 
 def test_a_resume_with_no_journal_runs_the_whole_suite(tmp_path):
@@ -326,7 +335,8 @@ def test_nightly_resumes_from_its_journal_and_refuses_a_changed_set(
     cfg3 = _nightly_config(tmp_path, other, resume=str(journal))
     with pytest.raises(bmr.ResumeRefused) as excinfo:
         bn.run(cfg3)
-    assert "task_set" in str(excinfo.value)
+    # The exact refusal branch: the stamp-check refusal names the axis.
+    assert "the task_set changed" in str(excinfo.value)
 
 
 def test_nightly_cli_carries_the_resume_flag(tmp_path):
@@ -352,3 +362,142 @@ def test_nightly_cli_carries_the_resume_flag(tmp_path):
         bn.run = _orig
     assert rc == 0
     assert cfg_seen["resume"] == "/tmp/does-not-matter.jsonl"
+
+
+# ---------------------------------------------------------------------------
+# The reader's refusal branches, one test per branch: every refusal the
+# journal can raise must be reachable and must say WHY (fail closed with
+# a reason, never an empty journal pretending to be clean).
+# ---------------------------------------------------------------------------
+
+
+def test_a_json_line_that_is_not_an_object_is_skipped_past_a_stamp(tmp_path):
+    """A line that parses as JSON but is not an object (``[1, 2]``) past
+    a valid stamp is a torn row: skipped and counted, never fatal.
+    Red on the base: the resume keyword and the journal do not exist."""
+    tasks = _tasks(3)
+    journal = tmp_path / "journal.jsonl"
+    endpoint = _CountingEndpoint(kill_at=3)
+    with pytest.raises(KilledProcess):
+        br.run_suite(tasks, model="m1", engine_factory=_fake_factory,
+                     run_once=endpoint, resume=str(journal))
+    lines = journal.read_text(encoding="utf-8").splitlines(keepends=True)
+    assert len(lines) == 3  # stamp + t0 + t1
+    # A non-object row: skipped like a torn one, the journal still resumes.
+    lines[2] = "[1, 2]\n"
+    journal.write_text("".join(lines), encoding="utf-8")
+    results = br.run_suite(tasks, model="m1", engine_factory=_fake_factory,
+                           run_once=_CountingEndpoint(10**9),
+                           resume=str(journal))
+    assert len(results) == 3
+
+
+def test_an_unstamped_journal_refuses_with_its_reason(tmp_path):
+    """A journal with rows but no stamp line says nothing about what it
+    measured: the refusal names that branch, exactly. Red on the base."""
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text(
+        '{"task_id": "t0", "stamp": {}, "payload": {"x": 1}}\n',
+        encoding="utf-8")
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
+        br.run_suite(_tasks(2), model="m1", engine_factory=_fake_factory,
+                     run_once=_CountingEndpoint(10**9),
+                     resume=str(journal))
+    assert "no stamp line" in str(excinfo.value)
+
+
+def test_a_row_before_the_stamp_line_refuses_with_its_reason(tmp_path):
+    """A row that carries NEITHER a task id NOR a payload, and precedes
+    the stamp, cannot be verified (its stamp axis is unknown): the
+    refusal names that branch, exactly. Red on the base."""
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text(
+        '{"foo": 1}\n'
+        '{"resume_stamp": {"task_set": "ts-x", "model": "m", '
+        '"settings": "s", "code": "c"}}\n',
+        encoding="utf-8")
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
+        br.run_suite(_tasks(2), model="m1", engine_factory=_fake_factory,
+                     run_once=_CountingEndpoint(10**9),
+                     resume=str(journal))
+    assert "without a stamp or task id" in str(excinfo.value)
+
+
+def test_a_second_stamp_line_refuses_with_its_reason(tmp_path):
+    """Two stamp lines mean two runs share one journal: refused, naming
+    that branch exactly. Red on the base."""
+    tasks = _tasks(2)
+    journal = tmp_path / "journal.jsonl"
+    endpoint = _CountingEndpoint(kill_at=2)
+    with pytest.raises(KilledProcess):
+        br.run_suite(tasks, model="m1", engine_factory=_fake_factory,
+                     run_once=endpoint, resume=str(journal))
+    lines = journal.read_text(encoding="utf-8").splitlines(keepends=True)
+    # Append a SECOND stamp line with different content.
+    lines.append(json.dumps({bmr.STAMP_KEY: {"task_set": "ts-other",
+                                             "model": "m9",
+                                             "settings": "s9",
+                                             "code": "c9"}}) + "\n")
+    journal.write_text("".join(lines), encoding="utf-8")
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
+        br.run_suite(tasks, model="m1", engine_factory=_fake_factory,
+                     run_once=_CountingEndpoint(10**9),
+                     resume=str(journal))
+    assert "more than one stamp line" in str(excinfo.value)
+
+
+def test_an_empty_stamp_object_refuses_with_its_reason(tmp_path):
+    """A stamp line whose stamp object is empty carries no axes: refused,
+    naming that branch exactly. Red on the base."""
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text(json.dumps({bmr.STAMP_KEY: {}}) + "\n",
+                       encoding="utf-8")
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
+        br.run_suite(_tasks(2), model="m1", engine_factory=_fake_factory,
+                     run_once=_CountingEndpoint(10**9),
+                     resume=str(journal))
+    assert "empty stamp" in str(excinfo.value)
+
+
+def test_a_first_line_torn_json_refuses_on_the_read_only_path(tmp_path):
+    """``read_journal`` fails closed on a torn first line with the exact
+    torn-stamp wording -- the same branch ``open_journal`` refuses on.
+    Red on the base: the function does not exist."""
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text("{not json\n", encoding="utf-8")
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
+        bmr.read_journal(journal)
+    assert "no readable stamp line" in str(excinfo.value)
+
+
+def test_read_journal_refuses_a_missing_journal_with_its_reason(tmp_path):
+    """``read_journal`` on a path that does not exist says so -- it never
+    creates one and never answers an empty journal. Red on the base."""
+    missing = tmp_path / "no-such-journal.jsonl"
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
+        bmr.read_journal(missing)
+    assert "does not exist" in str(excinfo.value)
+    assert not missing.exists(), "read_journal created the journal it refused"
+
+
+def test_read_journal_reports_a_stamped_journal(tmp_path):
+    """The positive read: a stamped journal reads back with its rows.
+    Red on the base: the function does not exist."""
+    tasks = _tasks(2)
+    journal = tmp_path / "journal.jsonl"
+    endpoint = _CountingEndpoint(kill_at=2)
+    with pytest.raises(KilledProcess):
+        br.run_suite(tasks, model="m1", engine_factory=_fake_factory,
+                     run_once=endpoint, resume=str(journal))
+    jr = bmr.read_journal(journal)
+    assert jr.done_ids() == {"t0"}
+    assert jr.payload_for("t0") is not None
+
+
+def test_the_module_exports_exactly_its_public_surface():
+    """The public surface is a contract: ``__all__`` lists exactly the
+    five public names. Red on the base: the module does not exist."""
+    assert bmr.__all__ == ["ResumeJournal", "ResumeRefused", "STAMP_KEY",
+                           "open_journal", "resume_stamp", "read_journal"]
+    for name in bmr.__all__:
+        assert hasattr(bmr, name), f"__all__ names {name}, the module lacks it"
