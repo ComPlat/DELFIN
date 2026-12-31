@@ -737,6 +737,20 @@ def _heredoc_at(cmd: str, i: int, regex=None):
     return (tag, bool(m.group(2)), bool(m.group(1)), m.end()) if tag else None
 
 
+def _heredoc_unclosed(cmd: str) -> bool:
+    """True when a ``<<`` here-document in *cmd* has no line that closes it:
+    bash then reads the rest of the input as its body (and warns)."""
+    i = cmd.find("<<")
+    while i != -1:
+        m = cmd[i:i + 3] != "<<<" and _heredoc_at(cmd, i)
+        i = cmd.find("<<", i + (3 if cmd[i:i + 3] == "<<<" else 2))
+        if m:
+            nl = cmd.find("\n", m[3])
+            if nl == -1 or _heredoc_close(cmd, nl + 1, *m[:3]) is None:
+                return True
+    return False
+
+
 def _terminated_body(cmd: str, i: int, consumed, policy,
                      regex) -> tuple[int, int] | None:
     """``(start, end)`` of the body of the here-document at *i*, when a

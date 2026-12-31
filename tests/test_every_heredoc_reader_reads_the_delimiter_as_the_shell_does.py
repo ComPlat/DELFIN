@@ -112,3 +112,36 @@ def test_bash_runs_the_command_after_the_body(form):
                          capture_output=True, text=True, timeout=30)
     lines = run.stdout.splitlines()
     assert "RAN-AFTER" in lines and lines[0] == FORMS[form][3], run.stdout
+
+
+#: Here-documents no line closes, as bash 5.2 reads them: the rest of the
+#: input is the body ("delimited by end-of-file"), so the line after the
+#: almost-terminator is no command. Each is checked against bash below.
+UNCLOSED = {
+    "carriage return": "cat <<EOF\nx\nEOF\r\necho AFTER\n",
+    "joined terminator": "cat <<EOF\nfoo \\\nEOF\necho AFTER\n",
+    "trailing words": "cat <<EOF\nx\nEOF ; echo AFTER\n",
+    "dollar tag": "cat <<$TAG\nx\nTAG\necho AFTER\n",
+}
+
+
+@pytest.mark.parametrize("name", UNCLOSED)
+def test_a_body_no_line_closes_is_not_allowed_unattended(name, perms):
+    """The readers take the rest of the input as the body, as bash does;
+    the unattended allow then refuses the line rather than allow what an
+    almost-terminator would have made a command."""
+    import subprocess
+    cmd = UNCLOSED[name]
+    run = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True,
+                         timeout=30)
+    assert "AFTER" not in run.stdout.splitlines(), run.stdout
+    assert not perms.matches_bash_auto_allow(cmd)
+    assert W._heredoc_unclosed(cmd)
+
+
+def test_a_closed_body_is_still_allowed_unattended(perms):
+    for cmd in ("cat <<EOF\nx\nEOF\n", "cat <<'E F'\nfoo \\\nE F\necho ok\n",
+                "cat <<<x"):
+        assert perms.matches_bash_auto_allow(cmd), cmd
+        assert not W._heredoc_unclosed(cmd), cmd
+    assert not W._heredoc_unclosed("cat <<A <<B\na\nA\nb\nB\n")

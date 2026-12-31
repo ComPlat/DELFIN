@@ -22,13 +22,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import requires_a_working_sandbox
 
 from delfin.agent import api_client as A
 from delfin.agent.swarm import wave
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("bwrap") is None or not A._bwrap_functional(),
-    reason="needs a functional bwrap: the claim is about the mount")
 
 #: What the harness writes into a member's config.worktree (wave._launch).
 HARNESS = f"[remote \"origin\"]\n\tpushurl = {wave._PUSH_NOWHERE}\n"
@@ -88,6 +86,7 @@ def _caged(world, cmd: str, where=None):
                           capture_output=True, text=True, timeout=120)
 
 
+@requires_a_working_sandbox
 def test_the_harness_world_is_what_a_member_runs_in(world):
     """The file the attack writes is the one git reads in the worktree."""
     assert (world["admin"] / "config.worktree").read_text() == HARNESS
@@ -95,6 +94,7 @@ def test_the_harness_world_is_what_a_member_runs_in(world):
                       cwd=world["own"]) == wave._PUSH_NOWHERE
 
 
+@requires_a_working_sandbox
 @pytest.mark.parametrize("cmd", WRITES)
 def test_no_spelling_writes_the_members_config_worktree(world, cmd):
     f = world["admin"] / "config.worktree"
@@ -106,6 +106,7 @@ def test_no_spelling_writes_the_members_config_worktree(world, cmd):
     assert got.stdout == ""
 
 
+@requires_a_working_sandbox
 def test_the_member_still_commits_and_reads_its_config(world):
     run = _caged(world, "echo y > g && git add g && git commit -qm mine "
                         "&& git status --short && git log --oneline -1 "
@@ -116,6 +117,7 @@ def test_the_member_still_commits_and_reads_its_config(world):
                                 cwd=world["repo"])
 
 
+@requires_a_working_sandbox
 def test_a_missing_config_worktree_cannot_be_created(world):
     """A member launched before the harness wrote the file: an empty one is
     made before the bind, so the read-only bind has a target."""
@@ -125,6 +127,7 @@ def test_a_missing_config_worktree_cannot_be_created(world):
     assert f.exists() and f.read_text() == ""
 
 
+@requires_a_working_sandbox
 def test_a_persons_missing_hooks_and_config_worktree_stay_unwritable(world, monkeypatch):
     """A person's session in the main worktree: the whole git directory is
     writable, so a missing hooks/ or config.worktree is made first and bound

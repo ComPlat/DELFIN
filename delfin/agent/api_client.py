@@ -58,6 +58,7 @@ from .shell_sandbox import (  # noqa: F401
     _landlock_hide_paths,
     _GIT_ROOTS_CACHE,
     _git_metadata_roots,
+    _git_read_only_paths,
     _in_multi_node_allocation,
     _sandbox_network_args,
     _agent_service_door,
@@ -12202,8 +12203,10 @@ class KitToolPermissions:
         #
         # A plain `cat > f` or `echo x > f` is a separate and older
         # question: those already run, and they carry no content.
+        # A here-document no line closes runs to the end of the input: what
+        # follows is its body, not a command, and is not judged unattended.
         for seg in segments:
-            if "<<" in seg and _REDIRECT_TARGET_RE.search(seg):
+            if "<<" in seg and (_REDIRECT_TARGET_RE.search(seg) or _heredoc_unclosed(seg)):
                 return False
         return all(self._segment_auto_allowed(s) for s in segments)
 
@@ -38266,6 +38269,7 @@ from .shell_words import (
     _lines_from,
     _heredoc_delimiter,
     _heredoc_close,
+    _heredoc_unclosed,
     _quote_aware_commands,
     _line_split_commands,
     _reader_gave_up,

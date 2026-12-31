@@ -27,6 +27,7 @@ CONSTANTS = [
     "_lines_from",
     "_heredoc_delimiter",
     "_heredoc_close",
+    "_heredoc_unclosed",
     "_quote_aware_commands",
     "_line_split_commands",
     "_reader_gave_up",
