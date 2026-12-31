@@ -53,7 +53,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
+from .approval import refuse_append, refuse_launch, operator_dir  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
 from .collect import collected_refs  # noqa: F401  (the pair rule)
@@ -162,6 +162,7 @@ _DEFAULTS = {
     # install the installed DELFIN IS a working tree. "" runs the installed
     # one. ``refresh_harness`` puts it on origin/main at each start.
     "harness": "",
+    "hide_ops": True,   # the operator directory is hidden from members unless set false
 }
 
 
@@ -1087,9 +1088,19 @@ def _member_file(wt, rel: str) -> bool:
     return member_files.is_regular(wt, rel)
 
 
-def _hidden(task: dict) -> list[str]:
+def _hidden(task: dict, run: str = "", cfg: dict | None = None) -> list[str]:
+    """Cage-hide list: the task's ``hide`` entries add; the operator directory
+    is hidden by default, off only via settings ``hide_ops: false`` (a bool)."""
     hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
     hide.append(str(Path.home() / ".delfin"))
+    cfg = cfg or settings()
+    if not isinstance(cfg.get("hide_ops", True), bool):
+        raise WaveError("agent.swarm.hide_ops must be a boolean")
+    if cfg.get("hide_ops") is False:
+        if run:
+            record(run, "hidden_ops_off", "", path=str(operator_dir()))
+    else:
+        hide.append(str(operator_dir()))
     return list(dict.fromkeys(hide))
 
 
@@ -1331,7 +1342,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",
                DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
                DELFIN_CAGE_HIDE=os.pathsep.join(
-                   list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
+                   list(dict.fromkeys(_hidden(task, run, cfg) + denied_local_paths(repo, cfg)))))
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
     host_headroom.member_env(cfg, run, tid, env)      # TMPDIR, frozen-interval file
