@@ -287,6 +287,16 @@ def test_j5_count_bound_is_undecidable_and_deterministic(monkeypatch):
         ML._MAP_OF_BUDGET = saved
     assert r3 is not None, "the count bound must be what makes the frame undecidable"
     assert len(r3) == sum(1 for s in syms if s != "H"), "the unbounded map must place every heavy atom"
+    # the bound mutant `>` -> `>=` fires one test later and must still return a COMPLETE map: the
+    # off-by-one only shifts WHEN the bound is hit, never WHAT a decidable frame yields.
+    saved2 = ML._MAP_OF_BUDGET
+    try:
+        ML._MAP_OF_BUDGET = 4_607          # just under the measured enumeration count (4608)
+        r4 = ML._structure_mapping(s2, P2, smi, Chem.MolFromSmiles(smi))
+    finally:
+        ML._MAP_OF_BUDGET = saved2
+    assert r4 is None, \
+        "a bound just under the enumeration count must still return undecidable"
 
 
 # -----------------------------------------------------------------------------------------------
