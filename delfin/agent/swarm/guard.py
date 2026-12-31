@@ -68,7 +68,8 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               host_headroom, member_objects, ref_guard, stall_reader, startable, wave)
+               host_headroom, member_objects, ref_guard, run_order, stall_reader,
+               startable, wave)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1229,12 +1230,20 @@ def _tick(start_tasks: bool) -> dict:
     # member's work and outranks a fresh start of a queued task for the
     # same place; otherwise the freed place went to the next run's start
     # loop and the queued resume waited behind a younger task (2026-12-01).
+    # One exception, bounded: ``run_order``'s minimum share goes first, and
+    # its ageing orders the loop (2026-12-30: new runs waited behind stages).
     did["resumes"] = []
     everyone, cfg = wave.live_members(), wave.settings()
-    # The members' commits into the shared store, every id rehashed, and the
-    # store's own check (member_objects): before any stage reads a branch.
+    # Members' commits imported (ids rehashed), the store checked: before any start or stage.
     objects = member_objects.tick(wave.runs_oldest_first())
-    for run in wave.runs_oldest_first():
+    fair = st.get("start_share")                     # the share's count, kept here
+    if not isinstance(fair, dict):
+        fair = st["start_share"] = {}
+    order, offer = run_order.plan(fair, cfg)
+    offer = {**offer, "runs": [r for r in offer.get("runs") or []      # a start checks out:
+                               if not (objects.get(r) or {}).get("objects_held")]}  # held, none
+    did["start_share"] = run_order.give(offer, everyone, cfg, fair) if start_tasks else []
+    for run in order:
         rd: dict = {}
         try:
             did["resumes"] += wave.drain_resumes()

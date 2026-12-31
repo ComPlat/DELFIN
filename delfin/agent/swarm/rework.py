@@ -727,8 +727,7 @@ def start_approved(run: str, *, repo: str | Path | None = None) -> dict:
     check ``wave._launch`` runs at every member launch.
     """
     from . import approval
-    if not str(run).startswith("rework-"):
-        run = _rework_run(run)
+    run = staged_run_name(run)
     held = approval.hold_reason(run)
     if held:
         raise RecordError(f"run {run} is held: {held}")
@@ -838,6 +837,14 @@ def _forge(repo: str | Path) -> str:
 def _rework_run(pr: int | str) -> str:
     """The rework wave's run name for one PR: ``rework-<pr>``."""
     return f"rework-{pr}"
+
+
+def staged_run_name(target: int | str) -> str:
+    """The run a person names to ``swarm wave approve``: a PR number is its
+    rework wave (``rework-<pr>``); any other name is the staged run itself (a
+    from-findings wave has no PR). Validated by ``wave.run_dir`` downstream."""
+    text = str(target if target is not None else "").strip()
+    return _rework_run(text) if re.fullmatch(r"[0-9]+", text) else text
 
 
 def recorded_state(pr: int | str, *, strict: bool = False) -> dict:

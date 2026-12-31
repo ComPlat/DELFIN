@@ -743,8 +743,13 @@ def _quiet_tick(monkeypatch, tmp_path, held: str) -> dict:
     """``guard._tick`` up to its runs' loop with every other pass stubbed,
     one driven run with a queued task and a stage; what the loop called."""
     from delfin.agent.swarm import (autoscale, guard, host_headroom, ref_guard,
-                                    stages, startable, wave)
-    called: dict = {"start": 0, "stage": 0}
+                                    run_order, stages, startable, wave)
+    called: dict = {"start": 0, "share": 0, "stage": 0}
+
+    def start(*a, share=False, **k):
+        key = "share" if share else "start"
+        called[key] += 1
+        return {}
 
     class Past(Exception):
         pass
@@ -765,8 +770,8 @@ def _quiet_tick(monkeypatch, tmp_path, held: str) -> dict:
             (wave, "load_state", lambda run: {"driven": True, "stages": [{"x": 1}]}),
             (wave, "run_dir", lambda run: tmp_path),
             (MO, "tick", lambda runs: {"w999": {"objects_held": held}} if held else {}),
-            (startable, "start_or_why_not",
-             lambda *a: called.__setitem__("start", called["start"] + 1) or {}),
+            (startable, "start_or_why_not", start),
+            (run_order, "plan", lambda share, cfg: (["w999"], {"runs": ["w999"], "places": 1})),
             (ref_guard, "check_run", lambda *a, **k: []),
             (stages, "advance", lambda run: called.__setitem__("stage", called["stage"] + 1)),
             (wave, "observe", lambda run: [])):
@@ -782,9 +787,11 @@ def _quiet_tick(monkeypatch, tmp_path, held: str) -> dict:
 
 def test_a_held_store_starts_no_task_and_advances_no_stage(monkeypatch, tmp_path):
     """A start checks a worktree out of the shared store: held, it waits like
-    the stage (the tick held only ``stages.advance``)."""
-    assert _quiet_tick(monkeypatch, tmp_path, "") == {"start": 1, "stage": 1}
-    assert _quiet_tick(monkeypatch, tmp_path, "loose object x: forged") == {"start": 0, "stage": 0}
+    the stage (the tick held only ``stages.advance``), and the start share
+    offers it no place either."""
+    assert _quiet_tick(monkeypatch, tmp_path, "") == {"start": 1, "share": 1, "stage": 1}
+    assert _quiet_tick(monkeypatch, tmp_path, "loose object x: forged") == {
+        "start": 0, "share": 0, "stage": 0}
 
 
 def test_a_held_store_lands_nothing(monkeypatch, tmp_path):
