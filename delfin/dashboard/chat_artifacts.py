@@ -19,7 +19,7 @@ import html as _html
 import re
 from pathlib import Path
 
-from delfin.common.paths import is_within
+from delfin.common.paths import resolved_within
 from .molecule_cards import (_MOL3D_COUNTER, _MOL3D_MAX_BYTES,
                              _MOL3D_MAX_FRAMES, _mol3d_card_html, _mol3d_iso,
                              _mol3d_payload, _render_molecule_svg_b64,
@@ -398,11 +398,8 @@ def _files_named_in_answer(text: str, workspace, already=(), limit: int = 3):
     for m in _ANSWER_FILE_RE.finditer(text):
         if len(out) >= limit:
             break
-        if not is_within(root / m.group(1), root):
-            continue
-        try:
-            cand = (root / m.group(1)).resolve()
-        except OSError:
+        cand = resolved_within(root / m.group(1), root)
+        if cand is None:
             continue
         key = str(cand)
         if key in seen:

@@ -153,7 +153,7 @@ def enter_person(person: str) -> None:
 #: copy of the logic.
 from delfin.agent.install_env import shared_install_env
 from delfin.agent.state_file import write_json_atomic
-from delfin.common.paths import is_within
+from delfin.common.paths import resolved_within
 
 def config_path() -> Path:
     return Path.home() / CONFIG_NAME
@@ -191,10 +191,9 @@ def workspace_dir(config: Optional[dict] = None) -> Path:
     config = config or load_config()
     home = Path.home().resolve()
     raw = Path(os.path.expanduser(str(config.get("workspace") or DEFAULT_WORKSPACE)))
-    joined = raw if raw.is_absolute() else home / raw
-    if not is_within(joined, home):
+    folder = resolved_within(raw if raw.is_absolute() else home / raw, home)
+    if folder is None:
         raise Refused("the working folder must lie inside the home")
-    folder = joined.resolve()
     if folder == home:
         raise Refused("the working folder must not be the home itself")
     return folder
@@ -214,9 +213,10 @@ def inside(folder: Path, relative: str) -> Path:
     rel = str(relative or "").replace("\\", "/").strip()
     if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
         raise Refused("give a path relative to the working folder")
-    if not is_within(folder / rel, folder):
+    target = resolved_within(folder / rel, folder)
+    if target is None:
         raise Refused("that path leaves the working folder")
-    return (folder / rel).resolve()
+    return target
 
 
 # -- keys ------------------------------------------------------------------------------------

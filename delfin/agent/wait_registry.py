@@ -28,7 +28,7 @@ import time
 import uuid
 from pathlib import Path
 
-from delfin.common.paths import is_within
+from delfin.common.paths import resolved_within
 
 #: The kinds a turn may wait for. Time waits fire when ``now >= value``;
 #: every other kind fires when an event of the same kind and value arrives.
@@ -154,10 +154,11 @@ def _resolve_workspace_path(raw: str) -> Path:
         raise ValueError(
             f"wait_registry: file wait must not contain '..', got {text!r}")
     root = Path.cwd().resolve()
-    if not is_within(root / candidate, root):
+    resolved = resolved_within(root / candidate, root)
+    if resolved is None:
         raise ValueError(
             f"wait_registry: file wait escapes the workspace: {text!r}")
-    return (root / candidate).resolve()
+    return resolved
 
 
 def register(kind: str, value: str, *, key: str = "",

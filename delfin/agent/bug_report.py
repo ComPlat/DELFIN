@@ -57,7 +57,7 @@ from pathlib import Path
 from .state_paths import state_root
 from typing import Any
 
-from delfin.common.paths import is_within
+from delfin.common.paths import resolved_within
 
 
 _FALLBACK_DIR = state_root() / "agent_bugs"
@@ -280,8 +280,9 @@ def _resolve_referenced(
         try:
             if not (base / raw).is_file():
                 continue
-            if is_within(base / raw, base):
-                return (base / raw).resolve(), via
+            candidate = resolved_within(base / raw, base)
+            if candidate is not None:
+                return candidate, via
         except Exception:
             continue
         escaped = True

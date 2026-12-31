@@ -70,7 +70,7 @@ from .helpers import (
     save_neb_trajectory_plot_png,
 )
 from .widget_lifecycle import replace_children
-from delfin.common.paths import is_within
+from delfin.common.paths import is_within, resolved_within
 
 def _input_processing():
     """Import .input_processing on first use.
@@ -2575,9 +2575,10 @@ def create_tab(ctx):
             )
 
     def _calc_resolve_within_root(path):
-        if not is_within(path, _calc_dir()):
+        resolved = resolved_within(path, _calc_dir())
+        if resolved is None:
             raise ValueError('Path must remain inside explorer root.')
-        return path.resolve()
+        return resolved
 
     def _calc_link_leaves_root(path):
         """True when *path* resolves outside the explorer root.
@@ -2764,9 +2765,9 @@ def create_tab(ctx):
         raw = str(staged_path or '').replace('\\', '/').strip('/')
         if not raw:
             raise ValueError('Staged upload path is empty.')
-        if not is_within(batch_path / raw, batch_path):
+        payload_path = resolved_within(batch_path / raw, batch_path)
+        if payload_path is None:
             raise ValueError('Staged upload path escapes batch directory.')
-        payload_path = (batch_path / raw).resolve()
         if not payload_path.is_file():
             raise FileNotFoundError(f'Staged upload file not found: {payload_path.name}')
         _upload_limits.check_upload_size(payload_path.stat().st_size, payload_path.name)

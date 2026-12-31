@@ -40,7 +40,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from delfin.common.paths import is_within
+from delfin.common.paths import resolved_within
 __all__ = ['app_directory', 'app_url', 'install', 'installed_version',
            'published_root', 'stored_directory', 'url_prefix',
            'latest_release', 'pinned_release', 'is_installed',
@@ -359,9 +359,10 @@ def _member_target(root: Path, info: zipfile.ZipInfo, tail: str) -> Path:
             or '..' in tail.split('/')):
         raise _UnsafeArchive(f'{name} names a path outside the editor')
     base = root.resolve()
-    if not is_within(base / tail, base):
+    target = resolved_within(base / tail, base)
+    if target is None:
         raise _UnsafeArchive(f'{name} names a path outside the editor')
-    return (base / tail).resolve()
+    return target
 
 
 def _download(url: str, sink_path: Path, *, size: int, sha256: str,

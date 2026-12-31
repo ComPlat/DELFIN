@@ -140,6 +140,28 @@ def is_within(path: Union[str, Path], root: Union[str, Path], *,
     return include_root if p == base else base in p.parents
 
 
+def resolved_within(path: Union[str, Path], root: Union[str, Path], *,
+                    include_root: bool = True) -> Optional[Path]:
+    """``path`` with its links followed when :func:`is_within` grants it,
+    else ``None`` -- for a gate that checks a path and then USES it.
+
+    The answer is the path the check judged, resolved once. A gate that
+    resolves the candidate again after the check (``Path.resolve``,
+    ``os.path.realpath``) asks a second resolver at a later moment, and a
+    link the check followed may lead elsewhere by then. The answer holds
+    no link of its own, so a later change to one the check followed does
+    not move it. ``None`` covers every case :func:`is_within` answers
+    ``False``.
+    """
+    if not path or not root:
+        return None
+    try:
+        p = resolve_links(path)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return p if is_within(p, root, include_root=include_root) else None
+
+
 def is_within_or_unknown(path: Union[str, Path], root: Union[str, Path], *,
                          include_root: bool = True) -> bool:
     """:func:`is_within` for a gate where inside REFUSES something.

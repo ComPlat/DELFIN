@@ -152,6 +152,7 @@ def _nested(name: str, root: Path):
               if isinstance(n, ast.FunctionDef) and n.name == name)
     ns = {"Path": Path, "os": os, "is_within": paths.is_within,
           "is_within_or_unknown": paths.is_within_or_unknown,
+          "resolved_within": paths.resolved_within,
           "_calc_dir": lambda: root, "_upload_limits": upload_limits}
     exec(compile(ast.Module(body=[fn], type_ignores=[]), "<nested>", "exec"),
          ns)
