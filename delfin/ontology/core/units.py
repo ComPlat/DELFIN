@@ -32,9 +32,11 @@ order; a unit of a dimension with no base yet is refused, naming the base to
 register first. Factor 1 alone does not make a base: ``Hz`` and ``s-1`` are
 both 1/s and both legitimate.
 
-Codes are UCUM where UCUM defines one (the standard the draft names, E4), and
-UCUM writes a unit it does not define in square brackets -- the brackets are
-the code, not decoration.
+Codes are UCUM where UCUM defines one (the standard the draft names, E4): a
+code under the vocabulary "UCUM" is checked against the UCUM grammar at
+registration (``ucum_grammar_error``), so the claim is enforced, not only
+stated. A unit UCUM does not define carries a vocabulary of its own -- DELFIN
+states one -- and its code is not grammar-judged as UCUM.
 
 Where the numbers live: ``delfin.common.units``
 ===============================================
@@ -65,6 +67,7 @@ is a field on the property.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 from delfin.common.units import UnitError, affine, ratio
@@ -123,6 +126,99 @@ _TABLE: dict[str, UnitDef] = {}
 _BASE: dict[str, str] = {}
 
 
+def ucum_grammar_error(code: object) -> str:
+    """Whether ``code`` is well-formed UCUM; "" when it is, else the reason.
+
+    The SUBSET of the UCUM grammar DELFIN uses, written from the
+    specification's rules (UCUM v2.x), not copied from any implementation:
+
+    * a term is a unit atom, optionally with a prefix fused to it
+      (``nm``, ``mg``), optionally followed by an exponent -- an optionally
+      signed digit string written WITHOUT any caret (``m3``, ``J-2``);
+    * terms are multiplied by juxtaposition (``C m``) or by ``.``
+      (``C3.m3.J-2``);
+    * ``/`` divides: what follows it is one denominator term, and everything
+      before the last ``/`` is the numerator (``J/mol``; a second ``/`` in a
+      denominator is refused, not guessed at);
+    * ``[...]`` is reserved for UCUM-defined atoms -- a bracketed code is NOT
+      UCUM grammar, whatever it brackets;
+    * spaces are only product separators: a space between a unit and a bare
+      number (``J 3``) is refused, because an exponent must follow its unit.
+
+    The check is LEXICAL, not a vocabulary list: it does not know which atoms
+    UCUM defines (``degC`` passes the grammar and fails the vocabulary claim,
+    which is the domain pack's business). An unbounded or ambiguous input is
+    refused with a reason, never defaulted to "ok" -- a guard that cannot
+    judge fails closed.
+    """
+    if not isinstance(code, str):
+        return f"a unit code must be a string, got {type(code).__name__}"
+    text = code.strip()
+    if not text:
+        return "the code is empty"
+    if "[" in text or "]" in text:
+        return ("square brackets are reserved for UCUM-defined atoms; a "
+                "bracketed code is not a UCUM code")
+    if "^" in text:
+        return ("UCUM writes an exponent as digits after the unit; the caret "
+                "'^' is not part of a UCUM code")
+    if any(ch.isspace() is False and ch not in _UCUM_ALLOWED
+           for ch in text):
+        bad = sorted({ch for ch in text
+                      if not ch.isspace() and ch not in _UCUM_ALLOWED})
+        return f"the code contains characters UCUM does not write: {bad!r}"
+    # Split on '/', then each side into terms separated by '.' or a space.
+    slashes = text.split("/")
+    if len(slashes) > 2:
+        return ("a '/' introduces one denominator term; a second '/' is "
+                "refused rather than guessed at")
+    numerator, error = _ucum_terms(slashes[0])
+    if error:
+        return error
+    if len(slashes) == 2:
+        denominator, error = _ucum_terms(slashes[1])
+        if error:
+            return error
+        if len(denominator) != 1:
+            return ("the denominator after '/' is one term, written without "
+                    "any '.' or space inside it")
+    return ""
+
+
+_UCUM_ALLOWED = frozenset("abcdefghijklmnopqrstuvwxyz"
+                          "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                          "0123456789.-/\u00b5")
+
+_TERM = re.compile(r"\A(?P<prefix>[A-Za-z\u00b5]*)?(?P<atom>[A-Za-z]+)"
+                   r"(?P<exp>[+-]?[0-9]+)?\Z")
+
+
+def _ucum_terms(side: str) -> tuple[list[str], str]:
+    """One numerator/denominator side as ``(terms, error)``; ``error`` is ""
+    when the side is well-formed.
+
+    Terms are separated by ``.`` or by a space; each is a prefix+atom with an
+    optional exponent. A side of nothing, an empty term, a bare number or a
+    term with no atom is malformed. Pure: no shared state, safe for two
+    callers at once.
+    """
+    if not side:
+        return [], "a side of the code has no term"
+    if side[0] in ". " or side[-1] in ". ":
+        return [], "the code starts or ends with a separator"
+    terms = [t for t in re.split(r"[.\s]+", side) if t]
+    if not terms:
+        return [], "a side of the code has no term"
+    for term in terms:
+        if term == "1":
+            continue          # UCUM's dimensionless unit is the bare "1"
+        match = _TERM.match(term)
+        if not match or not match.group("atom"):
+            return [], (f"the term {term!r} is not a unit atom with an "
+                        "optional prefix and exponent")
+    return terms, ""
+
+
 def register_unit(unit: UnitDef) -> UnitDef:
     """Register ``unit``; a duplicate code or a second base is refused.
 
@@ -130,6 +226,10 @@ def register_unit(unit: UnitDef) -> UnitDef:
 
     * a code that is already registered -- two definitions of one code make
       every conversion depend on registration order;
+    * a code under the vocabulary "UCUM" that the UCUM grammar refuses (see
+      :func:`ucum_grammar_error`) -- the vocabulary claim of this module is
+      checked, not only stated; a code UCUM does not define carries another
+      vocabulary and is not grammar-judged;
     * a non-positive or non-finite factor -- a unit that cannot reach its base
       is not a unit;
     * a second factor-1 unit in a dimension that already has a base -- the
@@ -139,6 +239,13 @@ def register_unit(unit: UnitDef) -> UnitDef:
     code = unit.code.strip() if isinstance(unit.code, str) else ""
     if not code:
         raise UnitError("a unit definition needs a non-empty code")
+    if unit.vocabulary == "UCUM":
+        grammar = ucum_grammar_error(code)
+        if grammar:
+            raise UnitError(
+                f"the code {code!r} is declared under the vocabulary 'UCUM' "
+                f"but the UCUM grammar refuses it: {grammar}. A unit UCUM "
+                "does not define carries a vocabulary of its own.")
     if code in _TABLE:
         raise UnitError(
             f"the unit code {code!r} is already registered "
