@@ -117,8 +117,12 @@ def test_a_nested_quantifier_pattern_is_the_time_finding(repo):
 
 def test_an_unchanged_pattern_is_no_finding(repo):
     """Control: the bundle touches the file but not the pattern -- the
-    pair is equal, so no finding. Passes on the base too (no regex class
-    there at all)."""
+    pair is equal, so no finding. RED on the base: ``precheck_regex``
+    is this bundle's own module -- the base measures no regex class, so
+    the guard fails there with this reason."""
+    if precheck_regex is None:
+        pytest.fail("no delfin.agent.swarm.precheck_regex on this tree: "
+                    "the base measures no regex breadth")
     _seed_base(repo, BASE_PAT)
     repo.change("delfin/pat.py", BASE_PAT + "# a comment, pattern same\n")
     repo.commit("touch the file, not the pattern")
