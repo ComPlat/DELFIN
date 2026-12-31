@@ -27,6 +27,8 @@ delfin/agent/permission_rules.py
 delfin/agent/process_guard.py
 delfin/agent/sandbox.py
 delfin/agent/scrub.py
+delfin/agent/secret_fold.py
+delfin/agent/secret_shapes.py
 delfin/agent/seatbelt.py
 delfin/agent/security_events.py
 delfin/agent/shell_sandbox.py
