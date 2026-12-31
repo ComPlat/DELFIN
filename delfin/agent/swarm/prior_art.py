@@ -161,12 +161,14 @@ def _role_free(new: dict, old: dict) -> tuple[frozenset, frozenset]:
     of one strategy family, not one mechanism: the shared final part names
     the interface both implement. Functions keep every part
     (``standard_state_correction_kcal`` / ``standard_state_shift_kcal`` is
-    one computation).
+    one computation). Two names whose other parts are the SAME keep the
+    role word: ``CacheStrategy`` in two modules is one class twice, not two
+    members of a family.
     """
     a, b = new["parts"], old["parts"]
     if new.get("kind") == old.get("kind") == "class":
         wa, wb = words(new["name"]), words(old["name"])
-        if wa and wb and wa[-1] == wb[-1]:
+        if wa and wb and wa[-1] == wb[-1] and a - {wa[-1]} != b - {wb[-1]}:
             a, b = a - {wa[-1]}, b - {wb[-1]}
     return a, b
 

@@ -1241,3 +1241,54 @@ def test_two_classes_of_one_role_are_not_twins_by_the_role_word(tmp_path: Path):
         {"delfin/stability.py": fn("solvation_correction_kcal")})
     code, lines = _check(root, base, head)
     assert code == 1 and any("solvation_shift_kcal" in l for l in lines), lines
+
+
+def test_one_class_name_in_two_modules_is_still_a_twin(tmp_path: Path):
+    """The role word is dropped only when it is all two class names share
+    besides what tells them apart. Failing input: ``CacheStrategy`` copied
+    whole into another module -- without its role word each name kept one
+    part, so the name rule (two shared parts) no longer saw the copy."""
+    klass = textwrap.dedent('''\
+        class CacheStrategy:
+            def __init__(self, n):
+                self.n = n
+                self.kept = []
+                self.total = 0
+        ''')
+    root, base, head = _range(tmp_path, {"delfin/bench.py": klass},
+                              {"delfin/space.py": klass})
+    code, lines = _check(root, base, head)
+    assert code == 1 and any("CacheStrategy" in l for l in lines), lines
+
+
+def test_a_name_after_the_prior_art_section_explains_nothing(twin_repo):
+    """Each section ends at the next heading of its level: the name under
+    a LATER ``## Tests`` does not count. Failing input: a reader that kept
+    every line after the first ``Prior art`` heading."""
+    root, base, head = twin_repo
+    body = ("## Prior art\n- nothing reused\n\n"
+            "## Tests\n- collect_report_rows is exercised by the new suite\n")
+    code, lines = _check(root, base, head, body)
+    assert code == 1, lines
+    assert "collect_report_rows" not in _ci().prior_art_text(body)
+
+
+def test_a_copy_of_a_definition_the_change_also_edits_is_still_a_twin(tmp_path: Path):
+    """The head record of an edited definition is still compared: a copy
+    whose source the same change touches (a line added, its file changed)
+    stays a finding. Failing input: a check that left the definitions of
+    changed files out of the comparison instead of reading them at head."""
+    src = textwrap.dedent('''\
+        def read_probe_keys(raw):
+            x = raw.get("alpha_probe_key")
+            y = raw.get("beta_probe_key")
+            z = raw.get("gamma_probe_key")
+            return x, y, z
+        ''')
+    edited = src.replace("    return x, y, z", "    x = x or None\n    return x, y, z")
+    copy = src.replace("read_probe_keys", "fetch_fields")
+    root, base, head = _range(tmp_path, {"delfin/x.py": src},
+                              {"delfin/x.py": edited + "\nVALUE = 1\n",
+                               "delfin/y.py": copy})
+    code, lines = _check(root, base, head)
+    assert code == 1 and any("read_probe_keys" in l for l in lines), lines
