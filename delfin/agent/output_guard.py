@@ -62,20 +62,34 @@ _PRIVATE_KEY_DANGLING = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s*[A-Za-z0-9+/=]{40,})*"
 )
 
-_AWS_ACCESS_KEY = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
+# The vendor-prefixed shapes below match a token that sits INSIDE a word
+# as well: a ``\b`` on either side missed ``tool_ghp_...``, ``abcAKIA...``,
+# ``éghp_...`` and ``ghp_..._x`` (a word character on both sides is no word
+# boundary), which is how a key glued into an identifier, a file name or a
+# log field comes back. So no rule asks for a boundary at the token's start,
+# and none at its end: the body is read to where its alphabet stops (the
+# scan runs the old spellings first, see ``_AT_A_BOUNDARY``). Each
+# stays linear in the text: a start is a literal prefix, and from a start
+# the body either runs to the end of its run (the match, after which the
+# scan resumes behind it) or fails on a run shorter than its minimum.
+#
+# AKIA is a long-term access key id, ASIA the temporary one STS issues
+# (same 20-character shape). Not followed by another id character: a
+# longer upper-case run is not an id of this length.
+_AWS_ACCESS_KEY = re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])")
 
 _GITHUB_TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
 )
 
-_SLACK_TOKEN = re.compile(r"\bxox[bpars]-[A-Za-z0-9\-]{10,}\b")
+_SLACK_TOKEN = re.compile(r"xox[bpars]-[A-Za-z0-9\-]{10,}")
 
 # GitLab tokens carry a type prefix: personal / project / group access
 # (glpat-), deploy (gldt-), runner (glrt-), pipeline trigger (glptt-), SCIM
 # (glsoat-), feed (glft-). The prefix is specific enough to need no entropy
 # check, like the GitHub one above.
 _GITLAB_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_\-])gl(?:pat|dt|rt|ptt|soat|ft|cbt|imt)-[A-Za-z0-9_\-]{20,}")
+    r"gl(?:pat|dt|rt|ptt|soat|ft|cbt|imt)-[A-Za-z0-9_\-]{20,}")
 
 # A JSON Web Token: three base64url parts, the first two JSON objects, so
 # both start with ``eyJ`` (``{"``). A bare one (a log line, a pasted cookie,
@@ -84,8 +98,12 @@ _GITLAB_TOKEN = re.compile(
 # Both parts are required: a lone ``eyJ...`` header names no token. The
 # lookbehind (not ``\b``) starts a match only where a base64url run starts,
 # so ``eyJ-eyJ-...`` is one pass, not one rescan per ``-`` (linear time).
+# The header may sit inside that run (``x_eyJ...``, ``a-eyJ...``): the
+# lookahead asks once per run for an ``eyJ`` with eight characters behind
+# it, and the match is then the whole run, its glued front included.
 _JWT = re.compile(
-    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*")
+    r"(?<![A-Za-z0-9_\-])(?=[A-Za-z0-9_\-]*?eyJ[A-Za-z0-9_\-]{8})"
+    r"[A-Za-z0-9_\-]*\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*")
 
 # Provider API keys in their own vendor-prefixed shape. The assignment
 # rule below only fires when a KEY NAME precedes the value, so a key that
@@ -93,15 +111,23 @@ _JWT = re.compile(
 # how one actually leaks -- matched nothing at all. The vendor prefixes
 # are specific enough to need no entropy check: nothing else looks like
 # them. Anthropic is first because it is the one this project ships with.
+# Glued keys (``tool_sk-...``, ``x_hf_...``, ``..._x``) as for the shapes
+# above, with one limit: ``sk-``, ``AIza`` and ``hf_`` may follow anything
+# but a letter (of any script). English ends a great many words in ``sk``
+# (``task-``, ``disk-``, ``risk-``, ``desk-``) and kebab-case runs of 20
+# characters behind them are common prose and file names.
 _PROVIDER_API_KEY = re.compile(
-    r"\b(?:"
+    r"(?<![^\W\d_])(?:"
     r"sk-ant-[A-Za-z0-9\-_]{16,}"        # Anthropic
     r"|sk-proj-[A-Za-z0-9\-_]{16,}"      # OpenAI project
     r"|sk-[A-Za-z0-9]{32,}"              # OpenAI classic / compatible
-    r"|sk-[A-Za-z0-9_\-]{20,31}"         # LiteLLM virtual keys (KIT toolbox)
+    # LiteLLM virtual keys (KIT toolbox), read to the end of the run: an
+    # upper bound let a match from an earlier, glued ``sk-`` stop inside
+    # the key a later one would have taken whole.
+    r"|sk-[A-Za-z0-9_\-]{20,}"
     r"|AIza[0-9A-Za-z\-_]{30,}"          # Google
     r"|hf_[A-Za-z0-9]{20,}"              # Hugging Face
-    r")\b"
+    r")"
 )
 
 # ``Bearer <token>`` in headers: only the token part is redacted, and only
@@ -137,9 +163,13 @@ _ASSIGNMENT = re.compile(
 # the old spelling took (a letter at a word boundary), and being a
 # lookahead it is not retried. The scheme has no length bound: a bound
 # missed the password behind a long run with no separator in it.
+# The scheme may be glued to the word before it (``x_https://``,
+# ``éhttps://``) or start with a digit: the lookahead asks only that the run
+# hold a letter. A password the old spelling already redacted is not taken
+# (and counted) a second time.
 _URL_PASSWORD = re.compile(
-    r"(?i)(?<![a-z0-9+.\-])(?=\b[a-z]|[a-z0-9+.\-]*?[+.\-][a-z])"
-    r"[a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@")
+    r"(?i)(?<![a-z0-9+.\-])(?=[a-z0-9+.\-]*?[a-z])"
+    r"[a-z0-9+.\-]*://[^/\s:@]+:(?!\[redacted:)([^@\s/]{3,})@")
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
 
 # A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.
@@ -236,25 +266,76 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
     return pattern.sub(repl, text)
 
 
+# The shapes above as they were spelled before they matched inside a word:
+# a word boundary on each side (the JWT, GitLab and URL rules: the start of
+# a run). They run first, in their old places, so the scan makes every
+# redaction it made before, the same way, and the in-a-word forms run last
+# and only take what is left. Run in the old places instead, a glued match
+# taken early cut a later, wider one: ``token=abcxoxp-...`` lost ``abc`` to
+# the assignment rule (a differential fuzz against the old rules: 115 such
+# texts in 20,000). Old starts with the new ends in those places lost too:
+# a token read past the old ``\b`` inside a ``pwd:`` value left the rest of
+# the value (160 in 100,000). With this order: none in 200,000.
+_AT_A_BOUNDARY = {
+    "aws-access-key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    "github-token": re.compile(
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    "slack-token": re.compile(r"\bxox[bpars]-[A-Za-z0-9\-]{10,}\b"),
+    "provider-api-key": re.compile(
+        r"\b(?:sk-ant-[A-Za-z0-9\-_]{16,}|sk-proj-[A-Za-z0-9\-_]{16,}"
+        r"|sk-[A-Za-z0-9]{32,}|sk-[A-Za-z0-9_\-]{20,31}"
+        r"|AIza[0-9A-Za-z\-_]{30,}|hf_[A-Za-z0-9]{20,})\b"),
+    "url-password": re.compile(
+        r"(?i)(?<![a-z0-9+.\-])(?=\b[a-z]|[a-z0-9+.\-]*?[+.\-][a-z])"
+        r"[a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@"),
+    "gitlab-token": re.compile(
+        r"(?<![A-Za-z0-9_\-])gl(?:pat|dt|rt|ptt|soat|ft|cbt|imt)-[A-Za-z0-9_\-]{20,}"),
+    "jwt": re.compile(
+        r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*"),
+}
+
+# The rest of a token the old spelling cut short. Its ``\b`` at the end
+# backs up to just behind the last inner ``-`` when a word character
+# follows the token (``xoxb-...-abc_x``, ``sk-...-abc_dé``), and redacted
+# only the front. A redaction of that kind followed at once by more of the
+# kind's alphabet takes it too (the marker stays one marker; the finding is
+# counted again). The rest holds no ``-``: the cut is behind the last one.
+_REST_OF_A_TOKEN = {
+    "slack-token": re.compile(r"\[redacted:slack-token\][A-Za-z0-9]+"),
+    "provider-api-key": re.compile(r"\[redacted:provider-api-key\][A-Za-z0-9_]+"),
+}
+
 # Ordered pipeline: specific prefixes before the generic assignment check so
 # each redaction carries the most precise kind (and is not re-matched).
 _SECRET_CHECKS: list[tuple[re.Pattern, str, int, bool]] = [
     (_PRIVATE_KEY_BLOCK, "private-key", 0, False),
     (_PRIVATE_KEY_DANGLING, "private-key", 0, False),
-    (_AWS_ACCESS_KEY, "aws-access-key", 0, False),
-    (_GITHUB_TOKEN, "github-token", 0, False),
-    (_SLACK_TOKEN, "slack-token", 0, False),
-    (_PROVIDER_API_KEY, "provider-api-key", 0, False),
+    (_AT_A_BOUNDARY["aws-access-key"], "aws-access-key", 0, False),
+    (_AT_A_BOUNDARY["github-token"], "github-token", 0, False),
+    (_AT_A_BOUNDARY["slack-token"], "slack-token", 0, False),
+    (_AT_A_BOUNDARY["provider-api-key"], "provider-api-key", 0, False),
     (_BEARER_TOKEN, "bearer-token", 1, True),
     (_ASSIGNMENT, "credential-assignment", 2, True),
-    (_URL_PASSWORD, "url-password", 1, False),
+    (_AT_A_BOUNDARY["url-password"], "url-password", 1, False),
     (_NETRC_PASSWORD, "netrc-password", 1, False),
     # After the rules whose kinds the tests and the findings already name
     # (a ``Bearer eyJ...`` stays a bearer-token, ``token=eyJ...`` an
     # assignment): these catch what none of them anchors on.
+    (_AT_A_BOUNDARY["gitlab-token"], "gitlab-token", 0, False),
+    (_AT_A_BOUNDARY["jwt"], "jwt", 0, False),
+    (_SHORT_PASSWORD, "password", 1, "password"),
+    # The rest of a token the old spelling cut short, then the same shapes
+    # inside a word (``tool_ghp_...``, ``abcAKIA...``) and ASIA, last: see
+    # ``_AT_A_BOUNDARY``.
+    (_REST_OF_A_TOKEN["slack-token"], "slack-token", 0, False),
+    (_REST_OF_A_TOKEN["provider-api-key"], "provider-api-key", 0, False),
+    (_AWS_ACCESS_KEY, "aws-access-key", 0, False),
+    (_GITHUB_TOKEN, "github-token", 0, False),
+    (_SLACK_TOKEN, "slack-token", 0, False),
+    (_PROVIDER_API_KEY, "provider-api-key", 0, False),
+    (_URL_PASSWORD, "url-password", 1, False),
     (_GITLAB_TOKEN, "gitlab-token", 0, False),
     (_JWT, "jwt", 0, False),
-    (_SHORT_PASSWORD, "password", 1, "password"),
 ]
 
 
