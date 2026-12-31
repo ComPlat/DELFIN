@@ -501,3 +501,37 @@ def test_the_module_exports_exactly_its_public_surface():
                            "open_journal", "resume_stamp", "read_journal"]
     for name in bmr.__all__:
         assert hasattr(bmr, name), f"__all__ names {name}, the module lacks it"
+
+
+def test_the_extra_code_axis_folds_the_payload_module_into_the_code_stamp(
+        tmp_path):
+    """The code axis folds the bytes of the module that produces the
+    journal payload itself (the nightly side passes its own file), so
+    changing that file moves the stamp and an old journal is refused.
+    Red on the base: the function does not exist."""
+    p = tmp_path / "payload_module.py"
+    p.write_text("V = 1\n", encoding="utf-8")
+    tasks = _tasks(2)
+    s1 = bmr.resume_stamp(tasks=tasks, model="m1", extra_code=(p,))
+    p.write_text("V = 2\n", encoding="utf-8")
+    s2 = bmr.resume_stamp(tasks=tasks, model="m1", extra_code=(p,))
+    assert s1["code"] != s2["code"], \
+        "the code stamp ignored the payload module's bytes"
+
+
+def test_a_non_object_first_line_before_the_stamp_refuses_with_its_reason(
+        tmp_path):
+    """A first line that parses as JSON but is not an object (before any
+    stamp) leaves the journal unverifiable: refused, naming that branch
+    exactly. Red on the base: the resume keyword does not exist."""
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text(
+        '[1, 2]\n'
+        '{"resume_stamp": {"task_set": "ts-x", "model": "m", '
+        '"settings": "s", "code": "c"}}\n',
+        encoding="utf-8")
+    with pytest.raises(bmr.ResumeRefused) as excinfo:
+        br.run_suite(_tasks(2), model="m1", engine_factory=_fake_factory,
+                     run_once=_CountingEndpoint(10**9),
+                     resume=str(journal))
+    assert "no stamp object" in str(excinfo.value)
