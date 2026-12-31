@@ -98,3 +98,63 @@ def test_the_sent_requests_are_the_models_verified_subset():
     assert sorted(covered) == sorted(all_paths)
     assert len(covered) == len(all_paths), "a request vanished without a refusal"
     assert seq["model_format"] == chemotion.IMPORT_FORMAT
+
+
+# ---------------------------------------------------------------------------
+# 3. The gate on the wired line: only the named import model builds a sequence
+# ---------------------------------------------------------------------------
+
+def test_a_model_that_is_not_a_mapping_is_refused(monkeypatch):
+    """The type gate (eln_upload.py, the wired lines): a model that is not
+    a mapping at all -- None, a list -- must be refused by name before the
+    format check reads it, so ``build_sequence`` never answers a wrong type
+    with a crash or with a sequence.
+
+    RED ON BASE: the base has no gate, so ``None`` reaches
+    ``request_sequence`` and the test fails with the wrong error (or no
+    refusal) -- the reason it names.
+    """
+    from delfin.lab import eln_upload, record
+
+    for wrong in (None, ["not", "a", "mapping"]):
+        monkeypatch.setattr(record, "to_chemotion",
+                            lambda rec, w=wrong: w)
+        with pytest.raises(eln_upload.UploadRefused) as excinfo:
+            eln_upload.build_sequence(_rec())
+        assert excinfo.value.code == "refused_bad_model_type"
+
+
+def test_a_model_that_is_not_the_import_format_is_refused(monkeypatch):
+    """The wiring carries one gate (eln_upload.py, the wired line): the
+    sequence may only be built from a model that NAMES the import format.
+    A model of another shape must be refused, not silently turned into a
+    sequence of shapes nobody established.
+
+    RED ON BASE: the base has no gate at all, so the wrong model produces
+    a sequence (no refusal) and this test fails -- the reason it names.
+    """
+    from delfin.lab import chemotion, eln_upload, record
+
+    def _wrong_format(rec):
+        return {"format": "chemotion-export/0", "samples": {}}
+
+    monkeypatch.setattr(record, "to_chemotion", _wrong_format)
+    with pytest.raises(eln_upload.UploadRefused) as excinfo:
+        eln_upload.build_sequence(_rec())
+    assert excinfo.value.code == "refused_wrong_model_format"
+
+
+def test_a_model_missing_the_format_field_is_refused(monkeypatch):
+    """Same gate, the held-out spelling: a model with no ``format`` key at
+    all (an empty dict, a partial mapping) is not the import model either.
+    ``dict.get`` reports None against the named format, so the gate holds
+    without the wiring naming the key itself -- a test that read its answer
+    from the code under test would pass a gate that only checked one key.
+    """
+    from delfin.lab import eln_upload, record
+
+    for wrong in ({}, {"samples": {}}):
+        monkeypatch.setattr(record, "to_chemotion", lambda rec, w=wrong: dict(w))
+        with pytest.raises(eln_upload.UploadRefused) as excinfo:
+            eln_upload.build_sequence(_rec())
+        assert excinfo.value.code == "refused_wrong_model_format"
