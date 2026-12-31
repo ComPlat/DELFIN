@@ -250,6 +250,9 @@
             },
             "query": {
               "type": "string"
+            },
+            "reason": {
+              "type": "string"
             }
           },
           "required": [

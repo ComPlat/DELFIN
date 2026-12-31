@@ -231,6 +231,9 @@
               "description": "kind:ref, e.g. test:<node>",
               "type": "string"
             },
+            "reason": {
+              "type": "string"
+            },
             "text": {
               "description": "The single fact. For feedback/project add why + how to apply it.",
               "type": "string"
@@ -321,6 +324,9 @@
             "path": {
               "description": "Relative or absolute.",
               "type": "string"
+            },
+            "reason": {
+              "type": "string"
             }
           },
           "required": [
@@ -348,6 +354,9 @@
             },
             "path": {
               "description": "Relative or absolute.",
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "replace_all": {
@@ -395,6 +404,9 @@
             "path": {
               "description": "Relative or absolute.",
               "type": "string"
+            },
+            "reason": {
+              "type": "string"
             }
           },
           "required": [
@@ -421,6 +433,9 @@
             },
             "description": {
               "description": "One line (5-12 words) so the user can audit.",
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "timeout_s": {
@@ -452,6 +467,9 @@
             },
             "description": {
               "description": "One line, so the user can audit.",
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "timeout_s": {
@@ -537,6 +555,9 @@
             },
             "query": {
               "type": "string"
+            },
+            "reason": {
+              "type": "string"
             }
           },
           "required": [
@@ -553,6 +574,9 @@
         "name": "web_fetch",
         "parameters": {
           "properties": {
+            "reason": {
+              "type": "string"
+            },
             "timeout_s": {
               "type": "integer"
             },
@@ -586,6 +610,9 @@
               "type": "array"
             },
             "description": {
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "subject": {
@@ -622,6 +649,9 @@
               "type": "string"
             },
             "description": {
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "remove_blocked_by": {
@@ -690,6 +720,9 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "reason": {
+              "type": "string"
             },
             "target": {
               "description": "Path or nodeid; empty = discover.",
@@ -763,6 +796,9 @@
         "name": "undo_changes",
         "parameters": {
           "properties": {
+            "reason": {
+              "type": "string"
+            },
             "scope": {
               "description": "How far back to revert.",
               "enum": [
@@ -794,6 +830,9 @@
             "branch_prefix": {
               "type": "string"
             },
+            "reason": {
+              "type": "string"
+            },
             "repo_dir": {
               "description": "Git repo root; default the current workspace.",
               "type": "string"
@@ -814,6 +853,9 @@
               "type": "boolean"
             },
             "path": {
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             }
           },
@@ -860,6 +902,9 @@
             },
             "prompt": {
               "description": "Self-contained briefing \u2014 the sub-agent has NO context from this conversation. Goal, relevant files, what is ruled out, form of answer.",
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "resume_id": {
