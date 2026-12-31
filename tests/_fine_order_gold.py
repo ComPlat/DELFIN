@@ -106,6 +106,28 @@ def gold_readings_and_orders(config: str = "best") -> Dict[str, Any]:
             "judge": [c.judge for c in cands], "error": rec.get("error")}
 
 
+#: Fields of a reading that name the environment, not the judgement: the isomer dedup method is
+#: "molbar" where molbar is installed and "kabsch_fallback" where it is not (CI py3.11 against the
+#: local py3.13), with the same isomer count.  The readings digest leaves them out; test 7 checks
+#: them apart (the same on and off).
+GOLD_ENV_FIELDS = (("isomers", "dedup_method"),)
+
+
+def gold_env_free(readings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The readings without :data:`GOLD_ENV_FIELDS` (copies; the readings stay as they are)."""
+    out = []
+    for r in readings:
+        r = dict(r)
+        for outer, inner in GOLD_ENV_FIELDS:
+            if isinstance(r.get(outer), dict):
+                r[outer] = {k: v for k, v in r[outer].items() if k != inner}
+        out.append(r)
+    return out
+
+
 def gold_digest(result: Dict[str, Any]) -> Dict[str, str]:
-    """md5 of the readings, the SORT FRAMES order, the funnel order and the funnel's readings."""
-    return {k: gold_md5(result[k]) for k in ("readings", "sort", "funnel", "judge")}
+    """md5 of the readings (without :data:`GOLD_ENV_FIELDS`), the SORT FRAMES order, the funnel
+    order and the funnel's readings."""
+    out = {k: gold_md5(result[k]) for k in ("sort", "funnel", "judge")}
+    out["readings"] = gold_md5(gold_env_free(result["readings"]))
+    return out

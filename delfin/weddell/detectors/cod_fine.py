@@ -140,14 +140,14 @@ def fine_record(symbols: Sequence[str], coords: Any, table: Any = None) -> Optio
 
 
 #: Set once this process has warned that F could not be computed (verdict_fine).
-_WARNED_FAILED = [False]
+_WARNED_FAILED: set = set()
 
 
 def _warn_failed_once(exc: BaseException) -> None:
     """ONE warning per process: F could not be computed for a frame, so that frame (and every
     other that fails the same way) is ordered without F."""
-    if not _WARNED_FAILED[0]:
-        _WARNED_FAILED[0] = True
+    if "failed" not in _WARNED_FAILED:
+        _WARNED_FAILED.add("failed")
         logging.getLogger(__name__).warning(
             "cod_fine: the fine number F could not be computed (%s: %s); such frames carry no "
             "cod_fine and are ordered without F", type(exc).__name__, exc)

@@ -42,9 +42,11 @@ import selection_energy_case as case  # noqa: E402
 pytestmark = pytest.mark.skipif(not sup.HAVE_SMALL_TABLE, reason=sup.NO_TABLE_REASON)
 
 #: md5 of the gold readings and both orders under the best judge with the switch absent, computed on
-#: an export of origin/main 6a571ec0b (o1_gold_pin.py with tests/_fine_order_gold.py).  Regenerate
-#: only from a main tree, never from this branch.
-GOLD_PIN_BASE = {"readings": "09f2459769ec6f22879229c961539848",
+#: exports of origin/main 6a571ec0b and da5ab9892, each with py3.11 (the CI env) and py3.13: the
+#: same four values in all four (o1_gold_pin.py / o1_gold_dump.py with tests/_fine_order_gold.py).
+#: The readings digest leaves out the fields that name the environment (gold.GOLD_ENV_FIELDS).
+#: Regenerate only from a main tree, never from this branch.
+GOLD_PIN_BASE = {"readings": "a8139b6cfe05f8cd408c3bea75630e3e",
                  "sort": "0877d7bc5c5ef59afbeb6f54962c8a3d",
                  "funnel": "089bca382b325e104a27d611bb24e530",
                  "judge": "b7128f3a11a37d79fc240597e4433d67"}
@@ -374,6 +376,9 @@ def test_07_off_readings_and_both_orders_are_the_base_on_the_gold_frames(gold_ru
     assert not any("cod_fine" in r for r in off["readings"])
     assert all("cod_fine" in r for r in on["readings"]), "the switch is real: on, every reading carries F"
     assert all("cod_fine" in j for j in on["judge"])
+    for (outer, inner) in gold.GOLD_ENV_FIELDS:          # left out of the digest: the same on and off
+        assert ([r.get(outer, {}).get(inner) for r in off["readings"]]
+                == [r.get(outer, {}).get(inner) for r in on["readings"]])
 
 
 # -------------------------------------------------------------- 8. the reading cache
@@ -636,7 +641,7 @@ def test_13b_a_failure_of_F_warns_once_per_process_and_leaves_the_frame_without_
         calls.append(1)
         raise ValueError("broken rows")
     monkeypatch.setattr(cf, "fine_record", _fo_broken)
-    monkeypatch.setattr(cf, "_WARNED_FAILED", [False])
+    monkeypatch.setattr(cf, "_WARNED_FAILED", set())
     with caplog.at_level(logging.WARNING, logger=cf.__name__):
         assert cf.verdict_fine(["Cu"], np.zeros((1, 3))) is None
         assert cf.verdict_fine(["Cu"], np.zeros((1, 3))) is None
