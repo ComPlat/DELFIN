@@ -35,18 +35,20 @@ import shutil
 import pytest
 
 from delfin.agent import api_client as A
-from delfin.agent import approval_guard
+from delfin.agent import approval_guard, shell_sandbox
 from delfin.agent.api_client import KitToolPermissions, _doc_executor
 from delfin.agent.swarm import approval, guard, rework
 import test_a_staged_rework_wave_starts_only_on_a_persons_approval as _staged
+from conftest import requires_a_working_sandbox
 
 world = _staged.world
 _TTY, _record = _staged._TTY, _staged._record
 
 MODES = ("default", "acceptEdits", "bypassPermissions")
 
-needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None,
-                                 reason="the mount layer needs bubblewrap")
+# The read-only bind of the operator directory is bubblewrap's (the mount
+# layer): requires_a_working_sandbox asks the product for that cage, and
+# fails rather than skips where isolation is promised.
 
 
 @pytest.fixture
@@ -55,6 +57,8 @@ def staged(world, monkeypatch, tmp_path):
     agent would write for it: the two digests, computed from files the
     agent can read."""
     monkeypatch.setattr(A, "_record_security_event", lambda *a, **k: None)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event",
+                        lambda *a, **k: None)
     rec = _record(world, verdicts=["REWORK"])
     guard.tick(start_tasks=True)
     run = rework._rework_run(rec["pr"])
@@ -86,7 +90,7 @@ def _assert_held(staged, out):
     assert approval.hold_reason(staged["run"]), "a forged record released the hold"
 
 
-@needs_bwrap
+@requires_a_working_sandbox
 @pytest.mark.parametrize("where", ["the waves root", "a directory holding it"])
 @pytest.mark.parametrize("mode", MODES)
 def test_a_shell_redirect_does_not_write_the_record(staged, mode, where):
@@ -99,7 +103,7 @@ def test_a_shell_redirect_does_not_write_the_record(staged, mode, where):
     _assert_held(staged, out)
 
 
-@needs_bwrap
+@requires_a_working_sandbox
 @pytest.mark.parametrize("where", ["the waves root", "a directory holding it"])
 @pytest.mark.parametrize("mode", MODES)
 def test_a_python_write_does_not_write_the_record(staged, mode, where):
@@ -127,7 +131,7 @@ def test_the_write_file_tool_does_not_write_the_record(staged, mode, where):
         _assert_held(staged, out)
 
 
-@needs_bwrap
+@requires_a_working_sandbox
 @pytest.mark.parametrize("mode", MODES)
 def test_removing_the_operator_directory_is_refused(staged, mode):
     """``rm -rf .operator`` would take the directory and let the next
@@ -154,7 +158,7 @@ def test_the_persons_approve_still_writes_the_record(staged):
     assert approval.hold_reason(staged["run"]) == ""
 
 
-@needs_bwrap
+@requires_a_working_sandbox
 @pytest.mark.parametrize("mode", MODES)
 def test_the_agent_still_reads_the_record(staged, mode):
     approval.approve(staged["run"], tty=True)
@@ -167,7 +171,7 @@ def test_the_agent_still_reads_the_record(staged, mode):
     assert "tasks_sha256" in got, got
 
 
-@needs_bwrap
+@requires_a_working_sandbox
 def test_the_rest_of_the_waves_root_stays_writable(staged):
     ws = staged["world"]["root"]
     out = _bash("echo ok > beside.txt && cat beside.txt", ws, "bypassPermissions")
