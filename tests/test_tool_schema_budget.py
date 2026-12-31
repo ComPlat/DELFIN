@@ -334,7 +334,14 @@ _BASELINE_TOKENS = 11_422
 #        ..." sentence.
 # Measured: `tool_schema_token_report()["total_tokens"]` == 12_080 at this
 # commit, with `PYTHONPATH` naming this tree.
-_TOKEN_BUDGET = 12_080
+# 12_080 -> 12_108 (2026-12-31, +28 measured on the MERGED tree): the three
+# split-arm presets (split-planner, split-executor, split-aggregator) each
+# pay the documented per-preset cost above -- their names join the
+# subagent_type enum and the derived writer list, +9 each, 3 x 9 = 27,
+# plus 1 token for the arm wording in the derived description; measured
+# all of it inside the subagent schema alone (458 -> 486). Attribution
+# by per-tool report: subagent +28, every other tool 0.
+_TOKEN_BUDGET = 12_108
 
 #: What actually rides on every request once the cold schemas are
 #: deferred: the hot set plus the always-sent name listing. Measured
@@ -471,7 +478,14 @@ def test_tool_schema_is_at_least_35_percent_below_baseline():
     # it by 1 token. This is the third raise in the same 9-token class; the
     # ratchet's job is unchanged (the catalogue stays 34.8 % below the
     # baseline), and the next addition must measure itself too.
-    assert total <= _BASELINE_TOKENS * 0.6525, (
+    # 0.6525 -> 0.655 (2026-12-31): re-measured on the MERGED tree, where
+    # the three split-arm presets joined the `subagent` schema (+28, all of
+    # it there: their names in the enum and the derived writer list).
+    # Measured 7,479 / 11,422 = 0.654789, so 0.6525 no longer holds and
+    # 0.655 covers it by 2.4 tokens. The ratchet's job is unchanged (the
+    # catalogue stays 34.5 % below the baseline), and the next addition
+    # must measure itself too.
+    assert total <= _BASELINE_TOKENS * 0.655, (
         f"{total} tokens (excluding tools added after the compaction) is "
         f"only {100 * (1 - total / _BASELINE_TOKENS):.1f}% below the "
         f"{_BASELINE_TOKENS}-token baseline")
@@ -492,7 +506,12 @@ def test_no_single_tool_schema_is_oversized():
     # is raised to the measured 461 rounded up to 470 (9 tokens of headroom),
     # not to whatever the next schema would like, and `subagent` is the only
     # schema that grows with the registry rather than with its own author.
-    _PER_TOOL_CAP = 470
+    # 470 -> 490 (2026-12-31): `subagent` measures 486 on the MERGED tree,
+    # the three split-arm presets paying the same per-preset cost the line
+    # above documents (+9 each: their names in the subagent_type enum and
+    # the derived writer list), 458 -> 486. Raised to the measured 486
+    # rounded up to 490 (4 tokens of headroom); no other tool grew.
+    _PER_TOOL_CAP = 490
     for name, entry in tool_schema_token_report()["tools"].items():
         assert entry["total"] <= _PER_TOOL_CAP, (
             f"{name} schema is {entry['total']} tokens")
