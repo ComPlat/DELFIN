@@ -19,11 +19,12 @@ H 3.500000 0.950000 0.000000
 *
 
 $new_job
-! PBE0 def2-SVP D4 RIJCOSX def2/J CPCM(water)
+! PBE0 def2-SVP D4 RIJCOSX def2/J CPCM(water) PModel
 %base "E_n_cation"
 %pal nprocs 8 end
 %maxcore 2000
 %scf maxiter 125 end
+%scf BrokenSym 0,0 end
 
 %basis
   NewGTO Co "def2-TZVP" end
