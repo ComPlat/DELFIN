@@ -30,8 +30,9 @@ import html
 import re
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-#: What a headline aims at; the fallback cuts to a clause past this.
-HEADLINE_TARGET = 100
+#: The longest a headline may be: one line on the overlay.  The fallback cuts
+#: to a clause, and failing that to a word, so nothing is drawn past it.
+HEADLINE_TARGET = 90
 
 #: Methods as the editor names them in its sentences, longest first.
 _METHODS = ('GFN2-xTB', 'GFN1-xTB', 'GFN-FF', 'g-xTB', 'PM6-D3H4', 'PM6',
@@ -111,7 +112,12 @@ def _saddle(text: str) -> Optional[str]:
                 words.append('target not checked')
         if joins:
             head += f': {joins}'
-        words.append(f'{climbed.group(2)} steps, {climbed.group(3)} s')
+        timed = words + [f'{climbed.group(2)} steps, {climbed.group(3)} s']
+        full = head + f' ({"; ".join(timed)})'
+        # The steps and seconds are the first thing to go: they are in the
+        # details, and the verdict and its qualifiers are what must be seen.
+        if len(full) <= HEADLINE_TARGET or not words:
+            return full if len(full) <= HEADLINE_TARGET else head
         return head + f' ({"; ".join(words)})'
     if _OFF_TARGET.search(text):
         head = 'First-order saddle, not the targeted reaction'
@@ -144,8 +150,8 @@ def _headline_known(text: str) -> Optional[str]:
     method = f' · {asked.group(1)}' if asked else ''
     slope = _SLOPE.search(text)
     if slope:
-        return (f'Not a stationary point: gradient {slope.group(1)} Eh/bohr '
-                f'(threshold {slope.group(2)}); not classified{method}')
+        return (f'Not stationary: gradient {slope.group(1)} Eh/bohr '
+                f'(threshold {slope.group(2)}), not classified{method}')
     followed = _FOLLOWED.search(text)
     if followed:
         below = [m.group(1) for m in _BELOW.finditer(text)]
@@ -157,16 +163,16 @@ def _headline_known(text: str) -> Optional[str]:
     verdict = _saddle(text)
     path = _PATH.search(text)
     if path:
-        head = f'Path {path.group(1)}: barrier {path.group(4)} fwd/{path.group(5)} back'
+        # The method is the one in the method box, and is in the details.
+        head = f'Path {path.group(4)} fwd / {path.group(5)} back kcal/mol'
         if path.group(6):
             head += f', reaction {path.group(6)}'
-        head += ' kcal/mol'
         if verdict:
             # Shorter here: the path has already said what it is about.
             if 'not a TS' in verdict:
                 verdict = 'estimate is a ' + verdict.split(',')[0].lower()
             elif verdict.startswith('Climb not converged'):
-                verdict = verdict.split(' (')[0].replace(': gradient', ' (gradient') + ')'
+                verdict = 'climb not converged'
             if verdict.startswith('Transition state,'):
                 verdict = verdict.replace('Transition state,', 'TS', 1)
             else:
@@ -192,8 +198,15 @@ def _first_sentence(line: str) -> Tuple[str, str]:
     return line[:found.start()], line[found.end():]
 
 
+def _cut(line: str) -> str:
+    """*line* cut at a word to fit the headline, marked as cut."""
+    room = line[:HEADLINE_TARGET]
+    space = room.rfind(' ')
+    return room[:space if space >= 15 else HEADLINE_TARGET - 1].rstrip(' ,;:') + '…'
+
+
 def _fallback(lines: Sequence[str]) -> Tuple[str, List[str]]:
-    """A prefix of what was written: the first sentence, or its first clause."""
+    """A prefix of what was written: the first sentence, its first clause, or its words."""
     first, rest = _first_sentence(lines[0])
     if len(first) > HEADLINE_TARGET:
         for mark in (': ', ' -- ', '; '):
@@ -202,6 +215,10 @@ def _fallback(lines: Sequence[str]) -> Tuple[str, List[str]]:
                 rest = (first[cut + len(mark):] + (' ' + rest if rest else '')).strip()
                 first = first[:cut]
                 break
+        else:
+            # No clause to stop at: the headline is the words that fit, and
+            # the details keep the line whole.
+            return _cut(first), list(lines)
     return first, ([rest] if rest else []) + list(lines[1:])
 
 
@@ -216,7 +233,7 @@ def compose(lines: Iterable[object]) -> Tuple[str, List[str]]:
         return '', []
     known = _headline_known('\n'.join(said))
     if known:
-        return known, said
+        return (known if len(known) <= HEADLINE_TARGET else _cut(known)), said
     if len(said) == 1 and len(said[0]) <= HEADLINE_TARGET:
         return said[0], []
     return _fallback(said)
@@ -231,6 +248,25 @@ _MORE = "pointer-events: auto; margin-top: 2px;"
 _SUMMARY = "cursor: pointer; color: #555; font-size: 12px;"
 _BODY = ("max-height: 9.5em; overflow-y: auto; margin-top: 2px; "
          "padding-left: 10px; border-left: 2px solid #ccc;")
+
+
+_LIST = ("font-size:12px; line-height:1.4; color:#5a6570; background:#f6f7f9; "
+         "border:1px solid #e0e4e8; border-radius:4px; padding:4px 10px;")
+
+
+def folded_list(head: str, items: Sequence[object]) -> str:
+    """A one-line panel, *head*, with *items* as a list folded behind it.
+
+    For notes under the viewer that are read when wanted: closed, so the
+    picture keeps its height.  Both are escaped -- notes carry element symbols
+    and free text.
+    """
+    rows = ''.join(f'<li style="margin:0 0 2px 0;">{html.escape(str(one))}</li>'
+                   for one in items)
+    return (f"<details style='{_LIST}'>"
+            f"<summary style='cursor:pointer; color:#455a64;'>{html.escape(head)}"
+            f"</summary><ul style='margin:4px 0 0 16px; padding:0;'>{rows}</ul>"
+            "</details>")
 
 
 def render(lines: Sequence[object], spinner_html: str = '', fault: str = '') -> str:

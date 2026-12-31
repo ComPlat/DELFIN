@@ -89,7 +89,7 @@ _REAL = {
 }
 
 _HEADLINES = {
-    'what_slope#0': 'Not a stationary point: gradient 6.3e-03 Eh/bohr (threshold 1e-04); '
+    'what_slope#0': 'Not stationary: gradient 6.3e-03 Eh/bohr (threshold 1e-04), '
                     'not classified · GFN2-xTB',
     'optimise_what#1': 'Minimum: no imaginary modes; G -3180.24 kcal/mol at 298.15 K · GFN2-xTB',
     'refusals#0': "A Hessian here is xtb's, so choose GFN-FF, GFN1, GFN2 or g-xTB.",
@@ -114,7 +114,7 @@ def test_each_real_message_gets_its_headline():
 def test_a_headline_is_short_and_invents_no_number():
     for key, lines in _REAL.items():
         head, _details = text.compose(lines)
-        assert len(head) <= 115, (key, head)
+        assert len(head) <= text.HEADLINE_TARGET, (key, head)
         said = {n.lstrip('+-') for n in _NUM.findall('\n'.join(lines))}
         for number in _NUM.findall(head):
             assert number.lstrip('+-') in said, (key, number, head)

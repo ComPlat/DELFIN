@@ -99,7 +99,7 @@ def test_where_the_narrowing_sits_in_the_walk():
     assert '_narrow_on_the_top(path, summit)' in walk
 
     at = walk.index('_narrow_on_the_top(path, summit)')
-    assert at < walk.index('walking it back'), 'the return leg would retrace it'
+    assert at < walk.index('walking back: step'), 'the return leg would retrace it'
     assert at < walk.index('three Hessians'), 'the free energies moved with it'
     assert at < walk.index('_remember_landmark'), 'the landmarks moved with it'
 

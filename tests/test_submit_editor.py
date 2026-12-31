@@ -875,7 +875,11 @@ def test_force_field_notes_sit_under_the_structure_they_describe():
     assert '_set_mol_status(*warnings' not in enable
     # Escaped, because these carry element symbols and free text.
     notes = source.split('def _set_ff_notes')[1].split('\n    def ')[0]
-    assert 'html.escape' in notes
+    assert '_text.folded_list(' in notes
+    from delfin.dashboard import editor_text
+    drawn = editor_text.folded_list('<i>head</i>', ['Fe<sup>', 'a & b'])
+    assert '<sup>' not in drawn and '<i>' not in drawn
+    assert '&lt;sup&gt;' in drawn and 'a &amp; b' in drawn
     # Switching the field off clears them.
     assert '_set_ff_notes([])' in source
 

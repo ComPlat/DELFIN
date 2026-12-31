@@ -292,7 +292,7 @@ def test_the_second_leg_is_watched_like_the_first():
     """Down the frame channel, not into the box: a write to the box rebuilds
     the viewer from nothing, and the picture is what makes a jump obvious."""
     assert EDITOR_SOURCE.count("'follow': 1,") >= 2
-    assert 'is walking it back: step ' in EDITOR_SOURCE
+    assert ' walking back: step ' in EDITOR_SOURCE
 
 
 def test_the_jump_is_looked_for_on_a_walk_and_not_on_a_push():

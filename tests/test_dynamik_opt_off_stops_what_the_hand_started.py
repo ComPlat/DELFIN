@@ -53,8 +53,8 @@ def test_a_release_started_climb_stops_with_the_switch():
     part.submit_relax_btn.value = False
     assert part.state.get("climb_run") is None, "the climb kept running"
     said = " ".join(part.state.get("mol_status_lines") or ())
-    assert "no longer following your hand" in said
-    assert "has stopped with it" in said
+    assert "Hand released" in said
+    assert "has stopped too" in said
     # Climb to TS is a mode, not this run's switch: it is left as the user set
     # it, so the next drag still climbs.
     assert part.submit_climb_btn.value is False or part.submit_climb_btn.value
@@ -67,7 +67,7 @@ def test_a_climb_the_user_pressed_for_keeps_running():
     part.submit_relax_btn.value = False
     assert part.state.get("climb_run") is not None, "a deliberate climb was cut"
     said = " ".join(part.state.get("mol_status_lines") or ())
-    assert "no longer following your hand" in said
+    assert "Hand released" in said
     assert "its own button is what stops that" in said
 
 
@@ -83,7 +83,7 @@ def test_a_release_started_minimise_stops_with_the_switch():
     # Its own switch is the clean stop; the toggle handler ends the run.
     assert part.submit_optimize_btn.value is False
     said = " ".join(part.state.get("mol_status_lines") or ())
-    assert "has stopped with it" in said
+    assert "has stopped too" in said
 
 
 def test_the_provenance_is_written_where_each_walk_begins():

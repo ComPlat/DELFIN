@@ -2285,9 +2285,8 @@ def reach_the_reaction(xyz_text: str, method: str = 'gfn2', *,
     # along, :meth:`aim` returns nothing and the climb follows the lowest
     # mode, so running it again would be the same climb twice.
     if aimed_from is not None:
-        _say(why + ' Climbing again from your structure along the surface\'s '
-                   'own softest mode instead of along your drag; that is '
-                   'another few seconds.')
+        _say('Retrying along the softest mode instead of the drag (a few '
+             'seconds). ' + why)
         again = _took(climb_to_saddle(
             xyz_text, method, charge=charge, uhf=uhf, solvent=solvent,
             aimed_from=None, max_steps=max_steps, cores=cores,
@@ -2324,9 +2323,8 @@ def reach_the_reaction(xyz_text: str, method: str = 'gfn2', *,
             why + ' The optimiser that reaches some of these -- ORCA\'s '
             'OptTS -- was not found, so this is where it stops.')
         return best
-    _say(why + ' Handing your structure to ORCA\'s optimiser, which walks in '
-               'internal coordinates rather than Cartesians; that is a minute '
-               'rather than a moment.')
+    _say('Handing the structure to ORCA\'s OptTS (internal coordinates, '
+         'about a minute). ' + why)
     began = time.perf_counter()
     last = _saddle.optimise_to_saddle(
         xyz_text, method, charge=charge, uhf=uhf, solvent=solvent,

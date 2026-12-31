@@ -265,7 +265,7 @@ def test_a_walk_cut_short_with_the_stop_button_leaves_its_two_ends(tab):
     # row says a second point has been reached.
     began = time.time()
     while time.time() - began < 120:
-        if 'step 2 of' in _said(refs):
+        if 'step 2/' in _said(refs):
             break
         time.sleep(0.02)
     refs['submit_scan_run_btn'].click()
