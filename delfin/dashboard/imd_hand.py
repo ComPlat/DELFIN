@@ -150,12 +150,22 @@ def spread_ok(x: np.ndarray, w: np.ndarray) -> bool:
     return bool(s[1] > LINE_WITHIN * s[0])
 
 
-def choose_frame(amu: Sequence[float], x: np.ndarray, held: Sequence[int]
+def choose_frame(amu: Sequence[float], x: np.ndarray, held: Sequence[int],
+                 piece: Optional[Sequence[int]] = None
                  ) -> Tuple[Optional[np.ndarray], Optional[str]]:
-    """(weights, which set) of the first usable frame set, or (None, None)."""
+    """(weights, which set) of the first usable frame set, or (None, None).
+
+    *piece*: the atoms of the connected piece that holds the held atoms, on
+    a structure of several pieces; the frame and its weights are those
+    atoms' only, and every other atom weighs zero.  None: every atom."""
     amu = np.asarray(amu, dtype=float)
     free = np.ones(len(amu), dtype=bool)
     free[list(held)] = False
+    if piece is not None:
+        inside = np.zeros(len(amu), dtype=bool)
+        inside[list(piece)] = True
+        amu = np.where(inside, amu, 0.0)
+        free &= inside
     heavy = amu > 3.5
     for name, keep in zip(_FRAME_SETS, (heavy & free, free, heavy,
                                         np.ones_like(free))):
@@ -427,8 +437,12 @@ class HandSession(_imd.Session):
                          'trap force after a re-anchor')
 
     def _grab(self, payload: Any) -> None:
-        held, share, ma = payload
+        held, share, ma = payload[:3]
         held = [int(i) for i in held]
+        # A fourth entry: the held atoms' piece of a structure of several
+        # (taken at the grab, kept until the next one).
+        piece = ([int(i) for i in payload[3]] if len(payload) > 3
+                 and payload[3] is not None else None)
         if self.hand is not None:
             self._remove('stop', self._geometry(self.x)[2], 'a new grab')
         F = force_cap(share)
@@ -437,7 +451,7 @@ class HandSession(_imd.Session):
             return
         frame = self.shown()
         if self.rigid:
-            w, which = choose_frame(self.amu, frame, held)
+            w, which = choose_frame(self.amu, frame, held, piece)
             if w is None:
                 self._event('refused', held=held,
                             reason='no three frame atoms off a line')
@@ -459,9 +473,10 @@ class HandSession(_imd.Session):
                 self.carriers[a] = np.random.Generator(
                     np.random.PCG64([self.seed, a]))
         u_t, u_d, f, _trap = self._force(self.x)
+        more = {} if piece is None else {'piece': piece}
         self._event('grab', held=held, share=float(share), ma=float(ma),
                     carrier=True, frame=which, U_t=u_t, U_d=u_d,
-                    f_hand=f)
+                    f_hand=f, **more)
 
     def _move(self, payload: Any) -> None:
         hand = self.hand

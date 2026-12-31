@@ -626,28 +626,23 @@ def _two_pieces():
     return '\n'.join(out) + '\n'
 
 
-def test_the_md_hand_is_refused_on_two_molecules_and_plain_md_runs(editor):
-    """Two fragments: MD is offered and runs, the start says the hand needs
-    one molecule, a grab is refused in one line and the page's drag dropped,
-    nothing is pulled; Stop and Undo as always."""
-    from delfin.dashboard import editor_md
+def test_the_md_hand_holds_one_molecule_of_two_and_fits_only_it(editor):
+    """Two molecules: a grab on ethene is offered, its frame is ethene's
+    atoms only (butadiene weighs nothing), the piece is in the protocol and
+    the grab event; the hand pulls; Stop and Undo as always."""
     part, state, box, calls = editor
     md = part.submit_md
     box.value = _two_pieces()
     two = _where(box.value)
     assert _c.pieces_in(box.value) == 2
     names = _c._elements(box.value)['symbols']
-    told = []
-    md.hooks['page_js'] = told.append
     md.refresh()
     assert md.offered()
     md.button.value = True
     assert state.get('imd_run')
-    assert editor_md.HAND_NEEDS_ONE in part.mol_status.value
     assert _wait(lambda: len(md.frames) >= 10)
     _command(part, 'gfngrab', '10')
     moved = _where(box.value).copy()
-    told.clear()
     for _ in range(4):
         moved[10] += (0.0, 0.0, 0.2)
         part.submit_manip_sync.value = _c.xyz_document(
@@ -655,13 +650,15 @@ def test_the_md_hand_is_refused_on_two_molecules_and_plain_md_runs(editor):
         count = len(md.frames)
         assert _wait(lambda: len(md.frames) >= count + 2)
     run = md.session
-    assert run.hand is None and md.held == []
-    assert not any(one['kind'] == 'grab' for one in run.protocol)
-    assert run.ledger['W'] == 0.0
-    head = part.mol_status.value.split('<details')[0]
-    assert editor_md.HAND_NEEDS_ONE in head
-    assert any(',false,' in one for one in told)
-    assert any(',true,' in one for one in told)       # still MD's hand
+    hand = run.hand
+    assert hand is not None and hand['held'] == [10]
+    assert np.all(hand['w'][:10] == 0.0) and np.all(hand['w'][11:] > 0.0)
+    grab = [one for one in run.protocol if one['kind'] == 'grab'][0]
+    assert grab['payload'][3] == list(range(10, 16))
+    event = [e for one in run.records for e in one['events']
+             if e['kind'] == 'grab'][0]
+    assert event['piece'] == list(range(10, 16))
+    assert run.ledger['W'] > 0.0
     md.button.value = False
     assert _wait(lambda: not state.get('imd_run'))
     _quiet(part, state, 30)
@@ -777,8 +774,7 @@ def test_a_normal_drag_on_one_molecule_is_not_touched_by_the_guard(editor):
     _quiet(part, state, 30)
     run = md.session
     assert {one['kind'] for one in run.protocol} <= {'grab', 'move', 'let_go'}
-    assert not any(editor_md.HAND_SPLIT in one or editor_md.HAND_NEEDS_ONE
-                   in one for one in said)
+    assert not any(editor_md.HAND_SPLIT in one for one in said)
     log = json.loads(run.log_json())
     engine = _springs([])([1] * 16, np.array(log['header']['x0']), 'gfn2', 0,
                           0, None, 1)
@@ -821,3 +817,30 @@ def test_an_scf_failure_mid_drag_is_retried_and_md_goes_on(editor):
     assert _wait(lambda: not state.get('imd_run'))
     _quiet(part, state, 30)
     assert 'MD stopped:' not in part.mol_status.value.split('<details')[0]
+
+
+def test_a_held_molecule_too_small_for_a_frame_is_refused_in_one_line(editor):
+    """Pentanone and an H2 8 A off: a grab on the H2 is refused in one line
+    and nothing is pulled; plain MD runs on."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = (_ONE_PIECE.replace('16\n', '18\n', 1)
+                 + 'H 0.0 0.0 8.0\nH 0.0 0.0 8.74\n')
+    names = _c._elements(box.value)['symbols']
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    moved = _where(box.value).copy()
+    moved[16] += (0.0, 0.0, 0.3)
+    part.submit_manip_sync.value = _c.xyz_document(
+        names, moved, 'DELFIN drag-follow held=16')
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 3)
+    run = md.session
+    assert run.hand is None
+    assert not any(one['kind'] == 'grab' for one in run.protocol)
+    head = part.mol_status.value.split('<details')[0]
+    assert editor_md.HAND_NEEDS_THREE in head
+    assert state.get('imd_run')
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
