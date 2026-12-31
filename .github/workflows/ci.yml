@@ -462,7 +462,7 @@ jobs:
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
     needs: side-jobs
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.container == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.container != 'false') }}
     name: container isolation (docker, podman)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -507,7 +507,7 @@ jobs:
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
     needs: side-jobs
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.opi == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.opi != 'false') }}
     name: OPI tests (py3.12, delfin[orca])
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -551,7 +551,7 @@ jobs:
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
     needs: side-jobs
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.toolchains == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.toolchains != 'false') }}
     name: generalist toolchains (node, cargo, go)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -610,7 +610,7 @@ jobs:
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
     needs: side-jobs
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.reference-env == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.reference-env != 'false') }}
     name: reference environment (py3.12, numpy 2.2)
     # Pinned: ubuntu-latest became Ubuntu 26.04, which has no CPython
     # 3.12.11 build for actions/setup-python (2026-11-15).

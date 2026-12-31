@@ -31,11 +31,13 @@ Rules (``reach``)
         (ci.yml, a conftest, a dependency file, ... changed: the selection
         cannot be trusted, so neither can a skip), or when the selection
         contains one of the job's test files.
-    codeql.yml ``analyze``, one answer per language:
+    codeql.yml ``analyze``, asked per language, one answer for all:
         python: a changed ``.py`` outside the paths codeql-config.yml
         ignores; actions: a workflow or a local action; javascript-
         typescript: a script file under tui/ outside its ignored test and
-        spike directories. The CodeQL config and codeql.yml reach all three.
+        spike directories. The CodeQL config and codeql.yml reach all
+        three. A change that reaches one language analyses all three, so
+        the pull request uploads every configuration the base has.
     packaging.yml ``distribution``: a path added or removed, a packaging or
         licence file, a non-Python file inside the package (the checker
         reads members' bytes), the checker or its pinned tools.
@@ -193,11 +195,15 @@ def reach(changed: list[str], added_or_removed: set[str], workflow_texts: dict[s
             hit = sorted(f for f in selected if _match(f, pats))
             out[key] = ((True, f"the change reaches {hit[0]}") if hit
                         else (False, "the change reaches none of " + " ".join(pats)))
+    # One language reached analyses all of them: a pull request that
+    # uploads some of the base's configurations and not the others leaves
+    # its code-scanning comparison with configurations "not found".
+    codeql_hit = next((f"{p} is analysed ({lang})" for lang in CODEQL_LANG for p in changed
+                       if _match(p, CODEQL_ALL) or _codeql_reads(p, lang)), "")
     for lang in CODEQL_LANG:
         key = f"codeql.yml:analyze:{lang}"
-        hit = [p for p in changed if _match(p, CODEQL_ALL) or _codeql_reads(p, lang)]
-        out[key] = ((True, f"{hit[0]} is analysed") if hit
-                    else (False, f"no {lang} source CodeQL reads changed"))
+        out[key] = ((True, codeql_hit) if codeql_hit
+                    else (False, "no source CodeQL reads changed"))
     for (wf, job), pats in PATTERNS.items():
         key = f"{wf}:{job}"
         why = next((f"{p} changed" for p in changed if _match(p, pats)), "")

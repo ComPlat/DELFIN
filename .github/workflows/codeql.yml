@@ -45,9 +45,9 @@ jobs:
   analyze:
     name: analyze (${{ matrix.language }})
     # Not on a draft (see the pull_request trigger above). On a member pull
-    # request each language analyses only when the change reaches source
-    # that language's analysis reads (the step `Does the change reach it`,
-    # .github/ci/side_jobs.py); a batch/* pull request, push, merge queue,
+    # request the languages analyse only when the change reaches source
+    # one of them reads, and then all three (the step `Does the change
+    # reach it`, .github/ci/side_jobs.py); a batch/* pull request, push, merge queue,
     # nightly and dispatch analyse every language as before. Until
     # 2026-12-31 a member pull request analysed nothing, and two new
     # high-severity alerts in a file only one member changed showed first
@@ -96,15 +96,32 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Does the change reach it
-        # The BASE commit's copy of the rule; anything but a member pull
-        # request, a base without the rule, or an error: it analyses.
+        # The BASE commit's rule (side_jobs.py beside its selector, read
+        # with git show, never the checkout's copy, and inline rather than
+        # a local action: `uses: ./...` would run the pull request's own
+        # file). Anything but a member pull request, a base without the
+        # rule, or an error: it runs.
         id: reach
-        uses: ./.github/actions/side-job-reach
-        with:
-          job: codeql.yml:analyze:${{ matrix.language }}
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB: codeql.yml:analyze:${{ matrix.language }}
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if [ "$EVENT" = pull_request ] &&
+             git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" decide --job "$JOB" --base HEAD^1 --head HEAD ||
+              { echo "the rule failed: the job runs"; echo "run=true" >> "$GITHUB_OUTPUT"; }
+          else
+            echo "not a member pull request, or the base has no rule: the job runs"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Initialise CodeQL
-        if: ${{ steps.reach.outputs.run == 'true' }}
+        if: ${{ steps.reach.outputs.run != 'false' }}
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
@@ -119,7 +136,7 @@ jobs:
           queries: security-extended
 
       - name: Analyse
-        if: ${{ steps.reach.outputs.run == 'true' }}
+        if: ${{ steps.reach.outputs.run != 'false' }}
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"

@@ -262,9 +262,11 @@ EVENTS = {
 }
 
 
-def _job_ctx(event: str, reached: bool = False, planner: str = "success") -> dict:
+def _job_ctx(event: str, reached: bool = False, planner: str = "success",
+             answer: str | None = None) -> dict:
     """``reached``: what the planners answer on a member pull request
-    (``planner`` their result there); everywhere else they are skipped."""
+    (``planner`` their result there; ``answer`` the raw output text, when
+    given); everywhere else they are skipped."""
     name, ref, head_ref, draft = EVENTS[event]
     ctx = _ctx(name, ref, head_ref=head_ref)
     member = event == "ready normal PR"
@@ -275,6 +277,8 @@ def _job_ctx(event: str, reached: bool = False, planner: str = "success") -> dic
                 "needs.side-jobs.result": planner if member else "skipped"})
     for out in REACH_OUTPUT.values():
         ctx[out] = ("true" if reached else "false") if member and planner == "success" else ""
+        if member and answer is not None:
+            ctx[out] = answer
     if not member:
         ctx["needs.changes.outputs.binary"] = "true"
     return ctx
@@ -315,6 +319,9 @@ def test_a_gate_only_job_runs_on_a_member_pull_request_its_change_reaches(name, 
     assert not _runs(name, key, "ready normal PR", reached=False)
     if name == "ci.yml":
         assert _runs(name, key, "ready normal PR", planner="failure")
+        # A planner that succeeded but gave no answer for this job (a job
+        # its base copy does not know yet): it runs.
+        assert _runs(name, key, "ready normal PR", answer="")
         assert "side-jobs" in (_load(name)["jobs"][key].get("needs") or [])
     assert not _runs(name, key, "draft PR", reached=True)
 
@@ -344,11 +351,24 @@ def test_a_job_that_decides_in_a_step_skips_nothing_but_its_steps(name, key):
     assert steps[0]["uses"].startswith("actions/checkout@")
     assert "pull_request" in str(steps[0]["with"]["fetch-depth"])
     reach = steps[1]
-    assert reach["id"] == "reach" and reach["uses"] == "./.github/actions/side-job-reach"
-    job = reach["with"]["job"]
+    assert reach["id"] == "reach" and "uses" not in reach, (name, key, reach)
+    job = reach["env"]["JOB"]
     assert job.startswith(f"{name}:{key}"), (name, key, job)
+    # The rule comes from the base commit, never from the checkout.
+    assert 'git show HEAD^1:.github/ci/side_jobs.py' in reach["run"], (name, key)
+    assert "${{" not in reach["run"], (name, key)
     for step in steps[2:]:
-        assert "steps.reach.outputs.run == 'true'" in str(step.get("if", "")), (name, key, step)
+        # Anything but an explicit "false" runs the step.
+        assert "steps.reach.outputs.run != 'false'" in str(step.get("if", "")), (name, key, step)
+
+
+def test_no_workflow_decides_through_an_action_of_the_pull_request():
+    """`uses: ./...` runs the pull request's own copy of a local action, so
+    a change to that file could skip its own CodeQL; no job takes one."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for key, job in (_load(path.name).get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                assert not str(step.get("uses", "")).startswith("./"), (path.name, key, step)
 
 
 @pytest.mark.parametrize("name", _pull_request_workflows())

@@ -91,7 +91,7 @@ def test_every_job_that_asks_is_one_the_rule_answers():
         for key, job in yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"].items():
             for step in job["steps"]:
                 if step.get("id") == "reach":
-                    asked = step["with"]["job"].replace("${{ matrix.language }}", "python")
+                    asked = step["env"]["JOB"].replace("${{ matrix.language }}", "python")
                     assert asked in keys, (name, key, asked)
     planned = set(yaml.safe_load(CI_TEXT)["jobs"]["side-jobs"]["outputs"])
     assert planned == set(sj.CI_TEST_JOBS)
@@ -139,8 +139,10 @@ def test_1696_runs_the_python_analysis_on_its_own_pull_request():
                "delfin/agent/swarm/findings.py", "tests/test_gate_of_names_the_gate_that_spoke.py"]
     got = _reach(changed, added=["delfin/agent/cli_debrief.py"])
     assert got["codeql.yml:analyze:python"]
-    assert not got["codeql.yml:analyze:actions"]
-    assert not got["codeql.yml:analyze:javascript-typescript"]
+    # One language reached analyses all three, so the pull request's
+    # code-scanning comparison finds every configuration the base has.
+    assert got["codeql.yml:analyze:actions"]
+    assert got["codeql.yml:analyze:javascript-typescript"]
     assert got["packaging.yml:reuse"] and got["packaging.yml:distribution"]
     assert not got["ci.yml:opi"]
 
@@ -153,7 +155,7 @@ def test_1696_runs_the_python_analysis_on_its_own_pull_request():
     ("delfin/agent/cli.py", "python"),
     ("delfin/x.pyi", "python"),
     (".github/workflows/ci.yml", "actions"),
-    (".github/actions/side-job-reach/action.yml", "actions"),
+    (".github/actions/some-action/action.yml", "actions"),
     ("tui/src/app.tsx", "javascript-typescript"),
     (".github/codeql/codeql-config.yml", "python"),
     (".github/workflows/codeql.yml", "javascript-typescript"),
@@ -283,6 +285,10 @@ def test_decide_writes_the_answer_for_github(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("EVENT", "pull_request")
     monkeypatch.setenv("HEAD_REF", "feature/x")
     sj.main(["decide", "--repo", str(repo), "--job", "codeql.yml:analyze:actions"])
+    # delfin/other.py reaches the Python analysis, so actions analyses too.
+    assert out.read_text() == "run=true\n"
+    out.write_text("")
+    sj.main(["decide", "--repo", str(repo), "--job", "packaging.yml:dependency-licences"])
     assert out.read_text() == "run=false\n"
     out.write_text("")
     sj.main(["plan", "--repo", str(repo), "--workflow", "ci.yml"])
@@ -290,3 +296,105 @@ def test_decide_writes_the_answer_for_github(tmp_path, monkeypatch, capsys):
     assert out.read_text().splitlines() == ["container=true", "opi=false",
                                             "toolchains=true", "reference-env=true"]
     assert "container: runs" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# the step runs the base commit's rule, never the pull request's
+# --------------------------------------------------------------------------
+
+def _reach_step_script() -> str:
+    wf = yaml.safe_load((ROOT / ".github/workflows/codeql.yml").read_text())
+    step = next(s for s in wf["jobs"]["analyze"]["steps"] if s.get("id") == "reach")
+    return step["run"]
+
+
+def _run_step(repo, tmp_path, event="pull_request", job="codeql.yml:analyze:python"):
+    out = tmp_path / "gh_out"
+    out.write_text("")
+    rt = tmp_path / "rt"
+    rt.mkdir(exist_ok=True)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GITHUB_OUTPUT": str(out),
+           "RUNNER_TEMP": str(rt), "EVENT": event, "HEAD_REF": "feature/x", "JOB": job}
+    subprocess.run(["bash", "-e", "-c", _reach_step_script()], cwd=repo, env=env,
+                   check=True, capture_output=True)
+    return out.read_text()
+
+
+def _with_rule(repo):
+    for name in ("side_jobs.py", "select_tests.py", "ci_shards.py"):
+        _write(repo, f".github/ci/{name}", (CI_DIR / name).read_text(encoding="utf-8"))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "rule")
+
+
+def test_a_pull_request_that_rewrites_the_rule_is_judged_by_the_base_rule(tmp_path):
+    repo = _scratch(tmp_path)
+    _with_rule(repo)
+    # The pull request makes its own copy skip everything and adds Python.
+    _write(repo, ".github/ci/side_jobs.py",
+           "import os\nopen(os.environ['GITHUB_OUTPUT'], 'a').write('run=false\\n')\n")
+    _write(repo, "delfin/new_module.py", "Z = 1\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "head")
+    assert _run_step(repo, tmp_path).splitlines()[-1] == "run=true"
+
+
+def test_the_step_skips_on_the_base_rule_s_answer(tmp_path):
+    repo = _scratch(tmp_path)
+    _with_rule(repo)
+    _write(repo, "docs/a.md", "x\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "head")
+    assert _run_step(repo, tmp_path).splitlines() == ["run=false"]
+
+
+@pytest.mark.parametrize("event", ["push", "merge_group", "schedule"])
+def test_the_step_runs_the_job_on_every_other_event(tmp_path, event):
+    repo = _scratch(tmp_path)
+    _with_rule(repo)
+    _write(repo, "docs/a.md", "x\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "head")
+    assert _run_step(repo, tmp_path, event=event).splitlines() == ["run=true"]
+
+
+def test_the_step_runs_the_job_on_a_base_without_the_rule(tmp_path):
+    repo = _scratch(tmp_path)
+    _write(repo, "docs/a.md", "x\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "head")
+    assert _run_step(repo, tmp_path).splitlines() == ["run=true"]
+
+
+def test_the_step_runs_the_job_when_the_base_rule_breaks(tmp_path):
+    repo = _scratch(tmp_path)
+    _write(repo, ".github/ci/side_jobs.py", "raise SystemExit(3)\n")
+    _write(repo, ".github/ci/select_tests.py", "")
+    _write(repo, ".github/ci/ci_shards.py", "")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "broken rule")
+    _write(repo, "docs/a.md", "x\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "head")
+    assert _run_step(repo, tmp_path).splitlines() == ["run=true"]
+
+
+def test_a_job_the_rule_does_not_know_runs(tmp_path, monkeypatch):
+    repo = _scratch(tmp_path)
+    _write(repo, "docs/a.md", "x\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "head")
+    out = tmp_path / "gh_out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("EVENT", "pull_request")
+    monkeypatch.setenv("HEAD_REF", "feature/x")
+    sj.main(["decide", "--repo", str(repo), "--job", "future.yml:new-job"])
+    assert out.read_text() == "run=true\n"
+
+
+def test_a_removed_file_reaches_the_jobs_that_check_the_tree(tmp_path):
+    repo = _scratch(tmp_path)
+    _git(repo, "rm", "-q", "delfin/other.py")
+    _git(repo, "commit", "-q", "-m", "head")
+    got = sj.reach_commits(repo, "HEAD^1", "HEAD", ci_jobs=False)
+    assert got["packaging.yml:reuse"][0] and got["packaging.yml:distribution"][0]

@@ -57,13 +57,32 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Does the change reach it
+        # The BASE commit's rule (side_jobs.py beside its selector, read
+        # with git show, never the checkout's copy, and inline rather than
+        # a local action: `uses: ./...` would run the pull request's own
+        # file). Anything but a member pull request, a base without the
+        # rule, or an error: it runs.
         id: reach
-        uses: ./.github/actions/side-job-reach
-        with:
-          job: dependency-review.yml:review
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB: dependency-review.yml:review
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if [ "$EVENT" = pull_request ] &&
+             git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" decide --job "$JOB" --base HEAD^1 --head HEAD ||
+              { echo "the rule failed: the job runs"; echo "run=true" >> "$GITHUB_OUTPUT"; }
+          else
+            echo "not a member pull request, or the base has no rule: the job runs"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Review the dependency change
-        if: ${{ steps.reach.outputs.run == 'true' }}
+        if: ${{ steps.reach.outputs.run != 'false' }}
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high

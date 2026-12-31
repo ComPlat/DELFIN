@@ -120,12 +120,14 @@ each cost a bisect round of about 40 minutes). `.github/ci/side_jobs.py`
   `side jobs the change reaches` job plans them, and each job's condition
   adds `|| needs.side-jobs.result != 'success' || needs.side-jobs.outputs.<job> == 'true'`;
   a failed planner runs them all.
-- `analyze (<language>)`: a changed source that language's analysis reads
+- `analyze (<language>)`: a changed source any language's analysis reads
   (Python outside codeql-config.yml's `paths-ignore`, a workflow or local
-  action, a script under `tui/`). The matrix now starts on every ready
-  pull request; its first step after the checkout decides
-  (`.github/actions/side-job-reach`), and a language the change does not
-  reach reports success without analysing.
+  action, a script under `tui/`) analyses all three languages, so the pull
+  request uploads every configuration the base has. The matrix now starts
+  on every ready pull request; its first step after the checkout decides
+  (`Does the change reach it`, inline, with the base commit's rule read by
+  `git show HEAD^1:`; a local action would run the pull request's own
+  copy), and a change that reaches none reports success without analysing.
 - `dependency review`, `distribution contents`, `dependency licences`,
   `REUSE compliance`: dependency manifests; added or removed paths,
   packaging and licence files, package data; SPDX-tagged files. Decided
@@ -133,7 +135,8 @@ each cost a bisect round of about 40 minutes). `.github/ci/side_jobs.py`
 - `binary (...)`: a change under `tui/` or to tui.yml (the `changes` job).
 
 An event that is not a member pull request, a base without the rule, or
-any error answers "reached". The skipped ci.yml jobs count as passed.
+any error answers "reached", and so does a missing answer: the conditions
+read `!= 'false'`, never `== 'true'`. The skipped ci.yml jobs count as passed.
 `tests/test_a_superseded_or_draft_run_takes_no_runner.py` evaluates each
 job's condition for every event against a golden table and holds the
 gate-only set; `tests/test_a_member_pull_request_runs_the_side_jobs_its_change_reaches.py`
