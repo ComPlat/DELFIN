@@ -10,15 +10,14 @@ resolve through the alias table.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
-from ucum_grammar import UcumGrammarError, check_ucum_grammar, ucum_labelled
-
 from delfin.ontology.core.units import _ALIASES, _TABLE, canonical, definition
+from delfin.ontology.domains.chemistry.ucum import (
+    UcumGrammarError,
+    check_ucum_grammar,
+    ucum_labelled,
+)
 from delfin.ontology.domains.chemistry.units import CHEMISTRY_ALIASES
 
 

@@ -1,15 +1,19 @@
-"""The UCUM grammar check for DELFIN's UCUM-labelled unit codes.
+"""The UCUM grammar check DELFIN's registry enforces (product, not test-only).
 
-Implemented from the UCUM v2.3 specification's grammar (the print of the
-code, ideas only, no copied code): a code is a sequence of one or more unit
-atoms with optional metric prefixes; a product is stated with the full stop
-(``.``), a quotient with the solidus (``/``), and an exponent is a signed
-integer straight after the atom it belongs to, with no ``^`` and no space.
-Square brackets are reserved for UCUM's own atoms, so a code that is not
-UCUM's (``[Eh]``, the hartree) may not claim the grammar.
+From the UCUM v2.3 specification's grammar (the print of the code, ideas
+only, no copied code): a code is a sequence of one or more unit atoms with
+optional metric prefixes; a product is stated with the full stop (``.``), a
+quotient with the solidus (``/``), and an exponent is a signed integer
+straight after the atom it belongs to, with no ``^`` and no space. Square
+brackets are reserved for UCUM's own atoms, so a code that is not UCUM's
+(``[Eh]``, the hartree) may not claim the grammar.
 
 The subset DELFIN uses: atoms (case-sensitive), the metric prefixes,
 ``.``, ``/``, ``-`` as exponent sign, and the digits. Nothing else.
+
+``register()`` in ``delfin/ontology/domains/chemistry/units.py`` refuses a
+UCUM-labelled code that fails this check, so an invalid code cannot enter
+the table at the layer that runs.
 """
 
 from __future__ import annotations
@@ -45,7 +49,7 @@ class UcumGrammarError(ValueError):
 
 
 def check_ucum_grammar(code: str) -> bool:
-    """True when ``code`` is one UCUM grammar term; False otherwise.
+    """True when ``code`` is one UCUM grammar term; ``UcumGrammarError`` otherwise.
 
     A term is one or more ``atom[exponent]`` parts joined by ``.`` (product)
     or ``/`` (quotient); an exponent is an optionally-signed integer written
@@ -83,7 +87,6 @@ def _term_is_grammatical(term: str) -> bool:
     if not term:
         raise UcumGrammarError("empty term")
     unit = _TERM.sub("", term)  # an exponent rides at the end, if there is one
-    exponent = term[len(unit):]
     if unit in _UCUM_ATOMS:
         return True
     for prefix in _UCUM_PREFIXES:
@@ -94,5 +97,5 @@ def _term_is_grammatical(term: str) -> bool:
 
 
 def ucum_labelled(table: dict) -> list:
-    """The registered codes whose vocabulary is UCUM, read from ``table``."""
+    """The registered definitions whose vocabulary is UCUM, read from ``table``."""
     return [d for d in table.values() if d.vocabulary == "UCUM"]

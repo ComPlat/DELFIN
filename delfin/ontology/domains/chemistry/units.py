@@ -45,6 +45,7 @@ twice is safe because the module body runs once.
 from __future__ import annotations
 
 from delfin.common.units import HARTREE_TO_EV, HARTREE_TO_KJ_MOL, KCAL_TO_KJ
+from delfin.ontology.domains.chemistry.ucum import check_ucum_grammar
 from delfin.ontology.core.units import (
     AVOGADRO_PER_MOL,
     PLANCK_J_S,
@@ -142,8 +143,14 @@ def register() -> None:
     Called once from the module body. :func:`register_unit` refuses a
     duplicate code, so a caller must not call this a second time. It is a
     function rather than only a loop so a test can name the population.
+
+    Every UCUM-labelled code passes the UCUM grammar before it is
+    registered: an invalid code is refused at the layer that runs, never
+    only checked in a test.
     """
     for unit in CHEMISTRY_UNITS:
+        if unit.vocabulary == "UCUM":
+            check_ucum_grammar(unit.code)
         register_unit(unit)
     for spelling, code in CHEMISTRY_ALIASES:
         register_alias(spelling, code)
