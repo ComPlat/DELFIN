@@ -439,3 +439,26 @@ def install_wave_member_policy(run: str, tid: str, task: dict[str, Any],
             record(run, "start_refused", tid,
                     why=f"role policy: {exc}"[:200])
         raise
+
+
+def hidden_cage_paths(task: dict[str, Any], cfg: dict[str, Any], *,
+                      run: str = "", record=None) -> list[str]:
+    """The cage-hide list of a wave member: the task's ``hide`` entries add;
+    the operator directory is hidden by default, off only via settings
+    ``hide_ops: false`` (a bool). A launch that runs with it off records a
+    ``hidden_ops_off`` event. Kept here so ``wave.py`` stays within its
+    module-size ceiling (the same move as :func:`install_wave_member_policy`);
+    the behaviour is the one the wave tests prove.
+    """
+    from .approval import operator_dir
+    from .wave import WaveError
+    hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
+    hide.append(str(Path.home() / ".delfin"))
+    if not isinstance(cfg.get("hide_ops", True), bool):
+        raise WaveError("agent.swarm.hide_ops must be a boolean")
+    if cfg.get("hide_ops") is False:
+        if run:
+            record(run, "hidden_ops_off", "", path=str(operator_dir()))
+    else:
+        hide.append(str(operator_dir()))
+    return list(dict.fromkeys(hide))

@@ -53,12 +53,12 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from .approval import refuse_append, refuse_launch, operator_dir  # circular-safe: approval imports wave lazily
+from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
-from .launch import install_wave_member_policy
+from .launch import hidden_cage_paths, install_wave_member_policy
 from .wtlock import lock_member_worktree, unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1089,19 +1089,8 @@ def _member_file(wt, rel: str) -> bool:
 
 
 def _hidden(task: dict, run: str = "", cfg: dict | None = None) -> list[str]:
-    """Cage-hide list: the task's ``hide`` entries add; the operator directory
-    is hidden by default, off only via settings ``hide_ops: false`` (a bool)."""
-    hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
-    hide.append(str(Path.home() / ".delfin"))
-    cfg = cfg or settings()
-    if not isinstance(cfg.get("hide_ops", True), bool):
-        raise WaveError("agent.swarm.hide_ops must be a boolean")
-    if cfg.get("hide_ops") is False:
-        if run:
-            record(run, "hidden_ops_off", "", path=str(operator_dir()))
-    else:
-        hide.append(str(operator_dir()))
-    return list(dict.fromkeys(hide))
+    """The member's cage-hide list (see launch.hidden_cage_paths)."""
+    return hidden_cage_paths(task, cfg or settings(), run=run, record=record)
 
 
 def _copy_in(src_wt: Path, dest_wt: Path, dest_rel: str, depth: int = 2,
