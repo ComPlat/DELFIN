@@ -386,6 +386,17 @@ class TestDiscoveryDoesNotReexec:
             reg._REGISTRY.clear()
             reg._REGISTRY.update(saved_registry)
             if hasattr(reg, "_RECORDED"):
-                reg._RECORDED.clear()
-                reg._RECORDED.update(saved_recorded)
+                # Restore the record, but never let it go EMPTY when the live
+                # process has since discovered: an earlier test's entry snapshot
+                # can predate discovery, and writing it back would wipe the
+                # record this test's own list_steps() just populated, so a LATER
+                # test's re-discovery would re-serve nothing (the measured
+                # batch-order leak: test_cleared_registry_is_repopulated_from_the_
+                # record failed when this test ran before it).  Merge the entry
+                # snapshot back in WITHOUT clearing, and drop the fake this test
+                # registered so it is not left in the live record.
+                live = reg._RECORDED
+                for k, v in saved_recorded.items():
+                    live.setdefault(k, v)
+                live.pop(fake.name, None)
             reg._DISCOVERED = saved_discovered
