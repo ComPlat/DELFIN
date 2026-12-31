@@ -175,3 +175,20 @@ def test_a_directory_in_place_of_dot_git_is_taken_out(world, tmp_path, monkeypat
     assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and dot.is_file()
     assert dot.read_text().strip() == f"gitdir: {world['admin']}"
+
+
+def test_a_rewritten_gitdir_file_and_dot_git_together_are_found(world, tmp_path, monkeypatch):
+    """With its ``gitdir`` file rewritten no entry names the worktree; a
+    ``.git`` that then names a directory of the member's own is no git
+    directory the harness made: the member is stopped and git outside the
+    cage finds no repository there."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    tid = next(iter(agents))
+    (world["admin"] / "gitdir").write_text("/nowhere/.git\n")
+    fake = world["own"] / ".fk"
+    fake.mkdir()
+    (fake / "config").write_text("[core]\n\tfsmonitor = touch PWNED\n")
+    (world["own"] / ".git").write_text(f"gitdir: {fake}\n")
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and str(fake) not in (world["own"] / ".git").read_text()
+    assert not _outside_status(world)

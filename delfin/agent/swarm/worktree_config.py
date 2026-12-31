@@ -40,6 +40,10 @@ from pathlib import Path
 
 from . import wave
 
+#: What a ``.git`` that names no git directory the harness made is set to:
+#: a path in which git finds no repository, and does not look further up.
+_NOWHERE = "/nonexistent/no-git-directory-the-harness-made"
+
 #: The ``by`` of a stop this check makes.
 STOPPED_BY = "the worktree config check"
 
@@ -125,16 +129,21 @@ def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str
         if not (wt and Path(wt).is_dir()):
             continue
         gd = _harness_git_dir(wt, common) if common else _git_dir(wt)
-        if gd is None:
-            continue
-        found = []
-        for path, value, name in (_redirects(wt, gd, common) if common else []):
+        found, todo = [], _redirects(wt, gd, common) if gd and common else []
+        named = _git_dir(wt) if common and gd is None else None
+        if named is not None and named.exists():
+            # No entry is the worktree's and its .git names a directory git
+            # would use: none git finds a repository in is put there.
+            todo = [(Path(wt) / ".git", f"gitdir: {_NOWHERE}\n".encode(), ".git")]
+        for path, value, name in todo:
             if path.is_dir() and not path.is_symlink():   # a cage that cannot hold .git
                 with contextlib.suppress(OSError):
                     path.rename(path.with_name(f"{path.name}.planted.{time.time_ns()}"))
             watch._restore(path, value)
             found.append(name)
-        f = gd / "config.worktree"
+        if gd is None and not found:
+            continue
+        f = (gd or Path(_NOWHERE)) / "config.worktree"   # without gd: none
         data = watch._read(f)
         keys = sorted({k for k, _ in watch._program_entries(data)})
         if f.is_symlink() or (data == b"" and f.exists() and not f.is_file()):
