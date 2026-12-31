@@ -32205,15 +32205,15 @@ def _bypass_layer_refusal(perms, kind: str) -> list[str]:
     return _shell_sandbox._refusal_argv(why) if why else []
 
 
-def _unasked_readonly(perms, roots, caged_unasked: bool) -> "list[str] | str":
+def _unasked_readonly(perms, roots, caged_unasked: bool, cmd="", cwd="."):
     """What a command nobody saw gets read-only: the caged admission's whole
-    list, bypass's protected paths, else nothing. A list that
-    cannot be built answers the refusal reason (one event recorded)."""
+    list, bypass's protected paths (bypass_cage.unasked_hold), else nothing.
+    A str refuses: a list not built (one event), a git *cmd* (held_git)."""
     try:
         if caged_unasked:
             return _caged_readonly_paths(perms)
         if _bypass_cage.applies(perms):
-            return _bypass_cage.readonly_protected(perms, roots)
+            return _bypass_cage.unasked_hold(perms, roots, cmd, cwd)
         return []
     except _bypass_cage.CageIncomplete as exc:
         return _bypass_cage.refusal(exc)
@@ -32449,7 +32449,7 @@ def _bash_isolation_argv(
     # by renaming a parent. bwrap binds from the host view and recursively,
     # so a later bind of an ancestor would hide an earlier one beneath it:
     # the writable binds go shallow first.
-    _caged_ro = _unasked_readonly(perms, roots, caged_unasked)
+    _caged_ro = _unasked_readonly(perms, roots, caged_unasked, cmd, run_cwd)
     if isinstance(_caged_ro, str):
         return _shell_sandbox._refusal_argv(_caged_ro)
     _rooms: list[str] = []

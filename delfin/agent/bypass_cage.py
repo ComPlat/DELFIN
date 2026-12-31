@@ -596,6 +596,18 @@ def bwrap_masks(perms, roots: Iterable[str], home: Path) -> list[str]:
         raise CageIncomplete(f"{type(exc).__name__}: {exc}") from exc
 
 
+def unasked_hold(perms, roots: Iterable[str], cmd: str = "",
+                 cwd=".") -> "list[str] | str":
+    """:func:`readonly_protected` for a bypass command, or the sentence its
+    refusal prints when *cmd* is a git command that would rewrite one of
+    those paths (:func:`held_git.refusal`: git stops half-way on EBUSY).
+    Raises :class:`CageIncomplete` as :func:`readonly_protected` does."""
+    roots = list(roots)
+    held = readonly_protected(perms, roots)
+    from . import held_git
+    return held_git.refusal(held, cmd, cwd) or held
+
+
 def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     """Why a bypass command cannot run under a layer that cannot hide a
     path inside a write root (Landlock, Seatbelt), or "".
