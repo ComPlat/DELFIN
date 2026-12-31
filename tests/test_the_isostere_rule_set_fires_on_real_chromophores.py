@@ -168,3 +168,106 @@ def test_the_file_registers_one_operator_per_rule():
     finally:
         for name in names:
             registry.unregister_operator(name)
+
+
+#: Substrates a named rule must leave alone. Each carries something that an
+#: unspecific pattern would mistake for the group the comment names -- an
+#: aryl acetate or a longer ether for a methoxy, an N-methyl amide or a
+#: diethylamino or an aryl ammonium for a dimethylamino. The products of
+#: such a match are not the exchange the comment names: the matched atoms
+#: are unmapped, so the acyl group or the second ring goes with them.
+NOT_THEIRS = {
+    "donor ladder: methoxy to dimethylamino": (
+        "CC(=O)Oc1ccccc1", "c1ccccc1OCOc1ccccc1", "CCOc1ccccc1"),
+    "donor exchange: dimethylamino to diphenylamino": (
+        "CC(=O)N(C)c1ccccc1", "CCN(CC)c1ccccc1", "C[N+](C)(C)c1ccccc1"),
+    "donor ladder: dimethylamino to pyrrolidino": (
+        "CC(=O)N(C)c1ccccc1", "CCN(CC)c1ccccc1", "C[N+](C)(C)c1ccccc1"),
+    "donor exchange: dimethylamino to carbazol-9-yl": (
+        "CC(=O)N(C)c1ccccc1", "CCN(CC)c1ccccc1", "C[N+](C)(C)c1ccccc1"),
+    "donor weakening: dimethylamino to morpholino": (
+        "CC(=O)N(C)c1ccccc1", "CCN(CC)c1ccccc1", "C[N+](C)(C)c1ccccc1"),
+}
+
+
+@pytest.mark.parametrize("comment,substrate",
+                         [(comment, substrate)
+                          for comment, group in NOT_THEIRS.items()
+                          for substrate in group])
+def test_a_named_rule_does_not_fire_on_a_substrate_without_its_group(
+        comment, substrate):
+    """An unspecific pattern deletes what it matched: N(C)C ate an acyl group."""
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem import AllChem
+
+    RDLogger.DisableLog("rdApp.*")
+    rule = next(r for r in loaded() if r.comment == comment)
+    reaction = AllChem.ReactionFromSmarts(rule.smarts)
+    parent = Chem.MolFromSmiles(substrate)
+    assert parent is not None, f"the test's own substrate {substrate} does not read"
+    made = []
+    for products in reaction.RunReactants((parent,)):
+        for product in products:
+            try:
+                Chem.SanitizeMol(product)
+            except Exception:
+                continue
+            made.append(Chem.MolToSmiles(product))
+    assert not made, (
+        f"{comment!r} fires on {substrate}, which carries no such group, and "
+        f"answers {sorted(set(made))}: the matched atoms are unmapped, so "
+        f"whatever hung on them was deleted with them")
+
+
+def test_the_azo_rule_leaves_the_new_bridge_without_a_configuration():
+    """A reaction SMARTS carries no E/Z across; the record must not invent one."""
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem import AllChem
+
+    RDLogger.DisableLog("rdApp.*")
+    rule = next(r for r in loaded()
+                if r.comment == "bridge isostere: vinylene to azo")
+    reaction = AllChem.ReactionFromSmarts(rule.smarts)
+    parent = Chem.MolFromSmiles(SEEDS["DANS"])
+    products = reaction.RunReactants((parent,))
+    made = []
+    for group in products:
+        for product in group:
+            Chem.SanitizeMol(product)
+            made.append(Chem.MolToSmiles(product))
+    assert made, "the azo rule found nothing on DANS"
+    for smiles in made:
+        mol = Chem.MolFromSmiles(smiles)
+        azo = [bond for bond in mol.GetBonds()
+               if bond.GetBondType() == Chem.BondType.DOUBLE
+               and bond.GetBeginAtom().GetSymbol() == "N"
+               and bond.GetEndAtom().GetSymbol() == "N"]
+        assert len(azo) == 1, f"{smiles} does not carry one azo bond"
+        assert azo[0].GetStereo() == Chem.BondStereo.STEREONONE, (
+            f"{smiles} claims a configuration the rule did not establish")
+
+
+def test_the_configuration_source_fills_in_what_the_azo_rule_left_open():
+    """The two sources compose: the rule set exchanges, stereo:enumerate assigns."""
+    import random
+
+    from rdkit import Chem
+
+    rule = next(r for r in loaded()
+                if r.comment == "bridge isostere: vinylene to azo")
+    from rdkit.Chem import AllChem
+
+    reaction = AllChem.ReactionFromSmarts(rule.smarts)
+    product = reaction.RunReactants((Chem.MolFromSmiles(SEEDS["DANS"]),))[0][0]
+    Chem.SanitizeMol(product)
+    flat = Chem.MolToSmiles(product)
+    source = space.get_source("stereo:enumerate", None)
+    from delfin.chemdarwin.types import Candidate
+
+    outcome = source.propose([Candidate(smiles=flat)], random.Random(1))
+    configured = sorted(found[0] for found in outcome.found)
+    assert len(configured) == 2, (
+        f"stereo:enumerate answered {configured} for the azo product; both "
+        f"configurations of one double bond were expected")
+    assert all("/" in smiles or "\\" in smiles for smiles in configured), (
+        f"{configured} carries no configuration")

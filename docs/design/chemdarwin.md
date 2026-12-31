@@ -384,7 +384,7 @@ group), one rule each, 25 products, every one measured:
 | morpholino donor | 237.84 |
 | DANS — the seed | 230.90 |
 | thiocarbonyl instead of the aldehyde | 229.71 |
-| cyanoacrylate ester (from the aldehyde) | 224.75 |
+| cyanoacrylate ester (from the aldehyde) | 224.75 / 224.91 |
 | azo bridge | 222.78 |
 | ethynylene bridge | 167.42 |
 | the aldehyde — the second seed | 136.24 |
@@ -425,6 +425,42 @@ at 246.44 is below where the published ordering would put it, and the longer
 bridge it brings is the first thing to check. And the response chain is a
 non-resonant estimate at 1064 nm on an xTB geometry: it ranks, it does not
 predict a measurement.
+
+The whole table was measured twice, in two work directories, and 26 of the
+27 values came back identical to every printed digit. The single exception
+is the cyanoacrylate ester, 224.75 against 224.91 (0.07 %), and it is the
+one flexible product in the set: its ester rotor lets the pre-optimisation
+settle in two places. Both numbers are given rather than one, because the
+spread is a property of the chain on that molecule, not noise to hide.
+
+### Measured: the two bridge rules drop the configuration, and it matters
+
+A reaction SMARTS does not carry E/Z across, so the azo and imine rules
+answer a bridge with no configuration at all. The record says so rather
+than inventing one, and `stereo:enumerate` is the source that assigns it --
+the two compose, and the suite proves it. What the assignment is worth,
+measured on the products above:
+
+| bridge, configured | beta_HRS | HOMO-LUMO gap |
+| --- | --- | --- |
+| imine, N on the donor ring, Z | 1824.01 | **0.151 eV** |
+| imine, N on the donor ring, E | 350.31 | 0.755 eV |
+| DANS — the seed | 230.90 | 0.983 eV |
+| azo, E | 224.03 | 0.322 eV |
+| azo, Z | 92.09 | 0.497 eV |
+| imine, N on the acceptor ring, E | 78.88 | 0.960 eV |
+| imine, N on the acceptor ring, Z | 34.92 | — |
+
+The top row is the most useful result in this section, and it is **not a
+find**. A beta of 1824 is eight times the seed, and the gap column says why
+it should not be believed: 0.151 eV is a closed gap, where the perturbative
+response diverges by construction and the semi-empirical ground state is
+outside its validity. The cis imine is also the geometry a single embedded
+conformer handles worst. So the campaign that optimises beta alone has a
+reachable maximum that is an artefact, one rule and one bond assignment away
+from the seed -- which is the measured case for a gap guard on the objective
+rather than an argument about one. Until that guard exists, a product whose
+gap falls under about 0.5 eV is to be read as the chain leaving its domain.
 
 ## Scaffold hopping — a whole ring system, exchanged
 
