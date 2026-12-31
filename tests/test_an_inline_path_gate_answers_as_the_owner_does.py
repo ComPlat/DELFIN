@@ -11,7 +11,8 @@ such a component. Pinned per gate, red on the base:
   and a link past PATH_MAX that points out read as inside;
 * where inside REFUSES (``overlay_exec._overlay``: a layer beneath its own
   root; ``member_tools.tool_dirs``: a PATH entry in the hidden state tree;
-  ``audit_ownership._inside``: a log in the account's tree), a short name
+  ``audit_ownership._inside``: a log in the account's tree;
+  ``memory_store.is_office_workspace``: a folder in an office tree), a short name
   whose realpath expansion passes PATH_MAX and whose last link points back
   in read as outside.
 """
@@ -299,3 +300,57 @@ class TestAuditLogOwnership:
         assert AO._inside(tmp_path / "account" / "a.log",
                           tmp_path / "account") is True
         assert AO._inside(tmp_path / "a.log", tmp_path / "account") is False
+
+
+class TestOfficeWorkspace:
+    """``memory_store.is_office_workspace`` is a refusing gate: inside a
+    registered office folder, a checkout's hooks are ineligible
+    (``hooks``) and a memory is filed in the office domain whatever the
+    write asked for. A workspace whose place cannot be told may lie in an
+    office folder, so it is one."""
+
+    @pytest.fixture
+    def office(self, monkeypatch, tmp_path):
+        from delfin.agent import memory_store as ms
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        monkeypatch.setattr(ms, "_office_ws_cache", None, raising=False)
+        (tmp_path / "home").mkdir()
+        d = tmp_path / "office"
+        d.mkdir()
+        ms.register_office_workspace(d)
+        return ms, d
+
+    def test_plain_answers_hold(self, office, tmp_path):
+        ms, d = office
+        assert ms.is_office_workspace(d) is True
+        assert ms.is_office_workspace(d / "2026" / "invoices") is True
+        (tmp_path / "src").mkdir()
+        assert ms.is_office_workspace(tmp_path / "src") is False
+
+    def test_a_folder_reached_past_path_max_is_office(self, office,
+                                                       tmp_path):
+        ms, d = office
+        with _short_name_back_in(tmp_path, d) as name:
+            assert ms.is_office_workspace(name) is True
+
+    def test_a_looping_folder_inside_is_office(self, office):
+        ms, d = office
+        loop = d / "loop"
+        os.symlink(str(loop), str(loop))
+        assert ms.is_office_workspace(loop / "x") is True
+
+    def test_an_unreachable_registered_folder_claims_nothing_else(
+            self, office, tmp_path):
+        ms, d = office
+        locked = tmp_path / "locked"
+        (locked / "office2").mkdir(parents=True)
+        ms.register_office_workspace(locked / "office2")
+        (tmp_path / "src").mkdir()
+        locked.chmod(0)
+        try:
+            if os.access(str(locked), os.R_OK | os.X_OK):
+                pytest.skip("permissions are not enforced for this user")
+            assert ms.is_office_workspace(tmp_path / "src") is False
+            assert ms.is_office_workspace(d / "x") is True
+        finally:
+            locked.chmod(0o700)

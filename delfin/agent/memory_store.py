@@ -21,7 +21,7 @@ from . import state_file as _state_file
 from .state_paths import state_root
 from typing import Any
 
-from delfin.common.paths import contained_path, is_within
+from delfin.common.paths import contained_path, is_within_or_unknown
 
 from . import german as _german
 from . import safe_git
@@ -712,11 +712,20 @@ def register_office_workspace(path: Path | str) -> None:
 
 
 def is_office_workspace(path: Path | str) -> bool:
-    """True when ``path`` is a registered office folder or lies inside one."""
+    """True when ``path`` is a registered office folder or lies inside one.
+
+    Inside REFUSES here (a checkout's hooks are ineligible, a memory is
+    filed in the office domain whatever the write asked for), so a path
+    whose place cannot be told (a link loop, a component past PATH_MAX or
+    behind EACCES) counts as inside a registered folder. A registered
+    folder that is no reachable directory any more (removed, behind EACCES,
+    a stale mount) is skipped: nothing can be worked on inside it, and
+    counting it would make every folder an office folder."""
     target = Path(path).expanduser()
     with _OFFICE_WS_LOCK:
         known = set(_load_office_workspaces())
-    return any(is_within(target, entry) for entry in known)
+    return any(os.path.isdir(entry) and is_within_or_unknown(target, entry)
+               for entry in known)
 
 
 def _spec_memory_domain(role_id: str) -> str:
