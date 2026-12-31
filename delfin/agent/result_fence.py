@@ -198,13 +198,18 @@ def fence(fn_name: str, text: str, cap: int | None = None) -> str:
     The result of a :data:`FILE_ECHO_TOOLS` tool is fenced after its first
     line, the tool's own status, which stays outside as the harness's text
     (the loop fences it only when it quotes the file,
-    :func:`quotes_file_text`); its JSON envelope is fenced whole."""
+    :func:`quotes_file_text`); its JSON envelope is fenced whole. That line
+    names the file, so it is spelt as one visible line
+    (``untrusted.spelt_line``): a printable path stays byte-identical."""
     from . import untrusted
     head = ""
     if (_base(fn_name) in FILE_ECHO_TOOLS
             and not str(text).lstrip().startswith("{")):
         head, sep, text = str(text).partition("\n")
-        head += sep
+        # The status line names the file, and the file's name is the
+        # choice of whoever planted it: a line separator, NEL or a Tag
+        # character in it would reach the model raw, outside the fence.
+        head = untrusted.spelt_line(head) + sep
     return head + untrusted.wrap_as("output", _base(fn_name), text, cap=cap)
 
 

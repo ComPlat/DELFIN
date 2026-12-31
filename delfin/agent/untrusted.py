@@ -126,6 +126,31 @@ def escape_invisible(text: str) -> str:
                              text)
 
 
+def _unprintable_spelling(code: int) -> str:
+    if code <= 0xFF:
+        return f"\\x{code:02x}"
+    if code <= 0xFFFF:
+        return f"\\u{code:04X}"
+    return f"\\U{code:08x}"
+
+
+def spelt_line(text: str) -> str:
+    """``text`` as one visible line: every code point
+    :func:`invisible_spelling` knows spelt as it spells it, and every other
+    one ``str.isprintable`` refuses (a line or paragraph separator, NEL, a
+    C0 or C1 control, a lone surrogate, an unassigned code point) spelt as
+    ``\\xNN``, ``\\uNNNN`` or ``\\UNNNNNNNN``. For a line of harness text
+    that carries a name someone else chose (the path in a write tool's
+    status line) and stays outside the fence. A line that is printable
+    throughout comes back as the same string, byte for byte; a backslash
+    is not doubled, so a path that holds one reads as it is."""
+    text = escape_invisible(str(text))
+    if text.isprintable():
+        return text
+    return "".join(ch if ch.isprintable() else _unprintable_spelling(ord(ch))
+                   for ch in text)
+
+
 #: The line a held body carries where its middle was cut (:func:`spelt_out`).
 _CUT_MARKER = ("\n... ({} characters cut: invisible characters are spelt "
                "out, which made this text longer than its budget)\n")
