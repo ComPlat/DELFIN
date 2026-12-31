@@ -704,9 +704,7 @@ def _remote_error(code: str, text: Optional[str], cap: int = OUTPUT_BYTES) -> st
     to ``cap`` characters as the model reads it. The envelope stays
     ``{"error": ..., "code": ...}``; the loop never fences an error itself."""
     from delfin.agent import untrusted
-    text = (text or "").strip()
-    return _error(code, untrusted.wrap(f"cluster {code}", text[:cap], cap=cap)
-                  if text else "")
+    return _error(code, untrusted.quoted(f"cluster {code}", (text or "").strip(), cap))
 
 
 def _fenced(source: str, payload: dict) -> str:
