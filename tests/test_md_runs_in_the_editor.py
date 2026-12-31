@@ -844,3 +844,78 @@ def test_a_held_molecule_too_small_for_a_frame_is_refused_in_one_line(editor):
     assert state.get('imd_run')
     md.button.value = False
     assert _wait(lambda: not state.get('imd_run'))
+
+
+def _hold_on_two(part, md, box, held, steps=6):
+    names = _c._elements(box.value)['symbols']
+    moved = _where(box.value).copy()
+    note = 'DELFIN drag-follow held=' + ','.join(str(i) for i in held)
+    for _ in range(steps):
+        moved[held] += (0.0, 0.0, -0.15)
+        part.submit_manip_sync.value = _c.xyz_document(names, moved, note)
+        count = len(md.frames)
+        assert _wait(lambda: len(md.frames) >= count + 2)
+
+
+def test_one_atom_held_in_each_of_two_molecules_keeps_the_hand(editor):
+    """Held atoms in two molecules: two pieces from the grab on, which is
+    not a split; the hand stays for the whole drag."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = _two_pieces()
+    said = []
+    say = md.hooks['say']
+    md.hooks['say'] = lambda *a: (said.append(a[0]), say(*a))[1]
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _hold_on_two(part, md, box, [10, 0])
+    run = md.session
+    assert run.hand is not None and run.hand['held'] == [10, 0]
+    assert md.held_count == 2
+    assert not any(e['kind'] in ('stop', 'auto_release') for one in run.records
+                   for e in one['events'])
+    assert not any(editor_md.HAND_SPLIT in one for one in said)
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+
+
+def test_held_molecules_that_join_keep_the_hand(editor, monkeypatch):
+    """The count of pieces held falls when a bond joins the two held
+    molecules: the hand stays."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = _two_pieces()
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _hold_on_two(part, md, box, [10, 0], steps=2)
+    assert md.held_count == 2
+    monkeypatch.setattr(editor_md._climb, 'pieces_in', lambda _xyz: 1)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 5)
+    assert md.session.hand is not None
+    monkeypatch.undo()
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+
+
+def test_a_held_molecule_that_breaks_still_lets_go(editor, monkeypatch):
+    """One atom in each of two molecules, and then one of them breaks
+    (three pieces held where there were two): released, said once."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = _two_pieces()
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _hold_on_two(part, md, box, [10, 0], steps=2)
+    assert md.session.hand is not None and md.held_count == 2
+    monkeypatch.setattr(editor_md._climb, 'pieces_in', lambda _xyz: 3)
+    assert _wait(lambda: md.session.hand is None, 10)
+    monkeypatch.undo()
+    assert _wait(lambda: editor_md.HAND_SPLIT
+                 in part.mol_status.value.split('<details')[0])
+    assert state.get('imd_run')
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))

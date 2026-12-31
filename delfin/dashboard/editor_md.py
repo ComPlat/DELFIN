@@ -517,6 +517,7 @@ class MDPanel:
         self.numbers = list(parsed['numbers'])
         self.method_settings = (method, charge, uhf, solvent)
         self.held, self.refused, self.piece = [], None, None
+        self.held_count = 1
         self.ledger.value, self.ledger.layout.display = '', 'none'
         self.start_bohr = bohr.copy()
         self.frames, self.marks, self.stop_asked = [], [], None
@@ -599,13 +600,22 @@ class MDPanel:
         finally:
             h['schedule'](self._finish)
 
-    def _piece_whole(self, run: Any) -> bool:
-        """Whether the held piece (every atom when the structure was one) is
-        still one connected piece; bonds to other pieces do not count."""
-        piece, where = self.piece, run.angstrom()
+    def _pieces_held(self, where: np.ndarray) -> int:
+        """How many pieces the held atoms' molecules are now (every atom
+        when the held union is the whole structure); bonds to the other
+        molecules do not count."""
+        piece = self.piece
         if piece is None:
-            return one_piece(self.symbols, where)
-        return one_piece([self.symbols[i] for i in piece], where[piece])
+            return _climb.pieces_in(_climb.xyz_document(self.symbols, where))
+        return _climb.pieces_in(_climb.xyz_document(
+            [self.symbols[i] for i in piece], where[piece]))
+
+    def _piece_whole(self, run: Any) -> bool:
+        """Whether no held molecule has broken since the grab: the held
+        union is in no more pieces than it was then.  Held atoms in two
+        molecules are two pieces from the start, and a bond that joins them
+        lowers the count; only a molecule falling apart raises it."""
+        return self._pieces_held(run.angstrom()) <= self.held_count
 
     def _split_off(self) -> None:
         """The molecule fell apart under the hand: said once, the page's
@@ -783,6 +793,7 @@ class MDPanel:
                 self._page_drop()
                 return
             self.held, self.piece = held, piece
+            self.held_count = self._pieces_held(run.angstrom())
             share = float(self.grip.value or 0.0)
             run.ask('grab', (held, share, _hand.MA) if self.piece is None
                     else (held, share, _hand.MA, self.piece))
