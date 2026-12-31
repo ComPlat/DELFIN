@@ -973,3 +973,63 @@ def test_the_reflog_scan_lists_a_bounded_number_of_files(world, monkeypatch):
         (own / f"r{f:02d}").write_text("")
     got = MO._member_reflogs(world["common"] / "worktrees" / "t1", world["common"], "w999", "t1")
     assert len(got) == 5, got
+
+
+@pytest.mark.parametrize("where", ["detached HEAD", "HEAD reflog"])
+def test_a_commit_only_the_worktrees_head_names_is_found(world, where):
+    """The member's branch back on main and its branch reflog gone: what still
+    names its commit is the worktree's ``HEAD`` (detached) or its reflog."""
+    tip = _member_commit(world)
+    admin = world["common"] / "worktrees" / "t1"
+    main = world["g"]("rev-parse", "main", cwd=world["repo"])
+    if where == "detached HEAD":
+        _member_git(world, "checkout", "-q", "--detach")
+        (admin / "logs" / "HEAD").unlink()
+    else:
+        _member_git(world, "reset", "-q", "--hard", main)
+    _member_git(world, "update-ref", "refs/heads/wave/w999/t1/head", main)
+    shutil.rmtree(world["common"] / "logs" / "refs" / "heads" / "wave" / "w999" / "t1")
+    _member_git(world, "read-tree", main)           # the index names main only
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    got = MO.worktree_missing("w999", world["repo"], world["common"], state, world["run_dir"])
+    assert tip in got.get("t1", []), got
+
+
+def test_an_index_over_its_limit_is_not_handed_to_git(world, monkeypatch):
+    monkeypatch.setattr(MO, "MAX_REFLOG", 2)          # 32 bytes: no index is that small
+    dst = world["run_dir"] / "copy" / "index"
+    assert not MO._copy_index(world["common"] / "worktrees" / "t1", dst)
+    assert not dst.exists()
+
+
+def test_what_is_still_missing_is_scanned_again(world, monkeypatch):
+    """An id the shared store still lacks after a pass is looked for again
+    next tick, even when nothing in the worktree changed."""
+    calls = []
+    real = MO._missing
+
+    def counting(repo, shas):
+        calls.append(list(shas))
+        return real(repo, shas)
+    (world["own"] / "s.txt").write_text("staged\n")
+    _member_git(world, "add", "s.txt")
+    monkeypatch.setattr(MO, "_missing", counting)
+    state = {"repo": str(world["repo"]), "agents": {"t1": {"worktree": str(world["own"])}}}
+    for _ in range(2):
+        got = MO.worktree_missing("w999", world["repo"], world["common"], state, world["run_dir"])
+        assert len(got.get("t1", [])) == 1, got
+    assert len(calls) == 2, calls
+
+
+def test_the_interim_check_finds_a_forged_multi_pack_index(world, tmp_path):
+    rec = tmp_path / "rec.json"
+    world["g"]("repack", "-adq", cwd=world["repo"])
+    world["g"]("multi-pack-index", "write", cwd=world["repo"])
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    midx = world["common"] / "objects" / "pack" / "multi-pack-index"
+    data = bytearray(midx.read_bytes())
+    data[-1] ^= 0xFF                                   # its checksum no longer holds
+    os.chmod(midx, 0o644)
+    midx.write_bytes(bytes(data))
+    got = MO.verify_shared(world["repo"], rec)
+    assert not got["ok"] and got["checked"]["midx"], got
