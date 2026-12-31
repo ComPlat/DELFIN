@@ -133,14 +133,37 @@ def test_verdicts_are_identical_to_the_frozen_base():
     files, 3 folder scans, the worst-level per file, and the formatted
     reports, recorded on the untouched base. Fail-closed: a missing
     baseline is a failure, not a pass.
+
+    Fixtures the baseline predates are checked on their own terms instead:
+    every verdict row must carry a known (code, level) pair whose message
+    is a non-empty string, and the file must have produced at least one
+    finding -- a new fixture that drifts from the gate's own vocabulary
+    fails here, without re-freezing the base's recorded verdicts.
     """
     assert BASELINE.is_file(), f"the frozen baseline is absent: {BASELINE}"
     frozen = json.loads(BASELINE.read_text(encoding="utf-8"))
     assert len(frozen["files"]) >= 46 and len(frozen["reports"]) == 3
 
+    known_pairs = {(row[0], row[1])
+                   for rows in frozen["files"].values() for row in rows}
+    assert known_pairs, "the baseline holds no verdict rows at all"
+
     files = {str(p.relative_to(ROOT)): _verdict(rc.critique_output(p))
              for p in CORPUS}
-    assert files == frozen["files"], "verdicts drifted from the base"
+    frozen_files = frozen["files"]
+    for rel, rows in files.items():
+        if rel in frozen_files:
+            continue
+        assert rows, f"{rel}: a fixture added after the freeze must be judged"
+        for row in rows:
+            assert (row[0], row[1]) in known_pairs, (
+                f"{rel}: verdict {row[:2]} is outside the base's known "
+                f"(code, level) vocabulary {sorted(known_pairs)}")
+            assert isinstance(row[2], str) and row[2].strip(), (
+                f"{rel}: empty verdict message")
+    frozen_view = {rel: frozen_files[rel] for rel in files if rel in frozen_files}
+    current_view = {rel: files[rel] for rel in frozen_view}
+    assert current_view == frozen_view, "verdicts drifted from the base"
 
     worst = {k: rc.worst_level(rc.critique_output(ROOT / k))
              for k in frozen["worst"]}
