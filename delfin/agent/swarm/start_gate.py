@@ -688,7 +688,7 @@ def _queue_path(cfg: dict) -> Path:
 
 def _kill_switch_path(cfg: dict) -> Path:
     raw = str(cfg.get("start_gate_queue_kill_switch") or "").strip()
-    return Path(raw).expanduser() if raw else Path()
+    return Path(raw).expanduser() if raw else None
 
 
 def read_queue(cfg: dict) -> list[str]:
