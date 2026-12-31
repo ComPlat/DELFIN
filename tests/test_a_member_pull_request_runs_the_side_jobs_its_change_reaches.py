@@ -114,17 +114,19 @@ def test_1576_runs_the_opi_job_on_its_own_pull_request():
 def test_1576_runs_the_opi_job_even_when_the_selection_is_trusted():
     """The command it adds is read from HEAD's ci.yml: a selection that
     carries the added file reaches the job."""
-    ci = CI_TEXT.replace(
-        "          tests/test_opi_*.py tests/test_orca_knowledge*.py\n",
-        "          tests/test_opi_*.py tests/test_orca_knowledge*.py\n"
-        "          tests/test_relativity_inputs_match_the_golden_bytes.py\n")
-    assert ci != CI_TEXT
+    added = "          tests/test_relativity_inputs_match_the_golden_bytes.py\n"
+    anchor = "          tests/test_opi_*.py tests/test_orca_knowledge*.py\n"
+    # The command without the file, whether or not ci.yml already lists it
+    # (once #1576 is on main it does).
+    before = CI_TEXT.replace(added, "")
+    ci = before.replace(anchor, anchor + added)
+    assert ci != before
     sel = {"mode": "selected", "files": ["tests/test_relativity_inputs_match_the_golden_bytes.py"]}
     assert _reach(["tests/test_relativity_inputs_match_the_golden_bytes.py"],
                   selection=sel, ci=ci)["ci.yml:opi"]
-    # Under main's command the same file does not reach the OPI job.
+    # Under the command without it the same file does not reach the OPI job.
     assert not _reach(["tests/test_relativity_inputs_match_the_golden_bytes.py"],
-                      selection=sel)["ci.yml:opi"]
+                      selection=sel, ci=before)["ci.yml:opi"]
 
 
 def test_an_opi_module_reaches_the_opi_job_through_the_selection():
