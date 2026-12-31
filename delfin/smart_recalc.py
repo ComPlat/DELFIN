@@ -644,12 +644,22 @@ def _ask_version(name: str) -> str:
     """
     if name == "orca":
         from delfin.qm_runtime import orca_version
-        version = orca_version()
+        try:
+            version = orca_version()
+        except Exception:
+            # Any failure to read -- a probe that cannot start, a header that
+            # does not parse -- is the "cannot be read" case this module
+            # documents: version=unknown, never a guess, never a crash on the
+            # recalc path (the fingerprint calls this on every recalc).
+            version = None
         return ".".join(str(part) for part in version) if version else _VERSION_UNKNOWN
     import subprocess
 
     from delfin.qm_runtime import find_tool_executable
-    binary = find_tool_executable(name)
+    try:
+        binary = find_tool_executable(name)
+    except Exception:
+        return _VERSION_UNKNOWN
     if not binary:
         return _VERSION_UNKNOWN
     try:

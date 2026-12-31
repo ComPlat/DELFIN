@@ -189,7 +189,7 @@ def _provenance(folder: Path, version: str) -> None:
 def test_an_old_sidecar_with_the_same_recorded_version_is_skipped_once_and_upgraded(tmp_path, monkeypatch):
     _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
     inp, out = _job(tmp_path)
-    _old_sidecar(inp)
+    old_digest = _old_sidecar(inp)
     _provenance(inp.parent, "6.1.1")
 
     calls = []
@@ -201,14 +201,18 @@ def test_an_old_sidecar_with_the_same_recorded_version_is_skipped_once_and_upgra
 
     assert run(str(inp), str(out)) is True
     assert calls == [], "same version in the record: no mass recompute after deploying"
-    assert (inp.with_suffix(inp.suffix + ".fprint")).read_text().strip() \
-        == smart_recalc.compute_fingerprint(inp), "upgraded in place, once"
-    upgraded = (inp.with_suffix(inp.suffix + ".fprint")).read_text().strip()
+    sidecar = inp.with_suffix(inp.suffix + ".fprint")
+    upgraded = sidecar.read_text().strip()
+    assert upgraded == smart_recalc.compute_fingerprint(inp), "upgraded in place, once"
+    # the upgrade is real: the sidecar is no longer the old (pre-version)
+    # form.  On the base there is no version rule and no upgrade step, so the
+    # sidecar stays the old digest and this fails there.
+    assert upgraded != old_digest, "the sidecar was rewritten, not left as the old form"
 
     # the second skip uses the new sidecar unchanged
     assert run(str(inp), str(out)) is True
     assert calls == []
-    assert (inp.with_suffix(inp.suffix + ".fprint")).read_text().strip() == upgraded
+    assert sidecar.read_text().strip() == upgraded
 
 
 def test_an_old_sidecar_with_a_different_recorded_version_reruns(tmp_path, monkeypatch):
@@ -260,6 +264,23 @@ def test_a_tool_with_no_binary_is_stamped_unknown(monkeypatch):
     assert smart_recalc._ask_version("xtb") == "unknown"
 
 
+def test_an_orca_version_probe_that_raises_is_stamped_unknown(monkeypatch):
+    # measured regression: the CO2 suite patches subprocess.run GLOBALLY (its
+    # stand-in returns None); the version probe then read ``None.stdout`` and
+    # the AttributeError surfaced on the recalc path.  Any failure to read the
+    # version -- probe cannot start, header does not parse, stand-in answers
+    # wrong -- is the documented "cannot be read" case: version=unknown, never
+    # a crash, never a guess.
+    from delfin import qm_runtime
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated broken version probe")
+
+    monkeypatch.setattr(qm_runtime, "orca_version", boom)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
+    assert smart_recalc.program_version_stamp() == "program=orca version=unknown"
+
+
 def test_a_tool_whose_version_call_fails_is_stamped_unknown(monkeypatch):
     # kills the ``except (OSError, SubprocessError): return _VERSION_UNKNOWN``
     # fallback: a --version call that raises must give ``unknown``, not a crash
@@ -282,7 +303,7 @@ def test_an_old_sidecar_with_no_version_record_is_skipped_once_and_upgraded(tmp_
     # it is kept (skipped) and upgraded in place -- nothing is guessed.
     _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
     inp, out = _job(tmp_path)
-    _old_sidecar(inp)
+    old_digest = _old_sidecar(inp)
     # no _provenance(...) call: no version record beside the output
 
     calls = []
@@ -294,8 +315,13 @@ def test_an_old_sidecar_with_no_version_record_is_skipped_once_and_upgraded(tmp_
 
     assert run(str(inp), str(out)) is True
     assert calls == [], "no recorded version means nothing to differ from: keep the sidecar"
-    assert (inp.with_suffix(inp.suffix + ".fprint")).read_text().strip() \
+    sidecar = inp.with_suffix(inp.suffix + ".fprint")
+    assert sidecar.read_text().strip() \
         == smart_recalc.compute_fingerprint(inp), "upgraded in place, once"
+    # red on the base for the stated reason: the base has no version rule and
+    # its upgrade step rewrites the sidecar to the very digest it already
+    # holds, so the sidecar is unchanged there; here the upgrade is real.
+    assert sidecar.read_text().strip() != old_digest
 
 
 def test_unknown_version_reruns_a_job_skipped_under_a_known_version(tmp_path, monkeypatch):
