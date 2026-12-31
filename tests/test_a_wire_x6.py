@@ -8,9 +8,12 @@ directly measures that the function exists, not that the product reaches it.
 RED ON BASE (origin/main 6a571ec0b): on the base ``build_sequence`` calls
 ``chemotion.build_import`` directly and ``record.to_chemotion`` has no product
 caller, so the marker test fails (the base's build_import never consults the
-delegation target) and the refusal test fails (the base never calls the
-wrapper, so the sentinel never propagates). CONTROL (green on both): the
-sequence the wire produces is the sequence the direct model produces.
+delegation target), the refusal test fails (the base never calls the wrapper,
+so the sentinel never propagates), and the three gate tests fail (the base has
+no gate, so a model that is not a mapping or does not name the import format
+becomes a sequence instead of a named ``UploadRefused``). CONTROL (green on
+both): the sequence the wire produces is the sequence the direct model
+produces.
 """
 from __future__ import annotations
 
