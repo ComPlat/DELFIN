@@ -231,6 +231,16 @@ def _parsed(name: str, raw: bytes) -> dict:
     return body
 
 
+def _from_findings(marker: dict) -> bool:
+    """A marker ``swarm/findings.stage`` wrote: no PR (a finding has none
+    yet), so no rework state record either -- it names the signatures it was
+    composed from instead. Everything else (the terminal, the digest, the
+    re-check at every launch) is the same gate."""
+    sigs = marker.get("findings")
+    return (marker.get("origin") == "findings" and isinstance(sigs, list)
+            and bool(sigs))
+
+
 def hold_reason(run: str) -> str:
     """Why RUN may not launch a member, or ``""`` when nothing holds it.
 
@@ -252,18 +262,19 @@ def hold_reason(run: str) -> str:
     try:
         body = _read_json(marker)
         pr = body.get("pr")
-        if pr is None:
+        if pr is None and not _from_findings(body):
             raise ApprovalError("the staged marker names no pr")
     except ApprovalError as exc:
         return f"its staged marker fails closed ({exc})"
-    try:
-        rework.recorded_state(pr, strict=True)
-    except (rework.RecordError, wave.WaveError, TypeError, ValueError) as exc:
-        return f"its rework state record fails closed ({exc})"
+    if pr is not None:
+        try:
+            rework.recorded_state(pr, strict=True)
+        except (rework.RecordError, wave.WaveError, TypeError, ValueError) as exc:
+            return f"its rework state record fails closed ({exc})"
     p = record_path(run)
     if not p.exists():
-        return ("is staged for a rework and awaits a person's approval "
-                f"(`delfin-agent swarm wave approve {pr}`)")
+        return ("is staged and awaits a person's approval "
+                f"(`delfin-agent swarm wave approve {run if pr is None else pr}`)")
     try:
         rec = _read_json(p)
         want = rec.get("tasks_sha256")
@@ -342,10 +353,12 @@ def approve(run: str, *, tty: bool | None = None) -> dict:
             "record; `swarm wave status` lists runs)")
     marker_digest, rec = _marker(name)
     from . import rework
-    try:
-        rework.recorded_state(rec.get("pr"), strict=True)
-    except (rework.RecordError, TypeError, ValueError) as exc:
-        raise ApprovalError(f"the rework state record fails closed: {exc}") from exc
+    if rec.get("pr") is not None or not _from_findings(rec):
+        try:
+            rework.recorded_state(rec.get("pr"), strict=True)
+        except (rework.RecordError, TypeError, ValueError) as exc:
+            raise ApprovalError(
+                f"the rework state record fails closed: {exc}") from exc
     digest = tasks_digest(name)
     if not digest:
         raise ApprovalError(
