@@ -156,7 +156,7 @@ from .memory_entry import (  # noqa: E402
 )
 
 
-def _fence_notes(source: str, text: str) -> str:
+def _fence_notes(source: str, text: str, cap: int | None = None) -> str:
     """``text`` inside an ``untrusted`` notes fence, or "" for empty text.
 
     Recalled memory, past-session episodes and the outcome briefing are
@@ -167,12 +167,15 @@ def _fence_notes(source: str, text: str) -> str:
     key), and the same for the same content, so the prompt prefix stays
     byte-stable between builds. Rejected: a random nonce per build (every
     turn's prompt would differ and the prefix cache would miss); a content
-    hash alone (anyone who can hash could write the matching closer)."""
+    hash alone (anyone who can hash could write the matching closer).
+    ``cap``: the budget the builder cut ``text`` to (default: its length),
+    charged on the spelt-out body (``untrusted.spelt_out``)."""
     if not (text or "").strip():
         return ""
     from . import untrusted
     from .project_memory import _fence_nonce
-    return untrusted.wrap_as("notes", source, text, nonce=_fence_nonce(text))
+    return untrusted.wrap_as("notes", source, text, nonce=_fence_nonce(text),
+                             cap=len(text) if cap is None else cap)
 
 
 def _notes_fence_overhead(source: str) -> int:
@@ -846,7 +849,8 @@ class PromptLoader:
             joined = joined[:max(0, room)]
         if notice:
             joined = (joined + "\n\n" + notice) if joined else notice
-        return f"{_MEMORY_BLOCK_PREAMBLE}\n\n{_fence_notes('memory', joined)}"
+        return (f"{_MEMORY_BLOCK_PREAMBLE}\n\n"
+                f"{_fence_notes('memory', joined, max_chars)}")
 
     def _load_knowledge_context(self, task_text: str,
                                 max_chars: int | None = None) -> str:
@@ -986,21 +990,15 @@ class PromptLoader:
             return ""
 
     def _build_session_env_block(self) -> str:
-        """Build a CLI-style environment summary for the system prompt.
-
-        Standard CLI-style orientation injected at session start:
-        cwd, git branch, short status, and recent commits.  Keeps the
-        block under ~12 lines so it doesn't crowd the prompt.
-
-        Reports the AGENT's workspace — the directory its relative paths
-        resolve against — not the DELFIN source tree. Naming the source
-        tree here misdirects the model into building the user's project
-        inside DELFIN's own checkout (observed in the field).
-
-        Failures (no git, detached HEAD, etc.) are degraded gracefully.
-        """
+        """A CLI-style orientation for the system prompt: cwd, git branch,
+        short status and recent commits. It names the AGENT's workspace,
+        not the DELFIN source tree (naming that tree had the model build
+        the user's project in DELFIN's checkout). Git's lines arrive in one
+        untrusted fence (``project_memory.fence_git_orientation``), the
+        paths spelt out (``untrusted.spelt_path``). Failures degrade quietly."""
+        from .untrusted import spelt_path
         repo = Path(self.workspace_root or self.repo_root)
-        lines: list[str] = [f"cwd: {repo}"]
+        lines: list[str] = [f"cwd: {spelt_path(repo)}"]
         try:
             if (self.workspace_root
                     and Path(self.workspace_root).resolve()
@@ -1022,24 +1020,26 @@ class PromptLoader:
                 pass
             return ""
 
-        branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+        branch, git = _git("rev-parse", "--abbrev-ref", "HEAD"), []
         if branch and branch != "HEAD":
-            lines.append(f"branch: {branch}")
+            git.append(f"branch: {branch}")
 
         status = _git("status", "--porcelain")
         if status:
             entries = [ln for ln in status.splitlines() if ln.strip()]
             preview = ", ".join(entries[:5])
             tail = f" (+{len(entries) - 5} more)" if len(entries) > 5 else ""
-            lines.append(f"status: {len(entries)} change(s) — {preview}{tail}")
+            git.append(f"status: {len(entries)} change(s) — {preview}{tail}")
         else:
-            lines.append("status: clean")
+            git.append("status: clean")
 
         commits = _git("log", "--oneline", "-5")
         if commits:
-            lines.append("recent commits:")
+            git.append("recent commits:")
             for line in commits.splitlines()[:5]:
-                lines.append(f"  {line}")
+                git.append(f"  {line}")
+        from .project_memory import fence_git_orientation
+        lines.append(fence_git_orientation("\n".join(git)))
 
         # Where a repo-relative path resolves, when that is not here.
         #
@@ -1057,7 +1057,7 @@ class PromptLoader:
             if top and Path(top).resolve() != Path(repo).resolve():
                 lines.append(
                     f"project root (read from it, never build into it): "
-                    f"{top} — a repo-relative path such as "
+                    f"{spelt_path(top)} — a repo-relative path such as "
                     f"delfin/agent/cli.py is under THAT directory, not "
                     f"under your working directory.")
                 # ...and the one repo-relative path that means HERE.
@@ -1077,7 +1077,7 @@ class PromptLoader:
                     inside = None
                 if inside is not None and str(inside) != ".":
                     lines.append(
-                        f"…except {inside}/, which IS your working "
+                        f"…except {spelt_path(inside)}/, which IS your working "
                         f"directory. A request that names that path means "
                         f"HERE — write plain relative paths, and never "
                         f"repeat it as a prefix or pass the root as cwd.")

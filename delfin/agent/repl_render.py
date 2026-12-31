@@ -32,19 +32,11 @@ __all__ = [
     "MarkdownStream",
 ]
 
-# CSI sequences, OSC strings (both BEL- and ST-terminated), and the C0
-# controls except tab and newline. \r goes too: a carriage return can
-# overwrite the line just written, which is how output hides itself.
-_CONTROL_RE = re.compile(
-    r"\x1b\[[0-9;?]*[ -/]*[@-~]"          # CSI ... final
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC ... BEL | ST
-    r"|\x1b[@-Z\\-_]"                      # two-character escapes
-    # C0 minus \t (\x09) and \n (\x0a). \r (\x0d) is IN the class on
-    # purpose: a carriage return sends the cursor back to column zero, so
-    # whatever is written next overwrites the line just printed. That is
-    # how output hides itself, and it is the one control character that
-    # looks harmless in a diff.
-    r"|[\x00-\x08\x0b-\x1f\x7f]"
+# The control-sequence rule lives in delfin.common.control_chars, shared with
+# the WEDDELL pick command (which must not import the agent package).
+# strip_control stays this module's public name for it.
+from delfin.common.control_chars import (  # noqa: E402
+    strip_terminal_controls as strip_control,
 )
 
 _WS_RE = re.compile(r"\s+")
@@ -268,12 +260,6 @@ def terminal_width(default: int = _DEFAULT_WIDTH) -> int:
         return default
     return max(_MIN_WIDTH, min(int(cols), 200))
 
-
-def strip_control(text: str) -> str:
-    """Remove escape sequences and C0 controls, keeping tabs and newlines."""
-    if not text:
-        return ""
-    return _CONTROL_RE.sub("", str(text))
 
 
 # The code points that occupy no width but still steer what is read (the
