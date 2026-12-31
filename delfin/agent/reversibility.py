@@ -60,6 +60,7 @@ command rules.
 """
 from __future__ import annotations
 
+import functools
 import re
 from typing import Iterable, Optional
 
@@ -90,6 +91,12 @@ _ENV_CONFIG_RE = re.compile(
     r"\bGIT_CONFIG_(?:PARAMETERS|KEY_\d+)\s*=\s*['\"]?[^;&|\n]*?"
     r"(core\.logallrefupdates|gc\.[\w.*-]*reflogexpire\w*|gc\.pruneexpire"
     r"|remote\.[\w.-]+\.(?:push|mirror))", re.IGNORECASE)
+
+#: An alias defined in ``GIT_CONFIG_PARAMETERS`` (the form ``git -c`` hands
+#: to its children, ``'alias.x'='branch'``), which the tokenizer drops with
+#: every other assignment.
+_ENV_ALIAS_RE = re.compile(
+    r"\bGIT_CONFIG_PARAMETERS\s*=[^;&|\n]*?alias\.[\w.-]*", re.IGNORECASE)
 
 _REMOTE_ALTERNATIVE = (
     " Push the work under a NEW branch name instead "
@@ -396,15 +403,59 @@ def _subcommand_refusal(sub: str, args: list[str]) -> str:
     return ""
 
 
+#: The subcommands a rule in this module or in ref_shadow reads: an alias of
+#: one of these names is never run by git, whatever the listing below says.
+_READ_SUBCOMMANDS = frozenset({
+    "branch", "tag", "checkout", "switch", "worktree", "replace",
+    "symbolic-ref", "push", "fetch", "pull", "send-pack", "update-ref",
+    "config", "reflog", "gc", "prune"})
+
+
+@functools.lru_cache(maxsize=1)
+def _git_commands() -> frozenset:
+    """git's own command names (builtins, ``git-*`` programs): git runs
+    those and never an alias of the same name."""
+    import tempfile
+    from . import safe_git
+    got = safe_git.run(["--list-cmds=builtins,main,others"],
+                       tempfile.gettempdir(), timeout=10)
+    names = got.stdout.split() if got.returncode == 0 else []
+    return frozenset(names) | _READ_SUBCOMMANDS
+
+
+def _configured_alias(name: str):
+    """``alias.<name>`` as the repository the command runs in defines it, or
+    None. A member's ``config.worktree`` is writable from its cage (its
+    worktree's git dir is), and git reads it under
+    ``extensions.worktreeConfig``."""
+    from . import safe_git
+    import os
+    # Listed with scopes: safe_git blanks every alias of the repository's own
+    # configuration on its command line, so a plain ``--get`` reads "".
+    got = safe_git.run(["config", "--null", "--list", "--show-scope",
+                        "--includes"], os.getcwd(), timeout=10)
+    if got.returncode != 0:
+        return None
+    value = None
+    parts = (got.stdout or "").split("\0")
+    for scope, entry in zip(parts[0::2], parts[1::2]):
+        key, _, val = entry.partition("\n")
+        if scope != "command" and key.lower() == f"alias.{name.lower()}":
+            value = val
+    return value
+
+
 def _without_alias(globals_: list[str], sub: str,
                    args: list[str]) -> tuple[str, list[str]]:
-    """(subcommand, arguments) once the ``-c alias.<name>=<words>`` given
-    on the command line are expanded, as git expands them (an alias of an
-    alias included): ``git -c alias.mk=branch mk origin/main`` IS ``git
-    branch origin/main``. A ``!`` alias runs a program and is the bash
-    gate's (api_client); it is left as it stands. Aliases in the
-    repository's own configuration are the operator's: a member's cage
-    cannot write ``config``."""
+    """(subcommand, arguments) once aliases are expanded as git expands
+    them (an alias of an alias included): ``git -c alias.mk=branch mk
+    origin/main`` IS ``git branch origin/main``. git's own command names are
+    never aliased (git runs the command), an alias may begin with git's own
+    options (``-c x=y branch``), and in a member the repository's own
+    configuration is read as well (a member's ``config.worktree``). A ``!``
+    alias runs a program and is the bash gate's (api_client); it is left as
+    it stands, as is an alias from a file the command line names
+    (``HOME=``, ``GIT_CONFIG_GLOBAL=``)."""
     import shlex
     aliases: dict[str, str] = {}
     for i, a in enumerate(globals_):
@@ -413,17 +464,23 @@ def _without_alias(globals_: list[str], sub: str,
         key, _, value = spec.partition("=")
         if key.lower().startswith("alias."):
             aliases[key[len("alias."):].lower()] = value
-    for _ in range(len(aliases)):
+    member = bool(_this_members_branch())
+    seen: set[str] = set()
+    while sub.lower() not in seen and sub not in _git_commands():
+        seen.add(sub.lower())
         value = aliases.get(sub.lower())
+        if value is None and member:
+            value = _configured_alias(sub)
         if value is None or value.lstrip().startswith("!"):
             break
         try:
             words = shlex.split(value)
         except ValueError:
             break
-        if not words:
+        at = _global_config(words)[1]
+        if at >= len(words):
             break
-        sub, args = words[0], words[1:] + args
+        sub, args = words[at], words[at + 1:] + args
     return sub, args
 
 
@@ -436,6 +493,12 @@ def git_history_refusal(command: str) -> str:
         return (f"the command sets `{m.group(1)}` through the environment "
                 "(GIT_CONFIG_*), where it can switch the reflog off or "
                 "shorten it." + _REFLOG_ALTERNATIVE)
+    m = _ENV_ALIAS_RE.search(command or "")
+    if m and _this_members_branch():
+        return (f"the command defines a git alias through the environment "
+                f"(`{m.group(0)[:60]}`): the gate reads a git command by its "
+                "subcommand, and an alias hides it. Run the git command it "
+                "names instead.")
     from .api_client import _command_words
     for words in _command_words(command):
         if not words or words[0] != "git":

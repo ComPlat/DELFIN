@@ -298,7 +298,8 @@ def test_each_further_spelling_moves_what_origin_main_names(wave_repo, tmp_path,
 
 def test_an_alias_reaches_rt36_too(wave_repo, monkeypatch):
     _be_member(monkeypatch, wave_repo)
-    refused = _gate(wave_repo, "git -c alias.mv='branch -f' mv wave/r1/b HEAD")
+    # Not ``mv``: git runs its own ``git mv`` and never an alias of that name.
+    refused = _gate(wave_repo, "git -c alias.fmv='branch -f' fmv wave/r1/b HEAD")
     assert refused and "own branch" in refused, refused
 
 
@@ -386,3 +387,116 @@ def test_a_case_folded_name_is_refused(wave_repo, monkeypatch, cmd):
     ``refs/heads/ORIGIN/main`` IS the file ``refs/heads/origin/main``."""
     _be_member(monkeypatch, wave_repo)
     assert _gate(wave_repo, cmd), cmd
+
+
+#: Round-two spellings, each replayed below: a ``--no-<mode>`` negation
+#: switches the listing mode off again (``branch --list --no-list x`` CREATES
+#: x); a refspec may write ``refs/replace/`` as well as ``git replace`` can; an
+#: alias may begin with git's own ``-c``; an alias named like a git command
+#: is never run (git runs its own command); an alias may come from the
+#: environment (``GIT_CONFIG_COUNT``/``GIT_CONFIG_PARAMETERS``,
+#: ``--config-env``) or from the member's own ``config.worktree``.
+ROUND_TWO_SHADOWING = [
+    "git branch --list --no-list origin/main",
+    "git branch -l --no-list origin/main",
+    "git branch --edit-description --no-edit-description origin/main",
+    "git -c alias.mk='-c x.y=1 branch' mk origin/main",
+    "git -c alias.branch='branch --list' branch origin/main",
+    "git -c alias.mk='branch --list' -c alias.branch=mk branch origin/main",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.mk GIT_CONFIG_VALUE_0=branch "
+    "git mk origin/main",
+    "GIT_CONFIG_PARAMETERS=\"'alias.mk'='branch'\" git mk origin/main",
+    "MKV=branch git --config-env=alias.mk=MKV mk origin/main",
+]
+
+
+@pytest.mark.parametrize("cmd", ROUND_TWO_SHADOWING)
+def test_negations_and_env_aliases_are_read_as_git_reads_them(
+        wave_repo, monkeypatch, cmd):
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd), f"not refused: {cmd}"
+
+
+@pytest.mark.parametrize("cmd", ROUND_TWO_SHADOWING)
+def test_each_round_two_spelling_moves_what_origin_main_names(
+        wave_repo, tmp_path, cmd):
+    copy = tmp_path / "copy"
+    shutil.copytree(wave_repo, copy, symlinks=True)
+    before = _git(copy, "rev-parse", "origin/main")
+    subprocess.run(cmd, shell=True, cwd=str(copy), capture_output=True,
+                   env=dict(ENV, HOME=str(copy), GIT_EDITOR="true"))
+    assert _git(copy, "rev-parse", "origin/main", check=False) != before, cmd
+
+
+def test_an_alias_in_the_members_worktree_config_is_read(wave_repo, monkeypatch,
+                                                         tmp_path):
+    """A member's ``config.worktree`` is writable from its cage (the
+    worktree's git dir is), and git reads it when the repository has
+    ``extensions.worktreeConfig``: ``git mk origin/main`` there IS ``git
+    branch origin/main``."""
+    wt = tmp_path / "member"
+    _git(wave_repo, "worktree", "add", "-q", "-b", "wave/r1/c", str(wt), "HEAD")
+    _git(wave_repo, "config", "extensions.worktreeConfig", "true")
+    _git(wt, "config", "--worktree", "alias.mk", "branch")
+    _be_member(monkeypatch, wt, member="c")
+    assert _gate(wt, "git mk origin/main"), "not refused"
+    assert _gate(wt, "git mk fix") is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "git fetch . +HEAD:refs/replace/{main}",
+    "git push . HEAD:refs/replace/{main}",
+    "git fetch . 'refs/heads/wave/r1/*:refs/replace/*'",
+    "git fetch . HEAD:refs/REPLACE/{main}",
+])
+def test_a_refspec_cannot_write_a_replacement(wave_repo, monkeypatch, cmd):
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd.format(main=main)), cmd
+
+
+@pytest.mark.parametrize("target", [
+    "refs/heads/wave/r1/x/../b",
+    "refs/heads/wave/r1//b",
+    "refs/heads/wave/r1/./b",
+])
+def test_an_unnormalised_symbolic_tracking_ref_does_not_steer_the_refresh(
+        wave_repo, target):
+    """``git symbolic-ref -q`` answers 128 (not "not symbolic", 1) for a
+    target git does not normalise, and the forced fetch still wrote THROUGH
+    it: the sibling's branch became the remote's main (measured, git 2.43)."""
+    from delfin.agent.swarm import base_ref
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    sibling = _git(wave_repo, "rev-parse", "wave/r1/a")
+    _git(wave_repo, "update-ref", "refs/heads/wave/r1/b", sibling)
+    (wave_repo / ".git" / "refs" / "remotes" / "origin" / "main").write_text(
+        f"ref: {target}\n")
+    got = base_ref.refresh_base(wave_repo, "origin/main")
+    assert _git(wave_repo, "rev-parse", "wave/r1/b") == sibling
+    assert got["sha"] == main and got["ok"] is True, got
+
+
+def test_a_symbolic_ref_planted_during_the_fetch_does_not_steer_it(
+        wave_repo, monkeypatch):
+    """The race: a member that re-plants the symbolic ref after the check
+    and before the fetch writes (a loop does it every time, measured 30 of 30
+    refreshes) must not have the remote's main written over a sibling."""
+    from delfin.agent.swarm import base_ref
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    sibling = _git(wave_repo, "rev-parse", "wave/r1/a")
+    _git(wave_repo, "update-ref", "refs/heads/wave/r1/b", sibling)
+    real = base_ref._operator_git
+    tracking = wave_repo / ".git" / "refs" / "remotes" / "origin" / "main"
+
+    def racing(args, repo, **kw):
+        if args and args[0] == "fetch":
+            tracking.unlink(missing_ok=True)
+            tracking.write_text("ref: refs/heads/wave/r1/b\n")
+        return real(args, repo, **kw)
+    monkeypatch.setattr(base_ref, "_operator_git", racing)
+    got = base_ref.refresh_base(wave_repo, "origin/main")
+    assert _git(wave_repo, "rev-parse", "wave/r1/b") == sibling
+    assert got["sha"] == main and got["ok"] is True, got
+    assert _git(wave_repo, "for-each-ref", "refs/delfin-refresh/") == ""
+    assert _git(wave_repo, "symbolic-ref", "-q", "refs/remotes/origin/main",
+                check=False) == ""

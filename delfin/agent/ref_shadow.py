@@ -101,6 +101,10 @@ _BRANCH_READS = ({"list", "delete", "all", "remotes", "show-current",
 _BRANCH_RENAMES = ({"move", "copy"}, set("mMcC"))
 _TAG_READS = ({"list", "delete", "verify", "contains", "no-contains",
                "merged", "no-merged", "points-at"}, set("ldvn"))
+#: The short letters of a long mode option: ``--no-list`` switches ``-l``
+#: off as well, and ``git branch -l --no-list x`` CREATES x (git 2.43).
+_SHORT_OF = {"list": "l", "delete": "dD", "all": "a", "remotes": "r",
+             "move": "mM", "copy": "cC", "verify": "v"}
 #: Options of ``fetch``/``push`` that take the next word as a value.
 _TRANSFER_VALUE = {"--depth", "--deepen", "--shallow-since",
                    "--shallow-exclude", "--upload-pack", "-j", "--jobs",
@@ -225,6 +229,13 @@ def _options(args: list[str], long_table: dict, short_value: set[str],
             break
         if a.startswith("--"):
             name = _long_name(a, long_table)
+            if name not in long_table and name.startswith("no-"):
+                # ``--no-<mode>`` (any unambiguous prefix) turns the mode off
+                # again, its short letters included; a later one turns it on.
+                off = _long_name("--" + name[3:], long_table)
+                longs.discard(off)
+                shorts.difference_update(_SHORT_OF.get(off, ""))
+                continue
             longs.add(name)
             if "=" not in a and long_table.get(name):
                 i += 1
@@ -350,6 +361,15 @@ def shadow_ref_refusal(sub: str, args: list[str], *, member: bool) -> str:
     elif sub in ("push", "fetch", "pull", "send-pack"):
         repo, names = _refspec_dsts(args)
         if names:
+            for dst in names:
+                low = dst.strip().lstrip("+").casefold()
+                if low.startswith("refs/replace/") or (
+                        "*" in low and _pattern_reaches(low, ["refs/replace/"])):
+                    return (f"`{dst}` is a replacement ref: every reader of the "
+                            "shared repository would then read one object as "
+                            "another -- the land gate's base commit as a commit "
+                            "of this member's choosing. Commit the change on "
+                            "your own branch instead.")
             remotes = _remotes()
             for dst in names:
                 remote = _tracking(dst, remotes)
