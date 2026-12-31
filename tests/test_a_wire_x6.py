@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import pytest
 
+from _lab_support import lab_fixture  # noqa: F401  (the `lab` fixture)
+
 
 def _rec() -> dict:
     """A minimal finished-run record: build_import maps every field with
@@ -161,3 +163,49 @@ def test_a_model_missing_the_format_field_is_refused(monkeypatch):
         with pytest.raises(eln_upload.UploadRefused) as excinfo:
             eln_upload.build_sequence(_rec())
         assert excinfo.value.code == "refused_wrong_model_format"
+
+# ---------------------------------------------------------------------------
+# 4. The import file a finished run writes comes through the same wrapper
+# ---------------------------------------------------------------------------
+
+def test_the_import_file_of_a_finished_run_is_built_by_to_chemotion(
+        lab, monkeypatch):
+    """The other model route: a finished run writes ``chemotion_import.zip``
+    (``record.write`` -> ``_write_import``). The upload's docstring says the
+    upload sends the SAME model that file holds, so both routes go through
+    ``record.to_chemotion``; an inline ``chemotion.build_import`` call in
+    the record writer is the twin this package removes.
+
+    RED before the fix: ``_write_import`` called ``chemotion.build_import``
+    directly, so the spy saw no call while the run completed.
+    """
+    import time
+
+    from _lab_support import FakeClock
+    from test_lab_edge_and_workflow import WF, _approve_pending, _place_vial, \
+        _setup
+
+    from delfin.lab import record
+    from delfin.lab.workflow import Coordinator, run_dir
+
+    calls = []
+    real = record.to_chemotion
+
+    def _spy(rec):
+        calls.append(rec.get("run_id"))
+        return real(rec)
+
+    monkeypatch.setattr(record, "to_chemotion", _spy)
+    clk = FakeClock(time.time())
+    manifest, _edges, clients = _setup(clk)
+    _place_vial(clients)
+    coord = Coordinator(manifest, clients, person="alice", name="c1",
+                        clock=clk, sleep=clk.sleep)
+    cp = coord.run(WF, "run-x6-file")
+    assert cp["status"] == "waiting_approval"
+    _approve_pending(cp, clk)
+    cp = coord.run(WF, "run-x6-file")
+    assert cp["status"] == "completed", cp["deviations"]
+    assert (run_dir("run-x6-file") / "chemotion_import.zip").is_file()
+    assert "run-x6-file" in calls, (
+        "the finished run's import file must be built by record.to_chemotion")
