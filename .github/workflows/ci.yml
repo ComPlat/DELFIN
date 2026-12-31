@@ -667,11 +667,13 @@ jobs:
         # '## Prior art' (or .github/ci/prior-art-allow.txt accepts it).
         # Needs only pyyaml (the delfin.agent.swarm package imports it); a
         # step here, not a job, for the runners the organisation shares. The
-        # description reaches the script through the environment only: it is
-        # anyone's text.
+        # description and the title reach the script through the environment
+        # only: they are anyone's text. A merge-train batch ("Batch: #a #b")
+        # carries each member's '## Prior art' section in its description.
         if: ${{ github.event_name == 'pull_request' }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           pip install -c .github/ci/constraints-ci.txt pyyaml
           python .github/ci/prior_art_check.py --range "HEAD^1..HEAD"

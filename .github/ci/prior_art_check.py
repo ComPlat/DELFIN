@@ -7,7 +7,12 @@ Input
     ``PR_BODY`` (environment): the pull request's description, where a
     deliberate second definition or flag is named under ``## Prior art``. It
     is read from the environment, never spliced into a command line, because
-    the text is anyone's to write.
+    the text is anyone's to write. Every ``Prior art`` section counts, not
+    only the first.
+    ``PR_TITLE`` (environment, same rule): a ``Batch: #a #b ...`` title marks
+    a merge-train batch, whose description carries the ``## Prior art``
+    section of each member pull request (``merge_train_batch.sh`` copies
+    them); the report names the members.
 
 Output
     The report of ``delfin.agent.ci_prior_art.check`` on stdout (INFO lines,
@@ -52,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     try:
         code = ci_prior_art.run(Path(args.root), args.rev_range,
-                                os.environ.get("PR_BODY", ""))
+                                os.environ.get("PR_BODY", ""),
+                                pr_title=os.environ.get("PR_TITLE", ""))
     except ci_prior_art.CheckError as exc:
         print(f"prior-art check: {exc}")
         return 2

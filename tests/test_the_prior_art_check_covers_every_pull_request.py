@@ -960,3 +960,284 @@ def test_a_sibling_in_the_same_module_only_informs(tmp_path: Path):
     code, lines = _check(root, base, head)
     assert code == 0, lines
     assert any("in the same module" in line for line in lines), lines
+
+
+# ---------------------------------------------------------------------------
+# Merge-train batches and the description's every section
+# ---------------------------------------------------------------------------
+
+#: The shape merge_train_batch.sh writes: the fixed first sentence, the
+#: member list, then (since the train copies them) each member's section.
+_BATCH_BODY = textwrap.dedent("""\
+    Lands these pull requests together. This pull request's CI tests their combination on current main.
+
+    - #11 Add the walker
+    - #12 Add the report rows
+
+    Each head is merged unchanged (one merge commit per pull request, no squash). Opened by merge_train_batch.sh.
+
+    ## Prior art
+
+    ### #11
+    - nothing reused
+
+    ### #12
+    - ``collect_report_rows`` (delfin/alpha.py) is the base; deliberate copy.
+    """)
+
+
+def test_a_batch_passes_on_its_members_copied_sections(twin_repo):
+    """A batch description carries each member's ``## Prior art`` section
+    under ``### #n``; the member that explained the twin explains it for the
+    batch too. Failing input: the same batch without the copied sections
+    (the description the train wrote before) -- every batch went red."""
+    root, base, head = twin_repo
+    title = "Batch: #11 #12"
+    code, lines = _ci().check(root, f"{base}..{head}", _BATCH_BODY, title)
+    assert code == 0, lines
+    assert any(line.startswith("batch of #11 #12") for line in lines), lines
+    bare = _BATCH_BODY[:_BATCH_BODY.index("## Prior art")]
+    code, lines = _ci().check(root, f"{base}..{head}", bare, title)
+    assert code == 1, lines
+    assert any("answered by no member" in line for line in lines), lines
+
+
+def test_a_batch_without_the_member_who_explained_still_fails(twin_repo):
+    """A batch is not a pass by its title: the sections must answer the
+    finding. Failing input: a ``Batch:`` title with members whose sections
+    name something else."""
+    root, base, head = twin_repo
+    body = _BATCH_BODY.replace("``collect_report_rows`` (delfin/alpha.py)",
+                               "``other_name``")
+    code, lines = _ci().check(root, f"{base}..{head}", body, "Batch: #11 #12")
+    assert code == 1, lines
+    assert any("collect_report_rows" in line and line.startswith("FAIL")
+               for line in lines), lines
+
+
+def test_every_prior_art_section_counts(twin_repo):
+    """Two ``## Prior art`` sections (two members appended one after the
+    other): the second one's name counts. Failing input: only the first
+    section read (``prior_art_section``'s rule)."""
+    root, base, head = twin_repo
+    body = ("## Prior art\n- something else\n\n## Tests\nx\n\n"
+            "## Prior art (#12)\n- collect_report_rows: deliberate copy.\n")
+    code, lines = _check(root, base, head, body)
+    assert code == 0, lines
+
+
+def test_a_heading_in_a_fence_does_not_open_a_section():
+    text = _ci().prior_art_text(
+        "## Tests\n```\n## Prior art\nfenced_name\n```\n## Prior art\nreal\n")
+    assert "real" in text and "fenced_name" not in text, text
+    assert _ci().prior_art_text("## Tests\nnone\n") == ""
+
+
+@pytest.mark.parametrize("title, body, want", [
+    ("Batch: #1555 #1678 #1693", "", [1555, 1678, 1693]),
+    ("Batch: #7", "", [7]),
+    ("Fix: #12 is broken", "", []),
+    ("Batch: #1 and more", "", []),
+    ("edited by hand", "Lands these pull requests together. x\n\n- #4 a\n- #5 b\n", [4, 5]),
+    ("an ordinary PR", "- #4 a list that is not a batch\n", []),
+])
+def test_the_batch_members_are_read_from_title_or_body(title, body, want):
+    assert _ci().batch_members(title, body) == want
+
+
+def test_the_ci_step_reads_its_text_from_the_environment_only():
+    """The title and the description are anyone's text: they reach the
+    script through ``env:``, never through ``${{ }}`` in the ``run:`` block,
+    and the workflow runs on ``pull_request`` (not ``pull_request_target``)
+    with ``contents: read`` and no write permission anywhere."""
+    root = Path(__file__).resolve().parents[1]
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    lint = ci[ci.index("\n  lint:"):]
+    lint = lint[:lint.index("\n  coverage-shard:")]
+    step = lint[lint.index("- name: Prior art and twin flags"):]
+    step = step[:step.index("\n      - name:")]
+    run = step[step.index("        run: |"):]
+    assert "${{" not in run, run
+    assert "PR_TITLE: ${{ github.event.pull_request.title }}" in step
+    assert "PR_BODY: ${{ github.event.pull_request.body }}" in step
+    assert "pull_request_target" not in ci
+    assert "\npermissions:\n  contents: read\n" in ci
+    assert ": write" not in ci
+
+
+def test_the_ci_script_passes_the_title_from_the_environment(twin_repo):
+    root, base, head = twin_repo
+    _allow(root)
+    import os
+    import sys
+    script = Path(__file__).resolve().parents[1] / ".github" / "ci" / "prior_art_check.py"
+    # The sections alone, without the member list: only the title names
+    # the members, so the line below proves the title reached the check.
+    sections = _BATCH_BODY[_BATCH_BODY.index("## Prior art"):]
+    env = {**os.environ, "PR_BODY": sections, "PR_TITLE": "Batch: #11 #12"}
+    r = subprocess.run([sys.executable, str(script), "--range", f"{base}..{head}",
+                        "--root", str(root)], capture_output=True, text=True,
+                       env=env, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "batch of #11 #12" in r.stdout
+
+
+# ---------------------------------------------------------------------------
+# The false reds measured on the last 40 merged pull requests (2026-12-31)
+# ---------------------------------------------------------------------------
+
+_QUIET = '"""A module with no definitions of its own."""\n'
+
+
+def _range(tmp_path: Path, base_files: dict[str, str], head_files: dict[str, str]):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    root = _repo(tmp_path, {**base_files, "delfin/quiet.py": _QUIET}, "base")
+    base = _git(root, "rev-parse", "HEAD")
+    head = _commit(root, head_files, "change")
+    return root, base, head
+
+
+def test_options_cut_out_of_a_parser_do_not_resemble_it(tmp_path: Path):
+    """A split moves a parser's options into a new module; the existing
+    parser is compared as it stands AFTER the change. Failing input (#1651):
+    the base ``build_parser`` still held the options, so each new
+    ``configure_parser`` resembled the code it was cut from."""
+    full = textwrap.dedent('''\
+        def build_parser(ap):
+            sub = ap.add_subparsers()
+            p = sub.add_parser("doctor")
+            p.add_argument("--live-probe")
+            p.add_argument("--repair-now")
+            p.add_argument("--workspace-dir")
+            return ap
+        ''')
+    cut = textwrap.dedent('''\
+        def build_parser(ap):
+            sub = ap.add_subparsers()
+            from delfin.cli_doctor import configure_parser
+            configure_parser(sub)
+            return ap
+        ''')
+    leaf = textwrap.dedent('''\
+        def configure_parser(sub):
+            p = sub.add_parser("doctor")
+            p.add_argument("--live-probe")
+            p.add_argument("--repair-now")
+            p.add_argument("--workspace-dir")
+            return p
+        ''')
+    root, base, head = _range(tmp_path, {"delfin/cli.py": full},
+                              {"delfin/cli.py": cut, "delfin/cli_doctor.py": leaf})
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    # Control: the same leaf with the base parser left whole is a copy.
+    root2, base2, head2 = _range(tmp_path / "copy", {"delfin/cli.py": full},
+                                 {"delfin/cli_doctor.py": leaf})
+    code, lines = _check(root2, base2, head2)
+    assert code == 1 and any("build_parser" in l for l in lines), lines
+
+
+def test_operator_literals_are_no_evidence(tmp_path: Path):
+    """``'<='``, ``'=='``, ``'>='`` are spelled alike by every comparison
+    table. Failing input (#1693): a version ``compare`` resembled an integer
+    comparator through them alone."""
+    old = textwrap.dedent('''\
+        def compare_ints(left, op, right):
+            if not isinstance(left, int):
+                return False
+            table = {"<": left < right, "<=": left <= right, ">": left > right,
+                     ">=": left >= right, "==": left == right}
+            return table[op]
+        ''')
+    new = textwrap.dedent('''\
+        def compare_versions(left, op, right):
+            a, b = tuple(left), tuple(right)
+            n = max(len(a), len(b))
+            a += (0,) * (n - len(a))
+            b += (0,) * (n - len(b))
+            return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b, "==": a == b}[op]
+        ''')
+    root, base, head = _range(tmp_path, {"delfin/checks.py": old},
+                              {"delfin/versions.py": new})
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+
+
+def test_a_function_is_not_compared_with_a_whole_class(tmp_path: Path):
+    """A class record carries every literal of its body; a small function
+    that reads three of its field names is a consumer, not a twin. Failing
+    input (#1549): ``scan_session`` resembled ``AgentEngine``. A METHOD with
+    the same literals is still compared (control)."""
+    engine = textwrap.dedent('''\
+        class Engine:
+            FIELDS = ("observed_files", "observed_urls", "session_tool_names")
+
+            def __init__(self):
+                self.state = {}
+                self.count = 0
+                self.done = False
+        ''')
+    scan = textwrap.dedent('''\
+        def scan_session(record):
+            files = record.get("observed_files", [])
+            urls = record.get("observed_urls", [])
+            tools = record.get("session_tool_names", [])
+            return len(files), len(urls), len(tools)
+        ''')
+    root, base, head = _range(tmp_path, {"delfin/engine.py": engine},
+                              {"delfin/bench.py": scan})
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    with_method = engine + textwrap.dedent('''\
+
+            def observed(self, record):
+                files = record.get("observed_files", [])
+                urls = record.get("observed_urls", [])
+                tools = record.get("session_tool_names", [])
+                return files, urls, tools
+        ''').replace("\n", "\n    ").rstrip() + "\n"
+    root2, base2, head2 = _range(tmp_path / "m", {"delfin/engine.py": with_method},
+                                 {"delfin/bench.py": scan})
+    code, lines = _check(root2, base2, head2)
+    assert code == 1 and any("Engine.observed" in l for l in lines), lines
+
+
+def test_two_classes_of_one_role_are_not_twins_by_the_role_word(tmp_path: Path):
+    """``RandomSampleStrategy`` and ``RandomMutationStrategy`` share the
+    family's role word, not a mechanism. Failing input (#1653): the name
+    rule counted ``strategy``. Controls: two classes that share two parts
+    besides the role still fail, and two FUNCTIONS keep every part
+    (the shape of ``standard_state_*_kcal``, #1555, a real twin)."""
+    def klass(name, extra):
+        return textwrap.dedent(f'''\
+            class {name}:
+                def __init__(self, n):
+                    self.n = n
+                    self.{extra} = 0
+                    self.kept = []
+            ''')
+    root, base, head = _range(
+        tmp_path, {"delfin/bench.py": klass("RandomMutationStrategy", "flips")},
+        {"delfin/space.py": klass("RandomSampleStrategy", "drawn")})
+    code, lines = _check(root, base, head)
+    assert code == 0, lines
+    root, base, head = _range(
+        tmp_path / "c", {"delfin/bench.py": klass("ShellDrawSampler", "flips")},
+        {"delfin/space.py": klass("ShellDrawPicker", "drawn")})
+    code, lines = _check(root, base, head)
+    assert code == 1 and any("ShellDrawSampler" in l for l in lines), lines
+
+    def fn(name):
+        return textwrap.dedent(f'''\
+            def {name}(t):
+                v = 0.0821 * t
+                r = 0.0019872 * t
+                import math
+                return r * math.log(v)
+            ''')
+    # Two shared parts, one of them last: dropping it would hide the twin.
+    root, base, head = _range(
+        tmp_path / "f", {"delfin/types.py": fn("solvation_shift_kcal")},
+        {"delfin/stability.py": fn("solvation_correction_kcal")})
+    code, lines = _check(root, base, head)
+    assert code == 1 and any("solvation_shift_kcal" in l for l in lines), lines

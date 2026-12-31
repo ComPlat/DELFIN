@@ -105,6 +105,7 @@ def definitions_tree(path: str, tree: ast.AST) -> dict[str, dict]:
         qual = f"{prefix}{node.name}"
         out[qual] = {"path": path, "line": node.lineno, "name": node.name,
                      "qualname": qual, "parts": name_parts(node.name),
+                     "kind": "class" if isinstance(node, ast.ClassDef) else "def",
                      "literals": _literals(node),
                      "lines": (node.end_lineno or node.lineno) - node.lineno + 1}
 
@@ -142,18 +143,53 @@ def rarity(existing: dict[str, dict]) -> tuple[dict, dict]:
     return parts, lits
 
 
+def _telling(literal: str) -> bool:
+    """A literal that can name a mechanism: one with a letter or a digit.
+
+    ``'<='``, ``'=='``, ``'": '`` are operators and punctuation every
+    comparison table or emitter spells the same way; measured 2026-12-31 on
+    the last 40 merged pull requests, a version ``compare`` "resembled" an
+    integer and an expression comparator through them alone.
+    """
+    return any(ch.isalnum() for ch in literal)
+
+
+def _role_free(new: dict, old: dict) -> tuple[frozenset, frozenset]:
+    """The name parts of two CLASSES without the role word they share last.
+
+    ``RandomSampleStrategy`` and ``RandomMutationStrategy`` are two members
+    of one strategy family, not one mechanism: the shared final part names
+    the interface both implement. Functions keep every part
+    (``standard_state_correction_kcal`` / ``standard_state_shift_kcal`` is
+    one computation).
+    """
+    a, b = new["parts"], old["parts"]
+    if new.get("kind") == old.get("kind") == "class":
+        wa, wb = words(new["name"]), words(old["name"])
+        if wa and wb and wa[-1] == wb[-1]:
+            a, b = a - {wa[-1]}, b - {wb[-1]}
+    return a, b
+
+
 def resemblance(new: dict, old: dict, df: tuple[dict, dict] = ({}, {})) -> str:
     """Why ``new`` resembles ``old``, as a short clause, or ``""``.
 
     Only RARE name parts and literals count (``df`` from :func:`rarity`): two
-    bodies that both decode ``utf-8`` are not one mechanism.
+    bodies that both decode ``utf-8`` are not one mechanism. Only like kinds
+    are compared: a class record carries every literal of every method, so a
+    small function "resembled" a large class whose attribute names it reads
+    (``AgentEngine``); the class's methods are records of their own and are
+    compared with functions there.
     """
     if new["name"].startswith("__") or old["name"].startswith("__"):
         return ""
+    if new.get("kind", "def") != old.get("kind", "def"):
+        return ""
     parts_df, lits_df = df
     rare_p = lambda s: frozenset(x for x in s if parts_df.get(x, 0) <= RARE_PARTS)
-    rare_l = lambda s: frozenset(x for x in s if lits_df.get(x, 0) <= RARE_LITERALS)
-    a, b = rare_p(new["parts"]), rare_p(old["parts"])
+    rare_l = lambda s: frozenset(x for x in s if lits_df.get(x, 0) <= RARE_LITERALS
+                                 and _telling(x))
+    a, b = (rare_p(x) for x in _role_free(new, old))
     shared = a & b
     if len(shared) >= 2 and _jaccard(a, b) >= 0.5:
         return "name shares " + ", ".join(sorted(shared))

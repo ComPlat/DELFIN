@@ -201,6 +201,65 @@ class _Read:
 
 
 # ---------------------------------------------------------------------------
+# The description: every '## Prior art' section, and a batch's members
+# ---------------------------------------------------------------------------
+
+#: The title ``merge_train_batch.sh`` gives a batch pull request.
+_BATCH_TITLE = re.compile(r"^\s*Batch:((?:\s*#\d+)+)\s*$")
+#: A member line of a batch description: ``- #1234 <title>``.
+_BATCH_LINE = re.compile(r"^- #(\d+)(?:\s|$)")
+
+
+def batch_members(title: str, body: str) -> list[int]:
+    """The pull requests a merge-train batch lands, in title order; ``[]``
+    for an ordinary pull request.
+
+    Read from the ``Batch: #a #b ...`` title; a batch whose title was edited
+    is still read from its description's ``- #n <title>`` list, the shape
+    ``merge_train_batch.sh`` writes under its fixed first sentence.
+    """
+    m = _BATCH_TITLE.match(title or "")
+    if m:
+        return [int(n) for n in re.findall(r"\d+", m.group(1))]
+    text = body or ""
+    if not text.startswith("Lands these pull requests together."):
+        return []
+    return [int(m.group(1)) for line in text.splitlines()
+            if (m := _BATCH_LINE.match(line))]
+
+
+def prior_art_text(body: str) -> str:
+    """EVERY ``Prior art`` section of *body*, as one level-1 section.
+
+    ``prior_art.prior_art_section`` returns the first section only; a batch
+    description carries one section per member pull request (each member's
+    own, copied by the merge train), and a member's explanation must count
+    wherever in the description it stands. The heading and fence rules are
+    the same (``prior_art._HEADING``/``_FENCE``). The result is headed
+    ``# Prior art`` so ``prior_art_section`` reads it back whole: no
+    level-1 heading can stand inside a section outside a fence.
+    """
+    parts: list[list[str]] = []
+    level, fenced = 0, False
+    for line in (body or "").splitlines():
+        if pa._FENCE.match(line):
+            fenced = not fenced
+        head = None if fenced else pa._HEADING.match(line)
+        if level:
+            if head and len(head.group(1)) <= level:
+                level = 0
+            else:
+                parts[-1].append(line)
+                continue
+        if head and head.group(2).lower().startswith("prior art"):
+            level = len(head.group(1))
+            parts.append([])
+    if not parts:
+        return ""
+    return "# Prior art\n" + "\n".join("\n".join(p) for p in parts)
+
+
+# ---------------------------------------------------------------------------
 # 1. Prior art of the definitions the range adds
 # ---------------------------------------------------------------------------
 
@@ -231,7 +290,22 @@ def _definition_findings(read: _Read, pr_body: str, allowed: dict[str, str]
         gone.update(f"{path}::{q}" for q in was if q not in now)
     if not added:
         return [], []
+    # What main has AFTER the change, apart from what the change adds: an
+    # existing definition of a changed file is compared as it stands at head.
+    # A split moves a body's options out of ``build_parser`` into a new
+    # ``configure_parser``; the base ``build_parser`` still held them, so the
+    # new one "resembled" the very code it was cut from (#1651, measured
+    # 2026-12-31). One the change deletes keeps its base record: it still
+    # counts in the rarity of every name part and literal (the same counts
+    # as before the change), and ``gone`` keeps it from being compared.
     existing = {k: v for k, v in read.base_defs.items() if k.startswith("delfin/")}
+    for path in read.changed:
+        if not path.startswith("delfin/"):
+            continue
+        was = _by_path(read.base_defs, path)
+        existing.update({f"{path}::{q}": rec
+                         for q, rec in _by_path(read.head_defs, path).items()
+                         if q in was})
     found = pa.candidates(added, existing, frozenset(gone), per_def=99)
     unexplained = {id(c) for c in pa.unexplained(found, pr_body)}
     failures: list[str] = []
@@ -268,7 +342,8 @@ def _definition_findings(read: _Read, pr_body: str, allowed: dict[str, str]
 def prior_art_findings(root: Path, base: str, head: str, pr_body: str,
                        allowed: dict[str, str]) -> tuple[list[str], list[str]]:
     """``(failures, info)`` of the definition question alone, for one range."""
-    return _definition_findings(_Read(root, base, head), pr_body, allowed)
+    return _definition_findings(_Read(root, base, head),
+                                prior_art_text(pr_body), allowed)
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +394,8 @@ def _flag_findings(read: _Read, pr_body: str, allowed: dict[str, str]
 def env_flag_findings(root: Path, base: str, head: str, pr_body: str,
                       allowed: dict[str, str]) -> tuple[list[str], list[str]]:
     """``(failures, info)`` of the flag question alone, for one range."""
-    return _flag_findings(_Read(root, base, head), pr_body, allowed)
+    return _flag_findings(_Read(root, base, head), prior_art_text(pr_body),
+                          allowed)
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +423,8 @@ def load_allowlist(root: Path) -> dict[str, str]:
 # The run
 # ---------------------------------------------------------------------------
 
-def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
+def check(root: Path, rev_range: str, pr_body: str,
+          pr_title: str = "") -> tuple[int, list[str]]:
     """One check of *rev_range* over the repository at *root*.
 
     Returns ``(exit_code, lines)``: 0 clean, 1 a finding, 2 could not run.
@@ -363,14 +440,16 @@ def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
     base, sep, head = rev_range.partition("..")
     if not base or not sep or not head or head.startswith("."):
         raise CheckError(f"--range must be A..B, got {rev_range!r}")
+    members = batch_members(pr_title, pr_body)
+    explained_by = prior_art_text(pr_body)
     try:
         allowed = load_allowlist(root)
     except CheckError as exc:
         return 1, [f"prior-art check: {exc}"]
     try:
         read = _Read(root, base, head)
-        def_failures, def_info = _definition_findings(read, pr_body, allowed)
-        flag_failures, flag_info = _flag_findings(read, pr_body, allowed)
+        def_failures, def_info = _definition_findings(read, explained_by, allowed)
+        flag_failures, flag_info = _flag_findings(read, explained_by, allowed)
         present = read.head_names() if allowed else set()
     except CheckError as exc:
         return 2, [f"prior-art check: {exc}"]
@@ -385,8 +464,17 @@ def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
                      "the head tree); delete it or it would cover a future "
                      "finding")
     failures = def_failures + flag_failures
+    if members:
+        lines.append("batch of " + " ".join(f"#{n}" for n in members)
+                     + ": each member's '## Prior art' section in this "
+                     "description counts")
     lines += [f"FAIL: {line}" for line in failures]
     if failures:
+        if members:
+            lines.append(
+                "prior-art check: a batch description carries its members' "
+                "'## Prior art' sections (merge_train_batch.sh copies them); "
+                "a finding here was answered by no member")
         lines.append(f"prior-art check: {len(failures)} finding(s)")
         return 1, lines
     lines.append("prior-art check: no unexplained public twin, no twin flag")
@@ -394,13 +482,14 @@ def check(root: Path, rev_range: str, pr_body: str) -> tuple[int, list[str]]:
 
 
 def run(root: Path, rev_range: str, pr_body: str,
-        emit: Callable[[str], None] = print) -> int:
+        emit: Callable[[str], None] = print, pr_title: str = "") -> int:
     """``check`` plus printing: the CLI's whole body."""
-    code, lines = check(root, rev_range, pr_body)
+    code, lines = check(root, rev_range, pr_body, pr_title)
     for line in lines:
         emit(line)
     return code
 
 
-__all__ = ["ALLOWLIST_RELPATH", "CheckError", "check", "changed_product_files",
-           "env_flag_findings", "load_allowlist", "prior_art_findings", "run"]
+__all__ = ["ALLOWLIST_RELPATH", "CheckError", "batch_members", "check",
+           "changed_product_files", "env_flag_findings", "load_allowlist",
+           "prior_art_findings", "prior_art_text", "run"]
