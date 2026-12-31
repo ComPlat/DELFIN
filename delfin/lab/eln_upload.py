@@ -243,9 +243,12 @@ def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
     what will happen, where, and the skipped steps are reported in the refusal
     list of the same document.
     """
-    from . import chemotion
+    from . import chemotion, record
 
-    model = chemotion.build_import(rec)          # ONE model, the file's too
+    model = record.to_chemotion(rec)             # ONE model, the file's too
+    # The wrapper is a pure delegation, so the model carries no marker of
+    # the route that built it; the wire is proven by tests/test_a_wire_x6.py,
+    # which swaps the delegation target and watches this call site follow.
     seq = chemotion.request_sequence(model, collection_id)
     requests, refused = [], []
     for n, req in enumerate(seq, start=1):
