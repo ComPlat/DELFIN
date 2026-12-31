@@ -1,7 +1,8 @@
 """ETKDG ensemble builder: RDKit ETKDGv3 + MMFF94s for metal-free SMILES.
 
-AUTO's organic route builds with this when ``AUTO_ORGANIC_ROUTE=yes``
-(delfin/common/auto_builder.py reads the switch); the funnel reaches it as
+AUTO's organic route builds with this for a metal-free SMILES (``AUTO_ORGANIC_ROUTE``,
+on by default since 31.12.2026, ``no`` in the CONTROL switches it off;
+delfin/common/auto_builder.py reads the switch); the funnel reaches it as
 ``etkdg`` through :func:`delfin.common.external_builders.build_frames`, the
 same registry every constructor answers through.
 

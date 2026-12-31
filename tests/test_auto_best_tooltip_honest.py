@@ -19,12 +19,21 @@ SOURCE = inspect.getsource(se)
 def test_auto_tooltip_names_the_preview_and_the_job():
     assert "Press BUILD for" in SOURCE, (
         "the AUTO tooltip must say what BUILD previews")
-    assert "best MANTA of that pair" in SOURCE, (
+    assert "The preview here draws the best MANTA only" in SOURCE, (
         "the AUTO tooltip must name the preview as a best-MANTA manifold")
     assert "The preview here draws" in SOURCE, (
         "the AUTO tooltip must separate the dashboard preview from the job build")
     assert "build the SMILES with the measured builder pair" not in SOURCE, (
         "the tooltip must not promise the preview builds the funnel pair")
+
+
+def test_auto_tooltip_says_what_the_job_builds_for_an_organic_smiles():
+    # Since 31.12.2026 AUTO builds a metal-free SMILES ETKDG first
+    # (AUTO_ORGANIC_ROUTE on by default); the tooltip must not promise the
+    # metal pair for it, and must say the preview is another frame.
+    assert "metal-free SMILES with ETKDG first" in SOURCE
+    assert "the job usually passes on another frame" in SOURCE
+    assert "AUTO: the job builds the measured builder pair (MANTA2 + " not in SOURCE
 
 
 def test_best_tooltip_stays_honest():

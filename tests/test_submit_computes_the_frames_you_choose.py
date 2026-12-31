@@ -167,6 +167,46 @@ def test_the_start_smiles_goes_with_the_builders_converter(tab, capsys):
     assert 'smiles_converter=QUICK' not in refs['control_widget'].value
 
 
+@pytest.mark.parametrize('preview', ['CONVERT', 'UFF'])
+def test_a_preview_with_the_start_smiles_sends_the_controls_builder(tab, capsys, preview):
+    # Convert and Convert + UFF are previews only (31.12.2026): a job sent from
+    # them with 'Start SMILES' builds with the CONTROL's own builder -- the
+    # tab's template leaves the line open and PRESET=STANDARD fills AUTO --
+    # never with NORMAL, which built something other than the preview.
+    refs, ctx = tab
+    _built(refs)
+    refs['build_method'].value = preview
+    compute = refs['compute']
+    compute.buttons['smiles'].value = True
+    refs['handle_submit'](object())
+    assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+    assert (ctx.calc_dir / 'w' / 'input.txt').read_text().strip() == 'O'
+    control = (ctx.calc_dir / 'w' / 'CONTROL.txt').read_text()
+    lines = [ln.strip() for ln in control.splitlines()
+             if ln.strip().startswith('smiles_converter=')]
+    assert lines == ['smiles_converter=AUTO'], lines
+    assert 'smiles_converter=NORMAL' not in control
+
+
+def test_a_preview_on_an_open_line_without_preset_is_refused_visibly(tab, capsys):
+    # The edge case of an old or own template: no PRESET, the builder line a
+    # choice list.  A preview writes nothing, and the CONTROL check refuses the
+    # open line before anything is sent -- no silent NORMAL build.
+    refs, ctx = tab
+    text = refs['control_widget'].value
+    text = '\n'.join(ln for ln in text.splitlines()
+                     if not ln.strip().startswith(('PRESET=', 'SELECTION=')))
+    text = set_control_value(text, 'smiles_converter', '[AUTO|BEST|MANTA]')
+    refs['control_widget'].value = text
+    _built(refs)
+    refs['build_method'].value = 'CONVERT'
+    refs['compute'].buttons['smiles'].value = True
+    refs['handle_submit'](object())
+    out = _out(refs, capsys)
+    assert ctx.backend.calls == []
+    assert 'SMILES_CONVERTER' in out and 'must be set' in out, out
+
+
 def test_an_edit_stays_with_its_frame_and_is_what_is_sent(tab, capsys):
     refs, ctx = tab
     _built(refs)

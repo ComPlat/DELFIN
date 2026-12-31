@@ -16,7 +16,9 @@ A metal-free SMILES takes the organic route (``AUTO_ORGANIC_ROUTE``, on by
 default since 31.12.2026): ETKDG builds first, MANTA2 and Molassembler stay as
 comparison arms, and Molassembler is left out when the SMILES sets R/S or E/Z
 (it enumerates every stereoisomer and does not keep the declared one).
-``AUTO_ORGANIC_ROUTE=no`` gives the route AUTO had before, tool for tool.
+``AUTO_ORGANIC_ROUTE=no`` in the CONTROL gives the route AUTO had before, tool
+for tool.  The funnel passes the CONTROL's keys, so the process environment
+does not reach the switch in a job: the freeze leg is the CONTROL line.
 
 :func:`route_constructors` (also reachable as ``route``) is the one place that
 names the tools; :data:`RULE_TABLE_VERSION` changes with it.  It is not
@@ -52,8 +54,8 @@ __all__ = [
 RULE_TABLE_VERSION = "auto-2026-12-31"
 
 #: The organic route's switch, ON by default (user, 31.12.2026, measured on 200
-#: COD organics: first frame <= 0.5 A from the crystal +8 points, hard picks -2
-#: points, stereo unchanged).  ``AUTO_ORGANIC_ROUTE=no`` gives every route AUTO
+#: COD organics: first frame <= 0.5 A from the crystal +8 points, 21 won / 5 lost;
+#: hard picks 4 -> 0, stereo unchanged).  ``AUTO_ORGANIC_ROUTE=no`` gives every route AUTO
 #: returned before the switch existed, tool for tool; with a metal nothing
 #: changes either way.  On, a metal-free SMILES builds ETKDG first; the rest of
 #: the route stays as comparison arms.
@@ -67,10 +69,10 @@ _ORGANIC_ROUTE_OFF = ("no", "false", "0", "off", "n")
 PAIR = ("manta2", "molassembler")
 
 #: Among frames WEDDELL rates equal, the earlier tool here comes first.
-#: AUTO_ORGANIC_ROUTE=yes puts "etkdg" first in the route for a metal-free
-#: SMILES; this table ranks it first among equals too, so the organic route's
-#: ensemble leads the pool the same way (auto_builder.route appends the
-#: measured pair behind it as the comparison arms).
+#: The organic route (AUTO_ORGANIC_ROUTE, on by default) puts "etkdg" first
+#: for a metal-free SMILES; this table ranks it first among equals too, so the
+#: organic route's ensemble leads the pool the same way (auto_builder.route
+#: appends the measured pair behind it as the comparison arms).
 TOOL_PREFERENCE = ("etkdg", "manta2", "molassembler", "rxembed", "normal")
 
 #: What a tool that is missing or fails on a molecule hands over to, in order.
@@ -137,8 +139,10 @@ def installed_tools(tools: Iterable[str] = ("manta2", "molassembler", "rxembed",
 
 def _organic_route_yes(environ: Optional[Mapping[str, str]] = None) -> bool:
     """Whether the organic route is on: unless ``AUTO_ORGANIC_ROUTE`` says no
-    (absent and empty mean the default, on).  The funnel passes the CONTROL's
-    keys as *environ*; without it the process environment is read."""
+    (absent and empty mean the default, on; any other value, also one the
+    validator would refuse, reads as on).  The funnel passes the CONTROL's
+    keys as *environ* (the process environment is then not read); without it
+    the process environment is read."""
     env = os.environ if environ is None else environ
     return str(env.get(ORGANIC_ROUTE) or "").strip().lower() not in _ORGANIC_ROUTE_OFF
 
@@ -177,9 +181,10 @@ def organic_left_out(smiles: str, environ: Optional[Mapping[str, str]] = None) -
 def route_constructors(smiles: str, installed: Sequence[str], thorough: bool = False,
                        *, note: Optional[Callable[[str], None]] = None,
                        environ: Optional[Mapping[str, str]] = None) -> List[str]:
-    """The constructors that build *smiles* under AUTO, MANTA2 first.
+    """The constructors that build *smiles* under AUTO, in their order.
 
-    Every class: MANTA2 + Molassembler.  ``thorough`` and CN >= 7 or a hapto
+    A metal complex, and every SMILES with the organic route off: MANTA2 +
+    Molassembler, MANTA2 first.  ``thorough`` and CN >= 7 or a hapto
     ligand: rxembed as well, when installed.  A missing Molassembler is replaced
     by rxembed when that is installed (MANTA2 alone otherwise); *note* receives
     one sentence per substitution.

@@ -78,7 +78,8 @@ def read_toggles(control_text: str) -> Dict[str, str]:
     value the sentence can name (it then says "as in CONTROL").
 
     Reads only. ``build`` is the builder the CONTROL's own ``smiles_converter``
-    names (NORMAL is CONVERT); ``selection`` the PRESET it holds (FAST,
+    names (NORMAL, the line Convert wrote before Convert became a preview
+    only, names none and reads 'custom'); ``selection`` the PRESET it holds (FAST,
     STANDARD, THOROUGH), 'off' for SELECTION=NONE; ``goat`` 'on' for
     global_optimizer=GOAT, 'off' for none; ``top_k`` SELECTION_TOP_K raw.
     """
