@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -592,10 +593,307 @@ def format_for_display(record: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# verify-root: the read-only integrity check over a tree of provenance records
+# ---------------------------------------------------------------------------
+
+#: Most records one ``verify-root`` walk inspects.  A root that holds more is
+#: not "partly checked" -- the cap bites, the report says so and the exit is
+#: non-zero, because a truncated list that does not say it was truncated
+#: reads as a complete one.
+_VERIFY_MAX_RECORDS = 200
+
+#: Per-file byte cap for hashing, the same precedent the bundle scan uses
+#: (delfin/repro_bundle.py ``_MAX_SCAN_BYTES``): a file above it is reported
+#: unverifiable, never skipped in silence.  Hashing itself streams in 1 MiB
+#: blocks (``cbatch_sha256_file``), so memory stays bounded at any size.
+_VERIFY_MAX_FILE_BYTES = 256 * 1024 * 1024
+
+#: The record file names the walk recognises: a run record, a repro bundle
+#: manifest, a session run manifest.
+_VERIFY_RECORD_NAMES = (PROVENANCE_FILE, "ro-crate-metadata.json")
+
+_VERIFY_MANIFEST_SUFFIX = ".manifest.json"
+
+
+def _verify_plain(text: str) -> str:
+    """A disk- or record-derived name safe to print: control characters gone.
+
+    Same rule the bundle scan follows (delfin/repro_bundle.py ``_plain_name``):
+    a record under a root is untrusted input, and a file name can carry a
+    terminal escape (ESC, an OSC 52, a CR that forges a report line) which
+    would reach the operator's terminal through the report.
+    """
+    try:
+        from delfin.agent.repl_render import strip_control
+        text = strip_control(str(text))
+    except Exception:
+        text = "".join(c for c in str(text) if c.isprintable())
+    return "".join(c for c in text if not (ord(c) < 32 or 0x7F <= ord(c) <= 0x9F))
+
+
+def _verify_name_has_control(text: str) -> bool:
+    return any(ord(c) < 32 or 0x7F <= ord(c) <= 0x9F for c in str(text))
+
+
+def _verify_contained(base: Path, rel: str) -> bool:
+    """True when ``base / rel`` stays inside ``base`` and is not a symlink.
+
+    The path comes from a record, which is a file like any other: an absolute
+    path, a ``..``, or a symlink anywhere along the way (a linked parent
+    directory, not only the file) would hash a file outside the root — an
+    existence and content oracle.  Same rule the bundle export follows
+    (delfin/repro_bundle.py ``_inside_run``); here the answer is a verdict,
+    not a raise: the caller reports the path unverifiable.
+    """
+    if not rel or isinstance(rel, bool) or not isinstance(rel, str):
+        return False
+    if _verify_name_has_control(rel) or Path(rel).is_absolute():
+        return False
+    if "\\" in rel:
+        return False
+    parts = Path(rel).parts
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        return False
+    here = base
+    try:
+        for part in parts:
+            here = here / part
+            if here.is_symlink():
+                return False
+        here.resolve().relative_to(base.resolve())
+    except (OSError, RuntimeError, ValueError):
+        # A hostile record path can make the filesystem itself refuse to
+        # probe it: ENAMETOOLONG (errno 36) is not in pathlib's ignore list,
+        # so is_symlink RAISES instead of answering False (measured on
+        # CPython 3.11).  The refusal is part of the containment decision,
+        # never a crash of the walk and never a probe of what lies there.
+        return False
+    return True
+
+
+def _verify_check_one(base: Path, rel: str, stored: str,
+                      findings: list, counts: dict) -> None:
+    """Re-hash one referenced file; append one finding line and one count."""
+    label = f"{_verify_plain(str(base))}/{_verify_plain(rel)}"
+    if stored is None or not isinstance(stored, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", stored):
+        counts["unverifiable"] += 1
+        findings.append(f"unverifiable {label}: record carries no sha256")
+        return
+    if not _verify_contained(base, rel):
+        counts["unverifiable"] += 1
+        findings.append(f"unverifiable {label}: path leaves the root, is a "
+                        "symlink, or carries a control character; refusing "
+                        "to hash what it points at")
+        return
+    path = base / rel
+    if not path.is_file():
+        counts["missing"] += 1
+        findings.append(f"missing {label}: referenced file is not there "
+                        f"(stored sha256={stored})")
+        return
+    try:
+        if path.stat().st_size > _VERIFY_MAX_FILE_BYTES:
+            raise ValueError("file exceeds the hash cap")
+        current = cbatch_sha256_file(path)
+    except (OSError, ValueError) as exc:
+        counts["unverifiable"] += 1
+        findings.append(f"unverifiable {label}: {exc}")
+        return
+    if current != stored:
+        counts["changed"] += 1
+        findings.append(f"changed {label}: stored sha256 {stored}, now {current}")
+    else:
+        counts["checked"] += 1
+
+
+def _verify_run_record(record: dict, result_dir: Path,
+                       findings: list, counts: dict) -> None:
+    """One PROVENANCE.json: every ``input_files[].sha256`` against disk."""
+    entries = record.get("input_files")
+    if not isinstance(entries, list):
+        counts["unverifiable"] += 1
+        findings.append(f"unverifiable {_verify_plain(str(result_dir))}: "
+                        "record has no input_files list")
+        return
+    for entry in entries:
+        rel = entry.get("path") if isinstance(entry, dict) else None
+        stored = entry.get("sha256") if isinstance(entry, dict) else None
+        if not isinstance(rel, str):
+            counts["unverifiable"] += 1
+            findings.append(f"unverifiable {_verify_plain(str(result_dir))}: "
+                            "input_files entry has no path")
+            continue
+        _verify_check_one(result_dir, rel, stored, findings, counts)
+
+
+def _verify_bundle(bundle_dir: Path, findings: list, counts: dict) -> None:
+    """One ro-crate bundle: every stored input and output against disk.
+
+    The reader (delfin/repro_bundle.load_bundle) refuses a bundle of an
+    unknown schema or with a manifest path outside the bundle; a refusal
+    here is one unverifiable record, not a crash of the walk.
+    """
+    from delfin.repro_bundle import load_bundle
+
+    try:
+        loaded = load_bundle(bundle_dir)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        counts["unverifiable"] += 1
+        findings.append(f"unverifiable {_verify_plain(str(bundle_dir))}: "
+                        f"bundle refused ({_verify_plain(str(exc))})")
+        return
+    crate = loaded["crate"]
+    root = loaded["root"]
+    for key in ("inputs", "outputs"):
+        for row in crate.get(key) or []:
+            rel = row.get("path")
+            stored = row.get("sha256")
+            if not isinstance(rel, str):
+                counts["unverifiable"] += 1
+                findings.append(f"unverifiable {_verify_plain(str(bundle_dir))}: "
+                                f"{key} entry has no path")
+                continue
+            _verify_check_one(root, rel, stored, findings, counts)
+
+
+def _verify_run_manifest(manifest_path: Path, findings: list,
+                         counts: dict) -> None:
+    """One session run manifest: every workspace digest against disk.
+
+    The manifest stores absolute workspace roots (run_manifest._workspace);
+    the check re-hashes the file it names and compares.  A root that no
+    longer exists makes every referenced file missing, which is the honest
+    verdict: the evidence the run claimed is not where the record says.
+    """
+    from delfin.agent.run_manifest import SCHEMA as MANIFEST_SCHEMA
+    from delfin.agent.run_manifest import read as read_manifest
+
+    manifest = read_manifest(manifest_path)
+    if manifest is None:
+        counts["unverifiable"] += 1
+        findings.append(f"unverifiable {_verify_plain(str(manifest_path))}: "
+                        f"not a readable schema-{MANIFEST_SCHEMA} manifest")
+        return
+    workspace = manifest.get("workspace") or {}
+    files = workspace.get("files")
+    if not isinstance(files, list):
+        counts["unverifiable"] += 1
+        findings.append(f"unverifiable {_verify_plain(str(manifest_path))}: "
+                        "manifest has no workspace files list")
+        return
+    ws_root = workspace.get("root")
+    base = Path(ws_root) if isinstance(ws_root, str) and ws_root else manifest_path.parent
+    for row in files:
+        if not isinstance(row, dict):
+            counts["unverifiable"] += 1
+            findings.append(f"unverifiable {_verify_plain(str(manifest_path))}: "
+                            "workspace file entry is not an object")
+            continue
+        rel = row.get("path")
+        stored = row.get("sha256")
+        if not isinstance(rel, str):
+            counts["unverifiable"] += 1
+            findings.append(f"unverifiable {_verify_plain(str(manifest_path))}: "
+                            "workspace file entry has no path")
+            continue
+        # A workspace file is checked relative to its own workspace root,
+        # not to the tree being walked: the digest is of the bytes at that
+        # path when the manifest was written.
+        _verify_check_one(base, rel, stored, findings, counts)
+
+
+def verify_root(root: str | Path) -> int:
+    """Integrity-check every provenance record under ``root``; exit 0/1/2.
+
+    Read-only: nothing is written, no link is followed out of the root, and
+    the work is bounded (``_VERIFY_MAX_RECORDS`` records, ``_VERIFY_MAX_FILE_BYTES``
+    per file, streaming hashes).  Every referenced file is re-hashed with the
+    streaming hasher and classified:
+
+    * ``changed`` — the file is there but its sha256 differs from the record;
+    * ``missing`` — the record references a file that is not there;
+    * ``unverifiable`` — the record or the path cannot be checked at all
+      (unreadable record, escaping or symlinked path, control characters,
+      oversize file, no stored digest).
+
+    Exit 0 only when at least one record was checked and nothing is changed,
+    missing or unverifiable; 1 when anything differs or the walk was bounded;
+    2 when the root itself cannot be read.  A root with no records is 1: a
+    check that found nothing to check has not passed.
+    """
+    base = Path(root)
+    if not base.is_dir():
+        print(f"verify-root: {base} is not a directory", file=sys.stderr)
+        return 2
+    findings: list[str] = []
+    counts = {"checked": 0, "changed": 0, "missing": 0, "unverifiable": 0}
+    records = 0
+    cap_hit = False
+    for dirpath, dirnames, filenames in os.walk(base):
+        # Symlinked directories are never descended into: a walk that follows
+        # them leaves the root through a link the record never named.
+        dirnames[:] = sorted(
+            d for d in dirnames if not (Path(dirpath) / d).is_symlink())
+        for name in sorted(filenames):
+            if name not in _VERIFY_RECORD_NAMES and not name.endswith(
+                    _VERIFY_MANIFEST_SUFFIX):
+                continue
+            record_path = Path(dirpath) / name
+            if record_path.is_symlink():
+                # A record reached through a link is not this root's record.
+                counts["unverifiable"] += 1
+                findings.append(f"unverifiable {_verify_plain(str(record_path))}: "
+                                "the record itself is a symbolic link; refusing "
+                                "to read what it points at")
+                continue
+            records += 1
+            if records > _VERIFY_MAX_RECORDS:
+                cap_hit = True
+                break
+            try:
+                if name == PROVENANCE_FILE:
+                    record = read_record(record_path)
+                    _verify_run_record(record, record_path.parent,
+                                       findings, counts)
+                elif name == "ro-crate-metadata.json":
+                    _verify_bundle(record_path.parent, findings, counts)
+                else:
+                    _verify_run_manifest(record_path, findings, counts)
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                counts["unverifiable"] += 1
+                findings.append(f"unverifiable {_verify_plain(str(record_path))}: "
+                                f"record unreadable ({_verify_plain(str(exc))})")
+            except Exception as exc:  # fail closed: a broken record is reported
+                counts["unverifiable"] += 1
+                findings.append(f"unverifiable {_verify_plain(str(record_path))}: "
+                                f"{type(exc).__name__}: {_verify_plain(str(exc))}")
+        if cap_hit:
+            break
+    for line in findings:
+        print(f"verify-root {line}")
+    if cap_hit:
+        print(f"verify-root: stopped at the {_VERIFY_MAX_RECORDS}-record cap; "
+              "the root holds more records and the rest are unchecked")
+    print(f"verify-root: {records} record(s), {counts['checked']} file(s) "
+          f"checked, {counts['changed']} changed, {counts['missing']} missing, "
+          f"{counts['unverifiable']} unverifiable")
+    if records == 0:
+        print("verify-root: no records found under the root", file=sys.stderr)
+        return 1
+    if cap_hit or counts["changed"] or counts["missing"] or counts["unverifiable"]:
+        return 1
+    print("verify-root OK: every referenced file matches its record")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry for ``delfin provenance <result>``; prints the record.
 
     ``<result>`` is a run folder holding PROVENANCE.json (or the file itself).
+    ``verify-root <root>`` is the read-only integrity check over every
+    provenance record under ``root`` (see ``verify_root``).
     """
     import argparse
 
@@ -611,7 +909,29 @@ def main(argv: list[str] | None = None) -> int:
         help="recompute every stored sha256 and the banner version; report "
         "each mismatch and exit non-zero when one is found",
     )
+    parser.add_argument(
+        "verify_root",
+        nargs="?",
+        const=None,
+        default=None,
+        metavar="verify-root <root>",
+        help="root directory whose provenance records to integrity-check; "
+        "pass the literal word 'verify-root' followed by the root",
+    )
     args = parser.parse_args(argv)
+    # The subcommand form: ``delfin provenance verify-root <root>``.  Both
+    # arguments are positional, so argparse assigns in order: ``result`` is
+    # the first word (the verb or the run folder) and ``verify_root`` the
+    # second (the root, when the verb is present).
+    if args.result == "verify-root":
+        if not args.verify_root:
+            print("verify-root: missing <root>", file=sys.stderr)
+            return 2
+        return verify_root(args.verify_root)
+    if args.verify_root is not None:
+        print(f"verify-root: expected the literal 'verify-root' before the "
+              f"root, got {args.verify_root!r}", file=sys.stderr)
+        return 2
     try:
         record = read_record(args.result)
     except (FileNotFoundError, ValueError) as exc:
