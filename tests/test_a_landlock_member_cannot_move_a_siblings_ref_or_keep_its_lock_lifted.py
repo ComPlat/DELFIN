@@ -607,8 +607,9 @@ def test_a_resume_that_re_adds_the_worktree_reads_the_new_registration(waves, tm
 def test_a_relaunch_snapshots_a_ref_the_snapshot_had_lost(waves):
     """A person deletes a member's branch while no other member's cage could
     have (the snapshot follows: no ref). A resume that re-makes the branch
-    takes the snapshot again at the launch; without it the ref is never
-    compared again and a sibling that moves it later escapes."""
+    takes the snapshot at the launch: a sibling running then that moves the
+    ref before the next check is caught, and the harness's own re-made
+    branch is not reported as a move outside."""
     _old_run(waves, "p11")
     _start("p11", ("a", "SLEEP=60"))
     _tick()
@@ -616,20 +617,22 @@ def test_a_relaunch_snapshots_a_ref_the_snapshot_had_lost(waves):
     subprocess.run(["rm", "-rf", str(wave.run_dir("p11") / "a")], check=True)
     _git(waves["repo"], "update-ref", "-d", "refs/heads/wave/p11/a")
     _tick()
-    assert "ref_moved_outside" in _kinds("p11")
-    _resumed("p11", "a")
-    before = _tip(waves, "wave/p11/a")
-    assert before, "fixture: the resume did not re-make the branch"
+    assert _kinds("p11").count("ref_moved_outside") == 1
     out = wave.start("p11", [{"id": t, "brief": "SLEEP=60", "base": "main",
                               "no_realrun": True} for t in ("a", "b")],
                      waves["repo"], wait=False)
     assert out["started"] == ["b"], out
+    _resumed("p11", "a")
+    before = _tip(waves, "wave/p11/a")
+    assert before, "fixture: the resume did not re-make the branch"
     _git(waves["repo"], "commit", "-q", "--allow-empty", "-m", "elsewhere")
     _git(waves["repo"], "update-ref", "refs/heads/wave/p11/a", "main")
     assert _tip(waves, "wave/p11/a") != before
     _tick()
     assert _tip(waves, "wave/p11/a") == before, "the sibling-reachable move stayed"
     assert _held("p11", "b")
+    assert _kinds("p11").count("ref_moved_outside") == 1, (
+        "the harness's re-made branch was taken for a move outside")
 
 
 @landlock_only
@@ -677,3 +680,30 @@ def test_a_member_whose_record_was_lost_keeps_its_old_name_branch(waves):
     r = subprocess.run(["git", "branch", "wave/p14/a/head", "main"], cwd=repo,
                        env=GIT_ENV, capture_output=True, text=True)
     assert r.returncode != 0, "the new name next to the old one was creatable"
+
+
+def test_a_ref_deleted_and_re_made_outside_is_guarded_again_without_a_relaunch(waves):
+    """A person deletes a member's branch (the snapshot follows: no ref) and
+    makes it again. The next check takes the new tip as the snapshot,
+    recorded as a move outside, nobody held; a sibling that moves the ref
+    after that is caught as any other move."""
+    _old_run(waves, "p15")
+    _start("p15", ("a", "SLEEP=60"))
+    _tick()
+    _git(waves["repo"], "update-ref", "-d", "refs/heads/wave/p15/a")
+    _tick()
+    _git(waves["repo"], "update-ref", "refs/heads/wave/p15/a", "main")
+    _tick()
+    assert _kinds("p15").count("ref_moved_outside") == 2, _kinds("p15")
+    assert not _held("p15", "a")
+    before = _tip(waves, "wave/p15/a")
+    out = wave.start("p15", [{"id": t, "brief": "SLEEP=60", "base": "main",
+                              "no_realrun": True} for t in ("a", "b")],
+                     waves["repo"], wait=False)
+    assert out["started"] == ["b"], out
+    _git(waves["repo"], "commit", "-q", "--allow-empty", "-m", "elsewhere")
+    _git(waves["repo"], "update-ref", "refs/heads/wave/p15/a", "main")
+    assert _tip(waves, "wave/p15/a") != before
+    _tick()
+    assert _tip(waves, "wave/p15/a") == before, "the sibling-reachable move stayed"
+    assert _held("p15", "b") and not _held("p15", "a")

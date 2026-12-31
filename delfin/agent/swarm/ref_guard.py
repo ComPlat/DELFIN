@@ -27,7 +27,8 @@ and on every tick, on both cages (one function, :func:`check_run`):
   layout member, whose ref directory holds its siblings'), the ref is put
   back from the snapshot and every such member is held. A ref nobody in a
   cage could have written moved outside the cage (a person, the operator's
-  tools): the snapshot follows it, recorded, and nobody is held.
+  tools): the snapshot follows it (a deleted ref: the tip it gets again at
+  the next check), recorded, and nobody is held.
 
 A hold is the existing one: a ``<tid>.ref_tampered`` marker carrying the
 reason (a ``wave.HOLD_MARKERS`` name, so a person's resume lifts it), one
@@ -236,7 +237,17 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
                           f"{'changed' if have else 'removed'} from inside the cage; "
                           "put back")
         # REFS: moved since the harness's snapshot?
-        if first or not s.get("sha"):
+        if first:
+            continue
+        if not s.get("sha"):
+            # The snapshot followed a deletion made outside every cage. A tip
+            # there again was made outside too (or the launch below takes it):
+            # it becomes the snapshot, so the ref is compared from here on.
+            tip = tips.get(branch, "")
+            if tip and not (launching and tid == launching["id"]):
+                s["sha"] = tip
+                wave.record(run, "ref_moved_outside", tid, ref=branch,
+                            sha=tip[:12], was="")
             continue
         prev, tip = s["sha"], tips.get(branch, "")
         if tip == prev:
