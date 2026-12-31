@@ -66,3 +66,24 @@ def test_the_cube_is_requested_for_and_named_after_that_density(tmp_path: Path, 
     cube = esp._state_esp_cube(gbw, "S1")
     assert sent == ["1\n43\nS1.cispre.singlet.iroot1\n"]
     assert cube == tmp_path / "S1.cispre.singlet.iroot1.esp.cube"
+
+
+@pytest.mark.parametrize(
+    "state, densities, expected",
+    [
+        # a root switch under followiroot: two relaxed densities, which one
+        # belongs to the final geometry is not known -> never guessed
+        ("S1", ["S1.cispre.singlet.iroot1", "S1.cispre.singlet.iroot2", "S1.scfp"], "S1.scfp"),
+        # the one relaxed density of the right multiplicity under another root
+        # number is the root ORCA followed
+        ("S1", ["S1.cispre.singlet.iroot2", "S1.scfp"], "S1.cispre.singlet.iroot2"),
+        # the only relaxed density is of the other multiplicity -> not this state
+        ("S1", ["S1.cispre.triplet.iroot1", "S1.scfp"], "S1.scfp"),
+        ("T1", ["T1.cispre.singlet.iroot1", "T1.scfp"], "T1.scfp"),
+    ],
+)
+def test_a_relaxed_density_is_never_guessed(tmp_path: Path, caplog, state, densities, expected):
+    gbw = _job(tmp_path, state, densities)
+    with caplog.at_level("WARNING"):
+        assert esp._state_density_name(gbw, state) == expected
+    assert any("ESP of" in r.getMessage() for r in caplog.records)

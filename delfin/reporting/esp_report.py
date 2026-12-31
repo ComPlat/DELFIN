@@ -938,6 +938,13 @@ def _state_density_name(gbw: Path, state_name: Optional[str] = None) -> str:
     That one is used when the job stored it (user decision 2026-12-26).
     Every other state (S0, deltaSCF and UKS states, whose orbitals are the
     state's own) uses ``<stem>.scfp``.
+
+    It is never guessed: when the job recorded more than one relaxed density
+    (a root switch under followiroot can leave an earlier root's density from
+    an earlier geometry next to the final one), or only one of the other
+    multiplicity, the ESP stays on ``<stem>.scfp`` and a warning says so.
+    A single relaxed density of the right multiplicity under another root
+    number is the followed root and is used, with a warning naming it.
     """
     scf = f"{gbw.stem}.scfp"
     match = re.fullmatch(r"([ST])(\d+)", str(state_name or gbw.stem).strip().upper())
@@ -945,12 +952,29 @@ def _state_density_name(gbw: Path, state_name: Optional[str] = None) -> str:
         return scf
     excited = [n for n in _recorded_density_names(gbw)
                if n.startswith(f"{gbw.stem}.cispre.")]
+    if not excited:
+        return scf
     multiplicity = "singlet" if match.group(1) == "S" else "triplet"
     wanted = f"{gbw.stem}.cispre.{multiplicity}.iroot{int(match.group(2))}"
-    if wanted in excited:
+    if len(excited) > 1:
+        logger.warning(
+            "ESP of %s: the job recorded %d relaxed densities (%s), so which one "
+            "belongs to the final geometry is not known; the ESP is drawn from "
+            "%s (ground-state density at this geometry)",
+            gbw.stem, len(excited), ", ".join(excited), scf)
+        return scf
+    only = excited[0]
+    if only == wanted:
         return wanted
-    if len(excited) == 1:
-        return excited[0]
+    if only.startswith(f"{gbw.stem}.cispre.{multiplicity}."):
+        logger.warning(
+            "ESP of %s: the relaxed density is %s, not %s (the root ORCA "
+            "followed); the ESP is drawn from it", gbw.stem, only, wanted)
+        return only
+    logger.warning(
+        "ESP of %s: the only relaxed density is %s, of the other multiplicity; "
+        "the ESP is drawn from %s (ground-state density at this geometry)",
+        gbw.stem, only, scf)
     return scf
 
 
