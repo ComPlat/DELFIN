@@ -3,8 +3,9 @@
 Input: the session's permissions, its resolved write roots and the home
 directory, at the moment ``api_client._bash_isolation_argv`` builds the argv
 of a shell command. Output: the bubblewrap masks placed after every bind
-(:func:`bwrap_masks`), the workspace configuration bound read-only in
-``bypassPermissions`` (:func:`readonly_configs`), and, on a host whose layer
+(:func:`bwrap_masks`), the protected paths -- the workspace configuration
+and the agent's own sources -- bound read-only in ``bypassPermissions``
+(:func:`readonly_protected`), and, on a host whose layer
 cannot hide a path inside a write root (Landlock, Seatbelt), the refusal of
 a bypass command that would need it (:func:`unheld_by_layer`).
 
@@ -101,9 +102,6 @@ RACY_S = 2.0
 #: The largest file whose bytes are hashed for the HEAD exemption or read
 #: for the certificate check; a bigger one is masked.
 _HASH_LIMIT = 64 * 1024 * 1024
-
-#: The configuration DELFIN reads from a workspace as commands or trust.
-_CONFIG_HEAD = ".delfin"
 
 _CERT_SUFFIXES = (".pem", ".crt")
 
@@ -424,23 +422,39 @@ def _record_once(key: str, detail: str) -> None:
                     blocked=True)
 
 
-def readonly_configs(perms, roots: Iterable[str]) -> list[str]:
-    """The existing workspace configuration under ``.delfin`` (and
-    ``.delfin_settings.json``) that the protected globs name, under each
-    root, resolved. These are bound read-only in a bypass cage; one that
-    does not exist yet is not created here (``workspace_trust`` withholds
-    a definition it has not seen trusted). Raises :class:`CageIncomplete`
-    when the list cannot be built."""
+def protected_literals(perms) -> list[str]:
+    """The entries of ``perms.path_protected_globs`` that name one path:
+    each stripped of its leading ``**/`` and trailing ``/**``, those still
+    holding a wildcard dropped; sorted, once each. The one expansion of the
+    protected list into paths: the caged admission's read-only list
+    (``api_client._caged_readonly_paths``) and :func:`readonly_protected`
+    both read it."""
+    rels: set[str] = set()
+    for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
+        lit = _literal(g)
+        if lit and not any(ch in lit for ch in "*?["):
+            rels.add(lit)
+    return sorted(rels)
+
+
+def readonly_protected(perms, roots: Iterable[str]) -> list[str]:
+    """The existing paths under each root that :func:`protected_literals`
+    names, resolved: bound read-only in a bypass cage. The protected list
+    needs a confirm in every mode, and the text gate sees only a literal
+    target; a glob, ``find -exec`` or an interpreter builds one it does not
+    see (measured: ``sed -i ... delfin/agent/api_client*.py`` rewrote the
+    file in bypass). ``.git`` is left out, a directory or a worktree's
+    link file: git's metadata has its own binds (a commit writes there),
+    and held here it would count for :func:`unheld_by_layer`, refusing
+    every Landlock member in a linked worktree. A path that does not exist
+    yet is not created here (``workspace_trust`` withholds a definition it
+    has not seen trusted). Raises :class:`CageIncomplete` when the list
+    cannot be built."""
     try:
-        rels: set[str] = set()
-        for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
-            lit = _literal(g)
-            if (lit and not any(ch in lit for ch in "*?[")
-                    and lit.split("/", 1)[0].startswith(_CONFIG_HEAD)):
-                rels.add(lit)
+        rels = [r for r in protected_literals(perms) if r != ".git"]
         out: list[str] = []
         for root in roots:
-            for rel in sorted(rels):
+            for rel in rels:
                 p = os.path.join(str(root), rel)
                 if os.path.lexists(p):
                     real = os.path.realpath(p)
@@ -448,7 +462,7 @@ def readonly_configs(perms, roots: Iterable[str]) -> list[str]:
                         out.append(real)
         return out
     except Exception as exc:
-        raise CageIncomplete(f"the workspace configuration list: "
+        raise CageIncomplete(f"the protected path list: "
                              f"{type(exc).__name__}: {exc}") from exc
 
 
@@ -586,19 +600,21 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     """Why a bypass command cannot run under a layer that cannot hide a
     path inside a write root (Landlock, Seatbelt), or "".
 
-    Landlock only grants: hiding a file inside a write root grants that
-    root entry by entry, and nothing a command then creates there is
-    readable or writable. So where this workspace holds secret files or
-    DELFIN configuration that the bubblewrap cage would mask, a bypass
-    command
-    is refused (said once as a security event), and
+    Landlock only grants: hiding a file inside a write root, or holding
+    one read-only there, grants that root entry by entry, and nothing a
+    command then creates there is readable or writable. Seatbelt's write
+    denies are path rules, and that a rename of a parent directory cannot
+    walk past one is measured on no host these tests run on. So where this
+    workspace holds secret files or protected paths
+    (:func:`readonly_protected`) that the bubblewrap cage would mask or
+    hold, a bypass command is refused (said once as a security event), and
     ``isolation_posture.apply_at_start`` starts such a session in a mode
     that asks. Raises :class:`CageIncomplete` when it cannot tell."""
     if not applies(perms):
         return ""
     roots = list(roots)
     try:
-        held = secret_paths(perms, roots) + readonly_configs(perms, roots)
+        held = secret_paths(perms, roots) + readonly_protected(perms, roots)
         # A home store inside a root raises here (home_stores), as does a
         # list that cannot be built: the refusal with its event.
         home_stores(perms, roots)
@@ -611,7 +627,7 @@ def unheld_by_layer(perms, roots: Iterable[str]) -> str:
     names = ", ".join(os.path.basename(p) for p in held[:4])
     reason = (
         "this host has no bubblewrap, and its layer (Landlock or Seatbelt) "
-        "cannot hide the secret files or hold the DELFIN configuration "
+        "cannot hide the secret files or hold the protected files "
         f"inside the workspace ({names}{', ...' if len(held) > 4 else ''}) "
         "without breaking every new file there, so bypassPermissions runs "
         "no command in this workspace. Ask the user to switch to a mode "
