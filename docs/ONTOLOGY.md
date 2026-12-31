@@ -66,6 +66,20 @@ Error only for the physically impossible or the inconsistent; everything
 else is a warning (E3 — the same cut as today's lint). Rules themselves
 are step 2; the fields they need exist here.
 
+The seven step-2 result adapters (adapters.py, this wave) now turn the
+result readers' own objects into ontology values with the units their
+readers state; each row's Today column names the adapter that reads it:
+
+| Result type | Reader | Adapter | Kind / axis, unit |
+|---|---|---|---|
+| NMR shieldings | `nmr_spectrum.parse_nmr_orca` | `nmr_spectrum_from_nmr_result` | Spectrum, `chemical_shift`, ppm (TMS ref a condition) |
+| UV-vis transitions | `uv_vis_spectrum.parse_absorption_spectrum` | `uv_vis_spectrum_from_transitions` | Spectrum, `transition_energy` in eV, `oscillator_strength` in 1 |
+| IR modes | `ir_spectrum.parse_ir_spectrum` | `ir_spectrum_from_modes` | Spectrum, wavenumber cm-1, `infrared_intensity` km/mol |
+| redox potentials | `cli_calculations.calculate_redox_potentials` / `select_final_potentials` | `redox_potential_property` | Property, `redox_potential`, V (reference electrode a condition; None and unnamed reference refused) |
+| OCCUPIER spin contamination | `occupier._orca_s2_deviation` | `spin_contamination_property` | Property, `spin_contamination`, 1 (None refused) |
+| CREST ensemble | `crest_ensemble.parse_ensemble` | `conformer_ensemble_from_crest_frames` | ConformerEnsemble (weights only at a stated T, via `boltzmann_weights`) |
+| energetic span | `gibbs_profile.analysis.energetic_span` | `energetic_span_property` | Property, `energetic_span`, kcal/mol (TDTS/TDI conditions) |
+
 | Rule | Kind | Today |
 |---|---|---|
 | Frequencies only on a geometry optimised with the same method | consistency | partial |
