@@ -1,0 +1,12 @@
+# Reviewed exceptions of the prior-art check (.github/ci/prior_art_check.py).
+#
+# One TAB-separated row per accepted finding:
+#
+#     <existing definition name or flag><TAB><why the second one is deliberate>
+#
+# The key is the EXISTING definition's name (or the new flag), as the FAIL
+# line names it. A row without a reason fails the check; a row whose name is
+# no longer in the tree is reported as stale -- delete it, or it would cover
+# a future finding. Naming the existing definition under '## Prior art' in
+# the pull request description is the usual answer; a row here is for a
+# twin that every later pull request would otherwise have to explain again.
