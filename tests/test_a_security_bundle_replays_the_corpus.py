@@ -246,3 +246,28 @@ def test_median_over_the_cap_raises_and_under_it_does_not(monkeypatch):
     got = SR.median_runtime(Path("."), repeats=3)
     assert got < SR.MAX_CORPUS_REPLAY_S
     assert got > 0.0
+
+    # Boundary kill for :258 swap_operator (`>` -> `>=`): the two operators
+    # differ ONLY when the median equals the cap exactly -- healthy `>` does
+    # not raise there, the mutant does. A fake clock replaces SR's ``time``
+    # name (the mutated line resolves ``time.monotonic`` through the module),
+    # advancing exactly the cap per call; two calls per repeat make every
+    # repeat measure exactly the cap, so the median IS the cap and the
+    # mutated comparison alone decides -- no sleeping, machine-independent.
+    class FakeClock:
+        def __init__(self, step):
+            self.step = step
+            self.now = 0.0
+
+        def monotonic(self):
+            self.now += self.step
+            return self.now
+
+    fake = FakeClock(SR.MAX_CORPUS_REPLAY_S)
+    monkeypatch.setattr(SR, "time", fake)
+    monkeypatch.setattr(SR, "replay_rows", lambda rows, ws, repo, **kw: [])
+    at_cap = SR.median_runtime(Path("."), repeats=3)
+    # healthy `>`: a median AT the cap is NOT over it -- `>=` would have
+    # raised, so this line is what kills swap_operator
+    assert at_cap >= SR.MAX_CORPUS_REPLAY_S - 1e-9
+    assert not at_cap > SR.MAX_CORPUS_REPLAY_S
