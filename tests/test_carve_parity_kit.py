@@ -404,6 +404,104 @@ def test_an_import_from_another_module_under_the_same_name(repo):
 
 
 # -------------------------------------------------------------------------
+# compare: what the second draft let through (each probe ran on a real
+# interpreter: the behaviour differs, the kit said "identical")
+
+
+def _mini(tmp_path, base_old: str, new: str, tree_old: str) -> Path:
+    """A second synthetic repo for plants that need their own old module."""
+    root = tmp_path / "mini"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "pkg" / "old.py").write_text(base_old)
+    _git(root, "init", "-q")
+    _git(root, "add", "pkg")
+    _git(root, "commit", "-qm", "base")
+    (root / "pkg" / "old.py").write_text(tree_old)
+    (root / "pkg" / "new.py").write_text(new)
+    return root
+
+
+DC_HEAD = "from __future__ import annotations\nimport dataclasses\n"
+DC_CLASS = ("@dataclasses.dataclass\nclass D:\n    x: int = 0\n"
+            "    LIMIT: ClassVar[int] = 5\n")
+
+
+def test_a_class_body_annotation_the_new_module_cannot_resolve(tmp_path):
+    """Under ``from __future__ import annotations`` the symbol table does not
+    list annotation names. ``dataclass`` still resolves ``ClassVar`` in the
+    class's module: without the import there, ``LIMIT`` becomes a field."""
+    root = _mini(tmp_path,
+                 DC_HEAD + "from typing import ClassVar\n" + DC_CLASS,
+                 DC_HEAD + DC_CLASS,
+                 DC_HEAD + "from typing import ClassVar\nfrom pkg.new import D\n")
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["D"], cwd=str(root))
+    assert rep["identical"] is False
+    assert _bad(rep)["D"][0].startswith("ClassVar: base: typing.ClassVar (imported)")
+
+
+NS_BASE = '''\
+import sys
+LIMIT = 1
+
+
+def configure(v):
+    globals()["LIMIT"] = v
+
+
+def configure_any(**kw):
+    setattr(sys.modules[__name__], next(iter(kw)), kw.popitem()[1])
+
+
+def f():
+    return LIMIT
+'''
+NS_NEW = "LIMIT = 1\n\n\ndef f():\n    return LIMIT\n"
+NS_TREE = NS_BASE.replace("LIMIT = 1\n", "from pkg.new import LIMIT, f\n").replace(
+    "\n\ndef f():\n    return LIMIT\n", "")
+
+
+def test_a_moved_name_rebound_through_the_module_namespace(tmp_path):
+    """``globals()[name] = v`` and ``setattr(sys.modules[__name__], ...)``
+    rebind the old module's copy, which the moved ``f`` no longer reads."""
+    root = _mini(tmp_path, NS_BASE, NS_NEW, NS_TREE)
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["LIMIT", "f"], cwd=str(root))
+    assert rep["identical"] is False
+    assert rep["rebound"] == [
+        "LIMIT: rebound at run time by pkg.old.['configure', 'configure_any']; "
+        "the re-export in pkg.old goes stale",
+        # the computed name may rebind any moved name
+        "f: rebound at run time by pkg.old.['configure_any']; "
+        "the re-export in pkg.old goes stale"]
+    assert set(_bad(rep)) == {"LIMIT", "f"}
+
+
+def test_a_namespace_snapshot_taken_before_the_reexport(tmp_path):
+    """``__all__`` built from ``dir()`` sees only what is bound above it: a
+    re-export placed below it drops the moved name from ``import *``."""
+    root = _mini(tmp_path,
+                 'def f():\n    return 1\n\n\n__all__ = [n for n in dir() if n[0] != "_"]\n',
+                 "def f():\n    return 1\n",
+                 '__all__ = [n for n in dir() if n[0] != "_"]\nfrom pkg.new import f\n')
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["f"], cwd=str(root))
+    assert rep["identical"] is False
+    assert rep["namespace_snapshots"] == [
+        "pkg/old.py:1 __all__ = [n for n in dir() if n[0] != '_']"]
+
+
+def test_a_moved_assignment_that_calls_code_is_listed(tmp_path):
+    """``A = register("a")`` now runs when the new module is imported. The
+    kit cannot order that against the old module's statements; it lists
+    the assignment so the claim "identical" is read with it."""
+    root = _mini(tmp_path,
+                 'from pkg.reg import register\nA = register("a")\nB = register("b")\n',
+                 'from pkg.reg import register\nA = register("a")\n',
+                 'from pkg.reg import register\nB = register("b")\nfrom pkg.new import A\n')
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["A"], cwd=str(root))
+    assert rep["import_time_calls"] == ["pkg/new.py:2 A = register('a')"]
+
+
+# -------------------------------------------------------------------------
 # patch audit
 
 TEST_PATCHES = '''\
@@ -484,7 +582,28 @@ def test_h(monkeypatch, the_old):
 
 def test_i(monkeypatch):
     for owner, attr in ((old, "fetch"), (pn, "fetch")):
-        monkeypatch.setattr(owner, attr, None)  # S:old:fetch:False S:pn:fetch:True
+        monkeypatch.setattr(owner, attr, None)  # S:old:fetch:False S:pn:fetch:False
+
+
+def test_j(monkeypatch):
+    monkeypatch.setattr(target=old, name="fetch", value=None)  # S:old:fetch:False
+    monkeypatch.setattr(target="pkg.old.stays", value=None)  # S:string:stays:True
+    with mock.patch.object(target=old, attribute="fetch"):  # S:old:fetch:False
+        pass
+    with mock.patch(target="pkg.old.log"):  # S:string:log:False
+        pass
+    with mock.patch.multiple(old, **{"fetch": None}):  # S:old:?:None
+        pass
+    with mock.patch.dict(old.__dict__, fetch=None):  # S:old:fetch:False
+        pass
+
+
+def test_k():
+    from unittest.mock import patch as mp
+    with mp("pkg.old.fetch"):  # S:string:fetch:False
+        pass
+    with mp.object(old, "fetch"):  # S:old:fetch:False
+        pass
 
 
 def test_not_a_patch(client):
@@ -531,7 +650,8 @@ def test_every_patch_form_is_found_and_judged(audited):
     assert audit["unpatched"] == ["SENTINEL"]
     assert {(s.line, s.name) for s in audit["undecided"]} == {
         (_line(TEST_PATCHES, "attr_from_elsewhere, None"), "?"),
-        (_line(TEST_PATCHES, "some_module, \"fetch\""), "fetch")}
+        (_line(TEST_PATCHES, "some_module, \"fetch\""), "fetch"),
+        (_line(TEST_PATCHES, "**{"), "?")}
     assert all(s.applies is False for s in audit["not_biting"])
     assert audit["by_alias"]["string"] == TEST_PATCHES.count("S:string:")
 
@@ -542,6 +662,20 @@ def test_a_patch_on_the_reexport_names_where_the_moved_code_reads(audited):
                 if s.line == _line(TEST_PATCHES, 'setattr(old, "TIMEOUT", 0)'))
     assert (site.name, site.applies) == ("TIMEOUT", False)
     assert site.note == "pkg.old.TIMEOUT is a re-export: moved code reads it in its new module"
+
+
+def test_a_patch_on_the_new_home_misses_the_old_modules_own_readers(audited):
+    """``stays`` stayed in the old module and calls ``fetch`` through the
+    re-export: a patch on ``pkg.new.fetch`` reaches the moved callers but
+    not ``stays``, which the same patch on ``pkg.old.fetch`` reached at the
+    base."""
+    audit = patch_audit(audited, "pkg.old", ["pkg.new"], MOVED)
+    site = next(s for s in audit["sites"]
+                if s.line == _line(TEST_PATCHES, "setattr(owner, attr") and s.module == "pkg.new")
+    assert (site.name, site.applies) == ("fetch", False)
+    assert site.note == "pkg.old reads fetch through its re-export (in stays): the patch misses it"
+    assert [s.applies for s in audit["sites"]
+            if s.line == _line(TEST_PATCHES, "setattr(pn, \"TIMEOUT\"")] == [True]
 
 
 def test_unreadable_files_are_listed_not_skipped(audited):

@@ -18,6 +18,13 @@ into checks a carve cannot talk its way past:
     (registrations, ``if``/``try`` blocks, augmented assignments) are matched
     in order; a dropped, added, reordered or relocated one is reported. A
     class that differs names the members that differ as ``Class.method``.
+    Annotation names count as read (``dataclass`` and ``get_type_hints``
+    resolve them in the defining module). A name rebound at run time --
+    by ``global`` or through the namespace (``globals()[n] = v``,
+    ``setattr(sys.modules[...], n, v)``) -- is ``rebound``; a module-level
+    snapshot of the namespace (``dir()``, ``globals()``) is reported under
+    ``namespace_snapshots``, since where the re-export sits decides what it
+    holds.
 
 ``patch_audit``
     every patch in the tree that reaches the old or a new module, found on
@@ -26,9 +33,12 @@ into checks a carve cannot talk its way past:
     ``patch.object``, ``patch.dict``, ``patch.multiple`` and plain attribute
     assignment, through every import alias of the module (``import a.b as x``,
     ``from a import b``, relative imports, ``importlib.import_module``, a
-    fixture that returns the module). ``applies`` says whether the patched
-    lookup is the one the moved code reads: a patch on the old module's
-    re-export of a moved name does NOT bite, and is reported so.
+    fixture that returns the module), in positional or keyword form and
+    through an alias of ``patch``. ``applies`` says whether the patch still
+    reaches every lookup the same patch reached at the base: a patch on the
+    old module's re-export of a moved name does NOT bite the moved code,
+    and a patch on the new home does NOT bite a def that stayed in the old
+    module and reads the name through its re-export; both are reported so.
 
 ``back_refs`` / ``imports_alone``
     the new module neither names the old one in an import (absolute,
@@ -46,9 +56,13 @@ the carve set beyond "their file is unchanged against the base"
 (``external_changed``). A moved assignment whose value calls code
 (``X = register(f)``) is compared as a definition; the call now runs when the
 new module is imported, which the kit does not order against the old
-module's statements. A patch whose target the audit cannot resolve but
-whose attribute is a moved name is listed under ``undecided``, never as
-biting.
+module's statements: such assignments are listed under
+``import_time_calls``, which does not count against ``identical``. Every
+moved def gets the new module as its ``__module__``: ``repr``, pickles and
+any registry keyed by ``__module__`` see the new name, and the kit does not
+look for code that reads it. A patch whose target the audit cannot resolve
+but whose attribute is a moved name is listed under ``undecided``, never as
+biting; one whose target AND name are both unresolved is not seen.
 
 Standard library only: the kit also runs inside ``git archive`` copies of
 the tree, where no third-party package is guaranteed.
@@ -208,6 +222,7 @@ class _Module:
                 self.stars.append(_absolute(self.name, self.is_package, stmt.level, stmt.module))
         self._table = None
         self._writers = None
+        self.snapshots: list = []
         self._dumps: dict = {}
 
     @property
@@ -218,7 +233,10 @@ class _Module:
 
     @property
     def writers(self) -> dict:
-        """name -> functions that rebind it with ``global`` at run time."""
+        """name -> functions that rebind it at run time: with ``global``, or
+        through the module namespace (``globals()[name] = v``,
+        ``setattr(sys.modules[...], name, v)``). A namespace write whose
+        name is not a literal is listed under ``"*"``: it may rebind any."""
         if self._writers is None:
             out: dict = {}
             stack = [(c, c.get_name()) for c in self.table.get_children()]
@@ -229,8 +247,20 @@ class _Module:
                         if s.is_declared_global() and s.is_assigned():
                             out.setdefault(s.get_name(), set()).add(qual)
                 stack.extend((c, f"{qual}.{c.get_name()}") for c in tab.get_children())
+            self.snapshots = []
+            for name, qual, node in _namespace_uses(self.tree):
+                if name is None:
+                    if not qual:
+                        self.snapshots.append(f"{self.rel}:{node.lineno} {_short(node)}")
+                    continue
+                out.setdefault(name, set()).add(qual or "<module>")
             self._writers = {k: sorted(v) for k, v in out.items()}
         return self._writers
+
+    def writers_of(self, name: str):
+        """Writers of ``name``, the ``"*"`` ones included; None when none."""
+        w = sorted(set(self.writers.get(name, ())) | set(self.writers.get("*", ())))
+        return w or None
 
     def is_effect(self, i: int) -> bool:
         """Is top-level statement ``i`` a non-definition statement?"""
@@ -276,6 +306,63 @@ class _Module:
         return hits[0] if len(hits) == 1 else None
 
 
+_NS_MUTATORS = frozenset({"update", "setdefault", "pop", "popitem", "clear",
+                          "__setitem__", "__delitem__"})
+
+
+def _is_namespace(e) -> bool:
+    """``globals()``, ``sys.modules[...]`` or its ``__dict__``/``vars()``."""
+    if isinstance(e, ast.Call) and isinstance(e.func, ast.Name):
+        if e.func.id == "globals" and not e.args:
+            return True
+        if e.func.id == "vars" and len(e.args) == 1:
+            return _is_namespace(e.args[0])
+    if isinstance(e, ast.Attribute) and e.attr == "__dict__":
+        return _is_namespace(e.value)
+    return (isinstance(e, ast.Subscript) and isinstance(e.value, ast.Attribute)
+            and e.value.attr == "modules" and isinstance(e.value.value, ast.Name)
+            and e.value.value.id == "sys")
+
+
+def _const_str(e):
+    return e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else "*"
+
+
+def _namespace_uses(tree):
+    """(name, enclosing def, node) for every write into a module namespace
+    (name ``"*"`` when it is not a literal), and (None, enclosing def, node)
+    for every snapshot of one (``globals()``, ``dir()``, ``vars()``,
+    ``locals()`` called without arguments); enclosing def "" is module
+    level. A snapshot at module level sees only what is bound above it."""
+    out = []
+
+    def visit(node, qual, stmt):
+        for c in ast.iter_child_nodes(node):
+            q = qual
+            if isinstance(c, _DEFS):
+                q = f"{qual}.{c.name}" if qual else c.name
+            elif isinstance(c, ast.Lambda):
+                q = qual or "<lambda>"
+            top = c if stmt is None and isinstance(c, ast.stmt) else stmt
+            if isinstance(c, ast.Subscript) and isinstance(c.ctx, (ast.Store, ast.Del)) \
+                    and _is_namespace(c.value):
+                out.append((_const_str(c.slice), qual, c))
+            elif isinstance(c, ast.Call):
+                f = c.func
+                if isinstance(f, ast.Attribute) and f.attr in _NS_MUTATORS and _is_namespace(f.value):
+                    one = f.attr in ("setdefault", "pop", "__setitem__", "__delitem__")
+                    out.append((_const_str(c.args[0]) if one and c.args else "*", qual, c))
+                elif isinstance(f, ast.Name) and f.id in ("setattr", "delattr") \
+                        and len(c.args) >= 2 and _is_namespace(c.args[0]):
+                    out.append((_const_str(c.args[1]), qual, c))
+                elif isinstance(f, ast.Name) and f.id in ("globals", "dir", "vars", "locals") \
+                        and not c.args:
+                    out.append((None, qual, top if top is not None else c))
+            visit(c, q, top)
+    visit(tree, "", None)
+    return out
+
+
 def _loads(nodes) -> set:
     """Every name read in ``nodes``; an over-approximation of the module
     lookups (a local name read here resolves the same way on both sides)."""
@@ -317,8 +404,24 @@ def _table_globals(tab) -> set:
     return out
 
 
+def _annotations(node) -> list:
+    """Every annotation inside ``node``. Under ``from __future__ import
+    annotations`` the symbol table does not list their names, yet
+    ``dataclass`` (``ClassVar``, ``InitVar``) and ``get_type_hints`` resolve
+    them in the defining module."""
+    out = []
+    for n in ast.walk(node):
+        if isinstance(n, ast.AnnAssign):
+            out.append(n.annotation)
+        elif isinstance(n, ast.arg) and n.annotation is not None:
+            out.append(n.annotation)
+        elif isinstance(n, _FUNCS) and n.returns is not None:
+            out.append(n.returns)
+    return out
+
+
 def _def_free(mod: _Module, node, parent_table) -> set:
-    names = _loads(_module_scope_exprs(node))
+    names = _loads(_module_scope_exprs(node)) | _loads(_annotations(node))
     tab = mod.child_table(parent_table, node) if parent_table is not None else None
     names |= _table_globals(tab) if tab is not None else _loads([node])
     return names
@@ -485,9 +588,9 @@ class _Compare:
                 return [f"class {b.name} differs in "
                         + ", ".join(_class_member_diff(bm, bs[0], tm, ts[0]))]
             return [f"definition of {b.name} differs"]
-        if b.kind == "site" and bm.writers.get(b.name) != tm.writers.get(t.name):
-            return [f"{b.name} is rebound at run time by {tm.writers.get(t.name)}, "
-                    f"in the base by {bm.writers.get(b.name)}"]
+        if b.kind == "site" and bm.writers_of(b.name) != tm.writers_of(t.name):
+            return [f"{b.name} is rebound at run time by {tm.writers_of(t.name)}, "
+                    f"in the base by {bm.writers_of(b.name)}"]
         if bfree != tfree:
             return [f"{b.name} reads other names: base {sorted(bfree - tfree)}, "
                     f"tree {sorted(tfree - bfree)}"]
@@ -533,8 +636,10 @@ def moved_nodes_identical(base_ref, old_path, new_paths, names, cwd=None, stayed
     every other top-level name of the old module is compared with itself.
 
     Returns a report whose ``identical`` is True only when no name differs,
-    nothing is missing, duplicated, dropped, rebound or reordered, and no
+    nothing is missing, duplicated, dropped, rebound or reordered, no
+    carve-set module snapshots its namespace at module level, and no
     module outside the carve set that the compared code reads has changed.
+    ``import_time_calls`` is listed beside it, not counted.
     """
     root = Path(cwd).resolve() if cwd is not None else repo_root()
     old_rel = _rel(root, old_path)
@@ -560,7 +665,7 @@ def moved_nodes_identical(base_ref, old_path, new_paths, names, cwd=None, stayed
         "dropped_names": [], "dropped_imports": [], "rebound": [],
         "statements": {"dropped": [], "added": [], "reordered": [],
                        "relocated": [], "context": []},
-        "external_changed": [],
+        "external_changed": [], "namespace_snapshots": [], "import_time_calls": [],
     }
     old_limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(old_limit, 100_000))
@@ -569,16 +674,41 @@ def moved_nodes_identical(base_ref, old_path, new_paths, names, cwd=None, stayed
         if stayed:
             _compare_stayed(cmp, report, base, tree, moved)
         _compare_statements(cmp, report, base, tree, moved)
+        if keys:
+            _namespace_and_calls(report, tree, old, new_names, moved)
     finally:
         sys.setrecursionlimit(old_limit)
     _external_changed(report, root, base_ref, cmp.ext, set(base) | set(tree))
     report["identical"] = not (
         report["missing"] or report["duplicated"] or report["dropped_names"]
+        or report["namespace_snapshots"]
         or report["dropped_imports"] or report["rebound"]
         or report["external_changed"]
         or any(report["statements"].values())
         or any(not v["identical"] for v in report["names"].values()))
     return report
+
+
+def _namespace_and_calls(report, tree, old, new_names, moved):
+    """A module-level namespace snapshot in a carve-set module sees only
+    the names bound above it, so where the re-export import sits decides
+    what it holds: reported, counted. A moved assignment whose value calls
+    code runs that call when the new module is imported, at a point the
+    kit does not order against the old module's statements: listed under
+    ``import_time_calls``, not counted -- read "identical" with it."""
+    for name in [old] + list(new_names):
+        mod = tree.get(name)
+        if mod is None:
+            continue
+        mod.writers  # fills mod.snapshots
+        report["namespace_snapshots"] += mod.snapshots
+        if name == old:
+            continue
+        for s in mod.body:
+            if isinstance(s, (ast.Assign, ast.AnnAssign, ast.AugAssign)) \
+                    and set(_stmt_binds(s)) & moved \
+                    and any(isinstance(n, ast.Call) for n in ast.walk(s)):
+                report["import_time_calls"].append(f"{mod.rel}:{s.lineno} {_short(s)}")
 
 
 def _moved_home(tree: dict, new_names: list, top: str):
@@ -611,9 +741,9 @@ def _compare_moved(cmp, report, base, tree, old, new_names, keys, moved):
                 report["dropped_names"].append(f"{old}.{top} (moved, not re-exported)")
         else:
             for mod in tree.values():
-                if mod.writers.get(top) and f"{top}:" not in " ".join(report["rebound"]):
+                if mod.writers_of(top) and f"{top}:" not in " ".join(report["rebound"]):
                     report["rebound"].append(
-                        f"{top}: rebound at run time by {mod.name}.{mod.writers[top]}; "
+                        f"{top}: rebound at run time by {mod.name}.{mod.writers_of(top)}; "
                         f"the re-export in {old} goes stale")
         keys_here = [top] + ([key] if member else [])
         for k in keys_here:
@@ -767,6 +897,7 @@ class _Ctx:
     reexported: set
     moved_reads: set
     tree_bind: dict = field(default_factory=dict)   # module -> {name: [kinds]}
+    stayed_readers: dict = field(default_factory=dict)  # re-exported name -> old defs reading it
 
 
 def _tracked_prefix(dotted: str, tracked: list):
@@ -1029,14 +1160,37 @@ class _FileAudit:
                         self.add(kind, node, self.expand(t.value), [t.attr], self.via(t), False)
         return self.sites
 
+    _KW_ORDER = {"setattr": ("target", "name", "value"), "delattr": ("target", "name"),
+                 "setitem": ("dic", "name", "value"), "delitem": ("dic", "name"),
+                 "patch": ("target",), "object": ("target", "attribute"),
+                 "dict": ("in_dict", "values"), "multiple": ("target",)}
+
+    def _is_mock_patch(self, e) -> bool:
+        """``patch``, ``mock.patch`` or any alias of ``unittest.mock.patch``."""
+        if isinstance(e, ast.Attribute) and e.attr == "patch" or \
+                isinstance(e, ast.Name) and e.id == "patch":
+            return True
+        return any(d == "mock.patch" or d.endswith(".mock.patch") for d in self.expand(e))
+
     def call(self, node):
-        f, args = node.func, node.args
+        f = node.func
         fname = f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else "")
+        if fname not in self._KW_ORDER and self._is_mock_patch(f):
+            fname = "patch"
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        args = list(node.args)
+        for i, key in enumerate(self._KW_ORDER.get(fname, ())):
+            if i < len(args):
+                continue
+            if key not in kw:
+                break
+            args.append(kw[key])
         a0 = args[0] if args else None
         a0s = a0.value if isinstance(a0, ast.Constant) and isinstance(a0.value, str) else None
         if fname in ("setattr", "delattr"):
-            if a0s is not None and isinstance(f, ast.Attribute) and (
-                    fname == "delattr" and len(args) == 1 or fname == "setattr" and len(args) == 2):
+            if a0s is not None and isinstance(f, ast.Attribute) and "name" not in kw and (
+                    fname == "delattr" and len(args) == 1
+                    or fname == "setattr" and (len(args) == 2 or len(args) == 1 and "value" in kw)):
                 self.string_target(fname, node, a0s)
             elif len(args) >= 2 and not self.row_targets(fname, node, a0, args[1]):
                 names, computed = self.name_arg(node, args[1])
@@ -1053,7 +1207,7 @@ class _FileAudit:
             owner = f.value
             oname = owner.attr if isinstance(owner, ast.Attribute) else (
                 owner.id if isinstance(owner, ast.Name) else "")
-            if oname != "patch" or a0 is None:
+            if a0 is None or oname != "patch" and not self._is_mock_patch(owner):
                 return
             kind = f"patch.{fname}"
             target = {a0s} if a0s is not None else self.expand(a0)
@@ -1064,21 +1218,32 @@ class _FileAudit:
                 names, computed = self.name_arg(node, args[1])
                 self.add(kind, node, target, names, via, computed)
             elif fname == "multiple":
-                self.add(kind, node, target, [k.arg for k in node.keywords if k.arg], via, False)
+                spread = any(k.arg is None for k in node.keywords)
+                self.add(kind, node, target,
+                         None if spread else [k.arg for k in node.keywords
+                                              if k.arg and k.arg not in _MULTIPLE_OPTIONS],
+                         via, spread)
             elif fname == "dict":
                 ns = {d[: -len(".__dict__")] for d in target if d.endswith(".__dict__")}
                 if ns:
-                    keys = None
-                    if len(args) >= 2:
-                        keys = self._strs(args[1]) if isinstance(args[1], ast.Dict) else None
+                    keys = [] if len(args) < 2 else (
+                        self._strs(args[1]) if isinstance(args[1], ast.Dict) else None)
+                    if any(k.arg is None for k in node.keywords):
+                        keys = None
                     if keys is not None:
-                        keys = keys + [k.arg for k in node.keywords if k.arg]
+                        keys = keys + [k.arg for k in node.keywords
+                                       if k.arg and k.arg not in ("in_dict", "values", "clear")]
                     self.add(kind, node, ns, keys, via, keys is None)
                 obj = {d for d in target if not d.endswith(".__dict__")}
                 if obj:
                     # the dict object itself is changed in place: "[]" is
                     # its item path, so the patch is judged as an in-place one
                     self.add(kind, node, obj, ["[]"], via, False)
+
+
+#: ``patch.multiple`` keywords that are options, not patched names.
+_MULTIPLE_OPTIONS = frozenset({"target", "spec", "create", "spec_set", "autospec",
+                               "new_callable"})
 
 
 def _applies(ctx: _Ctx, module: str, top: str, path: str):
@@ -1099,6 +1264,10 @@ def _applies(ctx: _Ctx, module: str, top: str, path: str):
             return False, f"moved code reads {top} in its new module, not in {module}"
         return True, "unaffected: stays in the old module, moved code does not read it"
     if top in binds:
+        readers = ctx.stayed_readers.get(top)
+        if readers:
+            return False, (f"{ctx.old} reads {top} through its re-export (in "
+                           f"{', '.join(readers)}): the patch misses it")
         return True, f"moved code reads {top} in {module}"
     return False, f"{module} has no {top}"
 
@@ -1136,7 +1305,7 @@ def patch_audit(repo, old_module, new_modules, names, *, max_bytes=MAX_BYTES):
     tracked = [old_module] + list(new_modules)
     moved = {n.partition(".")[0] for n in names}
     tree_bind: dict = {}
-    reexported, moved_reads = set(), set()
+    reexported, moved_reads, stayed_readers = set(), set(), {}
     for m in tracked:
         rel = _module_file(root, m)
         if rel is None:
@@ -1151,6 +1320,12 @@ def patch_audit(repo, old_module, new_modules, names, *, max_bytes=MAX_BYTES):
                     if isinstance(s, ast.ImportFrom) and _absolute(
                             mod.name, mod.is_package, s.level, s.module) in new_modules:
                         reexported.add(n)
+            # defs that stayed read a re-export at call time through the old
+            # module's binding, which a patch on the new home does not touch
+            for s in mod.body:
+                if isinstance(s, _DEFS) and s.name not in moved:
+                    for n in _def_free(mod, s, mod.table) & reexported:
+                        stayed_readers.setdefault(n, set()).add(s.name)
         else:
             for n in moved:
                 idx = mod.bindings.get(n, [])
@@ -1159,7 +1334,8 @@ def patch_audit(repo, old_module, new_modules, names, *, max_bytes=MAX_BYTES):
                 elif idx:
                     moved_reads |= _loads([mod.body[i] for i in idx])
     ctx = _Ctx(old_module, list(new_modules), tracked, moved, reexported,
-               moved_reads, tree_bind)
+               moved_reads, tree_bind,
+               {n: sorted(v) for n, v in stayed_readers.items()})
     needles = [m.rpartition(".")[2] for m in tracked] + sorted(moved)
     sites, unreadable = [], []
     files = _git_py_files(root)
