@@ -23,7 +23,8 @@ into checks a carve cannot talk its way past:
     by ``global`` or through the namespace (``globals()[n] = v``,
     ``setattr(sys.modules[...], n, v)``) -- is ``rebound``; a module-level
     snapshot of the namespace (``dir()``, ``globals()``) is reported under
-    ``namespace_snapshots``, since where the re-export sits decides what it
+    ``namespace_snapshots`` when the names of the old module bound above it
+    differ from the base, since where the re-export sits decides what it
     holds.
 
 ``patch_audit``
@@ -48,6 +49,13 @@ into checks a carve cannot talk its way past:
 ``reexport_identity``
     the old module's names are the same objects as the new module's.
 
+``module_identity_readers``
+    a report, not a verdict: every place that reads the module identity a
+    move changes (``__module__``/``__qualname__``, registry keys built from
+    them, pickling, ``inspect.getmodule``, strings naming the old module or
+    its file in Python and in packaging/config files), with file and line.
+    A carve PR names each row in its notes.
+
 What the kit does not see, stated so that a clean report is not read as
 more: a module or attribute name computed at run time (``getattr`` with a
 built string, ``exec``), a module object handed across files other than by
@@ -59,8 +67,9 @@ new module is imported, which the kit does not order against the old
 module's statements: such assignments are listed under
 ``import_time_calls``, which does not count against ``identical``. Every
 moved def gets the new module as its ``__module__``: ``repr``, pickles and
-any registry keyed by ``__module__`` see the new name, and the kit does not
-look for code that reads it. A patch whose target the audit cannot resolve
+any registry keyed by ``__module__`` see the new name. That is inherent;
+``module_identity_readers`` lists the places that read it, for the carve PR
+to name. A patch whose target the audit cannot resolve
 but whose attribute is a moved name is listed under ``undecided``, never as
 biting; one whose target AND name are both unresolved is not seen.
 
@@ -74,6 +83,7 @@ import builtins
 import copy
 import json
 import os
+import re
 import subprocess
 import symtable
 import sys
@@ -82,10 +92,13 @@ from pathlib import Path
 
 __all__ = [
     "CARVE_SOURCE_MODULE",
+    "IDENTITY_TEXT_FILES",
+    "IdentityRead",
     "MAX_BYTES",
     "PatchSite",
     "back_refs",
     "imports_alone",
+    "module_identity_readers",
     "module_name",
     "moved_nodes_identical",
     "patch_audit",
@@ -235,8 +248,11 @@ class _Module:
     def writers(self) -> dict:
         """name -> functions that rebind it at run time: with ``global``, or
         through the module namespace (``globals()[name] = v``,
-        ``setattr(sys.modules[...], name, v)``). A namespace write whose
-        name is not a literal is listed under ``"*"``: it may rebind any."""
+        ``setattr(sys.modules[...], name, v)``); ``"<module>"`` when the
+        write runs at import time. A namespace write whose name is not a
+        literal is listed under ``"*"``: it may rebind any; one whose name
+        starts with a literal (``"_flag_" + n``, ``f"_flag_{n}"``) under
+        ``"_flag_*"``: it may rebind any name with that prefix."""
         if self._writers is None:
             out: dict = {}
             stack = [(c, c.get_name()) for c in self.table.get_children()]
@@ -251,16 +267,23 @@ class _Module:
             for name, qual, node in _namespace_uses(self.tree):
                 if name is None:
                     if not qual:
-                        self.snapshots.append(f"{self.rel}:{node.lineno} {_short(node)}")
+                        self.snapshots.append(node)
                     continue
                 out.setdefault(name, set()).add(qual or "<module>")
             self._writers = {k: sorted(v) for k, v in out.items()}
         return self._writers
 
-    def writers_of(self, name: str):
-        """Writers of ``name``, the ``"*"`` ones included; None when none."""
-        w = sorted(set(self.writers.get(name, ())) | set(self.writers.get("*", ())))
-        return w or None
+    def writers_of(self, name: str, run_time: bool = False):
+        """Writers of ``name``, the wildcard ones (``"*"``, ``"prefix*"``)
+        included; None when none. ``run_time`` leaves out the import-time
+        (``"<module>"``) writes."""
+        w = set(self.writers.get(name, ()))
+        for k, v in self.writers.items():
+            if k.endswith("*") and name.startswith(k[:-1]):
+                w |= set(v)
+        if run_time:
+            w.discard("<module>")
+        return sorted(w) or None
 
     def is_effect(self, i: int) -> bool:
         """Is top-level statement ``i`` a non-definition statement?"""
@@ -325,7 +348,15 @@ def _is_namespace(e) -> bool:
 
 
 def _const_str(e):
-    return e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else "*"
+    """The literal name ``e`` writes, ``"prefix*"`` for a name built on a
+    literal prefix, ``"*"`` for any other computed name."""
+    if isinstance(e, ast.Constant) and isinstance(e.value, str):
+        return e.value
+    head = e.left if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add) else (
+        e.values[0] if isinstance(e, ast.JoinedStr) and e.values else None)
+    if isinstance(head, ast.Constant) and isinstance(head.value, str) and head.value:
+        return head.value + "*"
+    return "*"
 
 
 def _namespace_uses(tree):
@@ -333,8 +364,13 @@ def _namespace_uses(tree):
     (name ``"*"`` when it is not a literal), and (None, enclosing def, node)
     for every snapshot of one (``globals()``, ``dir()``, ``vars()``,
     ``locals()`` called without arguments); enclosing def "" is module
-    level. A snapshot at module level sees only what is bound above it."""
+    level. A snapshot at module level sees only what is bound above it.
+    The namespace a write goes through is not a snapshot."""
     out = []
+    owned: set = set()
+
+    def own(e):
+        owned.update(id(n) for n in ast.walk(e))
 
     def visit(node, qual, stmt):
         for c in ast.iter_child_nodes(node):
@@ -347,16 +383,19 @@ def _namespace_uses(tree):
             if isinstance(c, ast.Subscript) and isinstance(c.ctx, (ast.Store, ast.Del)) \
                     and _is_namespace(c.value):
                 out.append((_const_str(c.slice), qual, c))
+                own(c.value)
             elif isinstance(c, ast.Call):
                 f = c.func
                 if isinstance(f, ast.Attribute) and f.attr in _NS_MUTATORS and _is_namespace(f.value):
                     one = f.attr in ("setdefault", "pop", "__setitem__", "__delitem__")
                     out.append((_const_str(c.args[0]) if one and c.args else "*", qual, c))
+                    own(f.value)
                 elif isinstance(f, ast.Name) and f.id in ("setattr", "delattr") \
                         and len(c.args) >= 2 and _is_namespace(c.args[0]):
                     out.append((_const_str(c.args[1]), qual, c))
+                    own(c.args[0])
                 elif isinstance(f, ast.Name) and f.id in ("globals", "dir", "vars", "locals") \
-                        and not c.args:
+                        and not c.args and id(c) not in owned:
                     out.append((None, qual, top if top is not None else c))
             visit(c, q, top)
     visit(tree, "", None)
@@ -675,7 +714,7 @@ def moved_nodes_identical(base_ref, old_path, new_paths, names, cwd=None, stayed
             _compare_stayed(cmp, report, base, tree, moved)
         _compare_statements(cmp, report, base, tree, moved)
         if keys:
-            _namespace_and_calls(report, tree, old, new_names, moved)
+            _namespace_and_calls(report, base, tree, old, new_names, moved)
     finally:
         sys.setrecursionlimit(old_limit)
     _external_changed(report, root, base_ref, cmp.ext, set(base) | set(tree))
@@ -689,19 +728,38 @@ def moved_nodes_identical(base_ref, old_path, new_paths, names, cwd=None, stayed
     return report
 
 
-def _namespace_and_calls(report, tree, old, new_names, moved):
+def _bound_above(mod, stmt) -> set:
+    """Names the top-level statements above ``stmt`` bind in ``mod``."""
+    i = next(j for j, s in enumerate(mod.body) if s is stmt)
+    return {n for s in mod.body[:i] for n in _stmt_binds(s)}
+
+
+def _namespace_and_calls(report, base, tree, old, new_names, moved):
     """A module-level namespace snapshot in a carve-set module sees only
     the names bound above it, so where the re-export import sits decides
-    what it holds: reported, counted. A moved assignment whose value calls
-    code runs that call when the new module is imported, at a point the
-    kit does not order against the old module's statements: listed under
-    ``import_time_calls``, not counted -- read "identical" with it."""
+    what it holds. A snapshot is counted unless the same statement in the
+    base old module had the same names of the old module bound above it.
+    A moved assignment whose value calls code runs that call when the new
+    module is imported, at a point the kit does not order against the old
+    module's statements: listed under ``import_time_calls``, not counted --
+    read "identical" with it."""
+    bold = base[old]
+    bold.writers  # fills bold.snapshots
+    known = set(bold.bindings)
+    at_base = {ast.dump(s): _bound_above(bold, s) & known for s in bold.snapshots}
     for name in [old] + list(new_names):
         mod = tree.get(name)
         if mod is None:
             continue
         mod.writers  # fills mod.snapshots
-        report["namespace_snapshots"] += mod.snapshots
+        for snap in mod.snapshots:
+            here = _bound_above(mod, snap) & known
+            then = at_base.get(ast.dump(snap))
+            if then == here:
+                continue
+            why = ("not in the base old module" if then is None else
+                   f"sees {sorted(here - then)} more, {sorted(then - here)} less than at the base")
+            report["namespace_snapshots"].append(f"{mod.rel}:{snap.lineno} {_short(snap)} ({why})")
         if name == old:
             continue
         for s in mod.body:
@@ -741,9 +799,13 @@ def _compare_moved(cmp, report, base, tree, old, new_names, keys, moved):
                 report["dropped_names"].append(f"{old}.{top} (moved, not re-exported)")
         else:
             for mod in tree.values():
-                if mod.writers_of(top) and f"{top}:" not in " ".join(report["rebound"]):
+                # an import-time write in a new module runs before the old
+                # module's re-export binds, so only the old module's own
+                # import-time writes leave the re-export stale
+                w = mod.writers_of(top, run_time=mod.name != old)
+                if w and f"{top}:" not in " ".join(report["rebound"]):
                     report["rebound"].append(
-                        f"{top}: rebound at run time by {mod.name}.{mod.writers_of(top)}; "
+                        f"{top}: rebound at run time by {mod.name}.{w}; "
                         f"the re-export in {old} goes stale")
         keys_here = [top] + ([key] if member else [])
         for k in keys_here:
@@ -1188,7 +1250,7 @@ class _FileAudit:
         a0 = args[0] if args else None
         a0s = a0.value if isinstance(a0, ast.Constant) and isinstance(a0.value, str) else None
         if fname in ("setattr", "delattr"):
-            if a0s is not None and isinstance(f, ast.Attribute) and "name" not in kw and (
+            if a0s is not None and isinstance(f, ast.Attribute) and (
                     fname == "delattr" and len(args) == 1
                     or fname == "setattr" and (len(args) == 2 or len(args) == 1 and "value" in kw)):
                 self.string_target(fname, node, a0s)
@@ -1228,7 +1290,11 @@ class _FileAudit:
                 if ns:
                     keys = [] if len(args) < 2 else (
                         self._strs(args[1]) if isinstance(args[1], ast.Dict) else None)
-                    if any(k.arg is None for k in node.keywords):
+                    # a ``**`` spread names unknown keys; ``clear`` empties
+                    # the whole namespace for the patch's lifetime
+                    clear = args[2] if len(args) >= 3 else kw.get("clear")
+                    if any(k.arg is None for k in node.keywords) or clear is not None and not (
+                            isinstance(clear, ast.Constant) and not clear.value):
                         keys = None
                     if keys is not None:
                         keys = keys + [k.arg for k in node.keywords
@@ -1273,8 +1339,13 @@ def _applies(ctx: _Ctx, module: str, top: str, path: str):
 
 
 def _git_py_files(root: Path) -> list:
+    return _git_files(root, "*.py")
+
+
+def _git_files(root: Path, *patterns) -> list:
+    """Tracked and untracked-but-not-ignored files matching ``patterns``."""
     out = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *patterns],
         cwd=str(root), capture_output=True, timeout=120)
     if out.returncode != 0:
         raise RuntimeError(f"git ls-files failed: {out.stderr.decode(errors='replace')}")
@@ -1374,6 +1445,196 @@ def patch_audit(repo, old_module, new_modules, names, *, max_bytes=MAX_BYTES):
         "walked": len(files),
         "parsed": parsed,
     }
+
+
+# --------------------------------------------------------------------------
+# module identity
+
+
+@dataclass
+class IdentityRead:
+    """One place that reads the module identity a carve changes."""
+
+    kind: str   # dunder_module | dunder_qualname | registry_key | pickle |
+                # getmodule | dotted_string | module_string | path_string
+    file: str
+    line: int
+    text: str        # the source line
+    mentions: bool   # the statement names the old module or a moved name
+
+
+#: Text files read for string references to the old module: packaging
+#: (``pyproject.toml`` entry points, ``setup.cfg``), registries and configs.
+#: Documentation (``.md``, ``.rst``) does not change behaviour and is not read.
+IDENTITY_TEXT_FILES = ("*.toml", "*.cfg", "*.ini", "*.yaml", "*.yml", "*.json",
+                       "*.txt", "*.conf", "MANIFEST.in")
+
+#: Modules that serialise an object by its ``__module__`` and ``__qualname__``.
+_PICKLERS = frozenset({"pickle", "_pickle", "cPickle", "copyreg", "dill", "cloudpickle",
+                       "shelve", "joblib"})
+#: ``inspect`` calls whose answer is the defining module or its file.
+_GETMODULE = frozenset({"getmodule", "getfile", "getsourcefile", "getabsfile",
+                        "getmodulename"})
+
+
+def _identity_strings(old_module: str, names) -> list:
+    """(kind, compiled pattern) for string references to ``old_module``."""
+    dotted = re.escape(old_module)
+    tail = "(?:" + "|".join(re.escape(n) for n in sorted(names)) + ")" if names else r"[A-Za-z_]\w*"
+    path = re.escape(old_module.replace(".", "/"))
+    return [
+        ("dotted_string", re.compile(rf"(?<![\w.]){dotted}[.:]{tail}(?!\w)")),
+        ("module_string", re.compile(rf"(?<![\w.]){dotted}(?![\w.:])")),
+        ("path_string", re.compile(rf"(?<![\w/]){path}(?:\.py|/__init__\.py)(?!\w)")),
+    ]
+
+
+def _identity_in_python(rel: str, tree, lines, patterns, old_module, moved) -> list:
+    rows = []
+    aliases: dict = {}      # local name -> dotted module or module.attr
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                aliases[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            for a in n.names:
+                aliases[a.asname or a.name] = f"{n.module}.{a.name}"
+
+    def dotted(e) -> str:
+        if isinstance(e, ast.Name):
+            return aliases.get(e.id, e.id)
+        if isinstance(e, ast.Attribute):
+            head = dotted(e.value)
+            return f"{head}.{e.attr}" if head else ""
+        return ""
+
+    watch = set(moved) | {old_module.rpartition(".")[2]} | {
+        a for a, d in aliases.items() if d == old_module or d.startswith(old_module + ".")}
+
+    def add(kind, node, idents):
+        text = " ".join(lines[node.lineno - 1].split())[:90] if node.lineno <= len(lines) else ""
+        rows.append(IdentityRead(kind, rel, node.lineno, text, bool(idents & watch)))
+
+    def dunder(n):
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) \
+                and n.attr in ("__module__", "__qualname__"):
+            return n.attr
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in (
+                "getattr", "hasattr") and len(n.args) >= 2 and isinstance(n.args[1], ast.Constant) \
+                and n.args[1].value in ("__module__", "__qualname__"):
+            return n.args[1].value
+        return None
+
+    def visit(stmt):
+        """Rows of one innermost statement (nested statements are visited
+        on their own, so a def's body does not repeat at the def line)."""
+        found = set()
+        nodes = []
+        stack = [c for c in ast.iter_child_nodes(stmt) if not isinstance(c, ast.stmt)]
+        while stack:
+            n = stack.pop()
+            nodes.append(n)
+            stack.extend(c for c in ast.iter_child_nodes(n) if not isinstance(c, ast.stmt))
+        idents = {n.id for n in nodes if isinstance(n, ast.Name)} | {
+            n.attr for n in nodes if isinstance(n, ast.Attribute)}
+        if isinstance(stmt, _DEFS):
+            idents.add(stmt.name)
+        if isinstance(stmt, _FUNCS) and stmt.name in ("__reduce__", "__reduce_ex__"):
+            add("pickle", stmt, idents)
+            found.add("pickle")
+        reads = {d for d in map(dunder, nodes) if d}
+        names = any(isinstance(n, ast.Attribute) and n.attr in ("__name__", "__qualname__")
+                    for n in nodes)
+        if "__module__" in reads and names:
+            add("registry_key", stmt, idents)
+        else:
+            for d in sorted(reads):
+                add(f"dunder_{d[2:-2]}", stmt, idents)
+        # a bare string statement (a docstring) changes nothing
+        doc = stmt.value if isinstance(stmt, ast.Expr) else None
+        for n in nodes:
+            if isinstance(n, ast.Call):
+                d = dotted(n.func)
+                head, _, attr = d.rpartition(".")
+                if "pickle" not in found and (head.split(".")[0] in _PICKLERS):
+                    add("pickle", n, idents)
+                    found.add("pickle")
+                elif head == "inspect" and attr in _GETMODULE:
+                    add("getmodule", n, idents)
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n is not doc:
+                for kind, pat in patterns:
+                    if pat.search(n.value):
+                        add(kind, n, idents | {old_module.rpartition(".")[2]})
+                        break
+
+    for n in ast.walk(tree):
+        if isinstance(n, ast.stmt):
+            visit(n)
+    return rows
+
+
+def module_identity_readers(repo, old_module=CARVE_SOURCE_MODULE, names=(), *,
+                            max_bytes=MAX_BYTES):
+    """Every place in the tree that reads the module identity a carve changes.
+
+    A moved def answers ``__module__`` and ``__qualname__`` with its new
+    module: ``repr``, pickles, ``inspect.getmodule``, registries keyed by
+    ``f"{fn.__module__}.{fn.__name__}"`` and string references to
+    ``old_module.<name>`` or to its file see the move. That is inherent; the
+    carve PR names each row it found in its notes. In Python files: reads of
+    ``__module__``/``__qualname__`` (``registry_key`` when the statement
+    also reads a ``__name__``), pickling (``pickle``, ``copyreg``, ``dill``,
+    ``__reduce__``), ``inspect.getmodule`` and its kin, and string constants
+    naming the old module; in the text files of ``IDENTITY_TEXT_FILES``:
+    the same strings. ``names`` narrows ``dotted_string`` to the moved
+    names; the other kinds are generic, since a registry need not name the
+    module whose functions it keys. ``mentioning`` holds the rows whose
+    statement names the old module (or an alias of it) or a moved name:
+    read those first, the rest for registries. A logger built from ``__name__`` is
+    compared by ``moved_nodes_identical`` already.
+    """
+    root = Path(repo).resolve()
+    moved = {n.partition(".")[0] for n in names}
+    patterns = _identity_strings(old_module, moved)
+    needles = ("__module__", "__qualname__", "__reduce", "inspect", old_module,
+               old_module.replace(".", "/")) + tuple(_PICKLERS)
+    rows, unreadable, parsed = [], [], 0
+    py = _git_py_files(root)
+    text_files = _git_files(root, *IDENTITY_TEXT_FILES)
+    for rel in py + text_files:
+        path = root / rel
+        try:
+            size = path.stat().st_size
+            if size > max_bytes:
+                unreadable.append({"file": rel, "reason": f"{size} bytes, over {max_bytes}"})
+                continue
+            text = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            unreadable.append({"file": rel, "reason": f"{type(exc).__name__}: {exc}"})
+            continue
+        if not any(n in text for n in needles):
+            continue
+        if not rel.endswith(".py"):
+            for i, line in enumerate(text.splitlines(), 1):
+                for kind, pat in patterns:
+                    if pat.search(line):
+                        rows.append(IdentityRead(kind, rel, i, " ".join(line.split())[:90], True))
+                        break
+            continue
+        try:
+            tree = ast.parse(text, filename=rel)
+        except (SyntaxError, ValueError) as exc:
+            unreadable.append({"file": rel, "reason": f"{type(exc).__name__}: {exc}"})
+            continue
+        parsed += 1
+        rows += _identity_in_python(rel, tree, text.splitlines(), patterns, old_module, moved)
+    rows.sort(key=lambda r: (r.file, r.line, r.kind))
+    by_kind: dict = {}
+    for r in rows:
+        by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+    return {"rows": rows, "by_kind": dict(sorted(by_kind.items())),
+            "mentioning": [r for r in rows if r.mentions], "unreadable": unreadable,
+            "walked": len(py) + len(text_files), "parsed": parsed}
 
 
 # --------------------------------------------------------------------------

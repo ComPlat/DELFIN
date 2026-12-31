@@ -23,6 +23,7 @@ import pytest
 from carve_parity import (
     back_refs,
     imports_alone,
+    module_identity_readers,
     moved_nodes_identical,
     patch_audit,
     reexport_identity,
@@ -440,6 +441,18 @@ def test_a_class_body_annotation_the_new_module_cannot_resolve(tmp_path):
     assert _bad(rep)["D"][0].startswith("ClassVar: base: typing.ClassVar (imported)")
 
 
+def test_argument_and_return_annotations_count_as_read(tmp_path):
+    """``get_type_hints`` resolves a method's annotations in its module."""
+    head = "from __future__ import annotations\n"
+    defs = ("\n\nclass g:\n    def m(self, x: Cfg):\n        return x\n\n\n"
+            "class h:\n    def m(self) -> Out:\n        return 1\n")
+    root = _mini(tmp_path, head + "from typing import Any as Cfg, Any as Out" + defs,
+                 head + defs,
+                 head + "from typing import Any as Cfg, Any as Out\nfrom pkg.new import g, h\n")
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["g", "h"], cwd=str(root))
+    assert {n: r[0].split(":")[0] for n, r in _bad(rep).items()} == {"g": "Cfg", "h": "Out"}
+
+
 NS_BASE = '''\
 import sys
 LIMIT = 1
@@ -476,6 +489,18 @@ def test_a_moved_name_rebound_through_the_module_namespace(tmp_path):
     assert set(_bad(rep)) == {"LIMIT", "f"}
 
 
+def test_a_namespace_mutator_call_rebinds(tmp_path):
+    """``globals().setdefault(n, v)`` and ``vars(sys.modules[...]).pop(n)``
+    rebind ``n`` as an assignment does."""
+    base = ("import sys\nLIMIT = 1\n\n\ndef reset():\n    globals().setdefault('LIMIT', 0)\n\n\n"
+            "def wipe():\n    vars(sys.modules[__name__]).pop('LIMIT')\n")
+    tree = base.replace("LIMIT = 1\n", "from pkg.new import LIMIT\n")
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["LIMIT"],
+                                cwd=str(_mini(tmp_path, base, "LIMIT = 1\n", tree)))
+    assert rep["rebound"] == ["LIMIT: rebound at run time by pkg.old.['reset', 'wipe']; "
+                              "the re-export in pkg.old goes stale"]
+
+
 def test_a_namespace_snapshot_taken_before_the_reexport(tmp_path):
     """``__all__`` built from ``dir()`` sees only what is bound above it: a
     re-export placed below it drops the moved name from ``import *``."""
@@ -486,7 +511,48 @@ def test_a_namespace_snapshot_taken_before_the_reexport(tmp_path):
     rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["f"], cwd=str(root))
     assert rep["identical"] is False
     assert rep["namespace_snapshots"] == [
-        "pkg/old.py:1 __all__ = [n for n in dir() if n[0] != '_']"]
+        "pkg/old.py:1 __all__ = [n for n in dir() if n[0] != '_'] "
+        "(sees [] more, ['f'] less than at the base)"]
+
+
+def test_a_namespace_snapshot_below_the_reexport_is_not_counted(tmp_path):
+    """The control for the snapshot check: the re-export sits above the
+    snapshot, so it holds what it held at the base. The namespace a write
+    goes through (``globals()[...] = v``) is not a snapshot either."""
+    root = _mini(tmp_path,
+                 "def f():\n    return 1\n\n\nglobals()['K'] = 1\n"
+                 "__all__ = [n for n in dir() if n[0] != '_']\n",
+                 "def f():\n    return 1\n",
+                 "globals()['K'] = 1\nfrom pkg.new import f\n"
+                 "__all__ = [n for n in dir() if n[0] != '_']\n")
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["f"], cwd=str(root))
+    assert (rep["namespace_snapshots"], rep["rebound"]) == ([], [])
+    assert rep["identical"] is True
+
+
+def test_a_namespace_write_under_a_literal_prefix_rebinds_only_that_prefix(tmp_path):
+    """``globals()["_flag_" + n] = v`` may rebind any ``_flag_*`` name, not
+    the moved ``f``; a moved ``_flag_x`` goes stale."""
+    base = ("def set_flag(n, v):\n    globals()['_flag_' + n] = v\n\n\n"
+            "_flag_x = 0\n\n\ndef f():\n    return _flag_x\n")
+    new = "_flag_x = 0\n\n\ndef f():\n    return _flag_x\n"
+    tree = "from pkg.new import _flag_x, f\n\n\ndef set_flag(n, v):\n    globals()['_flag_' + n] = v\n"
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["_flag_x", "f"],
+                                cwd=str(_mini(tmp_path, base, new, tree)))
+    assert rep["rebound"] == ["_flag_x: rebound at run time by pkg.old.['set_flag']; "
+                              "the re-export in pkg.old goes stale"]
+    # f is not rebound itself; it reads the stale _flag_x
+    assert _bad(rep)["f"][0].startswith("_flag_x: ")
+
+
+def test_an_import_time_namespace_write_in_the_new_module_is_not_stale(tmp_path):
+    """A module-level ``globals()[n] = v`` in the new module runs before the
+    old module's re-export binds: the re-export holds the written value."""
+    base = "def f():\n    return 1\n\n\nglobals()['f'] = f\n"
+    rep = moved_nodes_identical("HEAD", "pkg/old.py", ["pkg/new.py"], ["f"],
+                                cwd=str(_mini(tmp_path, base, base, "from pkg.new import f\n")))
+    assert rep["rebound"] == []
+    assert rep["statements"]["relocated"] == ["pkg/old.py:5 globals()['f'] = f"]
 
 
 def test_a_moved_assignment_that_calls_code_is_listed(tmp_path):
@@ -596,6 +662,12 @@ def test_j(monkeypatch):
         pass
     with mock.patch.dict(old.__dict__, fetch=None):  # S:old:fetch:False
         pass
+    with mock.patch.dict(old.__dict__, clear=True):  # S:old:?:None
+        pass
+    with mock.patch.dict(old.__dict__, values={"fetch": None}):  # S:old:fetch:False
+        pass
+    with mock.patch.multiple(old, fetch=None, autospec=True):  # S:old:fetch:False
+        pass
 
 
 def test_k():
@@ -651,7 +723,8 @@ def test_every_patch_form_is_found_and_judged(audited):
     assert {(s.line, s.name) for s in audit["undecided"]} == {
         (_line(TEST_PATCHES, "attr_from_elsewhere, None"), "?"),
         (_line(TEST_PATCHES, "some_module, \"fetch\""), "fetch"),
-        (_line(TEST_PATCHES, "**{"), "?")}
+        (_line(TEST_PATCHES, "**{"), "?"),
+        (_line(TEST_PATCHES, "clear=True"), "?")}
     assert all(s.applies is False for s in audit["not_biting"])
     assert audit["by_alias"]["string"] == TEST_PATCHES.count("S:string:")
 
@@ -813,3 +886,105 @@ def test_reexport_identity_catches_a_copy(audited):
     bad = reexport_identity("pkg.old", ["pkg.new"], MOVED, cwd=audited)
     assert bad["identical"] is False
     assert [k for k, v in bad["names"].items() if not v["identical"]] == ["CarveError"]
+
+
+# -------------------------------------------------------------------------
+# module identity: a report the carve PR names row by row
+
+IDENT = '''\
+"""Names pkg.old.fetch and pkg/old.py in a docstring: not a reader."""
+import inspect
+import pickle as pk
+from inspect import getmodule
+
+from pkg import old
+from pkg import old as legacy
+
+KEY = f"{old.fetch.__module__}.{old.fetch.__name__}"  # I:registry_key:True
+WHERE = old.fetch.__module__  # I:dunder_module:True
+QUAL = getattr(old.fetch, "__qualname__")  # I:dunder_qualname:True
+BLOB = pk.dumps(old.fetch)  # I:pickle:True
+MOD = getmodule(old.fetch)  # I:getmodule:True
+FILE = inspect.getfile(legacy)  # I:getmodule:True
+NAME = "pkg.old.fetch"  # I:dotted_string:True
+ENTRY = "pkg.old:fetch"  # I:dotted_string:True
+STAYED = "pkg.old.stays"
+MODNAME = "pkg.old"  # I:module_string:True
+SOURCE = "pkg/old.py"  # I:path_string:True
+LOOKALIKE = ("pkg.older.fetch", "xpkg.old", "xpkg.old.fetch", "pkg/old.pyc")
+SAFE = repr(old.fetch.__doc__) + inspect.getdoc(old)
+
+
+class Ticket:
+    def __reduce__(self):  # I:pickle:False
+        return (Ticket, ())
+
+
+def key(fn):
+    return fn.__module__ + "." + fn.__qualname__  # I:registry_key:False
+'''
+
+IDENT_TEXT = {
+    "pyproject.toml": ('[project.entry-points."pkg.steps"]\nfetch = "pkg.old:fetch"\n'
+                       'stays = "pkg.old:stays"\n\n[tool.ruff.lint.per-file-ignores]\n'
+                       '"pkg/old.py" = ["E501"]\n'),
+    "setup.cfg": "[options.entry_points]\nconsole_scripts =\n    f = pkg.old:fetch\n",
+    "reg/steps.yaml": "steps:\n  - handler: pkg.old.fetch\n  - handler: pkg.old.stays\n",
+    "reg/modules.json": '{"module": "pkg.old", "other": "pkg.older"}\n',
+    "docs/notes.md": "pkg.old.fetch moved\n",
+    "ignored/x.yaml": "h: pkg.old.fetch\n",
+}
+
+
+@pytest.fixture
+def identity_repo(tmp_path):
+    root = tmp_path / "ident"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "__init__.py").write_text("")
+    (root / "pkg" / "old.py").write_text("def fetch():\n    pass\n\n\ndef stays():\n    pass\n")
+    (root / "pkg" / "ident.py").write_text(IDENT)
+    (root / "pkg" / "plain.py").write_text("import os\n\n\ndef f():\n    return os.sep\n")
+    for rel, text in IDENT_TEXT.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    (root / "reg" / "latin.yaml").write_bytes(b"h: '\xe9'\n")
+    (root / ".gitignore").write_text("ignored/\n")
+    _git(root, "init", "-q")
+    return root
+
+
+def _identity_expected() -> set:
+    out = set()
+    for n, line in enumerate(IDENT.splitlines(), 1):
+        if "# I:" in line:
+            _, kind, mentions = line.split("# ", 1)[1].split(":")
+            out.add(("pkg/ident.py", n, kind, mentions == "True"))
+    return out | {
+        ("pyproject.toml", 2, "dotted_string", True),
+        ("pyproject.toml", 6, "path_string", True),
+        ("setup.cfg", 3, "dotted_string", True),
+        ("reg/steps.yaml", 2, "dotted_string", True),
+        ("reg/modules.json", 1, "module_string", True)}
+
+
+def test_every_kind_of_module_identity_read_is_listed(identity_repo):
+    """One plant per kind, each where a carve changes what it reads. Not
+    listed: a docstring, a name that did not move, look-alike strings,
+    documentation, ignored files, a file that reads no identity."""
+    rep = module_identity_readers(identity_repo, "pkg.old", ["fetch"])
+    assert {(r.file, r.line, r.kind, r.mentions) for r in rep["rows"]} == _identity_expected()
+    assert rep["by_kind"] == {"dotted_string": 5, "dunder_module": 1, "dunder_qualname": 1,
+                              "getmodule": 2, "module_string": 2, "path_string": 2,
+                              "pickle": 2, "registry_key": 2}
+    assert len(rep["mentioning"]) == len(rep["rows"]) - 2
+    assert [u["file"] for u in rep["unreadable"]] == ["reg/latin.yaml"]
+    row = next(r for r in rep["rows"] if r.kind == "pickle" and r.file == "pkg/ident.py"
+               and r.line == _line(IDENT, "pk.dumps"))
+    assert row.text == "BLOB = pk.dumps(old.fetch) # I:pickle:True"
+
+
+def test_without_moved_names_every_old_module_name_counts(identity_repo):
+    rep = module_identity_readers(identity_repo, "pkg.old")
+    got = {(r.file, r.line) for r in rep["rows"] if r.kind == "dotted_string"}
+    assert ("pkg/ident.py", _line(IDENT, "STAYED")) in got
+    assert ("pyproject.toml", 3) in got and ("reg/steps.yaml", 3) in got
