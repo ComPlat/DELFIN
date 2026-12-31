@@ -9393,12 +9393,10 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
        a shell-executing MCP tool runs REMOTELY and would otherwise
        bypass the native gate entirely;
     3. the registry call, with the agent session id riding in the
-       request rather than the spawn, and the result wrapped as
-       UNTRUSTED. That wrap stays for DELFIN's own servers too: a tool
-       DESCRIPTION is this repository's text (see
-       ``mcp_client.advertised_description``), and a RESULT is data
-       about the world -- a calculation's output, a file, a search
-       answer -- whoever served it;
+       request rather than the spawn, and the result -- or the error it
+       raised, which may quote the server -- wrapped as UNTRUSTED, for
+       DELFIN's own servers too: a RESULT is data about the world (a
+       calculation's output, a file, a search answer), whoever served it;
     4. the post-tool hooks, audit included, on the base name.
     """
     base = (name.rsplit("__", 1)[-1]
@@ -9437,7 +9435,9 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                     payload = _reg.call(name, arguments, agent_session_id=sid)
                 result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
-            result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
+            from . import untrusted
+            result = json.dumps({"error": "MCP dispatch failed: "
+                                 + untrusted.quoted("MCP dispatch", exc)})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
 
