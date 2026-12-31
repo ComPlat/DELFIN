@@ -17,6 +17,7 @@ from delfin.agent.secret_shapes import (
     _AWS_ACCESS_KEY, _GITHUB_TOKEN, _GITLAB_TOKEN, _JWT, _PROVIDER_API_KEY,
     _SLACK_TOKEN,
 )
+from delfin.agent.untrusted import is_ignorable_not_cf
 
 # ---------------------------------------------------------------------------
 # The shapes on a FOLDED view of the text
@@ -56,20 +57,6 @@ _FOLD_TOKEN_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
-#: The rest of Unicode's Default_Ignorable_Code_Point outside category Cf,
-#: as (first, last) code points: the combining grapheme joiner, the Hangul
-#: fillers, the Khmer inherent vowels, the Mongolian free variation
-#: selectors, the variation selectors and their supplement. Drawn by no
-#: terminal, so dropped by the fold like a format character.
-_IGNORABLE_NOT_CF = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5),
-                     (0x180B, 0x180D), (0x180F, 0x180F), (0x3164, 0x3164),
-                     (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0100, 0xE01EF))
-
-
-def _ignorable(cp: int) -> bool:
-    return any(a <= cp <= b for a, b in _IGNORABLE_NOT_CF)
-
-
 class _FoldedChar(dict):
     """character -> its fold ('' for a format character), memoised. Used as
     the table of ``str.translate``; bounded by what it is asked."""
@@ -77,8 +64,11 @@ class _FoldedChar(dict):
     def __missing__(self, ch):
         import unicodedata
         c = ch if isinstance(ch, str) else chr(ch)
-        folded = ("" if unicodedata.category(c) == "Cf" or _ignorable(ord(c))
-                  else unicodedata.normalize("NFKC", c))
+        # A format character, or one of the other default-ignorable code
+        # points (``untrusted.IGNORABLE_NOT_CF``, the table ``spelt_line``
+        # spells): drawn by no terminal, so dropped by the fold.
+        dropped = unicodedata.category(c) == "Cf" or is_ignorable_not_cf(ord(c))
+        folded = "" if dropped else unicodedata.normalize("NFKC", c)
         if len(self) > 1 << 16:
             self.clear()
         self[ch] = folded

@@ -122,3 +122,18 @@ def test_a_new_file_with_an_ordinary_name_stays_unfenced(env):
     raw = _tool_row(client, "write_file", {
         "path": "plain \u00fcber.txt", "content": "new\n"})
     assert not _OPEN.search(raw), raw[:300]
+
+
+def test_the_fold_and_the_spelling_read_one_ignorable_table():
+    """One table of the ignorable code points outside Cf for both readers:
+    the output guard's fold (``secret_fold``) drops exactly what
+    ``spelt_line`` spells. RED with the fold's own copy of the table."""
+    import inspect
+
+    from delfin.agent import secret_fold
+
+    assert "IGNORABLE_NOT_CF = (" not in inspect.getsource(secret_fold)
+    for a, b in U.IGNORABLE_NOT_CF:
+        for code in {a, b, (a + b) // 2}:
+            assert secret_fold._FOLDED_CHAR[chr(code)] == "", hex(code)
+            assert U.spelt_line(chr(code)) != chr(code), hex(code)
