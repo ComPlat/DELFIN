@@ -166,38 +166,69 @@ def _segments_meet(sa: tuple[str, ...], sb: tuple[str, ...]) -> bool:
     return _segments_meet(sa[1:], sb[1:])
 
 
-def _check_protected(glob: str, pkg: str) -> None:
+def _check_protected(glob: str, who: str) -> None:
     for protected in PROTECTED_GLOBS:
         if _glob_conflicts(glob, protected):
             raise SpecError(
-                f"package '{pkg}': owned glob '{glob}' covers the protected "
+                f"{who}: owned glob '{glob}' covers the protected "
                 f"path '{protected}' -- the safety frame is not a "
                 f"deliverable")
 
 
-def _check_owned(glob: Any, pkg: str) -> None:
+def _check_owned(glob: Any, who: str) -> None:
     """An owned entry is a relative path or path glob inside the repo."""
     if not isinstance(glob, str) or not glob.strip() or glob != glob.strip():
         raise SpecError(
-            f"package '{pkg}': owned entry {glob!r} is not a path or path "
+            f"{who}: owned entry {glob!r} is not a path or path "
             f"glob (e.g. notes/** or NOTES.md)")
     if glob.startswith(("/", "~")) or "\\" in glob or \
             (len(glob) > 1 and glob[1] == ":"):
         raise SpecError(
-            f"package '{pkg}': owned entry '{glob}' is absolute; owned "
+            f"{who}: owned entry '{glob}' is absolute; owned "
             f"paths are relative to the repository root (e.g. notes/** or "
             f"NOTES.md)")
     segments = glob.split("/")
     if ".." in segments:
         raise SpecError(
-            f"package '{pkg}': owned entry '{glob}' uses '..' -- a write "
+            f"{who}: owned entry '{glob}' uses '..' -- a write "
             f"scope never leaves the repository")
     # A trailing '/' (``delfin/agent/``) has always been accepted; an empty
     # segment inside (``a//b``) or a '.' one is a typo, not a scope.
     if "." in segments or "" in segments[:-1]:
         raise SpecError(
-            f"package '{pkg}': owned entry '{glob}' has an empty or '.' "
+            f"{who}: owned entry '{glob}' has an empty or '.' "
             f"segment; write it plainly (a folder is folder/**)")
+
+
+def check_owned_scope(owned: Any, who: str) -> None:
+    """The one write-scope rule, for a swarm.yaml package and a wave task alike.
+
+    Every entry is a relative path or path glob inside the repository, and
+    none covers a path in PROTECTED_GLOBS. ``who`` opens the message
+    (``package 'p1'``, ``task 'p1-a1'``). Raises SpecError on the first
+    entry that breaks a rule."""
+    if not isinstance(owned, list) or not owned:
+        raise SpecError(
+            f"{who}: 'owned' must be a non-empty list of write globs")
+    for glob in owned:
+        _check_owned(glob, who)
+        _check_protected(glob, who)
+
+
+def owned_scope_problem(item: Any, who: str) -> str:
+    """Why ITEM's declared ``owned`` scope is refused, or ``""``.
+
+    A wave task or a wave package with no ``owned`` key declares no scope
+    and has nothing to refuse; one with the key is held to
+    :func:`check_owned_scope`. The text answer is for callers that collect
+    every problem before raising (``wave.validate_tasks``)."""
+    if not isinstance(item, dict) or "owned" not in item:
+        return ""
+    try:
+        check_owned_scope(item["owned"], who)
+    except SpecError as exc:
+        return str(exc)
+    return ""
 
 
 def _check_mode(mode: Any, pkg: str) -> None:
@@ -259,10 +290,8 @@ def validate_spec(spec: dict[str, Any]) -> None:
             raise SpecError(
                 f"package '{name}': missing 'owned' (a non-empty list of "
                 f"write globs)")
-        for glob in owned:
-            _check_owned(glob, name)
-            _check_protected(glob, name)
-            scopes.append((name, glob))
+        check_owned_scope(owned, f"package '{name}'")
+        scopes.extend((name, glob) for glob in owned)
 
         _check_mode(pkg.get("permission_mode"), name)
 
