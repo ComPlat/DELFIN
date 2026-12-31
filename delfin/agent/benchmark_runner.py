@@ -18,7 +18,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import contextlib
-import dataclasses
 import json
 import os
 import re
@@ -1732,11 +1731,7 @@ def _run_tasks(tasks, out, *, model, backend, provider, profile_name,
         if journal is not None:
             done = journal.payload_for(str(task.id))
             if done is not None:
-                init_names = {f.name
-                              for f in dataclasses.fields(BenchmarkResult)
-                              if f.init}
-                out.append(BenchmarkResult(
-                    **{k: v for k, v in done.items() if k in init_names}))
+                out.append(journal.reconstruct_result(done))
                 if progress is not None:
                     try:
                         progress(task, out[-1])

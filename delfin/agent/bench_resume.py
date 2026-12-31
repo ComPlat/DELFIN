@@ -40,6 +40,7 @@ the product's own, imported from the module that owns it.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -132,6 +133,21 @@ class ResumeJournal:
 
     def payload_for(self, task_id: str) -> Optional[dict]:
         return self.rows.get(task_id)
+
+    def reconstruct_result(self, payload: dict) -> Any:
+        """The scored card of a stamped task, back from its journal row.
+
+        Only the fields ``BenchmarkResult`` accepts are carried over; a
+        journal written by a newer scorer with extra fields degrades to
+        the card the running scorer knows instead of failing the whole
+        resume (the task re-runs if its row cannot be read back).
+        """
+        from .benchmark import BenchmarkResult
+        init_names = {f.name
+                      for f in dataclasses.fields(BenchmarkResult)
+                      if f.init}
+        return BenchmarkResult(
+            **{k: v for k, v in payload.items() if k in init_names})
 
     def append(self, task: Any, payload: dict) -> None:
         """Append ONE finished task's line, stamped, fsynced, now.
