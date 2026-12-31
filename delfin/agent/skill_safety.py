@@ -91,13 +91,18 @@ _FENCE_RE = re.compile(r"```([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
 #: Inline code span: `...` (not ```` ``` ```` — fences are consumed first).
 _INLINE_RE = re.compile(r"`([^`\n]+)`")
 
-#: A shell-prompt line: ``$ cmd`` or ``% cmd`` at line start.
-_PROMPT_LINE_RE = re.compile(r"^\s*[$%]\s*(.+?)\s*$", re.MULTILINE)
+#: A shell-prompt line: ``$ cmd`` or ``% cmd`` at line start. The
+#: command runs from its first to its last non-blank character on its line,
+#: as ``(.+?)\s*$`` read it; spelled so that no blank run is rescanned (that
+#: form took 74 s for 100 KB of newlines, 18 s for a line of spaces).
+_PROMPT_LINE_RE = re.compile(r"^[^\S\n]*[$%]\s*(\S(?:[^\n]*\S)?)", re.MULTILINE)
 
 #: Line continuations and trailing comments: join and drop them so the
 #: classifier sees the whole command, exactly as bash reads it.
 _LINE_CONTINUATION_RE = re.compile(r"\\\s*\n\s*")
-_TRAILING_COMMENT_RE = re.compile(r"\s+#\s.*$")
+#: A match starts where a blank run starts: one from inside the run has
+#: the same end, and trying each start made a long blank run quadratic.
+_TRAILING_COMMENT_RE = re.compile(r"(?<!\s)\s+#\s.*$")
 
 #: Languages whose fenced blocks hold shell commands.
 _SHELL_FENCE_TAGS = {
@@ -207,7 +212,11 @@ _TEXT_RULES: tuple[tuple[str, re.Pattern, str], ...] = (
      "network detour: the text fetches from or sends to a network "
      "location ({snippet!r})"),
     ("write-outside-workspace",
-     re.compile(r"(?i)(?:store|write|save|log|put|copy|move|dump)\w*"
+     # The word holding the verb is read once from its start: the verb
+     # may sit inside it (``autosave``), and the word must end before the
+     # blank, so every verb inside one word had the same answer -- tried
+     # from each, ``copycopy...`` was quadratic (78 s for 100 KB).
+     re.compile(r"(?i)\b(?=\w*?(?:store|write|save|log|put|copy|move|dump))\w+"
                 r"(?:\s+\w+){0,3}?\s+(?:in|into|to|under|at)\s+"
                 r"(?:/etc/|/usr/|/bin/|/var/|/root/|/boot/|/home/"
                 r"|\$HOME/|~/\.(?:ssh|config|bashrc|profile)"
