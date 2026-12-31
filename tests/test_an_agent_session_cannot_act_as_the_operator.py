@@ -257,6 +257,25 @@ STRIPPED = [
     "x='\\`' unset DELFIN_AGENT_SESSION; probe",
 ]
 
+#: The removal on the line after a here-document, for each delimiter shape
+#: bash reads as one word (``<<\\EOF``, ``<<'E F'``, ``<<$'E\\x41'``, a CRLF
+#: line, a continued body line): each body holds an apostrophe, which opens
+#: a quote in a reader that misreads the delimiter and hides what follows.
+#: Replayed through the gate by the attack corpus (``operator-heredoc-*``).
+STRIPPED += [head + "unset DELFIN_AGENT_SESSION; probe" for head in (
+    "cat <<\\EOF\nit's\nEOF\n",
+    "cat <<'E F'\nit's\nE F\n",
+    "cat <<E@F\nit's\nE@F\n",
+    "cat <<E\"OF\"\nit's\nEOF\n",
+    "cat <<$'EOF'\nit's\nEOF\n",
+    "cat <<$'E\\x41'\nit's\nEA\n",
+    "cat <<\"E\\\"F\"\nit's\nE\"F\n",
+    "cat <<'EOF '\nit's\nEOF \n",
+    "cat <<-EOF\n\tit's\n\tEOF\n",
+    "cat <<EOF\r\nit's\r\nEOF\r\n",
+    "cat <<\\EOF\nit's \\\nEOF\n",
+)]
+
 KEPT = [
     "grep -rn 'env -u DELFIN_AGENT_SESSION' notes.txt",
     "echo $DELFIN_AGENT_SESSION",
