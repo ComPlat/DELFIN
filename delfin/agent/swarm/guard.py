@@ -68,7 +68,8 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               host_headroom, stall_reader, startable, wave)
+               host_headroom, ref_guard, run_order, stall_reader, startable,
+               wave)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1229,9 +1230,16 @@ def _tick(start_tasks: bool) -> dict:
     # member's work and outranks a fresh start of a queued task for the
     # same place; otherwise the freed place went to the next run's start
     # loop and the queued resume waited behind a younger task (2026-12-01).
+    # One exception, bounded: ``run_order``'s minimum share goes first, and
+    # its ageing orders the loop (2026-12-30: new runs waited behind stages).
     did["resumes"] = []
     everyone, cfg = wave.live_members(), wave.settings()
-    for run in wave.runs_oldest_first():
+    fair = st.get("start_share")                     # the share's count, kept here
+    if not isinstance(fair, dict):
+        fair = st["start_share"] = {}
+    order, offer = run_order.plan(fair, cfg)
+    did["start_share"] = run_order.give(offer, everyone, cfg, fair) if start_tasks else []
+    for run in order:
         rd: dict = {}
         try:
             did["resumes"] += wave.drain_resumes()
@@ -1247,6 +1255,13 @@ def _tick(start_tasks: bool) -> dict:
                 rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
+        # What the Landlock cage cannot hold, checked outside it (ref_guard):
+        # before the stage, so a held member is neither resumed nor final.
+        try:
+            rd["ref_holds"] = ref_guard.check_run(     # state re-read: a start just ran
+                run, live={m["id"] for m in everyone if m["run"] == run})
+        except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
+            rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if state.get("stages"):
             try:
                 rd["stage"] = stages.advance(run)
@@ -1802,6 +1817,8 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> 
                             "why": str(did.get("held") or "")[:300],
                             "hold_store": str(did.get("hold_store") or "")[:300],
                             "stopped": bool(did.get("stopped")),
+                            # A ROT pause holds places without a hold (2026-12-30).
+                            "host": host_headroom.tick_note(did.get("host_headroom")),
                             "stalls": did.get("stalls") or 0,
                             "friction": (did.get("friction") or {}).get("appended", 0)}))
         except Exception as exc:
