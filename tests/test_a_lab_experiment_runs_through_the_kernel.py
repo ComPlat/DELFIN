@@ -396,11 +396,6 @@ def _lab_cli(args, ws, tmp_path):
     # never to which tree the host's PYTHONPATH happens to point at.
     env["PYTHONPATH"] = str(REPO)
     env.pop("DELFIN_AGENT_SESSION", None)          # this IS the person
-    # The child shares the fixture's HOME, not a second one: the plan
-    # approval the setup grants is MAC-signed under the account key in
-    # $HOME/.delfin, and a child with its own HOME derives a different key
-    # and refuses the grant as unsigned. One person, one home, one key.
-    env["HOME"] = os.environ["HOME"]
     env["DELFIN_LAB_DIR"] = os.environ["DELFIN_LAB_DIR"]
     env["DELFIN_PERSON"] = "alice"
     return subprocess.run([sys.executable, "-m", "delfin.agent.cli", "lab",
@@ -431,9 +426,20 @@ def test_the_cli_refuses_a_bad_plan_with_a_nonzero_exit(lab, tmp_path):
     assert "centrifuge" in proc.stdout
 
 
-@pytest.mark.person_side
 def test_the_cli_stops_at_the_hazardous_step_and_says_it_has_not_run(lab,
-                                                                   tmp_path):
+                                                                    tmp_path,
+                                                                    capsys):
+    """The person's entrance, driven in-process through the verb itself.
+
+    Measured: the child-process form cannot carry the plan approval -- the
+    suite signs the grant under conftest's redirected trust store, and a
+    child resolves a different one, so it refuses the grant as unsigned
+    ("does not carry a valid signature"). ``delfin.lab.cli.main`` is the
+    entry ``delfin-agent lab run`` calls (``cmd_lab`` hands it the whole
+    verb), and in this process the suite IS the person (the suite's own
+    exemption), so the answer is the product's own on every host.
+    """
+    from delfin.lab import cli
     _place_the_vial(lab)
     doc = _wf()
     doc["steps"].insert(4, {"id": "heat", "op": "set", "device": "hotplate",
@@ -442,15 +448,16 @@ def test_the_cli_stops_at_the_hazardous_step_and_says_it_has_not_run(lab,
     _approve_plan(doc, "cli-run")
     path = tmp_path / "heat.json"
     path.write_text(json.dumps(doc), encoding="utf-8")
-    proc = _lab_cli(["run", str(path), "--run-id", "cli-run"], lab, tmp_path)
-    assert proc.returncode == 0, proc.stderr
-    out = _json_head(proc.stdout)
+    rc = cli.main(["run", str(path), "--run-id", "cli-run"])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    out = _json_head(captured.out)
     assert out["status"] == "waiting_approval"
-    assert "needs a person" in proc.stderr
-    assert "It has NOT run." in proc.stderr
+    assert "needs a person" in captured.err
+    assert "It has NOT run." in captured.err
     # the id the person needs is printed, and the resume command with it
-    assert out["pending"]["approval"] in proc.stderr
-    assert "--resume" in proc.stderr
+    assert out["pending"]["approval"] in captured.err
+    assert "--resume" in captured.err
 
 
 # ---------------------------------------------------------------------------
