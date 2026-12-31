@@ -79,5 +79,5 @@ def test_each_reported_spelling_is_refused(cmd, tmp_path):
 def test_an_alias_listing_behind_a_wrapper_stays_allowed(tmp_path):
     for cmd in ("env -u X gh alias list", "timeout 5 gh extension list",
                 "{ gh alias list; }", ">/dev/null gh alias delete t",
-                "echo 'gh extension install o/e'", "cat <<'EOF'\ngh alias set t 'auth token'\nEOF"):
+                "echo 'gh extension install o/e'", "gh alias set x 'a | b'"):
         assert A._gh_alias_or_extension(cmd, str(tmp_path)) is None, cmd

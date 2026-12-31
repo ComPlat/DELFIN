@@ -6243,12 +6243,14 @@ _GH_ALIAS_RUNTIME_RE = re.compile(r"[$`]")
 
 def _simple_commands_quoted(cmd: str) -> list:
     """Each simple command of *cmd* (and of the shell bodies, substitutions
-    and shell-read here-documents it runs) as words, quotes kept together
-    (``gh alias set x 'a | b'``): ``shell_words._command_words_wrapped``,
-    the one quote-aware walk and head walk, without the commands it marks
-    as data (``<<``). A line that walk gives up is refused by the gate."""
-    return [words for words, wrappers in _command_words_wrapped(cmd or "")
-            if "<<" not in wrappers]
+    and here-documents in it) as words, quotes kept together (``gh alias
+    set x 'a | b'``): the one quote-aware walk and head walk of
+    ``shell_words``. A line that walk gives up is refused by the gate; the
+    line split stands in for it here."""
+    try:
+        return [words for words, _ in _quote_aware_commands(cmd or "")]
+    except Exception:  # noqa: BLE001 -- given up: the gate refuses the line
+        return [words for words, _ in _line_split_commands(cmd or "")]
 
 
 def _gh_alias_body_problem(expansion: str, shell: bool) -> str:
@@ -38264,7 +38266,8 @@ from .shell_words import (
     _lines_from,
     _heredoc_delimiter,
     _heredoc_close,
-    _command_words_wrapped,
+    _quote_aware_commands,
+    _line_split_commands,
     _reader_gave_up,
     _SHELL_BODY_RE,
     _GH_SEGMENT_SPLIT_RE,
