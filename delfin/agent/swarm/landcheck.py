@@ -337,30 +337,24 @@ def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
 def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
     """The definitions main already has that the bundle's new ones resemble.
 
-    See :mod:`delfin.agent.swarm.prior_art`. A definition the bundle removes
-    from main is a move, not prior art for the one it adds.
+    See :mod:`delfin.agent.swarm.prior_art`. The search is
+    ``prior_art.change_candidates``, the one the CI check
+    (``delfin.agent.ci_prior_art``) runs on every pull request: a definition
+    of a changed file that stays is compared as it stands at ``rev``, so a
+    split is not prior art for its own cut (#1651), and one the bundle
+    removes is a move or a rename, not prior art.
     """
     from . import prior_art as pa
     changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
     if not changed:
         return []
-    before = _sources_at(wt, base)
-    after = _sources_at(wt, rev, changed)
-    existing: dict[str, dict] = {}
-    for path, src in before.items():
-        for q, d in pa.definitions(path, src).items():
-            existing[f"{path}::{q}"] = d
-    added: dict[str, dict] = {}
-    gone: set[str] = set()
-    for path in changed:
-        now = pa.definitions(path, after.get(path, ""))
-        was = pa.definitions(path, before.get(path, ""))
-        added.update({f"{path}::{q}": d for q, d in now.items() if q not in was})
-        gone.update(f"{path}::{q}" for q in was if q not in now)
-    # A definition the bundle deletes is not one it could have reused: a
-    # name that leaves one module and arrives in another moved, and one
-    # renamed in place was renamed.
-    return pa.candidates(added, existing, frozenset(gone))
+
+    def records(sources: dict[str, str]) -> dict[str, dict]:
+        return {f"{path}::{q}": d for path, src in sources.items()
+                for q, d in pa.definitions(path, src).items()}
+
+    return pa.change_candidates(changed, records(_sources_at(wt, base)),
+                                records(_sources_at(wt, rev, changed)))
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
@@ -2114,7 +2108,18 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
         except OSError:
             text = ""
-        result["prior_art_unexplained"] = pa.unexplained(result["prior_art"], text)
+        # The verdict is the CI check's (``prior_art.verdicts``): a private
+        # homonym, a same-module sibling and an allowlisted row do not hold
+        # a bundle the pull request would pass with.
+        try:
+            from delfin.agent.ci_prior_art import CheckError, load_allowlist
+            allowed = load_allowlist(Path(wt))
+        except CheckError as exc:
+            allowed = {}
+            result["prior_art_error"] = f"allowlist: {str(exc)[:200]}"
+        result["prior_art_unexplained"] = [
+            c for kind, c in pa.verdicts(result["prior_art"], text, allowed)
+            if kind == "unexplained"]
     result["findings"] = blocking_findings(result)
     # A finding a person waived with a reason line in scratch/PR.md is not a
     # blocking finding. The waiver is READ, not promised (see :func:`waived`).

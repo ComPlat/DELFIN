@@ -22,7 +22,9 @@ Signals, any one suffices, counting only RARE name parts and literals
 
 A definition the bundle deletes from main is not prior art for the one it
 adds: that is a move (the scrub split moved ``_redact_tool_result`` out of
-``api_client``) or a rename, not a copy.
+``api_client``) or a rename, not a copy. Which records are added, gone and
+existing is :func:`change_records`, the one rule the land gate and the CI
+check both apply.
 
 Prior art of this module: ``delfin.agent.exists_first`` asks the same
 question while a session writes, over the workspace's top-level functions
@@ -274,6 +276,66 @@ def candidates(added: dict[str, dict], existing: dict[str, dict],
     return out
 
 
+def by_path(defs: dict[str, dict], path: str) -> dict[str, dict]:
+    """The records of one file, keyed by bare qualname (``path::q`` -> ``q``):
+    the two sides of a change are compared by LIKE keys, or every head
+    definition of a changed file reads as added and every base one as gone."""
+    return {key.split("::", 1)[1]: rec for key, rec in defs.items()
+            if rec["path"] == path}
+
+
+def change_records(changed: list[str], base_defs: dict[str, dict],
+                   head_defs: dict[str, dict]
+                   ) -> tuple[dict[str, dict], dict[str, dict], frozenset[str]]:
+    """``(added, existing, gone)`` of one change, the inputs of :func:`candidates`.
+
+    ``base_defs`` holds the ``"path::qualname"`` records of the whole base
+    tree, ``head_defs`` those of the ``changed`` files at head (the rest of
+    the head tree is the base's). The one rule both entry points apply: the
+    land gate over a bundle (``landcheck.prior_art``) and the CI check over a
+    pull request (``delfin.agent.ci_prior_art``).
+
+    * ``added``: a definition a changed file holds at head and not at base;
+    * ``gone``: one a changed file (a deleted file included) held at base and
+      not at head -- a move or a rename, not prior art;
+    * ``existing``: what main has AFTER the change, apart from what it adds.
+      A definition of a changed file that stays is compared as it stands at
+      head: a split moves a body's options out of ``build_parser`` into a new
+      ``configure_parser``, and the base ``build_parser`` that still held them
+      made the new one "resemble" the very code it was cut from (#1651,
+      measured 2026-12-31). One the change deletes keeps its base record: it
+      still counts in the rarity of every name part and literal (the same
+      counts as before the change), and ``gone`` keeps it from being compared.
+    """
+    added: dict[str, dict] = {}
+    gone: set[str] = set()
+    existing = {k: v for k, v in base_defs.items() if k.startswith("delfin/")}
+    for path in changed:
+        now = by_path(head_defs, path)
+        was = by_path(base_defs, path)
+        added.update({f"{path}::{q}": rec for q, rec in now.items() if q not in was})
+        gone.update(f"{path}::{q}" for q in was if q not in now)
+        if path.startswith("delfin/"):
+            existing.update({f"{path}::{q}": rec for q, rec in now.items() if q in was})
+    return added, existing, frozenset(gone)
+
+
+#: Candidates kept per added definition by :func:`change_candidates`: every
+#: one, in practice. A cut at three let three same-module siblings (INFO)
+#: hide a fourth, cross-module match that blocks.
+PER_CHANGE_DEF = 99
+
+
+def change_candidates(changed: list[str], base_defs: dict[str, dict],
+                      head_defs: dict[str, dict]) -> list[dict]:
+    """:func:`candidates` over :func:`change_records`: the one search both
+    entry points run on a change, with :data:`PER_CHANGE_DEF` per definition."""
+    added, existing, gone = change_records(changed, base_defs, head_defs)
+    if not added:
+        return []
+    return candidates(added, existing, gone, per_def=PER_CHANGE_DEF)
+
+
 _HEADING = re.compile(r"^(#{1,6})\s*(.*?)\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
@@ -309,3 +371,40 @@ def unexplained(found: list[dict], pr_text: str) -> list[dict]:
     section = prior_art_section(pr_text)
     return [c for c in found
             if not re.search(rf"(?<!\w){re.escape(c['existing_name'])}(?!\w)", section)]
+
+
+def verdicts(found: list[dict], pr_text: str,
+             allowed: dict[str, str] | None = None) -> list[tuple[str, dict]]:
+    """Each candidate of :func:`candidates` with the one verdict both entry
+    points give it, in ``found`` order. Only ``"unexplained"`` blocks:
+
+    * ``"same-module"``: the question is whether ANOTHER module already has
+      it; a sibling in the same file is the file's own structure, which its
+      reviewer reads anyway;
+    * ``"allowed"``: the reviewed allowlist (``.github/ci/prior-art-allow.txt``,
+      ``allowed``) names the existing definition;
+    * ``"private"``: an underscore helper with a similar helper elsewhere is a
+      homonym as often as a duplicate (measured 2026-12-27/28: 4 of 4 such
+      blocks in a local edit hook were false alarms; #1651's ``_doctor_repair``
+      against ``repair.doctor_repair_plan``);
+    * ``"explained"``: the ``## Prior art`` section names it
+      (:func:`unexplained`'s rule);
+    * ``"unexplained"``: none of these.
+    """
+    allowed = allowed or {}
+    open_ = {id(c) for c in unexplained(found, pr_text)}
+    out: list[tuple[str, dict]] = []
+    for c in found:
+        new_name = c["new"].split("::")[-1].split(".")[-1]
+        if c["new"].split("::", 1)[0] == c["existing"].split(":", 1)[0]:
+            kind = "same-module"
+        elif c["existing_name"] in allowed:
+            kind = "allowed"
+        elif new_name.startswith("_"):
+            kind = "private"
+        elif id(c) not in open_:
+            kind = "explained"
+        else:
+            kind = "unexplained"
+        out.append((kind, c))
+    return out

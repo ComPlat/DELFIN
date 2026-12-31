@@ -1135,6 +1135,14 @@ def test_options_cut_out_of_a_parser_do_not_resemble_it(tmp_path: Path):
                                  {"delfin/cli_doctor.py": leaf})
     code, lines = _check(root2, base2, head2)
     assert code == 1 and any("build_parser" in l for l in lines), lines
+    # The land gate applies the same rule (``prior_art.change_records``): the
+    # split is no candidate there either, the copy is (it compared against
+    # the base records before, and held #1651's split).
+    from delfin.agent.swarm import landcheck
+    split = landcheck.prior_art(root, base, head)
+    assert not [c for c in split if c["existing_name"] == "build_parser"], split
+    copy = landcheck.prior_art(root2, base2, head2)
+    assert [c for c in copy if c["existing_name"] == "build_parser"], copy
 
 
 def test_operator_literals_are_no_evidence(tmp_path: Path):

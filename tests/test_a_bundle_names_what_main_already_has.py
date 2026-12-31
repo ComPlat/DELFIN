@@ -220,3 +220,64 @@ def test_a_search_that_cannot_run_is_a_finding(repo, monkeypatch):
     assert any("prior-art search could not run" in f for f in result["findings"]), \
         result["findings"]
     assert not result["ok"]
+
+
+def test_the_land_gate_gives_the_ci_verdict():
+    """One verdict for both entry points (``prior_art.verdicts``): a private
+    homonym (#1651's ``_doctor_repair`` against ``doctor_repair_plan``), a
+    same-module sibling and an allowlisted row do not block; a public
+    cross-module match blocks until the ``## Prior art`` section names it."""
+    def c(new, existing, name):
+        return {"new": new, "existing": existing, "existing_name": name, "why": "x"}
+    found = [c("delfin/a.py::_doctor_repair", "delfin/r.py:3 doctor_repair_plan",
+               "doctor_repair_plan"),
+             c("delfin/a.py::copy_rows", "delfin/a.py:9 move_rows", "move_rows"),
+             c("delfin/a.py::Cache", "delfin/b.py:1 Cache", "Cache"),
+             c("delfin/a.py::apply_plan", "delfin/cleanup.py:3 delete", "delete"),
+             c("delfin/a.py::push_rows", "delfin/c.py:5 send_rows", "send_rows")]
+    got = _prior_art().verdicts(found, "## Prior art\n- send_rows: different wire\n",
+                                {"Cache": "two caches on purpose"})
+    assert [k for k, _ in got] == ["private", "same-module", "allowed",
+                                   "unexplained", "explained"]
+    assert [x for _, x in got] == found
+
+
+def test_a_private_copy_does_not_hold_the_landing(repo):
+    """The land gate gives the CI check's verdict: the same copy as an
+    underscore helper is INFO there, so it does not hold a bundle here either
+    (the public copy above does)."""
+    repo.advance_main("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    repo.change("delfin/sprawl.py", "def git(*a):\n    pass\n"
+                + _BUNDLE_APPLY.replace("def apply_plan", "def _apply_plan"))
+    repo.change("tests/test_sprawl.py",
+                "import delfin.sprawl as s\n\n\ndef test_it_imports():\n"
+                "    assert s._apply_plan\n")
+    repo.commit()
+    result = _duty(repo)
+    assert [c for c in result["prior_art"] if "_apply_plan" in c["new"]], result["prior_art"]
+    assert not [f for f in result["findings"] if f.startswith("possible duplicate")], \
+        result["findings"]
+
+
+def test_every_candidate_of_a_change_is_kept():
+    """Three same-module siblings (INFO) must not crowd out a fourth,
+    cross-module match that blocks: the change search keeps every one."""
+    pa = _prior_art()
+    body = '''(rows):
+    for r in rows:
+        r["state"] = "parked-for-review"
+        r["queue"] = "slow-lane-alpha"
+        r["owner"] = "the-night-shift"
+    return rows
+'''
+    base = {}
+    for path, name in [("delfin/a.py", "park_rows_one"), ("delfin/a.py", "park_rows_two"),
+                       ("delfin/a.py", "park_rows_three"), ("delfin/b.py", "park_rows_four")]:
+        for q, d in pa.definitions(path, f"def {name}{body}").items():
+            base[f"{path}::{q}"] = d
+    head = {k: v for k, v in base.items() if k.startswith("delfin/a.py")}
+    for q, d in pa.definitions("delfin/a.py", "def park_rows_new" + body).items():
+        head[f"delfin/a.py::{q}"] = d
+    found = pa.change_candidates(["delfin/a.py"], base, head)
+    assert len(found) == 4, found
+    assert any(c["existing_name"] == "park_rows_four" for c in found), found
