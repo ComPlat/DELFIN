@@ -155,13 +155,20 @@ def test_outside_a_member_a_dynamic_program_is_not_read_as_git(
 
 def test_the_command_words_split_only_where_the_shell_does():
     """Quoted parentheses and operators split nothing; a substitution is a
-    command of its own and leaves a placeholder in its word."""
-    assert _command_words("git branch '--format=%(refname)' origin/main") == [
+    command of its own and leaves a placeholder in its word. (The walk's
+    own reading; ``_command_words`` adds the line split's commands it did
+    not read, marked as data.)"""
+    def walk(cmd):
+        return [w for w, _ in W._quote_aware_commands(cmd)]
+    assert walk("git branch '--format=%(refname)' origin/main") == [
         ["git", "branch", "--format=%(refname)", "origin/main"]]
-    assert _command_words("$(echo git) branch origin/main") == [
+    assert walk("$(echo git) branch origin/main") == [
         ["`...`", "branch", "origin/main"], ["echo", "git"]]
-    assert _command_words("echo '$(git push -f)'") == [
-        ["echo", "$(git push -f)"]]
+    assert walk("echo '$(git push -f)'") == [["echo", "$(git push -f)"]]
+    assert (["git", "push", "-f"], ("<<",)) in W._command_words_wrapped(
+        "echo '$(git push -f)'")
+    assert ["git", "branch", "--format=%(refname)", "origin/main"] in (
+        _command_words("git branch '--format=%(refname)' origin/main"))
     assert ["git", "push", "-f"] in _command_words('echo "$(git push -f)"')
     assert ["git", "push", "-f"] in _command_words("(cd x && git push -f)")
     assert ["git", "push", "-f"] in _command_words("cat <(git push -f)")
@@ -186,3 +193,100 @@ def test_the_gh_write_rule_reads_past_a_quoted_parenthesis():
         "gh api repos/o/r/pulls --jq '.[] | (.number)' -X POST") == (
         "gh api -X POST")
     assert _gh_api_write("gh api repos/o/r/pulls --jq '(.[0])'") == ""
+
+
+# -- the reader never reads less than the line split did ---------------------
+
+#: here-document delimiters the shell accepts and ``_HEREDOC_START_RE`` does
+#: not read whole. Each body holds prose with one apostrophe; measured on
+#: c050d4de2, the quote it opened swallowed the command after the body, and
+#: every rule that reads ``_command_words`` passed it (bypassPermissions).
+UNREAD_DELIMITERS = [
+    "cat <<\\EOF\nit's prose\nEOF\n",
+    "cat <<'E F'\nit's prose\nE F\n",
+    "cat <<E@F\nit's prose\nE@F\n",
+    "cat <<E\"OF\"\nit's prose\nEOF\n",
+    "cat <<$'EOF'\nit's prose\nEOF\n",
+]
+
+#: Commands a rule reading ``_command_words`` refuses unattended.
+WORD_RULES = [
+    "gh auth token",
+    "gh api -X DELETE repos/o/r/git/refs/heads/x",
+    "git reflog expire --expire=now --all",
+    "git tag -f v1",
+    "git branch origin/main",
+]
+
+
+@pytest.mark.parametrize("head", UNREAD_DELIMITERS)
+def test_the_shell_runs_the_line_after_such_a_body(tmp_path, head):
+    out = subprocess.run(["bash", "-c", head + "echo RAN"], cwd=str(tmp_path),
+                         capture_output=True, text=True).stdout
+    assert out.splitlines()[-1] == "RAN"
+
+
+@pytest.mark.parametrize("head", UNREAD_DELIMITERS)
+@pytest.mark.parametrize("cmd", WORD_RULES)
+def test_a_body_the_reader_cannot_delimit_hides_no_command(
+        member_repo, head, cmd):
+    assert _gate(member_repo, cmd) is not None, cmd
+    assert _gate(member_repo, head + cmd) is not None, head + cmd
+    assert cmd.split()[:3] in [w[:3] for w in _command_words(head + cmd)]
+
+
+@pytest.mark.parametrize("head", UNREAD_DELIMITERS)
+def test_a_dynamic_git_call_after_such_a_body_is_read(member_repo, head):
+    assert R.git_history_refusal(head + "x=git; $x branch origin/main")
+
+
+def _line_split(cmd):
+    """The reader before the quote-aware walk: the line cut at every
+    operator and parenthesis, quotes or not."""
+    import shlex
+    out = []
+    for part in W._GH_SEGMENT_SPLIT_RE.split(W._with_shell_bodies(cmd)):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            words = part.split()
+        if words:
+            out.append(words)
+    return out
+
+
+def test_every_program_the_line_split_reads_is_read(member_repo):
+    """Every program the old split named is still a program of a command
+    the reader returns: a rule that reads programs sees no less."""
+    lines = HIDDEN + CONTROLS + [h + c for h in UNREAD_DELIMITERS
+                                 for c in WORD_RULES] + [
+        "echo $'it\\'s' $(gh auth token)",
+        "((x=1<<2))\necho \"it's\"\ngh auth token",
+        "x=$(case a in a) echo \"it's\";; esac); gh auth token",
+    ]
+    for line in lines:
+        programs = {w[0] for w in _command_words(line) if w}
+        for words in _line_split(line):
+            head = [w for w in words if not w.startswith("-")
+                    and "=" not in w]
+            if head and head[0] in ("gh", "git", "scancel"):
+                assert head[0] in programs, (line, words)
+
+
+def test_deep_nesting_does_not_escape_and_hides_nothing(member_repo):
+    deep = "echo " + "$(" * 3000 + "x" + ")" * 3000 + "; gh auth token"
+    assert ["gh", "auth", "token"] in _command_words(deep)
+    assert _gate(member_repo, deep) is not None
+    assert R.git_history_refusal(
+        "$(" * 3000 + ")" * 3000 + "; x=git; $x branch origin/main")
+
+
+def test_a_long_line_is_read_in_bounded_time(member_repo):
+    import time
+    for line in ("cat <<A\n" * 12_000 + "gh auth token\n",
+                 ("$(" * 60 + ")" * 60 + " ") * 400 + "; gh auth token",
+                 "$(a) `b` <<E\nx\nE\n" * 6000 + "gh auth token"):
+        t0 = time.monotonic()
+        words = _command_words(line)
+        assert time.monotonic() - t0 < 5, len(line)
+        assert ["gh", "auth", "token"] in words
