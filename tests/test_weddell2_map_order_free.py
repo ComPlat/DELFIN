@@ -516,19 +516,31 @@ def test_canonical_route_rejects_an_over_connected_frame():
 def test_count_bound_is_strict_and_load_independent(monkeypatch):
     """Kills the `n_tests > _MAP_OF_BUDGET` bound's negate AND its `>` -> `>=` swap.
 
-    Zn(PPh3)2 permuted has 9216 heavy-graph isomorphisms.  Under the real budget (3000) the bound
-    fires and the route is undecidable (None).  With a budget of 5000 (still below 9216) the bound
-    MUST still fire -- a mutant that negates the comparison, or that swaps `>` to `>=` at a boundary,
-    returns a map here instead of None."""
+    Two frames: (1) Zn(PPh3)2 permuted has far more heavy-graph isomorphisms than the budget, so under
+    the real budget the bound fires and the route is undecidable (None); with a budget still below the
+    count the bound MUST still fire -- a negate returns a map.  (2) The twin frame [Zn](NC)(NC)(Cl)Cl has
+    EXACTLY 4 isomorphisms (measured); calling the canonical route directly with budget == 4, the real
+    `>` bound lets all 4 through and picks a map, while a `>=` swap bails on the 4th and returns None --
+    the boundary that separates the two operators."""
     monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
-    smi = COUNT_BOUND_SMILES
-    syms, P = _embed(smi)
-    _, P2 = _permute(syms, P, 3)
-    m = Chem.MolFromSmiles(smi)
     saved = ML._MAP_OF_BUDGET
     try:
-        ML._MAP_OF_BUDGET = 5000                       # below the 9216 isomorphisms: the bound must fire
+        # (1) the bound fires well below the count (negate kill)
+        smi = COUNT_BOUND_SMILES
+        syms, P = _embed(smi)
+        _, P2 = _permute(syms, P, 3)
+        m = Chem.MolFromSmiles(smi)
+        ML._MAP_OF_BUDGET = 5000
         assert ML._structure_mapping(syms, P2, smi, m) is None, (
-            "budget 5000 < 9216 isomorphisms: the count bound must fire (undecidable), not pick a map")
+            "budget 5000 far below the isomorphism count: the count bound must fire (undecidable)")
+        # (2) the boundary: twin frame, exactly 4 isomorphisms, budget == 4
+        twin = TWIN_SMILES
+        tsyms, tP = _embed(twin)
+        ML._MAP_OF_BUDGET = 4
+        assert ML._full_graph_mapping_canonical(twin, tsyms, tP) is not None, (
+            "budget == the 4 isomorphisms: the strict `>` bound lets all 4 through and picks a map")
+        ML._MAP_OF_BUDGET = 3
+        assert ML._full_graph_mapping_canonical(twin, tsyms, tP) is None, (
+            "budget below the count: the bound fires (undecidable)")
     finally:
         ML._MAP_OF_BUDGET = saved
