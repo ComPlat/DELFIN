@@ -56,6 +56,7 @@ from typing import Any, Iterable
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
+from . import start_gate   # the start gate's DEFAULTS join _DEFAULTS; the gate imports wave lazily
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 from .wtlock import lock_member_worktree, unlock_member_worktree
@@ -122,6 +123,7 @@ _DEFAULTS = {
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
     "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice properties, headroom, temp
+    **start_gate.DEFAULTS,   # the start gate's limits and register paths
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
