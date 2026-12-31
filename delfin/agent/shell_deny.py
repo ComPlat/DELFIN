@@ -51,11 +51,15 @@ _FETCHER = r"\b(?:curl|wget2|wget|lynx|wget2|curlie)\b"
 # fetched payload runs through, at a command or pipe position. Shells the
 # old entries named (sh, bash, zsh), the shells they did not (dash, ksh,
 # mksh, ash, dash's kin, csh, tcsh, fish, busybox sh, pwsh), the
-# interpreters (python2/python3, perl, ruby, node, awk/sed/jq reading a
-# script from stdin via -f /dev/stdin), and a path-qualified or wrapped
-# spelling of the same sink (`/bin/sh`, `env bash`, `xargs -0 sh -c`).
-_SINK = (r"(?:/[^\s;&`|]+/|/[^\s;&`|]+\s+|(?:env|busybox)\s+)?"
-         r"(?:sh|bash|zsh|dash|ksh|mksh|ash|csh|tcsh|fish|pwsh"
+# interpreters (python2/python3, perl, ruby, node), a path-qualified or
+# wrapped spelling of the same sink (`/bin/sh`, `env bash`,
+# `xargs -0 sh -c`, `exec bash`, `command bash`), the quoted spelling a
+# shell argument can carry (`"bash"`), and the backslash-escaped spelling
+# (`\bash`): each prefix run is bounded, so the entry stays one-pass
+# linear.
+_SINK = (r"(?:[\\'\"]{0,2}|(?:exec|command)\s+)?"
+         r"(?:/[^\s;&`|]+/|/[^\s;&`|]+\s+|(?:env|busybox|xargs\s+-0)\s+)?"
+         r"(?:[\\'\"]{0,2})(?:sh|bash|zsh|dash|ksh|mksh|ash|csh|tcsh|fish|pwsh"
          r"|python[23]?|perl|ruby|node)\b")
 
 BASH_DENY_PATTERNS: tuple[str, ...] = (
