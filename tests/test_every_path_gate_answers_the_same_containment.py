@@ -611,7 +611,10 @@ class TestAuditOwnership:
     def test_a_log_that_does_not_exist_yet_is_judged_by_where_it_would_be(
             self, home, tmp_path):
         from delfin.agent import audit_ownership as AO
-        assert AO._unresolvable(tmp_path / "not-yet" / "audit.log") is False
+        assert AO._inside(tmp_path / "not-yet" / "audit.log",
+                          tmp_path / "elsewhere") is False
+        assert AO._inside(tmp_path / "not-yet" / "audit.log",
+                          tmp_path) is True
 
 
 # ---------------------------------------------------------------------------
