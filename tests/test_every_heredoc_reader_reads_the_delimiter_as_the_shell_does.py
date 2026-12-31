@@ -122,6 +122,7 @@ UNCLOSED = {
     "joined terminator": "cat <<EOF\nfoo \\\nEOF\necho AFTER\n",
     "trailing words": "cat <<EOF\nx\nEOF ; echo AFTER\n",
     "dollar tag": "cat <<$TAG\nx\nTAG\necho AFTER\n",
+    "no body line": "cat <<EOF",
 }
 
 
