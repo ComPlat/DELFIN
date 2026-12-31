@@ -56,6 +56,9 @@ def resolve_path(path: Union[str, Path]) -> Path:
 #: Symlinks one resolution may follow before it is a loop (Linux MAXSYMLINKS).
 _MAX_LINK_HOPS = 40
 
+#: readlink() errors that prove a component is no link: kept lexically.
+_NOT_A_LINK = frozenset({errno.EINVAL, errno.ENOENT, errno.ENOTDIR})
+
 
 def resolve_links(path: Union[str, Path]) -> Path:
     """``Path(path).resolve(strict=False)`` that raises on a symlink loop.
@@ -67,8 +70,9 @@ def resolve_links(path: Union[str, Path]) -> Path:
     resolved prefix, a link is replaced by its target, and more than
     :data:`_MAX_LINK_HOPS` links raise ``OSError(ELOOP)`` -- the same answer
     the kernel gives on an open. A component that is not a link (or does
-    not exist, or cannot be read) is kept as written, as ``strict=False``
-    does. A relative path is anchored at the process cwd.
+    not exist) is kept as written, as ``strict=False`` does; one that cannot
+    be inspected (``ENAMETOOLONG``, ``EACCES``) raises, because it may be a
+    link. A relative path is anchored at the process cwd.
     """
     text = os.fspath(path)  # a NUL byte: os.readlink raises ValueError
     if not os.path.isabs(text):
@@ -87,7 +91,11 @@ def resolve_links(path: Union[str, Path]) -> Path:
         here = os.sep + os.sep.join(parts + [name])
         try:
             target = os.readlink(here)
-        except OSError:
+        except OSError as exc:
+            if exc.errno not in _NOT_A_LINK:
+                # Cannot be inspected (ENAMETOOLONG past PATH_MAX, EACCES):
+                # it may be a link, so no answer -- fail closed.
+                raise
             # Not a link (EINVAL), or nothing there: keep it lexically.
             parts.append(name)
             continue

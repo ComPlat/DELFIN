@@ -139,6 +139,43 @@ class TestOwner:
         os.symlink(prev, str(root / "one-too-many"))
         assert is_within(root / "one-too-many", root) is False
 
+    def test_a_root_through_a_loop_contains_nothing(self, tree):
+        # The root is walked too: ``loop/..`` reads lexically as the root on
+        # every Python's resolve(), but the kernel answers ELOOP for it, so
+        # a path that never touches the loop must not be inside it.
+        root = tree["root"]
+        assert is_within(root / "file.txt", f"{root}/loop/..") is False
+        assert is_within(root / "file.txt", f"{root}/a2b/..") is False
+
+    def test_a_link_the_walk_cannot_read_is_not_inside(self, tree):
+        # A link past PATH_MAX: readlink() on the absolute name fails with
+        # ENAMETOOLONG, so a lexical walk would read it as a plain name
+        # (inside), while a process standing deeper in the tree follows it
+        # out. A component that cannot be inspected must not grant.
+        import errno
+        from delfin.common.paths import resolve_links
+        root = tree["root"]
+        seg = "d" * 200
+        fds = [os.open(str(root), os.O_RDONLY)]
+        try:
+            for _ in range(22):
+                os.mkdir(seg, dir_fd=fds[-1])
+                fds.append(os.open(seg, os.O_RDONLY, dir_fd=fds[-1]))
+            os.symlink(str(tree["outside"]), "out", dir_fd=fds[-1])
+            far = f"{root}/" + "/".join([seg] * 22) + "/out/x"
+            with pytest.raises(OSError) as exc:
+                resolve_links(far)
+            assert exc.value.errno == errno.ENAMETOOLONG
+            assert is_within(far, root) is False
+        finally:
+            # Past PATH_MAX the tmp_path cleanup cannot remove it by name.
+            if len(fds) == 23:
+                os.unlink("out", dir_fd=fds[-1])
+            for i in range(len(fds) - 1, 0, -1):
+                os.close(fds[i])
+                os.rmdir(seg, dir_fd=fds[i - 1])
+            os.close(fds[0])
+
     def test_include_root_false_refuses_the_root_but_keeps_children(
             self, tree):
         assert is_within(tree["root"], tree["root"], include_root=False) is False
