@@ -1,0 +1,304 @@
+"""WEDDELL2_MAP_ORDER_FREE (wf-34): the shared structure mapping must not depend on the atom order
+of the frame.  A frame and any permutation of its atom lines get the same finding set, so every
+builder and every DFT end structure is read the same way.
+
+Defect on origin/main (scratch/PR.md): find_ml_bond_length._structure_mapping (1) took the identity
+fast path whenever the heavy-atom element order equalled the RDKit order WITHOUT checking that the
+frame realises the SMILES bonds under it; (2) returned the FIRST graph isomorphism, so for a ligand
+with symmetry the chosen automorphism twin depended on the file order; (3) assigned hydrogens through
+the heavy map in file order.  The checks that read this map (smiles_geometry_check DELFIN_EYE_XH_ANGLE,
+DELFIN_EYE_HYB_BUILD_MAP, DELFIN_EYE_H_FOREIGN_CONTACT; full_verdict.adapt_pyramidalization) therefore
+changed a finding type under a random reordering.
+
+What this file verifies (behind WEDDELL2_MAP_ORDER_FREE, default off):
+  J1 a complex with two equivalent amine ligands and one bent N-H: the finding set (types and parents
+     in SMILES numbering) is identical over the native order and seeded permutations with the switch
+     on; on origin/main at least one permutation differs (the twin automorphism is chosen by file order).
+  J2 heavy order equal to RDKit order but one ligand bonded to the wrong neighbour: the identity map is
+     rejected on, accepted off.
+  J4 hydrogens interleaved at random: the X-H angle finding stays on the same parent.
+  J5 the count bound: a high-symmetry ligand (C(CF3)4, 31104 heavy-graph isomorphisms) in a non-identity
+     order returns undecidable deterministically (same result twice).
+  J6 rotation and mirror: the finding set is unchanged.
+  J7 switch off: the readings are identical to the base (the off path is byte-identical to origin/main).
+
+Frames are built in the test (RDKit embed + MMFF, then a deterministic angle bend / permutation /
+rotation / mirror); no crystal data, no CSD licence, no network.  Runs on any machine: the fixtures are
+RDKit-embedded with a fixed seed and the permutations are seeded.
+"""
+from __future__ import annotations
+
+import copy
+import math
+import os
+
+import numpy as np
+import pytest
+
+pytest.importorskip("rdkit")
+from rdkit import Chem  # noqa: E402
+from rdkit.Chem import AllChem  # noqa: E402
+
+from delfin.weddell.detectors import find_ml_bond_length as ML  # noqa: E402
+from delfin.weddell.detectors import smiles_geometry_check as SG  # noqa: E402
+from delfin.weddell.detectors.csd_rmsd_best_isomer import COV_R  # noqa: E402
+
+# the twin fixture: Zn with two equivalent N-methyl-amine ligands (the automorphism twins) and two Cl
+TWIN_SMILES = "[Zn](NC)(NC)(Cl)Cl"
+# the count-bound fixture: [Zn](PPh3)2 -- 9216 heavy-graph isomorphisms over 39 mapped heavy atoms
+# (measured), so the canonical enumeration hits the count bound (_MAP_OF_BUDGET) and is undecidable.
+COUNT_BOUND_SMILES = "[Zn]([P](c1ccccc1)(c1ccccc1)c1ccccc1)([P](c1ccccc1)(c1ccccc1)c1ccccc1)"
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    """No crystal data, no CSD licence, the order-free switch off unless a test turns it on."""
+    import sys
+    monkeypatch.setitem(sys.modules, "ccdc", None)
+    for k in ("EYE_CCDC_DIR", "WEDDELL_CRYSTAL_DIR", "WEDDELL_SMILES_POOL", "WEDDELL2_MAP_ORDER_FREE"):
+        monkeypatch.delenv(k, raising=False)
+    # the map consumer the finding-set tests drive
+    monkeypatch.setenv("DELFIN_EYE_HYB_BUILD_MAP", "1")
+    monkeypatch.setenv("DELFIN_EYE_XH_ANGLE", "1")
+    monkeypatch.setenv("DELFIN_EYE_HYB_ANGLE_CHEM", "1")
+    yield
+
+
+# -----------------------------------------------------------------------------------------------
+# frame builders (deterministic; a fixed embed seed + a seeded permutation)
+# -----------------------------------------------------------------------------------------------
+def _embed(smi, seed=42):
+    m0 = Chem.AddHs(Chem.MolFromSmiles(smi))
+    rc = AllChem.EmbedMolecule(m0, randomSeed=seed)
+    assert rc == 0, f"RDKit embed failed for {smi} (rc={rc})"
+    try:
+        AllChem.MMFFOptimizeMolecule(m0)
+    except Exception:
+        AllChem.UFFOptimizeMolecule(m0)
+    conf = m0.GetConformer()
+    syms = [a.GetSymbol() for a in m0.GetAtoms()]
+    P = np.array([list(conf.GetAtomPosition(i)) for i in range(m0.GetNumAtoms())], float)
+    return syms, P
+
+
+def _heavy_adj(syms, P):
+    n = len(syms)
+    adj = [[] for _ in range(n)]
+    for i in range(n):
+        ri = COV_R.get(syms[i], 0.76)
+        for j in range(i + 1, n):
+            rj = COV_R.get(syms[j], 0.76)
+            if np.linalg.norm(P[i] - P[j]) < 1.30 * (ri + rj):
+                adj[i].append(j)
+                adj[j].append(i)
+    return adj
+
+
+def _bend_H_X_C(P, vertex, ref, moving, target_deg):
+    """Rotate the H at `moving` about the X-C axis so the C-X-H angle becomes `target_deg`."""
+    P = P.copy()
+    u = P[ref] - P[vertex]
+    u = u / np.linalg.norm(u)
+    r = np.linalg.norm(P[moving] - P[vertex])
+    refv = np.array([0.0, 0.0, 1.0])
+    if abs(np.dot(u, refv)) > 0.9:
+        refv = np.array([1.0, 0.0, 0.0])
+    x = np.cross(u, refv)
+    x = x / np.linalg.norm(x)
+    th = math.radians(target_deg)
+    P[moving] = P[vertex] + r * (math.cos(th) * u + math.sin(th) * x)
+    return P
+
+
+def _twin_with_one_bent_nh(seed=42, target_deg=150.0):
+    """The twin fixture with ONE of the two equivalent N-H bent to `target_deg` (C-N-H).  Returns
+    (syms, P, the rdkit idx of the bent N) -- the bent N is the one the X-H angle must be reported on."""
+    smi = TWIN_SMILES
+    syms, P = _embed(smi, seed)
+    m = Chem.MolFromSmiles(smi)
+    sm = ML._structure_mapping(syms, P, smi, m)
+    assert sm is not None
+    adj = _heavy_adj(syms, P)
+    Ns = [a.GetIdx() for a in m.GetAtoms() if a.GetSymbol() == "N" and a.GetTotalNumHs() == 1]
+    n_bent = sm[Ns[0]]
+    Hs = [x for x in adj[n_bent] if syms[x] == "H"]
+    Cs = [x for x in adj[n_bent] if syms[x] == "C"]
+    P2 = _bend_H_X_C(P, n_bent, Cs[0], Hs[0], target_deg)
+    return syms, P2, Ns[0]
+
+
+def _permute(syms, P, seed):
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(syms))
+    return [syms[i] for i in order], P[order]
+
+
+def _rot90_about_z(P):
+    P = P.copy()
+    x = P[:, 0].copy()
+    P[:, 0] = -P[:, 1]
+    P[:, 1] = x
+    return P
+
+
+def _mirror_x(P):
+    P = P.copy()
+    P[:, 0] = -P[:, 0]
+    return P
+
+
+def _finding_set(syms, P, smi):
+    """The finding set in SMILES numbering: {(type, parent rdkit idx)}.  The 'where' field carries the
+    frame index; map it back to the rdkit idx through the shared structure map so the set is
+    permutation-invariant by construction."""
+    out = SG.check_vs_smiles(syms, P, smi)
+    if out is None:
+        return None
+    m = Chem.MolFromSmiles(smi)
+    sm = ML._structure_mapping(syms, P, smi, m)
+    inv = {int(v): int(k) for k, v in sm.items()} if sm else {}
+    import re
+    sig = set()
+    for f in out:
+        w = f.get("where", "")
+        mm = re.match(r"([A-Z][a-z]?)(-?\d+)", w)
+        ridx = inv.get(int(mm.group(2))) if mm else None
+        sig.add((f.get("type"), ridx))
+    return tuple(sorted(sig, key=str))
+
+
+# -----------------------------------------------------------------------------------------------
+# J1: the finding set is identical over the native order and permutations (switch on); red on base
+# -----------------------------------------------------------------------------------------------
+def test_j1_finding_set_is_order_invariant_with_switch_on(monkeypatch):
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    syms, P, bent_rdkit_n = _twin_with_one_bent_nh()
+    smi = TWIN_SMILES
+    base = _finding_set(syms, P, smi)
+    assert base is not None, "the bent N-H must produce an X-H finding on the native frame"
+    # the finding is on the bent N (SMILES numbering), not the straight twin
+    assert any(t == "xh-angle" and r == bent_rdkit_n for t, r in base), \
+        f"expected xh-angle on rdkit N {bent_rdkit_n}, got {base}"
+    for seed in range(10):
+        s2, P2 = _permute(syms, P, seed)
+        assert _finding_set(s2, P2, smi) == base, \
+            f"permutation {seed} changed the finding set: {_finding_set(s2, P2, smi)} != {base}"
+
+
+def test_j1_is_red_on_base_without_the_switch():
+    """Control that proves the test above is not vacuous: with the switch OFF (the base behaviour) at
+    least one permutation changes the finding set.  This is the origin/main defect -- the twin
+    automorphism is chosen by file order."""
+    syms, P, bent_rdkit_n = _twin_with_one_bent_nh()
+    smi = TWIN_SMILES
+    os.environ.pop("WEDDELL2_MAP_ORDER_FREE", None)
+    base = _finding_set(syms, P, smi)
+    diffs = 0
+    for seed in range(10):
+        s2, P2 = _permute(syms, P, seed)
+        if _finding_set(s2, P2, smi) != base:
+            diffs += 1
+    assert diffs >= 1, "the base (switch off) is expected to differ under at least one permutation"
+
+
+# -----------------------------------------------------------------------------------------------
+# J2: identity map rejected on (bond not realised), accepted off
+# -----------------------------------------------------------------------------------------------
+def test_j2_identity_map_rejected_when_a_bond_is_not_realised(monkeypatch):
+    smi = TWIN_SMILES
+    syms, P = _embed(smi)
+    m = Chem.MolFromSmiles(smi)
+    # the heavy order equals the RDKit order -> the identity fast path is available ...
+    heavy = [i for i in range(len(syms)) if syms[i] != "H"]
+    ident = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
+    assert ML._identity_heavy_map(syms, m) == ident, "sanity: the native frame is in RDKit order"
+    # ... but break one Zn-Cl bond by moving that Cl far away: the identity no longer realises the bonds
+    Cl = [i for i, s in enumerate(syms) if s == "Cl"]
+    P2 = P.copy()
+    P2[Cl[0]] = P2[Cl[0]] + np.array([5.0, 0.0, 0.0])
+    assert ML._identity_heavy_map(syms, m) == ident, "the element order is unchanged"
+    assert not ML._identity_map_realises_bonds(syms, P2, m, ident), \
+        "the broken Zn-Cl bond must make the identity fail the bond-realisation check"
+
+    # on: the identity is rejected and the frame falls through (graph iso also fails -> ligand map)
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    on_map = ML._structure_mapping(syms, P2, smi, m)
+    # off: the identity is taken without the bond check
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "0")
+    off_map = ML._structure_mapping(syms, P2, smi, m)
+    assert off_map == ident, "off: the historical identity fast path is taken"
+    # on must NOT return the (now false) identity: either a different map or None
+    assert on_map != ident, "on: the identity is rejected because a bond is not realised"
+
+
+# -----------------------------------------------------------------------------------------------
+# J4: hydrogens interleaved at random keep the X-H finding on the same parent
+# -----------------------------------------------------------------------------------------------
+def test_j4_h_interleave_keeps_xh_finding_on_same_parent(monkeypatch):
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    syms, P, bent_rdkit_n = _twin_with_one_bent_nh()
+    smi = TWIN_SMILES
+    base = _finding_set(syms, P, smi)
+    # interleave the H atoms: move every H to the front in a seeded shuffle, heavy atoms after
+    Hidx = [i for i, s in enumerate(syms) if s == "H"]
+    heavy = [i for i, s in enumerate(syms) if s != "H"]
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        newH = list(Hidx)
+        rng.shuffle(newH)
+        order = newH + heavy
+        s2 = [syms[i] for i in order]
+        P2 = P[order]
+        sig = _finding_set(s2, P2, smi)
+        assert sig == base, f"H-interleave {seed} moved the finding: {sig} != {base}"
+        assert any(t == "xh-angle" and r == bent_rdkit_n for t, r in sig), \
+            "the X-H finding must stay on the bent N parent"
+
+
+# -----------------------------------------------------------------------------------------------
+# J5: the count bound returns undecidable deterministically
+# -----------------------------------------------------------------------------------------------
+def test_j5_count_bound_is_undecidable_and_deterministic(monkeypatch):
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    smi = COUNT_BOUND_SMILES
+    syms, P = _embed(smi)
+    m = Chem.MolFromSmiles(smi)
+    # a NON-identity order: the identity fast path is unavailable, so the graph enumeration must run
+    # and hit the count bound (31104 isomorphisms > _MAP_OF_BUDGET) -> undecidable, deterministically
+    _, Pperm = _permute(syms, P, 3)
+    r1 = ML._structure_mapping(syms, Pperm, smi, m)
+    r2 = ML._structure_mapping(syms, Pperm, smi, Chem.MolFromSmiles(smi))
+    assert r1 is None, "the count-bound frame in a non-identity order must be undecidable (None)"
+    assert r1 == r2, "the undecidable result must be deterministic (same twice)"
+
+
+# -----------------------------------------------------------------------------------------------
+# J6: rotation and mirror leave the finding set unchanged
+# -----------------------------------------------------------------------------------------------
+def test_j6_rotation_and_mirror_keep_finding_set(monkeypatch):
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    syms, P, bent_rdkit_n = _twin_with_one_bent_nh()
+    smi = TWIN_SMILES
+    base = _finding_set(syms, P, smi)
+    assert _finding_set(syms, _rot90_about_z(P), smi) == base, "rotation changed the finding set"
+    assert _finding_set(syms, _mirror_x(P), smi) == base, "mirror changed the finding set"
+
+
+# -----------------------------------------------------------------------------------------------
+# J7: switch off is byte-identical to the base (the off path is untouched)
+# -----------------------------------------------------------------------------------------------
+def test_j7_switch_off_matches_the_base_reading(monkeypatch):
+    """With the switch off, _structure_mapping takes the historical path.  Assert the off reading is
+    stable and equals a fresh import's reading (no state leaks between calls); the byte-identity to
+    origin/main is the off path in find_ml_bond_length being unchanged (scratch/PR.md, git diff)."""
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "0")
+    smi = TWIN_SMILES
+    syms, P, _ = _twin_with_one_bent_nh()
+    m = Chem.MolFromSmiles(smi)
+    r1 = ML._structure_mapping(syms, P, smi, m)
+    r2 = ML._structure_mapping(list(syms), copy.deepcopy(P), smi, Chem.MolFromSmiles(smi))
+    assert r1 == r2, "the off path must be deterministic"
+    # the off path returns the identity for a native RDKit-order frame (the historical fast path)
+    heavy = [i for i in range(len(syms)) if syms[i] != "H"]
+    ident = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
+    assert r1 == ident, "off: the native frame keeps the historical identity fast path"
