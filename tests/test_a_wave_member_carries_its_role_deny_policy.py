@@ -136,7 +136,15 @@ def test_an_unknown_role_key_is_not_silently_the_builder(waves):
 def test_the_settings_merge_is_tighten_only(waves):
     """A role's patterns are unioned on top of what a worktree already had,
     never replacing it -- the writer the wave path now reuses behaves the
-    same here as on the old path."""
+    same here as on the old path.
+
+    A CONTROL that is green on both trees: it drives the installer that
+    already existed (``write_member_settings``), through the new wave
+    wrapper only for the member dict's shape. On the base the wrapper does
+    not exist, so the test is red there for the named reason (the wave path
+    had no installer to reuse); what it proves where it passes is that the
+    reuse kept the tighten-only rule, not that the rule is new.
+    """
     wt = wave.run_dir("rmerge") / "p-a1"
     wt.mkdir(parents=True, exist_ok=True)
     (wt / ".delfin").mkdir(exist_ok=True)
@@ -150,3 +158,21 @@ def test_the_settings_merge_is_tighten_only(waves):
 
 def _settings_by_path(wt) -> list:
     return json.loads((wt / ".delfin" / "settings.json").read_text())["kit"]["deny_patterns"]
+
+
+# -- the control that passes on BOTH trees -----------------------------------------
+
+def test_an_ordinary_member_id_is_not_refused_by_the_policy(waves):
+    """The wave vocabulary's ordinary member (an id of no known shape, e.g.
+    ``m1``) is NOT refused by the fail-closed rule: the start succeeds.
+
+    A CONTROL that is green on BOTH trees: on the base every member starts
+    without any policy, so the start succeeds; on the branch the ordinary
+    member carries the common policy set and still starts. What it kills is
+    a mutant that refuses ordinary members (or every id) -- the fail-closed
+    rule must not swallow the members the wave vocabulary does not name a
+    role for. The role-specific patterns are proven by the tests above, not
+    here, so this stays green where the base is green."""
+    out = M.h_start("ro", [_task("m1", "work")], str(waves["repo"]), stages_on=False)
+    assert '"error"' not in out, f"the ordinary member was refused: {out}"
+    assert "m1" in wave.load_state("ro")["agents"], "the ordinary member did not start"
