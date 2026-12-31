@@ -244,9 +244,16 @@ def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
     list of the same document.
     """
     from . import chemotion
+    from .chemotion import IMPORT_FORMAT
     from .record import to_chemotion
 
     model = to_chemotion(rec)                   # ONE model, the file's too
+    fmt = model.get("format")
+    if fmt != IMPORT_FORMAT:
+        raise ValueError(
+            f"upload model is {fmt!r}, not {IMPORT_FORMAT!r}: a thinner "
+            "mapping (chemotion-export/0) once named one attachment and "
+            "carried none")
     seq = chemotion.request_sequence(model, collection_id)
     requests, refused = [], []
     for n, req in enumerate(seq, start=1):

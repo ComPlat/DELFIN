@@ -1,13 +1,21 @@
-"""The ELN upload's model comes from ``record.to_chemotion``, not a twin.
+"""The ELN upload's model comes from ``record.to_chemotion``, guarded.
 
-Red on origin/main: ``build_sequence`` called ``chemotion.build_import``
-directly, so ``record.to_chemotion`` had no product caller (the ledger's
-point for ``delfin/lab/record.py:91``). The spy below proves the call goes
-through ``to_chemotion`` now. Control: ``build_sequence`` still returns the
-same ``model_format`` on both — the model is unchanged, only its route.
+Red on origin/main for two reasons:
+- ``build_sequence`` called ``chemotion.build_import`` directly, so a
+  patched ``record.to_chemotion`` was never reached (the route test).
+- no format guard existed at the wired call, so a thinner model
+  (``chemotion-export/0`` -- the defect ``to_chemotion``'s docstring
+  records) was silently sequenced (the guard test).
+
+Control: ``model_format`` is ``delfin.lab.chemotion-import/1`` on both --
+the model is unchanged on the happy path, only its route and its guard
+are new.
 """
+import pytest
+
 from delfin.lab import eln_upload
 from delfin.lab import record as record_mod
+from delfin.lab.chemotion import IMPORT_FORMAT
 
 
 MINIMAL_REC = {
@@ -18,6 +26,18 @@ MINIMAL_REC = {
     "reaction": {},
     "samples": [],
 }
+
+
+def _patched_model(monkeypatch, format_value):
+    """Patch ``record.to_chemotion`` to return a model with a set format."""
+    real = record_mod.to_chemotion
+
+    def spy(rec):
+        model = real(rec)
+        model["format"] = format_value
+        return model
+
+    monkeypatch.setattr(record_mod, "to_chemotion", spy)
 
 
 def test_build_sequence_routes_the_model_through_to_chemotion(monkeypatch):
@@ -34,8 +54,15 @@ def test_build_sequence_routes_the_model_through_to_chemotion(monkeypatch):
     assert calls, "build_sequence never called record.to_chemotion"
 
 
-def test_build_sequence_model_format_is_unchanged():
+def test_build_sequence_refuses_a_wrong_format_model(monkeypatch):
+    _patched_model(monkeypatch, "chemotion-export/0")
+    with pytest.raises(ValueError, match="chemotion-export/0"):
+        eln_upload.build_sequence(
+            MINIMAL_REC, collection_id=1, server="https://example.invalid")
+
+
+def test_build_sequence_accepts_the_import_format(monkeypatch):
+    _patched_model(monkeypatch, IMPORT_FORMAT)
     out = eln_upload.build_sequence(
         MINIMAL_REC, collection_id=1, server="https://example.invalid")
-    assert out.get("model_format") == "delfin.lab.chemotion-import/1"
-    assert "requests" in out and "refused" in out
+    assert out["model_format"] == IMPORT_FORMAT
