@@ -56,6 +56,13 @@ from .registry import OPERATORS, get_operator
 from .types import Candidate, OperatorOutcome
 
 __all__ = [
+    "MAX_STEREO_PRODUCTS",
+    "STEREO_KINDS",
+    "STEREO_PREFIX",
+    "StereoSource",
+    "configurations",
+    "set_double_bond",
+    "unspecified_double_bonds",
     "BRICS_KINDS",
     "BRICS_PREFIX",
     "BricsSource",
@@ -1068,6 +1075,193 @@ BRICS_KINDS = {
 BRICS_PREFIX = "brics:"
 
 
+def unspecified_double_bonds(mol) -> list[int]:
+    """The double bonds with two distinguishable sides and no configuration.
+
+    One implementation for every source that has to answer the question: an
+    assembly rebuilds a bridge flat, an archive entry arrives flat, and both
+    need the same list before either can say what the molecule IS.
+    """
+    from rdkit import Chem
+
+    return [element.centeredOn
+            for element in Chem.FindPotentialStereo(mol)
+            if element.type == Chem.StereoType.Bond_Double
+            and element.specified != Chem.StereoSpecified.Specified]
+
+
+def set_double_bond(mol, index: int, stereo) -> bool:
+    """Write one configuration onto one double bond; False if it has no sides.
+
+    The reference atoms are set here and not left to RDKit: a bond carrying a
+    configuration without them is written back to SMILES WITHOUT it, which is
+    how a configured product can still read as flat.
+    """
+    bond = mol.GetBondWithIdx(index)
+    begin, end = bond.GetBeginAtom(), bond.GetEndAtom()
+    left = next((neighbour.GetIdx() for neighbour in begin.GetNeighbors()
+                 if neighbour.GetIdx() != end.GetIdx()), None)
+    right = next((neighbour.GetIdx() for neighbour in end.GetNeighbors()
+                 if neighbour.GetIdx() != begin.GetIdx()), None)
+    if left is None or right is None:
+        return False
+    bond.SetStereoAtoms(left, right)
+    bond.SetStereo(stereo)
+    return True
+
+
+def configurations(mol, max_isomers: int) -> tuple[list[str], bool]:
+    """The molecule as SMILES, or its configurations, and whether bounded.
+
+    Only DOUBLE BONDS are enumerated, not unspecified stereocentres: what this
+    answers is the flat bridge a reassembly or an archive entry carries, and
+    enumerating every centre of a large molecule would return a combinatorial
+    list nobody asked for.
+    """
+    import itertools
+
+    from rdkit import Chem
+
+    flat = unspecified_double_bonds(mol)
+    if not flat:
+        return [Chem.MolToSmiles(mol)], False
+    width = 1
+    while width < len(flat) and 2 ** (width + 1) <= max_isomers:
+        width += 1
+    # More flat bonds than the bound can configure: the ones left keep
+    # whatever RDKit wrote, and the caller is told it stopped early.
+    bounded = width < len(flat)
+    out: list[str] = []
+    for choice in itertools.product(
+            (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ), repeat=width):
+        copy = Chem.Mol(mol)
+        for index, stereo in zip(flat[:width], choice):
+            set_double_bond(copy, index, stereo)
+        smiles = Chem.MolToSmiles(copy)
+        if smiles not in out:
+            out.append(smiles)
+    return out, bounded
+
+
+#: How many configurations one stereo proposal returns at most.
+MAX_STEREO_PRODUCTS = 16
+
+#: The two stereochemical operations, and what each does.
+STEREO_KINDS = {
+    "enumerate": "give every configuration to a double bond left unspecified",
+    "flip": "invert one specified double-bond configuration at a time",
+}
+
+#: The name prefix of the stereochemical family: ``stereo:<kind>``.
+STEREO_PREFIX = "stereo:"
+
+
+class StereoSource:
+    """Configuration as a mutation: ``stereo:enumerate`` and ``stereo:flip``.
+
+    The cheapest change this package can make to a molecule, and one the
+    other sources cannot make at all: the connectivity stays exactly as it is
+    and only the geometry about a double bond changes. It matters because the
+    properties this package searches for do not survive it -- measured on the
+    stilbene seed with the response chain of this package, the Z isomer of
+    the bridge answers beta_HRS 113.05 against the E isomer's 230.90.
+
+    ``enumerate`` is the archive case: an entry that arrives as a flat SMILES
+    is not one molecule but two, and this source says which two. ``flip``
+    is the search case: it offers the other configuration of a bond that has
+    one, so a loop can ask whether the isomer it was handed is the better of
+    the pair instead of assuming it.
+    """
+
+    #: What a space record adds for this source: the operation and its bound.
+    record_provenance: dict
+
+    def __init__(self, kind: str = "enumerate", *,
+                 max_products: int | None = None) -> None:
+        if kind not in STEREO_KINDS:
+            raise KeyError(f"no ChemDarwin stereo operation {kind!r}; "
+                           f"available: {sorted(STEREO_KINDS)}")
+        self.kind = kind
+        self.name = f"{STEREO_PREFIX}{kind}"
+        self.parents_wanted = 1
+        self.needs_data = None
+        self.max_products = (MAX_STEREO_PRODUCTS if max_products is None
+                             else int(max_products))
+        self.record_provenance = {"kind": self.kind,
+                                  "max_products": self.max_products}
+
+    def _flips(self, mol) -> list[tuple[str, str]]:
+        """Each specified double bond inverted once, with what was done."""
+        from rdkit import Chem
+
+        opposite = {Chem.BondStereo.STEREOE: Chem.BondStereo.STEREOZ,
+                    Chem.BondStereo.STEREOZ: Chem.BondStereo.STEREOE,
+                    Chem.BondStereo.STEREOTRANS: Chem.BondStereo.STEREOCIS,
+                    Chem.BondStereo.STEREOCIS: Chem.BondStereo.STEREOTRANS}
+        label = {Chem.BondStereo.STEREOE: "E", Chem.BondStereo.STEREOZ: "Z",
+                 Chem.BondStereo.STEREOTRANS: "trans",
+                 Chem.BondStereo.STEREOCIS: "cis"}
+        out: list[tuple[str, str]] = []
+        for bond in mol.GetBonds():
+            stereo = bond.GetStereo()
+            if stereo not in opposite:
+                continue
+            copy = Chem.Mol(mol)
+            if not set_double_bond(copy, bond.GetIdx(), opposite[stereo]):
+                continue
+            begin = bond.GetBeginAtomIdx() + 1
+            end = bond.GetEndAtomIdx() + 1
+            out.append((Chem.MolToSmiles(copy),
+                        f"{self.name}: {label[stereo]} to "
+                        f"{label[opposite[stereo]]} at the double bond "
+                        f"between atoms {begin} and {end}"))
+        return out
+
+    def propose(self, parents: Sequence[Candidate],
+                rng: random.Random) -> SourceOutcome:
+        from rdkit import Chem
+
+        if not parents:
+            return SourceOutcome(reason=f"{self.name}: no parent")
+        parent = parents[0].smiles
+        mol = Chem.MolFromSmiles(parent)
+        if mol is None:
+            return SourceOutcome(
+                reason=f"{self.name}: RDKit cannot read {parent!r}")
+        bounded = False
+        if self.kind == "enumerate":
+            flat = unspecified_double_bonds(mol)
+            products, bounded = configurations(mol, self.max_products)
+            made = [(smiles,
+                     f"{self.name}: {len(flat)} unspecified double bond(s) "
+                     f"given a configuration")
+                    for smiles in products]
+        else:
+            made = self._flips(mol)
+            if len(made) > self.max_products:
+                made = made[:self.max_products]
+                bounded = True
+        canon_parent = canonical(parent) or parent
+        found: list[tuple[str, ...]] = []
+        seen: set[str] = set()
+        for smiles, rule in made:
+            canon = canonical(smiles)
+            if canon is None or canon == canon_parent or canon in seen:
+                continue
+            seen.add(canon)
+            found.append((canon, rule))
+        if not found:
+            if self.kind == "enumerate":
+                why = ("every double bond of it already carries a "
+                       "configuration")
+            else:
+                why = "it has no configured double bond to invert"
+            return SourceOutcome(
+                raw=len(made), bounded=bounded,
+                reason=f"{self.name}: {parent} is unchanged -- {why}")
+        return SourceOutcome(found=tuple(found), raw=len(made),
+                             bounded=bounded)
+
 class BricsSource:
     """Both parents cut into BRICS pieces and reassembled: ``brics:build``.
 
@@ -1123,59 +1317,6 @@ class BricsSource:
                                   "max_products": self.max_products,
                                   "max_isomers": self.max_isomers}
 
-    def _unspecified_double_bonds(self, mol) -> list[int]:
-        """Double bonds with two distinguishable sides and no configuration."""
-        from rdkit import Chem
-
-        return [element.centeredOn
-                for element in Chem.FindPotentialStereo(mol)
-                if element.type == Chem.StereoType.Bond_Double
-                and element.specified != Chem.StereoSpecified.Specified]
-
-    def _configurations(self, mol) -> tuple[list[str], bool]:
-        """The product as SMILES, or its configurations, and whether bounded.
-
-        Only DOUBLE BONDS are enumerated, not unspecified stereocentres: the
-        defect this answers is the flat bridge BRICS rebuilds, and
-        enumerating every centre of a large product would answer a
-        combinatorial list nobody asked for.
-        """
-        import itertools
-
-        from rdkit import Chem
-
-        flat = self._unspecified_double_bonds(mol)
-        if not flat:
-            return [Chem.MolToSmiles(mol)], False
-        bounded = False
-        width = 1
-        while width < len(flat) and 2 ** (width + 1) <= self.max_isomers:
-            width += 1
-        if width < len(flat):
-            # More flat bonds than the bound can configure: the ones left
-            # keep whatever RDKit wrote, and the proposal says it stopped.
-            bounded = True
-        out: list[str] = []
-        for choice in itertools.product(
-                (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ),
-                repeat=width):
-            copy = Chem.Mol(mol)
-            for index, stereo in zip(flat[:width], choice):
-                bond = copy.GetBondWithIdx(index)
-                begin, end = bond.GetBeginAtom(), bond.GetEndAtom()
-                left = next((n.GetIdx() for n in begin.GetNeighbors()
-                             if n.GetIdx() != end.GetIdx()), None)
-                right = next((n.GetIdx() for n in end.GetNeighbors()
-                              if n.GetIdx() != begin.GetIdx()), None)
-                if left is None or right is None:
-                    continue
-                bond.SetStereoAtoms(left, right)
-                bond.SetStereo(stereo)
-            smiles = Chem.MolToSmiles(copy)
-            if smiles not in out:
-                out.append(smiles)
-        return out, bounded
-
     def propose(self, parents: Sequence[Candidate],
                 rng: random.Random) -> SourceOutcome:
         from rdkit import Chem
@@ -1225,7 +1366,7 @@ class BricsSource:
             assembled = Chem.MolFromSmiles(Chem.MolToSmiles(assembled))
             if assembled is None:
                 continue
-            products, cut_short = self._configurations(assembled)
+            products, cut_short = configurations(assembled, self.max_isomers)
             bounded = bounded or cut_short
             for product in products:
                 if product in (first, second) or product in seen:
@@ -1778,6 +1919,7 @@ def source_names() -> list[str]:
     return sorted([f"operator:{name}" for name in OPERATORS]
                   + [f"crem:{kind}" for kind in CREM_KINDS]
                   + [f"brics:{kind}" for kind in BRICS_KINDS]
+                  + [f"stereo:{kind}" for kind in STEREO_KINDS]
                   + [f"crossover:{kind}" for kind in CROSSOVER_KINDS]
                   + [f"selfies:{kind}" for kind in SELFIES_KINDS]
                   + [f"model:{kind}" for kind in MODEL_KINDS]
@@ -1833,6 +1975,10 @@ def get_source(name: str, data: dict[str, str] | None = None) -> Source:
                 if error:
                     raise ValueError(error)
             return source
+    if name.startswith(STEREO_PREFIX):
+        kind = name.split(":", 1)[1]
+        if kind in STEREO_KINDS:
+            return StereoSource(kind)
     if name.startswith(BRICS_PREFIX):
         kind = name.split(":", 1)[1]
         if kind in BRICS_KINDS:

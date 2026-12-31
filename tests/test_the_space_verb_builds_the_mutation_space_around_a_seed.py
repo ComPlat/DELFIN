@@ -466,6 +466,7 @@ def test_control_the_sources_are_whatever_the_registry_holds():
     assert [n for n in names if not n.startswith("operator:")] == sorted([
         "crem:mutate", "crem:grow", "crem:link", "selfies:mutate",
         "brics:build", "crossover:graph", "model:command", "ruleset:<path>",
+        "stereo:enumerate", "stereo:flip",
         "fragment:<path>"])
 
 

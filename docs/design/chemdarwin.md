@@ -339,6 +339,43 @@ method are two different decisions, and the space keeps them apart: the
 source stays as wide as the published method, the gate carries the
 caller's chemistry, and the record carries both.
 
+## Configuration — the cheapest mutation, and not a small one
+
+`stereo:enumerate` and `stereo:flip` change the geometry about a double bond
+and nothing else. No other source in this package can do that: a rule, a
+graft, a recombination and an assembly all change connectivity, and the
+configuration they leave is whatever their product happened to carry.
+
+`enumerate` is the ARCHIVE case. An entry that arrives as a flat SMILES is
+not one molecule but two, and this source says which two — the property the
+loop measures belongs to one of them, not to the string. `flip` is the SEARCH
+case: it offers the other configuration of a bond that has one, so a loop can
+ask whether the isomer it was handed is the better of the pair instead of
+assuming it.
+
+### Measured: the configuration axis is worth more than it looks
+
+beta_HRS in 1e-30 esu, response chain of this package, 2026-12-31:
+
+| molecule | beta_HRS |
+| --- | --- |
+| stilbene seed, E | 230.90 |
+| stilbene seed, Z (one flip) | 113.05 |
+| best crossover child, E | 705.41 |
+| **the same child, Z (one flip)** | **884.18** |
+
+A flip costs one bond assignment and no chemistry, and it moved the best
+molecule of the whole campaign by a quarter — upwards, on the child, and
+downwards by half on the seed. A search that does not carry this axis
+measures whichever isomer its string happened to name.
+
+Two honest caveats. The values are single embedded conformers: a Z-stilbene
+bridge is sterically twisted, so its one conformer is a weaker claim than the
+planar E isomer's, and a Z number deserves a conformer search before it is
+believed. And the E child measured 705.41 here against 705.73 in the
+crossover run — the chain reproduces to about 0.05 percent, which is the
+resolution any comparison in this document has.
+
 ## BRICS assembly — both parents taken apart and built back up
 
 `brics:build` cuts BOTH parents at the bonds medicinal chemistry breaks and
