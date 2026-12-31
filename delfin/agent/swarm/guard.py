@@ -1809,6 +1809,8 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> 
                             "why": str(did.get("held") or "")[:300],
                             "hold_store": str(did.get("hold_store") or "")[:300],
                             "stopped": bool(did.get("stopped")),
+                            # A ROT pause holds places without a hold (2026-12-30).
+                            "host": host_headroom.tick_note(did.get("host_headroom")),
                             "stalls": did.get("stalls") or 0,
                             "friction": (did.get("friction") or {}).get("appended", 0)}))
         except Exception as exc:
