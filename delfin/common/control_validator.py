@@ -2380,8 +2380,11 @@ _SMILES_CONVERTER_PLACEHOLDERS = (
 #: offers a choice of builder: the CONTROL key, the Submit Job tab, the
 #: construction batch and the pipeline block.  ``GUPPY`` is not a mode on
 #: its own; it is an accepted spelling of ``MANTA`` (see the alias map).
+#: ``ETKDG`` is the metal-free organic conformer ensemble
+#: (delfin.common.etkdg_builder): the same build as the editor's ETKDG button,
+#: so a job sent with it builds what the preview showed.  It refuses a metal.
 SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
-                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI")
+                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI", "ETKDG")
 
 #: One source of truth for the accepted alias spellings of a mode.
 SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
