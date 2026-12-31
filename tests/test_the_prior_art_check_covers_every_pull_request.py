@@ -855,7 +855,6 @@ def test_the_ci_step_installs_what_the_script_imports(tmp_path):
     Measured with ``python -S`` (no site-packages: the runner's shape), each
     missing module stubbed in turn so every one is named, not only the first.
     """
-    import os
     import re
     import sys
     root = Path(__file__).resolve().parents[1]
@@ -872,7 +871,8 @@ def test_the_ci_step_installs_what_the_script_imports(tmp_path):
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     missing = []
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    from conftest import child_env      # the child imports delfin: no real home
+    env = {k: v for k, v in child_env(tmp_path).items() if not k.startswith("PYTHON")}
     env["PYTHONPATH"] = str(stubs)
     for _ in range(20):
         r = subprocess.run([sys.executable, "-S", "-c",
