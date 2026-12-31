@@ -41,9 +41,10 @@ jobs:
   review:
     name: dependency review
     # Not on a draft (see the pull_request trigger above).
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # On a member pull request its steps run only when the change reaches
+    # what it checks (the step `Does the change reach it`, see the tier
+    # comment in ci.yml); a batch/* head and every other event run it.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -52,8 +53,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its base, for the reach step.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Does the change reach it
+        id: reach
+        uses: ./.github/actions/side-job-reach
+        with:
+          job: dependency-review.yml:review
 
       - name: Review the dependency change
+        if: ${{ steps.reach.outputs.run == 'true' }}
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high

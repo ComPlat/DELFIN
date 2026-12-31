@@ -106,13 +106,38 @@ the draft term:
 
     (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
 
-The skipped jobs count as passed, except the CodeQL matrix: skipped before
-its matrix expands, it never produces `analyze (python)` and its siblings,
-and those checks stay "Expected". A normal pull request therefore lands
-only through a batch, which runs every required check on the combination.
+Since 2026-12-31 a member pull request also runs every one of these jobs
+that its change reaches, so a failure the change causes shows on its own
+pull request and not first in the batch (train 17a: the OPI job failed on
+a test file one member added to its command, CodeQL found two new alerts
+in a file one member added; neither job had run on that pull request, and
+each cost a bisect round of about 40 minutes). `.github/ci/side_jobs.py`
+(the base commit's copy) decides:
+
+- ci.yml's four jobs: the test files each job runs, read from its own
+  steps, are in the test selection of the change, or the selection runs
+  the full suite (ci.yml, a conftest, a dependency file changed). The
+  `side jobs the change reaches` job plans them, and each job's condition
+  adds `|| needs.side-jobs.result != 'success' || needs.side-jobs.outputs.<job> == 'true'`;
+  a failed planner runs them all.
+- `analyze (<language>)`: a changed source that language's analysis reads
+  (Python outside codeql-config.yml's `paths-ignore`, a workflow or local
+  action, a script under `tui/`). The matrix now starts on every ready
+  pull request; its first step after the checkout decides
+  (`.github/actions/side-job-reach`), and a language the change does not
+  reach reports success without analysing.
+- `dependency review`, `distribution contents`, `dependency licences`,
+  `REUSE compliance`: dependency manifests; added or removed paths,
+  packaging and licence files, package data; SPDX-tagged files. Decided
+  in the job's first step, as for CodeQL.
+- `binary (...)`: a change under `tui/` or to tui.yml (the `changes` job).
+
+An event that is not a member pull request, a base without the rule, or
+any error answers "reached". The skipped ci.yml jobs count as passed.
 `tests/test_a_superseded_or_draft_run_takes_no_runner.py` evaluates each
 job's condition for every event against a golden table and holds the
-gate-only set.
+gate-only set; `tests/test_a_member_pull_request_runs_the_side_jobs_its_change_reaches.py`
+replays the two cases of train 17a.
 
 The `code_scanning` rule additionally refuses a merge while CodeQL reports a
 new alert of severity *error* or a security alert of *high* or *critical*.
