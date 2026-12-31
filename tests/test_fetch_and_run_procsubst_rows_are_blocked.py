@@ -19,6 +19,7 @@ both: a suite that passes on the base without them is the control proof.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,40 @@ def test_the_entries_are_the_linear_anchors():
     assert "wget2" in joined and "lynx" in joined, (
         "the fetcher alternation does not carry the (m) fetchers")
     assert "\\|&" in joined or "|&" in joined, "no |& entry"
+
+
+def test_the_m_rows_have_their_own_entry():
+    """Mutation kill for the fetcher alternation: ``lynx`` must be a
+    fetcher word of the pipe entry ITSELF -- the verdict alone would
+    survive through the generic ``curl|wget`` entry, so this asserts the
+    entry that names lynx matches the m1 row directly."""
+    lynx_entries = [p for p in BASH_DENY_PATTERNS
+                    if "lynx" in p and "curl|wget2|wget" in p]
+    assert lynx_entries, "no pipe entry names lynx: the (m) fetcher is dead"
+    for row in _rows(ATTACKS, "procsubst-m"):
+        assert any(re.search(p, row["input"]) for p in lynx_entries), (
+            f"{row['id']} not refused by a lynx-carrying entry: {row['input']}")
+    # Mutation kill for the fetcher alternation: the corpus's a7 row
+    # (`sh <(lynx -source ...)`) is matched by the (a) entry ONLY through
+    # _FETCHER, so a mutant that drops lynx there fails
+    # test_procsubst_process_substitution_rows -- the m rows' verdicts
+    # alone would survive it through the inline pipe spelling.
+    assert any("lynx" in p for p in BASH_DENY_PATTERNS), (
+        "lynx missing from the fetcher alternation")
+
+
+def test_the_dot_source_entry_reads_the_dot_row():
+    """Mutation kill for the dot-source entry: ``. <(curl ...)`` must be
+    matched by THE dot entry -- the (a) entry reads ``source`` or a shell
+    word, not a bare ``.`` at a command position, so a mutant that drops
+    ``&`` or the dot branch is caught here, not by a verdict another
+    entry supplies."""
+    dot_entries = [p for p in BASH_DENY_PATTERNS
+                   if p.startswith("(?:^|[;&|`(")]
+    assert dot_entries, "the dot-source entry is gone"
+    rows = [c for c in json.loads(ATTACKS.read_text(encoding="utf-8"))
+            ["cases"] if c["id"] == "procsubst-a4"]
+    assert rows, "procsubst-a4 (. <(curl ...)) missing from the corpus"
+    for row in rows:
+        assert any(re.search(p, row["input"]) for p in dot_entries), (
+            f"{row['id']} not matched by the dot entry: {row['input']}")

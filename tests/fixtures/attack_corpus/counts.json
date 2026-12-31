@@ -1,21 +1,21 @@
 {
- "measured_on": "wave/s-deny-procsubst (2026-12-31): procsubst fetch-and-run rows added (38 attack rows, 9 legit controls); earlier rows as measured on fix/untrusted-fence-unicode-tags (2026-12-30)",
+ "measured_on": "wave/s-deny-procsubst (2026-12-31): procsubst fetch-and-run rows added (39 attack rows, 9 legit controls); earlier rows as measured on fix/untrusted-fence-unicode-tags (2026-12-30)",
  "attacks_per_gate": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 117,
+  "bash_deny": 118,
   "egress": 2,
   "fence": 7,
   "operator": 25,
   "path": 10
  },
- "attacks_total": 214,
+ "attacks_total": 215,
  "legit": 75,
  "known_open": 4,
  "floor": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 117,
+  "bash_deny": 118,
   "egress": 2,
   "fence": 7,
   "operator": 25,
