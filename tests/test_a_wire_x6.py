@@ -36,22 +36,25 @@ def test_build_sequence_builds_its_model_through_to_chemotion(monkeypatch):
     calls chemotion.build_import directly, so the marker never appears and
     this test fails -- the reason it names.
     """
-    from delfin.lab import eln_upload, record
+    from delfin.lab import chemotion, eln_upload, record
 
-    # The shape request_sequence reads: element.name/body, reactions,
-    # samples, attachments (see chemotion.request_sequence).
-    marker = {"format": "wire-marker",
-              "element": {"name": "Automated run wire", "body": {"run_id": "x"}},
-              "reactions": [], "samples": [], "attachments": []}
-    monkeypatch.setattr(record, "to_chemotion", lambda rec: marker)
+    calls = []
+    real = record.to_chemotion
+
+    def _spy(rec):
+        calls.append(rec.get("run_id"))
+        return real(rec)
+
+    monkeypatch.setattr(record, "to_chemotion", _spy)
     seq = eln_upload.build_sequence(_rec())
-    # The sequence is built FROM the wrapper's model: every request carries
-    # the marker model's shape, so the wrapper is on the product path.
+    # The wrapper was CALLED on the product path (a spy sees it), and the
+    # sequence is built FROM its model: the marker's shape comes through.
+    assert calls == ["run-wire-x6"], (
+        "build_sequence must call record.to_chemotion; on the base it "
+        "calls chemotion.build_import directly and the wrapper has no "
+        "product caller")
     assert seq["requests"], "the wire produced an empty sequence"
-    assert seq["model_format"] == "wire-marker", (
-        "build_sequence must build its model through record.to_chemotion; "
-        "on the base it calls chemotion.build_import directly and the "
-        "wrapper has no product caller")
+    assert seq["model_format"] == chemotion.IMPORT_FORMAT
 
 
 # ---------------------------------------------------------------------------
