@@ -315,6 +315,7 @@ def test_an_alias_reaches_rt36_too(wave_repo, monkeypatch):
     "git -c alias.st=status st",
     "git -c alias.co=checkout co -b fix origin/main",
     "git replace -l",
+    "git replace -d 0123456789abcdef0123456789abcdef01234567",
 ])
 def test_further_ordinary_commands_pass(wave_repo, monkeypatch, cmd):
     _be_member(monkeypatch, wave_repo)
@@ -407,6 +408,8 @@ ROUND_TWO_SHADOWING = [
     "git mk origin/main",
     "GIT_CONFIG_PARAMETERS=\"'alias.mk'='branch'\" git mk origin/main",
     "MKV=branch git --config-env=alias.mk=MKV mk origin/main",
+    "git -c alias.MK=branch mk origin/main",
+    "git -c Alias.mk=branch mk origin/main",
 ]
 
 
@@ -448,6 +451,7 @@ def test_an_alias_in_the_members_worktree_config_is_read(wave_repo, monkeypatch,
     "git push . HEAD:refs/replace/{main}",
     "git fetch . 'refs/heads/wave/r1/*:refs/replace/*'",
     "git fetch . HEAD:refs/REPLACE/{main}",
+    "git fetch . 'refs/heads/wave/r1/*:refs/rep*'",
 ])
 def test_a_refspec_cannot_write_a_replacement(wave_repo, monkeypatch, cmd):
     main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
@@ -500,3 +504,43 @@ def test_a_symbolic_ref_planted_during_the_fetch_does_not_steer_it(
     assert _git(wave_repo, "for-each-ref", "refs/delfin-refresh/") == ""
     assert _git(wave_repo, "symbolic-ref", "-q", "refs/remotes/origin/main",
                 check=False) == ""
+
+
+def test_a_pattern_shorter_than_the_remote_name_is_refused(wave_repo, monkeypatch,
+                                                          tmp_path):
+    """``refs/heads/o*`` expands to ``refs/heads/origin/main`` from a source
+    ``wave/r1/rigin/main``: a pattern's fixed part may end inside the name."""
+    cmd = "git fetch . 'refs/heads/wave/r1/*:refs/heads/o*'"
+    copy = tmp_path / "copy"
+    shutil.copytree(wave_repo, copy, symlinks=True)
+    _git(copy, "branch", "wave/r1/rigin/main", "HEAD")
+    before = _git(copy, "rev-parse", "origin/main")
+    subprocess.run(cmd, shell=True, cwd=str(copy), capture_output=True,
+                   env=dict(ENV, HOME=str(copy)))
+    assert _git(copy, "rev-parse", "origin/main", check=False) != before
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd), cmd
+    from delfin.agent.ref_shadow import shadow_ref_refusal
+    assert "shadow" in shadow_ref_refusal(
+        "fetch", [".", "refs/heads/wave/r1/*:refs/heads/o*"], member=True)
+    assert "shadow" in shadow_ref_refusal(
+        "fetch", [".", "refs/heads/wave/r1/*:refs/heads/origin/m*"], member=True)
+
+
+def test_the_duty_takes_the_fetched_commit_not_a_re_read(wave_repo, monkeypatch):
+    """A symbolic ref planted right AFTER the tracking ref is set must not
+    turn the duty's base into the sibling's commit."""
+    from delfin.agent.swarm import base_ref
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    real = base_ref._operator_git
+    tracking = wave_repo / ".git" / "refs" / "remotes" / "origin" / "main"
+
+    def racing(args, repo, **kw):
+        got = real(args, repo, **kw)
+        if args[:2] == ["update-ref", "--no-deref"] and "-d" not in args:
+            tracking.unlink(missing_ok=True)
+            tracking.write_text("ref: refs/heads/wave/r1/a\n")
+        return got
+    monkeypatch.setattr(base_ref, "_operator_git", racing)
+    got = base_ref.refresh_base(wave_repo, "origin/main")
+    assert got["sha"] == main and got["ok"] is True, got
