@@ -73,3 +73,28 @@ def test_builder_tab_builds_with_the_sticky_classes():
     source = _tab_source(tab_orca_builder)
     assert "add_class('submit-right-sticky')" in source
     assert widgets_map.get("generate_orca_input") is not None
+    # Behaviour, not source text: the built tab must actually carry the
+    # classes the shared sheet scopes its rules by, and its style block
+    # must embed the sheet's rules.  With split_viewer_css mutated to
+    # return '' the source asserts above still pass but these fail.
+    classes = set()
+    html_values = []
+
+    def _collect(w):
+        try:
+            classes.update(getattr(w, '_dom_classes', ()))
+        except AttributeError:
+            pass
+        if type(w).__name__ == 'HTML':
+            html_values.append(getattr(w, 'value', '') or '')
+        for child in getattr(w, 'children', ()) or ():
+            _collect(child)
+
+    _collect(_tab)
+    assert 'submit-split-root' in classes, "tab root carries the split class"
+    assert 'submit-right-sticky' in classes, "viewer column carries the sticky class"
+    sheet = submit_steps.split_viewer_css()
+    assert sheet, "the shared sheet must not be empty"
+    styles = " ".join(html_values)
+    assert 'submit-right-sticky' in styles, (
+        "the built tab's style block must embed the shared sheet's rules")
