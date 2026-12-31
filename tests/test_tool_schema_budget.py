@@ -334,7 +334,15 @@ _BASELINE_TOKENS = 11_422
 #        ..." sentence.
 # Measured: `tool_schema_token_report()["total_tokens"]` == 12_080 at this
 # commit, with `PYTHONPATH` naming this tree.
-_TOKEN_BUDGET = 12_080
+# 12_080 -> 12_459 (2026-12-31, +379 measured on the built tree): the
+# catalog-level `reason` field. Every ACTING tool's schema gains one
+# `reason` string property (delfin/agent/reason_field.py, applied at the
+# catalogue tail in tool_catalog.py), so the review/approval path can show a
+# call's purpose; the three hand-made copies (schedule_wakeup, cron_create,
+# skill_propose_patch) were removed so there is one field, not four. Net of
+# that removal the 55 acting tools cost +379; the 43 read-only tools carry no
+# field. Measured: `tool_schema_token_report()["total_tokens"]` == 12_459.
+_TOKEN_BUDGET = 12_459
 
 #: What actually rides on every request once the cold schemas are
 #: deferred: the hot set plus the always-sent name listing. Measured
@@ -349,7 +357,14 @@ _TOKEN_BUDGET = 12_080
 #: calc_summary, read_section, list_docs and list_sections. The default
 #: context measures the CHEMISTRY workspace, the larger surface, so the
 #: ceiling holds for both; a coding workspace still ships 4,388.
-_SHIPPED_BUDGET = 5_038
+#:
+#: 5_038 -> 5_100 (2026-12-31, +62 measured on the built tree): the
+#: catalog-level `reason` field rides on the 20 ACTING tools in the hot set
+#: (bash, edit_file, multi_edit, run_tests, task_create, task_update,
+#: remember, ...); the read-only hot tools (read_file, grep_file, ...) carry
+#: no field. Measured with the shipped-budget computation in this file:
+#: 5,100 tokens ride on every request.
+_SHIPPED_BUDGET = 5_100
 # Capability added after the compaction was measured. The diet ratchet
 # below applies to the surface the diet was measured on — new tools have
 # to justify their own cost (the per-tool cap and the budget above), but
@@ -471,7 +486,15 @@ def test_tool_schema_is_at_least_35_percent_below_baseline():
     # it by 1 token. This is the third raise in the same 9-token class; the
     # ratchet's job is unchanged (the catalogue stays 34.8 % below the
     # baseline), and the next addition must measure itself too.
-    assert total <= _BASELINE_TOKENS * 0.6525, (
+    # 0.6525 -> 0.6716 (2026-12-31): the catalog-level `reason` field. Every
+    # ACTING tool's schema gains one `reason` string property, and the acting
+    # set includes PRE-COMPACTION tools (bash, edit_file, multi_edit,
+    # run_tests, ...), so the pre-compaction surface grew 7,452 -> 7,670 and
+    # the ratio moved to 7,670 / 11,422 = 0.67151. 0.6525 no longer holds;
+    # 0.6716 is the smallest four-decimal ceiling that does. The ratchet's
+    # job is unchanged (the catalogue stays ~33 % below the baseline) and the
+    # next addition must measure itself too.
+    assert total <= _BASELINE_TOKENS * 0.6716, (
         f"{total} tokens (excluding tools added after the compaction) is "
         f"only {100 * (1 - total / _BASELINE_TOKENS):.1f}% below the "
         f"{_BASELINE_TOKENS}-token baseline")
