@@ -209,7 +209,13 @@ def test_a_test_that_is_green_on_the_base_proves_nothing_and_is_refused(swarm):
     _write_pr(swarm, _proof_table(("g1", "tests/test_old.py", "inline-xyz", "done")))
     _gate(swarm)
     assert _landing(swarm).startswith("refused:"), _landing(swarm)
-    assert "g1" in _landing(swarm) and "origin/main" in _landing(swarm), _landing(swarm)
+    # The refusal names the base as the commit land() resolved it to (a
+    # local branch called origin/main can no longer stand in for it).
+    base_sha = subprocess.run(["git", "rev-parse", "refs/remotes/origin/main"],
+                              cwd=swarm["wt"], capture_output=True,
+                              text=True).stdout.strip()
+    assert base_sha, "the fixture's base must resolve"
+    assert "g1" in _landing(swarm) and base_sha in _landing(swarm), _landing(swarm)
 
 
 def test_proof_without_a_real_run_is_refused_and_named(swarm):
