@@ -1,0 +1,20 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+# Obtained: cut from tests/fixtures/orca_experience/scf_failure/run2.out,
+# the committed synthetic LEANSCF-failure form the orca_experience suite
+# already pins: the SCF-not-converged error block, the LEANSCF error
+# termination and the aborting banner it carries (orca_recovery.py:197-205
+# requires BOTH "LEANSCF" and "SCF has not converged").  Licence-clean:
+# no real program output, no OPI catalog text.
+                        Program Version 6.1.1  -  RELEASE   -
+
+Number of atoms                         ....    3
+
+               *           SCF NOT CONVERGED AFTER 124 CYCLES         *
+
+[file orca_leanscf/orca_leanscf.cpp, line 306, Process 0]: Error (ORCA_LEANSCF): unfortunately, the SCF has not converged. There may be a way out but we have to stop here
+
+ORCA finished by error termination in LEANSCF
+Calling Command: mpirun -np 20 orca_leanscf_mpi
+
+[file orca_tools/qcmsg.cpp, line 394]:
+  .... aborting the run

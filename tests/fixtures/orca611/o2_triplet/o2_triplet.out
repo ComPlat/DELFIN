@@ -1,0 +1,16 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+# Obtained: cut from tests/fixtures/orca611/synth_h2o/synth_h2o.out, the
+# committed synthetic ORCA 6.1.1 terminated-normally form, renamed for the
+# triplet case the recovery test pins (a spin-unrestricted run on O2 read as
+# TERMINATED_NORMALLY, no error block).  Licence-clean: no real program
+# output, no OPI catalog text.
+Program Version 6.1.1 - RELEASE
+                       -------------------
+                       SCF SETTINGS
+                       -------------------
+      SCF iter.  1: SUCCESS
+      The SCF iteration is converged
+      Spin triplet, multiplicity 3
+                       ------------------
+       FINAL SINGLE POINT ENERGY     -149.64357787850691
+****ORCA TERMINATED NORMALLY****
