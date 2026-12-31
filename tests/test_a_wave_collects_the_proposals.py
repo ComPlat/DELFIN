@@ -471,3 +471,51 @@ def test_control_friction_verb_still_lists_runs(wave_run, capsys):
     assert code == 0
     out = capsys.readouterr().out
     assert isinstance(json.loads(out), dict)
+
+
+# -- final-tier findings: absent files, and the line field from a member -----
+
+def test_a_member_that_wrote_no_file_is_absent_not_unreadable(wave_run, capsys):
+    """Not writing scratch/proposals.json is a measurement (health), not a
+    broken file: no unreadable row, and health counts it in neither the
+    written nor the unreadable column."""
+    root, run = wave_run
+    (root / run / "zz-land" / "scratch" / "proposals.json").unlink()
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert not [r for r in rep["proposals"] if r["kind"] == "unreadable"], \
+        rep["proposals"]
+    h = next(r for r in rep["health"] if r["run"] == run)
+    assert h["unreadable"] == 0, h
+    assert h["files_written"] == 1, h
+
+
+def test_a_member_line_field_cannot_smuggle_an_escape_into_the_text_report(
+        wave_run, capsys):
+    """The human report prints ``file:line``; ``line`` comes from the
+    member's JSON like every other field, so it is cleaned like them."""
+    root, run = wave_run
+    evil = [{"kind": "defect", "file": "d/x.py",
+             "line": "1\x1b]52;c;PHI\x07", "what": "w"}]
+    (root / run / "p1-a1" / "scratch" / "proposals.json").write_text(
+        json.dumps(evil))
+    code = cli.main(["swarm", "wave", "proposals", run])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert not any(ord(c) < 32 and c != "\n" for c in out), repr(out)
+
+
+def test_a_member_line_that_is_not_a_scalar_does_not_end_the_verb(
+        wave_run, capsys):
+    """A list or object as ``line`` is a member's mistake, not a crash of
+    the operator's verb (it was a merge key, and a list is unhashable)."""
+    root, run = wave_run
+    odd = [{"kind": "defect", "file": "d/x.py", "line": [1, 2], "what": "a"},
+           {"kind": "defect", "file": "d/x.py", "line": {"n": 1}, "what": "b"}]
+    (root / run / "p1-a1" / "scratch" / "proposals.json").write_text(
+        json.dumps(odd))
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert {"a", "b"} <= {r["what"] for r in rep["proposals"]}

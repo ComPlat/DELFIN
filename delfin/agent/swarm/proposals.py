@@ -66,6 +66,16 @@ def _clean(text) -> str:
     return re.sub(r"\s+", " ", t)[:_TEXT].strip()
 
 
+def _line(value):
+    """A member's ``line`` field: an integer stays an integer, anything else
+    is cleaned text (or None). It is printed and used as a merge key, so a
+    member can neither smuggle a control character through it nor end the
+    verb with an unhashable list or object."""
+    if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        return value
+    return _clean(value) or None
+
+
 def _rows_of(doc, member: str) -> list[dict]:
     """The raw rows of one proposals.json document, with the member named.
 
@@ -85,7 +95,7 @@ def _rows_of(doc, member: str) -> list[dict]:
             continue
         row = {"run": member["run"], "id": member["id"], "model": member["model"],
                "kind": str(item.get("kind") or ""), "kind_raw": item.get("kind"),
-               "file": _clean(item.get("file")), "line": item.get("line"),
+               "file": _clean(item.get("file")), "line": _line(item.get("line")),
                "what": _clean(item.get("what")), "evidence": _clean(item.get("evidence")),
                "why": _clean(item.get("why"))}
         # The shape is recorded: a row from a wrapped document says so, so
@@ -122,6 +132,9 @@ def _member_rows(run: str, tid: str, a: dict) -> list[dict]:
         return []
     try:
         text = member_files.read_text(wt, FILE, limit=_LIMIT)
+    except FileNotFoundError:
+        # no file written: health counts it, it is not a broken file
+        return []
     except OSError as exc:
         return [{"run": run, "id": tid, "model": model, "kind": "unreadable",
                  "kind_raw": None, "file": "", "line": None,
@@ -272,6 +285,8 @@ def _file_state(run: str, tid: str, a: dict) -> str:
         return "absent"
     try:
         text = member_files.read_text(wt, FILE, limit=_LIMIT)
+    except FileNotFoundError:
+        return "absent"
     except OSError:
         return "unreadable"
     try:

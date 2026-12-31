@@ -203,14 +203,16 @@ def test_the_verb_collects_keeps_and_merges_what_the_collector_dropped(tmp_path,
     kept = by[("f.py", 9)]
     assert kept["kind"] == "friction", "the known kind friction survives, not coerced"
 
-    # The exact row count: the merged defect, the foreign kind, friction,
-    # the unreadable broken JSON and the unreadable absent file. A stray
-    # row (a document shape the module did not expect) would show here.
-    assert len(rows) == 5, rows
+    # The exact row count: the merged defect, the foreign kind, friction
+    # and the unreadable broken JSON. The member that wrote no file (m5)
+    # gives no row: not writing is what health counts, and an absent file
+    # counted as unreadable would make every silent member a broken one. A
+    # stray row (a document shape the module did not expect) would show here.
+    assert len(rows) == 4, rows
     kinds = {r["kind"] for r in rows}
     assert kinds == {"defect", "idea", "friction", "unreadable"}, kinds
     unreadable = [r for r in rows if r["kind"] == "unreadable"]
-    assert len(unreadable) == 2, unreadable
+    assert [r["id"] for r in unreadable] == ["m4"], unreadable
 
     # The verb's own window: r1 is recent, so --days 3 keeps it; the health
     # row is the number the operator watches.
