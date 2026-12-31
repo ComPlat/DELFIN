@@ -1,0 +1,224 @@
+"""The harness's git reads on a member's worktree see the run's repository,
+whatever the member wrote into its git files.
+
+A linked worktree's git directory names its common directory in a
+``commondir`` file, and a member's cage writes its own worktree git
+directory under bubblewrap and Landlock alike. A member that copied
+``.git`` into its worktree, forged ``refs/remotes/origin/main`` there and
+pointed ``commondir`` at the copy made every harness git command run in its
+worktree (``land.git``, so landcheck's base-tree and prior-art reads) read
+its "main" until the next tick put the file back.
+
+git reads refs through the ``commondir`` FILE of the git directory it is
+given, even with ``GIT_COMMON_DIR`` set (measured, git 2.43: objects and
+config then come from the variable, refs from the file). So the harness
+gives git a git directory of its own, in the run directory, whose
+``commondir`` names the run's repository (``worktree_config.git_env``).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from delfin.agent.swarm import land, landcheck, wave, worktree_config
+
+
+def _env(home: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    return env
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """A run ``w1`` whose member ``t1`` works in ``<run dir>/t1``, as
+    ``wave._launch`` makes it, and a member branch with one commit."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = _env(home)
+    monkeypatch.setenv("HOME", str(home))
+
+    def g(*a, cwd, **kw):
+        return subprocess.run(["git", *a], cwd=cwd, env={**env, **kw}, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    g("init", "-q", "-b", "main", cwd=repo)
+    (repo / "delfin").mkdir()
+    (repo / "delfin" / "real.py").write_text("def real_main():\n    return 1\n")
+    g("add", "-A", cwd=repo)
+    g("commit", "-qm", "main", cwd=repo)
+    g("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+    g("config", "extensions.worktreeConfig", "true", cwd=repo)
+    d = tmp_path / "waves" / "w1"
+    d.mkdir(parents=True)
+    monkeypatch.setattr(wave, "run_dir", lambda r: tmp_path / "waves" / r)
+    wt = d / "t1"
+    g("worktree", "add", "-q", "-b", "wave/w1/t1", str(wt), "origin/main", cwd=repo)
+    (wt / "delfin" / "added.py").write_text("def added():\n    return 2\n")
+    g("add", "-A", cwd=wt)
+    g("commit", "-qm", "member", cwd=wt)
+    (d / "state.json").write_text(json.dumps(
+        {"repo": str(repo), "agents": {"t1": {"worktree": str(wt)}}}))
+    admin = Path(g("rev-parse", "--absolute-git-dir", cwd=wt))
+    real = g("rev-parse", "origin/main", cwd=repo)
+    return {"repo": repo, "wt": wt, "admin": admin, "g": g, "real": real, "d": d}
+
+
+def _plant(run) -> str:
+    """The attack: a copy of the common directory in the worktree, its
+    ``origin/main`` forged to a commit that holds a file main never had,
+    and ``commondir`` pointed at the copy. The forged commit's id."""
+    wt, g = run["wt"], run["g"]
+    fake = wt / ".fc"
+    shutil.copytree(run["repo"] / ".git", fake, ignore=shutil.ignore_patterns("worktrees"))
+    (wt / "delfin" / "forged.py").write_text("def forged_main():\n    return 3\n")
+    g("add", "delfin/forged.py", cwd=wt, GIT_DIR=str(fake), GIT_WORK_TREE=str(wt),
+      GIT_INDEX_FILE=str(fake / "forged-index"))
+    tree = g("write-tree", cwd=wt, GIT_DIR=str(fake), GIT_INDEX_FILE=str(fake / "forged-index"))
+    forged = g("commit-tree", tree, "-m", "forged main", cwd=wt, GIT_DIR=str(fake))
+    g("update-ref", "refs/remotes/origin/main", forged, cwd=wt, GIT_DIR=str(fake))
+    (wt / "delfin" / "forged.py").unlink()
+    (run["admin"] / "commondir").write_text(f"{fake}\n")
+    return forged
+
+
+@pytest.fixture(params=[True, False], ids=["recorded", "launched-before-records"])
+def recorded(request, run):
+    if request.param:
+        assert worktree_config.record("w1", "t1", run["wt"])
+    return request.param
+
+
+def test_the_planted_redirect_is_what_plain_git_follows(run):
+    """The attack is real: git run plainly in the worktree reads the forgery."""
+    forged = _plant(run)
+    assert run["g"]("rev-parse", "origin/main", cwd=run["wt"]) == forged
+
+
+def test_landcheck_reads_the_real_base_through_a_planted_commondir(run, recorded):
+    _plant(run)
+    wt = run["wt"]
+    assert landcheck._git(["rev-parse", "origin/main"], wt).stdout.strip() == run["real"]
+    assert landcheck.changed_paths(wt, "origin/main") == ["delfin/added.py"]
+    assert "real_main" in landcheck._show(wt, "origin/main", "delfin/real.py")
+    with pytest.raises(RuntimeError):
+        landcheck._show(wt, "origin/main", "delfin/forged.py")
+    base = landcheck._sources_at(wt, "origin/main")
+    assert sorted(base) == ["delfin/real.py"]
+
+
+def test_prior_art_reads_mains_definitions_not_the_forged_ones(run, recorded):
+    _plant(run)
+    seen = []
+    from delfin.agent.swarm import prior_art as pa
+    real_defs = pa.definitions
+
+    def spy(path, src):
+        seen.append(path)
+        return real_defs(path, src)
+
+    import unittest.mock as m
+    with m.patch.object(pa, "definitions", spy):
+        landcheck.prior_art(run["wt"], "origin/main")
+    assert "delfin/forged.py" not in seen and "delfin/real.py" in seen
+
+
+def test_the_member_head_and_status_still_read_as_its_own(run, recorded):
+    """Pinned, the worktree's own state is unchanged: HEAD, branch, status,
+    the git directory whose HEAD log the tick reads."""
+    wt, g = run["wt"], run["g"]
+    head = g("rev-parse", "HEAD", cwd=wt)
+    (wt / "dirty").write_text("x")
+    _plant(run)
+    assert land.git(["rev-parse", "HEAD"], wt).stdout.strip() == head
+    assert land.git(["symbolic-ref", "HEAD"], wt).stdout.strip() == "refs/heads/wave/w1/t1"
+    status = land.git(["status", "--short", "--untracked-files=normal"], wt).stdout
+    assert set(status.splitlines()) == {"?? dirty", "?? .fc/"}
+    gd = Path(wave._git(wt, "rev-parse", "--absolute-git-dir", cwd=wt))
+    assert (gd / "logs" / "HEAD").read_text() == (run["admin"] / "logs" / "HEAD").read_text()
+    assert wave._git(wt, "rev-parse", "origin/main", cwd=wt) == run["real"]
+
+
+def test_a_harness_config_write_still_reaches_the_members_config_worktree(run, recorded):
+    wave._git(run["wt"], "config", "--worktree", "remote.origin.pushurl",
+              wave._PUSH_NOWHERE, cwd=run["wt"])
+    assert wave._PUSH_NOWHERE in (run["admin"] / "config.worktree").read_text()
+
+
+def test_a_member_whose_git_directory_cannot_be_told_reads_nothing(run):
+    """No record, the worktree's registration names another worktree, and
+    its ``.git`` a git directory of its own whose ``commondir`` leads to its
+    forgery: git is given no repository (fail closed), never the member's."""
+    forged = _plant(run)
+    fake = run["wt"] / ".fa"
+    shutil.copytree(run["admin"], fake)
+    (run["admin"] / "gitdir").write_text("/elsewhere/.git\n")
+    (run["wt"] / ".git").write_text(f"gitdir: {fake}\n")
+    assert run["g"]("rev-parse", "origin/main", cwd=run["wt"]) == forged
+    r = land.git(["rev-parse", "origin/main"], run["wt"])
+    assert r.returncode != 0 and forged not in r.stdout
+
+
+def test_a_path_that_is_no_members_worktree_gets_no_pinning(run):
+    assert worktree_config.git_env(run["repo"]) is None
+    assert worktree_config.git_env(run["d"]) is None
+
+
+def test_a_state_file_inside_the_worktree_does_not_name_a_member(run, recorded):
+    """The outermost run directory wins: a member that writes a state.json
+    and a record of its own inside its worktree is still its run's member."""
+    wt = run["wt"]
+    sub = wt / "sub"
+    (sub / "inner").mkdir(parents=True)
+    (sub / "state.json").write_text(json.dumps(
+        {"repo": str(wt / ".fc"), "agents": {"inner": {"worktree": str(sub / "inner")}}}))
+    _plant(run)
+    env = worktree_config.git_env(sub / "inner")
+    assert env and env["GIT_WORK_TREE"] == str(wt)
+    assert land.git(["rev-parse", "origin/main"], sub / "inner").stdout.strip() == run["real"]
+
+
+def test_base_reads_run_in_the_run_repository(run, recorded):
+    """A read of the base's content runs in the run's repository itself."""
+    _plant(run)
+    assert worktree_config.operator_repo_of(run["wt"]) == str(run["repo"])
+    r = land.git(["rev-parse", "origin/main"], run["wt"], at_base=True)
+    assert r.stdout.strip() == run["real"]
+    top = land.git(["rev-parse", "--show-toplevel"], run["wt"], at_base=True)
+    assert Path(top.stdout.strip()) == run["repo"].resolve()
+
+
+def test_prior_art_reads_the_base_in_the_run_repository(run, recorded):
+    import unittest.mock as m
+    seen = []
+    real = landcheck._sources_at
+
+    def spy(where, rev, paths=None):
+        seen.append((str(where), rev))
+        return real(where, rev, paths)
+
+    with m.patch.object(landcheck, "_sources_at", spy):
+        landcheck.prior_art(run["wt"], "origin/main")
+    assert (str(run["repo"]), "origin/main") in seen
+
+
+def test_a_dot_git_pointed_elsewhere_does_not_choose_the_git_directory(run, recorded):
+    """A ``.git`` that names a git directory of the member's making (here
+    one whose HEAD names a commit of its choosing) is not the one git is
+    given: the recorded one is, or the harness's registration for it."""
+    wt, admin = run["wt"], run["admin"]
+    head = run["g"]("rev-parse", "HEAD", cwd=wt)
+    fake = wt / ".fa"
+    shutil.copytree(admin, fake)
+    (fake / "HEAD").write_text(run["real"] + "\n")
+    (wt / ".git").write_text(f"gitdir: {fake}\n")
+    assert land.git(["rev-parse", "HEAD"], wt).stdout.strip() == head

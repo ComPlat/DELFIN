@@ -91,8 +91,8 @@ def _path(wt: str, admin: Path, name: str) -> Path:
     return Path(wt) / ".git" if name == ".git" else admin / name
 
 
-def _record_file(run: str, tid: str) -> Path:
-    return wave.run_dir(run) / f".{tid}.git_made.json"
+def _record_file(run: str, tid: str, d: Path | None = None) -> Path:
+    return (d or wave.run_dir(run)) / f".{tid}.git_made.json"
 
 
 def _snapshot(wt, admin: Path, want: dict | None = None) -> dict:
@@ -122,8 +122,8 @@ def record(run: str, tid: str, wt, admin: Path | None = None,
     return rec
 
 
-def _recorded(run: str, tid: str, wt: str) -> dict | None:
-    path = _record_file(run, tid)
+def _recorded(run: str, tid: str, wt: str, d: Path | None = None) -> dict | None:
+    path = _record_file(run, tid, d)
     try:
         # One name only: a second (a hard link) is one it could be written by.
         rec = json.loads(path.read_text()) if path.lstat().st_nlink == 1 else None
@@ -249,3 +249,99 @@ def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str
         wave.stop(run, tid, by=STOPPED_BY)
         out.append(why)
     return out
+
+
+#: The files of a member's git directory the harness's own git directory for
+#: its worktree links to (:func:`git_env`): what git reads there besides HEAD.
+_LINKED = ("index", "logs", "config.worktree")
+
+
+def _member_at(cwd) -> tuple[Path, str, str, dict] | None:
+    """``(run dir, tid, worktree as the state names it, state)`` of the member
+    whose worktree is ``cwd`` or holds it, else None. The OUTERMOST run
+    directory found wins: a ``state.json`` a member wrote inside its own
+    worktree lies below its run's."""
+    p = Path(os.path.realpath(cwd))
+    for wt in reversed([p, *p.parents][:-1]):
+        try:
+            st = json.loads((wt.parent / "state.json").read_text())
+        except (OSError, ValueError):
+            continue
+        a = (st.get("agents") or {}).get(wt.name) if isinstance(st, dict) else None
+        named = a.get("worktree") if isinstance(a, dict) else None
+        if isinstance(named, str) and named and Path(os.path.realpath(named)) == wt:
+            return wt.parent, wt.name, named, st
+    return None
+
+
+def operator_repo_of(cwd) -> str | None:
+    """The run's own repository (``state["repo"]``) when ``cwd`` is (in) a
+    member's worktree: where a read of the base's content runs."""
+    found = _member_at(cwd)
+    repo = found[3].get("repo") if found else None
+    return str(repo) if repo else None
+
+
+def _read_dir(d: Path, tid: str, admin: Path, common: Path, wt: str) -> Path:
+    """``<run dir>/.<tid>.git_read``: a worktree git directory the harness
+    writes, for git to be given instead of the member's. ``commondir`` and
+    ``gitdir`` are the harness's; ``HEAD`` a copy of the member's, made now
+    (git refuses a HEAD that is a link); :data:`_LINKED` link to the member's
+    git directory, so a read sees its index, HEAD log and ``config.worktree``,
+    and a ``git config --worktree`` write reaches that file (git writes
+    through a link)."""
+    from .. import git_config_watch as watch
+    gd = d / f".{tid}.git_read"
+    if gd.is_symlink():
+        gd.unlink()
+    gd.mkdir(mode=0o700, exist_ok=True)
+    for name, data in (("commondir", f"{common}\n".encode()),
+                       ("gitdir", f"{Path(wt) / '.git'}\n".encode()),
+                       ("HEAD", watch._read(admin / "HEAD") or b"")):
+        if watch._read(gd / name) != data and not watch._restore(gd / name, data):
+            raise OSError(f"{gd / name} could not be written")
+    for name in _LINKED:
+        link, to = gd / name, str(admin / name)
+        if not (link.is_symlink() and os.readlink(link) == to):
+            tmp = gd / f".{name}.{os.getpid()}.{time.time_ns()}"
+            tmp.symlink_to(to)
+            os.replace(tmp, link)
+    return gd
+
+
+def git_env(cwd) -> dict | None:
+    """The environment of a harness git command run in ``cwd`` when that is
+    (in) a member's worktree; None for any other path, where git finds the
+    repository as before.
+
+    The worktree's ``.git`` and its git directory's ``commondir`` are the
+    member's to write, and git takes refs from the ``commondir`` FILE of the
+    git directory it is given even with ``GIT_COMMON_DIR`` set (measured,
+    git 2.43: a planted ``commondir`` still forged ``origin/main``). So git
+    is given the harness's own git directory for the worktree
+    (:func:`_read_dir`), whose ``commondir`` names the common directory of
+    the run's repository (``state["repo"]``; without one, what the launch
+    recorded), for the member's git directory the launch recorded
+    (:func:`record`), or, for a member launched before records, the one
+    :func:`_harness_git_dir` finds. Neither found, or that directory not
+    writable: a git directory in which git finds no repository, so the
+    command fails instead of reading the member's. A state with neither a
+    repository nor a record names nothing to pin to: None."""
+    found = _member_at(cwd)
+    if found is None:
+        return None
+    d, tid, wt, st = found
+    rec = _recorded(d.name, tid, wt, d)
+    common = _common_dir(str(st["repo"])) if st.get("repo") else None
+    if common is None and rec and rec["files"].get("commondir"):
+        common = (Path(rec["admin"]) / str(rec["files"]["commondir"]).strip()).resolve()
+    if common is None:
+        return None if rec is None else {"GIT_DIR": _NOWHERE}
+    admin = Path(rec["admin"]) if rec else _harness_git_dir(wt, common)
+    try:
+        gd = _read_dir(d, tid, admin, common, wt) if admin else None
+    except OSError:
+        gd = None
+    if gd is None:
+        return {"GIT_DIR": _NOWHERE}
+    return {"GIT_DIR": str(gd), "GIT_COMMON_DIR": str(common), "GIT_WORK_TREE": wt}

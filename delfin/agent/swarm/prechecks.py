@@ -103,11 +103,12 @@ def _text(wt, rev: str, path: str) -> str | None:
 def _texts(wt, rev: str, paths) -> dict[str, str]:
     """``{path: text}`` of ``paths`` at ``rev``, in one batch read."""
     from delfin.agent.quality import rev_blobs
+    from .worktree_config import git_env
     want = set(paths)
     if not want:
         return {}
     return {p: data.decode("utf-8", "replace")
-            for p, data in rev_blobs(wt, rev, lambda p: p in want)}
+            for p, data in rev_blobs(wt, rev, lambda p: p in want, env=git_env(wt))}
 
 
 def _grep(wt, rev: str, needles, paths: str, *, fixed=True) -> set[str]:

@@ -328,10 +328,12 @@ def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
     ``rev`` is simply absent.
     """
     from delfin.agent.quality import rev_blobs
+    from .worktree_config import git_env
     want = None if paths is None else set(paths)
     keep = lambda p: (p.startswith("delfin/") and p.endswith(".py")
                       and "/tests/" not in p and (want is None or p in want))
-    return {p: data.decode("utf-8", "replace") for p, data in rev_blobs(wt, rev, keep)}
+    return {p: data.decode("utf-8", "replace")
+            for p, data in rev_blobs(wt, rev, keep, env=git_env(wt))}
 
 
 def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
@@ -341,10 +343,11 @@ def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
     from main is a move, not prior art for the one it adds.
     """
     from . import prior_art as pa
+    from .worktree_config import operator_repo_of
     changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
     if not changed:
         return []
-    before = _sources_at(wt, base)
+    before = _sources_at(operator_repo_of(wt) or wt, base)      # main's own definitions
     after = _sources_at(wt, rev, changed)
     existing: dict[str, dict] = {}
     for path, src in before.items():

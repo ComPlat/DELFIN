@@ -339,7 +339,8 @@ def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
     return dest
 
 
-def rev_blobs(repo: "Path | str", rev: str, keep=None) -> list[tuple[str, bytes]]:
+def rev_blobs(repo: "Path | str", rev: str, keep=None,
+              env: "dict | None" = None) -> list[tuple[str, bytes]]:
     """``(path, content)`` of every regular file of *rev*, read-only.
 
     One ``ls-tree -z`` and one ``cat-file --batch`` for the whole tree -- a
@@ -348,12 +349,14 @@ def rev_blobs(repo: "Path | str", rev: str, keep=None) -> list[tuple[str, bytes]
     anything is read. The one reader of a revision's files for
     :func:`export_rev` and the land duty's prior-art search. Raises
     ``ValueError`` when git refuses or its output is not what it asked for.
+    *env* is handed to git (``swarm.worktree_config.git_env`` for a member's
+    worktree).
     """
     # Through safe_git, like every other git read in delfin/: the repository
     # this scans is one DELFIN does not control, and a plain subprocess would
     # run whatever its configuration and attributes name.
     proc = safe_git.run(["ls-tree", "-r", "-z", "--full-tree", rev], str(repo),
-                        text=False, timeout=GIT_TIMEOUT_S)
+                        text=False, timeout=GIT_TIMEOUT_S, env=env)
     if proc.returncode != 0:
         raise ValueError(
             "git ls-tree " + rev + " failed: "
@@ -373,7 +376,7 @@ def rev_blobs(repo: "Path | str", rev: str, keep=None) -> list[tuple[str, bytes]
         return []
     batch = safe_git.run(["cat-file", "--batch"], str(repo), text=False,
                          input="".join(f"{sha}\n" for sha, _ in wanted).encode(),
-                         timeout=GIT_TIMEOUT_S)
+                         timeout=GIT_TIMEOUT_S, env=env)
     if batch.returncode != 0:
         raise ValueError(
             "git cat-file " + rev + " failed: "
@@ -534,8 +537,8 @@ def _unmeasured_side(rev: str, found: int, error: str) -> str:
 
 def diff_revs_text(repo: "Path | str", base_rev: str, head_rev: str, *,
                    coverage_json: "Path | str | None" = None,
-                   bench_history_root: "Path | str | None" = None
-                   ) -> "tuple[str, bool]":
+                   bench_history_root: "Path | str | None" = None,
+                   head_label: "str | None" = None) -> "tuple[str, bool]":
     """The rendered BASE->HEAD quality diff of one repository.
 
     Both sides come from ``git archive`` of the named revisions, never the
@@ -556,7 +559,8 @@ def diff_revs_text(repo: "Path | str", base_rev: str, head_rev: str, *,
     Returns ``(text, measured)``. ``measured`` is False when either side was
     not a population the scan could read, or when a ``--coverage`` file was
     given and could not be read: the text then says what was not measured
-    and the command must not exit 0.
+    and the command must not exit 0. ``head_label`` names the head side in
+    the text when ``head_rev`` is a commit id the caller resolved.
     """
     base_sha = resolve_commit(repo, base_rev)
     head_sha = resolve_commit(repo, head_rev)
@@ -570,7 +574,7 @@ def diff_revs_text(repo: "Path | str", base_rev: str, head_rev: str, *,
         h = snapshot(head_tree, coverage_json=coverage_json,
                      bench_history_root=bench_history_root, read_bench=False)
         d = diff_snapshots(b, h, f"{base_rev} (merge base {base_side[:9]})",
-                           head_rev)
+                           head_label or head_rev)
         rows, note = bench_verdict(base_sha, head_sha, repo,
                                    bench_history_root)
         text = render_diff(d, bench_rows=rows, bench_note=note)

@@ -699,7 +699,7 @@ def consuming_tests(wt: Path, base: str = "origin/main",
     # red on the missing file), and landcheck reports the removal as a finding.
     try:
         base_listing = git(["ls-tree", "-r", "--name-only", base, "tests/"],
-                           wt).stdout.split()
+                           wt, at_base=True).stdout.split()
     except Exception:
         base_listing = listing
     invariants = set(INVARIANT_SUITES) | set(listing) | set(base_listing)
@@ -785,7 +785,8 @@ def consuming_tests(wt: Path, base: str = "origin/main",
                 # trees into one selection. Read through the one reader of a
                 # revision's files (`quality.rev_blobs`).
                 from delfin.agent.quality import rev_blobs
-                got = rev_blobs(wt, rev, lambda p: p == t)
+                from .worktree_config import git_env
+                got = rev_blobs(wt, rev, lambda p: p == t, env=git_env(wt))
                 if not got:
                     continue
                 text = got[0][1].decode("utf-8", "replace")
@@ -807,17 +808,22 @@ def _is_test_module(path: str) -> bool:
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
-def git(args, cwd, timeout=1800, text=True, input=None):
+def git(args, cwd, timeout=1800, text=True, input=None, at_base=False):
     """git on a member's worktree, through ``safe_git``: the worktree is the
     member's to write, and a program its repository configuration named
     would run here, outside the member's cage, with the person's rights.
     ``text=False`` returns bytes (a patch of a binary file is not UTF-8).
     ``input`` feeds stdin -- it is how a path list reaches
     ``git check-ignore --stdin``, which keeps a NUL-separated list from
-    becoming a command line whose length the branch decides."""
+    becoming a command line whose length the branch decides. git is given
+    the git directory the harness made, never one the worktree's files name
+    (``worktree_config.git_env``); a read of the base's content
+    (``at_base``) runs in the run's own repository."""
     from delfin.agent import safe_git
+    from .worktree_config import git_env, operator_repo_of
+    cwd = (at_base and operator_repo_of(cwd)) or cwd
     return safe_git.run(list(args), str(cwd), timeout=timeout, text=text,
-                        input=input)
+                        input=input, env=git_env(cwd))
 
 
 def _published_text(args, cwd):
@@ -2401,7 +2407,7 @@ def _foundation_pin_shrunk(wt: Path, base: str, files: list[str]) -> str:
     """
     if _PIN_FILE not in files:
         return ""
-    before = _pinned_ids(git(["show", f"{base}:{_PIN_FILE}"], wt).stdout)
+    before = _pinned_ids(git(["show", f"{base}:{_PIN_FILE}"], wt, at_base=True).stdout)
     after = _pinned_ids(git(["show", f"HEAD:{_PIN_FILE}"], wt).stdout)
     gone = sorted(before - after)
     if gone:
@@ -4421,7 +4427,10 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             qd_started = time.monotonic()
             try:
                 from ..quality import diff_revs_text
-                qd, qd_measured = diff_revs_text(wt, str(base), "HEAD")
+                from .worktree_config import operator_repo_of
+                head = git(["rev-parse", "--verify", "HEAD^{commit}"], wt).stdout.strip()
+                qd, qd_measured = diff_revs_text(operator_repo_of(wt) or wt, str(base), head,
+                                                 head_label="HEAD")
             except Exception as exc:
                 log(f"{run}/{tid}: quality diff not attached "
                     f"({type(exc).__name__}: {str(exc)[:160]})")

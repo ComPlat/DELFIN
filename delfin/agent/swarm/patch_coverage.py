@@ -441,10 +441,11 @@ def git_diff(wt: Path, base: str) -> Optional[str]:
     path, not an exception: the stage reads the reason from the block, not
     from a traceback."""
     from delfin.agent import safe_git
+    from .worktree_config import git_env
     try:
         res = safe_git.run(["diff", "-U0", "--no-ext-diff", "--no-color",
                             "--src-prefix=a/", "--dst-prefix=b/",
-                            f"{base}...HEAD"], str(wt), timeout=300)
+                            f"{base}...HEAD"], str(wt), timeout=300, env=git_env(wt))
     except Exception:
         return None
     return res.stdout if res.returncode == 0 else None
