@@ -31085,8 +31085,10 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
                 held += [str(f), str(Path(common) / "logs" / other)]
         # The worktree's .git file names its git directory for git outside
         # the cage too: held, so no copy of the member's own is named there.
+        # Any .git FILE stops the walk (junk, empty); a non-checkout dir does not.
         top = Path(workspace).resolve()
-        tip = next((d for d in (top, *top.parents) if safe_git.is_checkout(d)), None)
+        tip = next((d for d in (top, *top.parents)
+                    if (d / ".git").is_file() or safe_git.is_checkout(d)), None)
         held += [str(tip / ".git")] if tip and (tip / ".git").is_file() else []
         for w in writable:
             args += ["--bind-try", w, w]
