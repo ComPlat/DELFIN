@@ -27,6 +27,7 @@ import time
 from typing import Any, Callable, Iterable, Optional
 
 from .benchmark import (
+    asdict as _asdict,
     BenchmarkResult,
     Task,
     Trajectory,
@@ -1627,16 +1628,26 @@ def run_suite(
     on_replicate: Callable[[Task, int, BenchmarkResult], None] | None = None,
     run_once: Callable[..., dict] | None = None,
     learning_home: Path | str | None = None,
+    resume: str | None = None,
+    run_args: dict | None = None,
 ) -> list[BenchmarkResult]:
     """Run every task and return scored (optionally aggregated) results.
-
+  
     ``repeats`` is forwarded to ``run_task`` so each task is sampled
     N times; the returned list still has one entry per task with the
     aggregate stats.  ``progress`` fires once per task with the final
     aggregated result; ``on_replicate`` fires for each individual
     sample as it lands. ``learning_home`` is forwarded to ``run_task``.
+  
+    ``resume`` (a journal path) turns the run into a resumable one:
+    every finished task already stamped in the journal is skipped and
+    its result reused, and every newly finished task is appended to the
+    journal before the next one starts. A journal whose task set,
+    model, settings or code changed raises
+    :class:`bench_resume.ResumeRefused` naming the axis. ``run_args``
+    are the run's own settings folded into the journal's stamps.
     """
-
+  
     import os as _os
     _root = Path(_os.getcwd())
     # Held for the whole suite, before the fingerprint is taken: the
@@ -1649,7 +1660,8 @@ def run_suite(
             profile_name=profile_name, engine_factory=engine_factory,
             max_tokens=max_tokens, repeats=repeats, progress=progress,
             on_replicate=on_replicate, run_once=run_once, root=_root,
-            learning_home=learning_home)
+            learning_home=learning_home, resume=resume,
+            run_args=run_args)
 
 
 def _run_suite_locked(
@@ -1667,6 +1679,8 @@ def _run_suite_locked(
     run_once: Callable[..., dict] | None = None,
     root: Path | None = None,
     learning_home: Path | str | None = None,
+    resume: str | None = None,
+    run_args: dict | None = None,
 ) -> list[BenchmarkResult]:
     """The suite body, under the fixture lock."""
     _root = Path(root) if root is not None else Path(os.getcwd())
@@ -1679,13 +1693,23 @@ def _run_suite_locked(
     out: list[BenchmarkResult] = []
     _attempts: list[set[str]] = []
     _token = _ATTEMPT_WRITES.set(_attempts)
+    _tasks = list(tasks)
+    _journal = None
+    if resume:
+        # Imported here, not at module level: a run that does not
+        # resume never loads the journal machinery, and the growth
+        # of a resumable run lives in one module (bench_resume),
+        # never a second copy here.
+        from . import bench_resume as _bmr
+        _journal = _bmr.open_journal(
+            resume, tasks=_tasks, model=model, run_args=run_args)
     try:
-        _run_tasks(tasks, out, model=model, backend=backend,
+        _run_tasks(_tasks, out, model=model, backend=backend,
                    provider=provider, profile_name=profile_name,
                    engine_factory=engine_factory, max_tokens=max_tokens,
                    repeats=repeats, progress=progress,
                    on_replicate=on_replicate, run_once=run_once,
-                   learning_home=learning_home)
+                   learning_home=learning_home, journal=_journal)
     finally:
         _ATTEMPT_WRITES.reset(_token)
     _report_checkout_changes(_root, _before, _started_ts, _attempts)
@@ -1694,9 +1718,26 @@ def _run_suite_locked(
 
 def _run_tasks(tasks, out, *, model, backend, provider, profile_name,
                engine_factory, max_tokens, repeats, progress, on_replicate,
-               run_once, learning_home) -> None:
-    """Every task of the suite, appended to ``out`` as it is scored."""
+               run_once, learning_home, journal=None) -> None:
+    """Every task of the suite, appended to ``out`` as it is scored.
+
+    With a ``journal`` (a resumable run) a task already stamped in the
+    journal is skipped and its recorded result reused verbatim; every
+    newly finished task is appended to the journal BEFORE the next one
+    starts, so a crash loses at most the task in flight, never a
+    finished result.
+    """
     for task in tasks:
+        if journal is not None:
+            done = journal.payload_for(str(task.id))
+            if done is not None:
+                out.append(journal.reconstruct_result(done))
+                if progress is not None:
+                    try:
+                        progress(task, out[-1])
+                    except Exception:
+                        pass  # best-effort progress reporting
+                continue
         per_task_replicate: Callable[..., None] | None = (
             (lambda t: (lambda i, r: on_replicate(t, i, r)))(task)
             if on_replicate is not None else None
@@ -1711,6 +1752,8 @@ def _run_tasks(tasks, out, *, model, backend, provider, profile_name,
             learning_home=learning_home,
         )
         out.append(result)
+        if journal is not None:
+            journal.append(task, _asdict(result))
         if progress is not None:
             try:
                 progress(task, result)
