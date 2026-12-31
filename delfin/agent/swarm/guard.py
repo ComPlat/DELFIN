@@ -1250,7 +1250,8 @@ def _tick(start_tasks: bool) -> dict:
         # What a Landlock cage cannot hold: a live member's config.worktree.
         try:
             rd["config_planted"] = worktree_config.check_run(
-                run, state.get("agents") or {}, {m["id"] for m in everyone if m["run"] == run})
+                run, state.get("agents") or {}, {m["id"] for m in everyone if m["run"] == run},
+                repo=state.get("repo"))
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["config_check_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if state.get("stages"):

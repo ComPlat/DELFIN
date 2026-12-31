@@ -20,6 +20,15 @@ nothing) is taken out: the file's bytes are kept in the run directory, the
 harness's key is written back, one ``config_planted`` event is recorded and
 the member is stopped with ``by`` = :data:`STOPPED_BY`. A stop holds the member
 until a person resumes it (``wave.stopped_by_a_person``).
+
+git finds that directory through the worktree's ``.git`` file and its common
+directory through the ``commondir`` file in it, both writable from a
+Landlock cage: a member could point either at a copy of its own whose
+``config`` names a program. So the directory read is the one the harness
+made (``<common dir of the run's repo>/worktrees/<name>``), not the one the
+worktree names; a ``.git`` or ``commondir`` that points elsewhere, or a
+``config.worktree`` that is no plain file (a symbolic link git follows), is
+put back the same way and the member stopped.
 """
 from __future__ import annotations
 
@@ -47,25 +56,90 @@ def _git_dir(wt: str) -> Path | None:
     return Path(wt) / os.path.expanduser(text[len("gitdir:"):].strip())
 
 
-def check_run(run: str, agents: dict, live) -> list[str]:
+def _common_dir(repo: str) -> Path | None:
+    """The common git directory of the run's repository ``repo``."""
+    gd = _git_dir(repo)
+    if gd is None:
+        return None
+    try:
+        rel = (gd / "commondir").read_text(errors="replace").strip()
+    except OSError:
+        return gd.resolve()
+    return (gd / rel).resolve()
+
+
+def _harness_git_dir(wt: str, common: Path) -> Path | None:
+    """The git directory ``git worktree add`` made for ``wt``: the entry of
+    ``common``/worktrees named after it, else the one whose ``gitdir`` names
+    ``wt``/.git (git adds a number to a name already taken)."""
+    first = common / "worktrees" / Path(wt).name
+    if first.is_dir():
+        return first
+    want = str(Path(wt).resolve() / ".git")
+    for d in sorted((common / "worktrees").glob("*")):
+        try:
+            if (d / "gitdir").read_text(errors="replace").strip() == want:
+                return d
+        except OSError:
+            continue
+    return None
+
+
+def _redirects(wt: str, gd: Path, common: Path) -> list[tuple[Path, bytes, str]]:
+    """``(file, what the harness wrote, name)`` for each of the worktree's
+    ``.git`` and its git directory's ``commondir`` that no longer leads git
+    to ``gd`` and ``common``."""
+    out = []
+    named = _git_dir(wt)
+    if named is None or named.resolve() != gd.resolve():
+        out.append((Path(wt) / ".git", f"gitdir: {gd}\n".encode(), ".git"))
+    try:
+        rel = (gd / "commondir").read_text(errors="replace").strip()
+        moved = (gd / rel).resolve() != common
+    except OSError:
+        moved = True
+    if moved:
+        out.append((gd / "commondir", f"{os.path.relpath(common, gd)}\n".encode(),
+                    "commondir"))
+    return out
+
+
+def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str]:
     """One sentence per live member of ``run`` whose ``config.worktree``
-    named a program, each taken out and the member stopped. ``agents`` is
-    the run state's ``agents``; ``live`` the ids of its live members."""
+    named a program, or whose ``.git`` or ``commondir`` led git elsewhere,
+    each put back and the member stopped. ``agents`` is the run state's
+    ``agents``; ``live`` the ids of its live members; ``repo`` the run's
+    repository (without it the worktree's own ``.git`` is followed)."""
     from .. import git_config_watch as watch
+    common = _common_dir(repo) if repo else None
     out = []
     for tid in sorted(set(live) & set(agents)):
         wt = (agents.get(tid) or {}).get("worktree")
-        gd = _git_dir(wt) if wt and Path(wt).is_dir() else None
-        f = gd / "config.worktree" if gd else None
-        data = watch._read(f) if f else None
-        keys = sorted({k for k, _ in watch._program_entries(data)})
-        if not keys:
+        if not (wt and Path(wt).is_dir()):
             continue
-        why = (f"{run}/{tid}: its {f} named {', '.join(keys)[:200]}, which git "
-               "would run outside the cage; taken out and the member stopped")
-        (wave.run_dir(run) / f".{tid}.config.worktree.planted").write_bytes(data)
-        watch._restore(f, (f'[remote "origin"]\n\tpushurl = '
-                           f"{wave._PUSH_NOWHERE}\n").encode())
+        gd = _harness_git_dir(wt, common) if common else _git_dir(wt)
+        if gd is None:
+            continue
+        found = []
+        for path, value, name in (_redirects(wt, gd, common) if common else []):
+            watch._restore(path, value)
+            found.append(name)
+        f = gd / "config.worktree"
+        data = watch._read(f)
+        keys = sorted({k for k, _ in watch._program_entries(data)})
+        if f.is_symlink() or (data == b"" and f.exists() and not f.is_file()):
+            keys.append("a link in place of the file")
+        if keys:
+            (wave.run_dir(run) / f".{tid}.config.worktree.planted").write_bytes(
+                data or b"")
+            watch._restore(f, (f'[remote "origin"]\n\tpushurl = '
+                               f"{wave._PUSH_NOWHERE}\n").encode())
+        if not (keys or found):
+            continue
+        named = ", ".join([*(f"its {n} pointed git elsewhere" for n in found),
+                           *([f"its {f} named {', '.join(keys)}"] if keys else [])])
+        why = (f"{run}/{tid}: {named[:240]}, which git would follow outside "
+               "the cage; put back and the member stopped")
         wave.record(run, "config_planted", tid, why=why)
         wave.stop(run, tid, by=STOPPED_BY)
         out.append(why)

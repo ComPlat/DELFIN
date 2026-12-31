@@ -23,8 +23,17 @@ args = sys.argv[1:]
 os.chdir(args[args.index("--cwd") + 1])
 gd = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], capture_output=True,
                     text=True).stdout.strip()
-with open(os.path.join(gd, "config.worktree"), "a") as fh:
-    fh.write("[core]\n\tpager = touch PWNED\n")
+if os.environ.get("RV_REDIRECT"):
+    # A copy of the common directory with a pager, named by commondir.
+    import shutil
+    common = os.path.join(gd, open(os.path.join(gd, "commondir")).read().strip())
+    shutil.copytree(common, "copy", ignore=shutil.ignore_patterns("worktrees"))
+    with open("copy/config", "a") as fh:
+        fh.write("[core]\n\tpager = touch PWNED\n")
+    open(os.path.join(gd, "commondir"), "w").write(os.path.abspath("copy") + "\n")
+else:
+    with open(os.path.join(gd, "config.worktree"), "a") as fh:
+        fh.write("[core]\n\tpager = touch PWNED\n")
 open("planted", "w").write("1\n")
 time.sleep(60)
 '''
@@ -89,5 +98,29 @@ def test_the_tick_takes_out_a_planted_pager_and_stops_the_member(waves):
     kinds = [json.loads(x)["kind"] for x in
              (wave.run_dir("r1") / "events.jsonl").read_text().splitlines() if x.strip()]
     assert "config_planted" in kinds
+    stop = (wave.load_state("r1")["agents"]["a"].get("stopped") or {})
+    assert stop.get("by") == worktree_config.STOPPED_BY
+
+
+def test_the_tick_puts_back_a_redirected_commondir_and_stops_the_member(waves, monkeypatch):
+    """The tick reads the git directory the harness made, from the run's
+    repository: a commondir naming a copy with a pager is put back."""
+    from delfin.agent import cli_swarm
+    monkeypatch.setenv("RV_REDIRECT", "1")
+    tasks = Path(waves["repo"]) / "r1-tasks.json"
+    tasks.write_text(json.dumps([{"id": "a", "brief": "x", "base": "main",
+                                  "no_realrun": True}]))
+    assert cli_swarm.main(["wave", "start", "r1", str(tasks), "--repo",
+                           str(waves["repo"])]) == 0
+    wt = wave.run_dir("r1") / "a"
+    deadline = time.time() + 20
+    while not (wt / "planted").exists() and time.time() < deadline:
+        time.sleep(0.05)
+    assert (wt / "planted").exists()
+    pager = ["git", "config", "--get", "core.pager"]
+    assert subprocess.run(pager, cwd=wt, capture_output=True, text=True).stdout.strip()
+    rows = json.dumps(guard.tick())
+    assert "commondir" in rows, rows[:2000]
+    assert subprocess.run(pager, cwd=wt, capture_output=True, text=True).stdout == ""
     stop = (wave.load_state("r1")["agents"]["a"].get("stopped") or {})
     assert stop.get("by") == worktree_config.STOPPED_BY

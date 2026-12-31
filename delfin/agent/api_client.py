@@ -30979,7 +30979,7 @@ def _in_runtime_masked_dir(path) -> bool:
 #: Inside a git directory, what a sandboxed command may read but not write:
 #: hooks run programs, and config, config.worktree and info/ (attributes)
 #: name the programs git runs (filters, fsmonitor, pager, textconv, ...).
-_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info")
+_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info", "commondir")
 
 
 class _GitWatchOnly:
@@ -31083,6 +31083,11 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
                         lock.write(f"{sha}\n")
                     os.replace(f"{f}.lock", f)
                 held += [str(f), str(Path(common) / "logs" / other)]
+        # The worktree's .git file names its git directory for git outside
+        # the cage too: held, so no copy of the member's own is named there.
+        top = Path(workspace).resolve()
+        dot = next((d / ".git" for d in (top, *top.parents) if (d / ".git").exists()), None)
+        held += [str(dot)] if dot and dot.is_file() else []
         for w in writable:
             args += ["--bind-try", w, w]
         for h in held:
