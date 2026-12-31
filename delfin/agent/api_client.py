@@ -10448,6 +10448,10 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # it decides which variables a child process sees and what a tool
     # result may carry, and was guarded here while it lived above.
     "delfin/agent/scrub.py",
+    # The secret detection the land gate and the scrub use.
+    "delfin/agent/output_guard.py",
+    "delfin/agent/secret_shapes.py",
+    "delfin/agent/secret_fold.py",
     # What the second opinion does without a verdict (moved 2026-12-12).
     "delfin/agent/watcher_floor.py",
     # The cage a shell command runs in (moved 2026-12-14).
