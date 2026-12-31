@@ -1098,6 +1098,15 @@ def set_double_bond(mol, index: int, stereo) -> bool:
     how a configured product can still read as flat.
     """
     bond = mol.GetBondWithIdx(index)
+    if len(bond.GetStereoAtoms()) == 2:
+        # The bond already names the two atoms its configuration is read
+        # against: keep them. Choosing new reference atoms while inverting
+        # the label cancels the inversion -- measured on C/C=C(\C)F, where
+        # the first neighbour in atom order is the OTHER substituent, so the
+        # "flip" answered the parent again and the source then refused a
+        # molecule that does have a configured bond.
+        bond.SetStereo(stereo)
+        return True
     begin, end = bond.GetBeginAtom(), bond.GetEndAtom()
     left = next((neighbour.GetIdx() for neighbour in begin.GetNeighbors()
                  if neighbour.GetIdx() != end.GetIdx()), None)
@@ -1110,8 +1119,8 @@ def set_double_bond(mol, index: int, stereo) -> bool:
     return True
 
 
-def configurations(mol, max_isomers: int) -> tuple[list[str], bool]:
-    """The molecule as SMILES, or its configurations, and whether bounded.
+def configurations(mol, max_isomers: int) -> tuple[list[str], bool, int]:
+    """The configurations, whether it was bounded, and how many bonds it set.
 
     Only DOUBLE BONDS are enumerated, not unspecified stereocentres: what this
     answers is the flat bridge a reassembly or an archive entry carries, and
@@ -1124,9 +1133,10 @@ def configurations(mol, max_isomers: int) -> tuple[list[str], bool]:
 
     flat = unspecified_double_bonds(mol)
     if not flat:
-        return [Chem.MolToSmiles(mol)], False
+        return [Chem.MolToSmiles(mol)], False, 0
+    ceiling = max(1, int(max_isomers))
     width = 1
-    while width < len(flat) and 2 ** (width + 1) <= max_isomers:
+    while width < len(flat) and 2 ** (width + 1) <= ceiling:
         width += 1
     # More flat bonds than the bound can configure: the ones left keep
     # whatever RDKit wrote, and the caller is told it stopped early.
@@ -1134,13 +1144,19 @@ def configurations(mol, max_isomers: int) -> tuple[list[str], bool]:
     out: list[str] = []
     for choice in itertools.product(
             (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ), repeat=width):
+        if len(out) >= ceiling:
+            # A ceiling below the configurations of even one bond still
+            # bounds the answer: returning two under a stated maximum of one
+            # is a record that claims a number no run honoured.
+            bounded = True
+            break
         copy = Chem.Mol(mol)
         for index, stereo in zip(flat[:width], choice):
             set_double_bond(copy, index, stereo)
         smiles = Chem.MolToSmiles(copy)
         if smiles not in out:
             out.append(smiles)
-    return out, bounded
+    return out, bounded, width
 
 
 #: How many configurations one stereo proposal returns at most.
@@ -1231,11 +1247,19 @@ class StereoSource:
         bounded = False
         if self.kind == "enumerate":
             flat = unspecified_double_bonds(mol)
-            products, bounded = configurations(mol, self.max_products)
-            made = [(smiles,
-                     f"{self.name}: {len(flat)} unspecified double bond(s) "
-                     f"given a configuration")
-                    for smiles in products]
+            products, bounded, configured = configurations(mol,
+                                                           self.max_products)
+            # What the rule says is what was DONE: under a bound only the
+            # first bonds are configured, and a rule that named every
+            # unspecified bond described work the product does not carry.
+            if configured >= len(flat):
+                did = (f"{len(flat)} unspecified double bond(s) given a "
+                       f"configuration")
+            else:
+                did = (f"{configured} of {len(flat)} unspecified double "
+                       f"bond(s) given a configuration, the rest left as "
+                       f"they were")
+            made = [(smiles, f"{self.name}: {did}") for smiles in products]
         else:
             made = self._flips(mol)
             if len(made) > self.max_products:
@@ -1366,9 +1390,16 @@ class BricsSource:
             assembled = Chem.MolFromSmiles(Chem.MolToSmiles(assembled))
             if assembled is None:
                 continue
-            products, cut_short = configurations(assembled, self.max_isomers)
+            products, cut_short, _set = configurations(assembled,
+                                                       self.max_isomers)
             bounded = bounded or cut_short
             for product in products:
+                if len(found) >= self.max_products:
+                    # One assembly can answer several configurations, and the
+                    # outer check runs only between assemblies: without this,
+                    # a cap of 13 returned 14 products.
+                    bounded = True
+                    break
                 if product in (first, second) or product in seen:
                     continue
                 seen.add(product)

@@ -164,3 +164,52 @@ def test_the_space_verb_reaches_the_stereo_source(tmp_path):
     assert rc == 0, "the stereo source is advertised and cannot be reached"
     record = json.loads((out / "space.json").read_text(encoding="utf-8"))
     assert "stereo:flip" in json.dumps(record)
+
+
+def test_a_flip_keeps_the_reference_atoms_the_parse_established():
+    """Inverting the label while choosing new reference atoms cancels itself.
+
+    Measured on (Z)-2-fluoro-2-butene (2026-12-31): the first neighbour in
+    atom order is the OTHER substituent, so a flip that re-chose its
+    references answered the parent again and the source then refused a
+    molecule that does have a configured double bond.
+    """
+    from delfin.chemdarwin.space import get_source
+
+    parent = _canonical("C/C=C(/F)C")
+    outcome = get_source("stereo:flip").propose(_parent(parent),
+                                                random.Random(7))
+    assert outcome.found, outcome.reason
+    products = {found[0] for found in outcome.found}
+    assert parent not in products
+    assert len(products) == 1, sorted(products)
+    assert _skeleton(next(iter(products))) == _skeleton(parent)
+
+
+def test_a_bound_of_one_returns_one_configuration():
+    """A stated maximum of one that answers two is a record nobody honoured."""
+    from delfin.chemdarwin.space import StereoSource
+
+    source = StereoSource("enumerate", max_products=1)
+    outcome = source.propose(_parent("CC=CC"), random.Random(7))
+    assert len(outcome.found) == 1, outcome.found
+    assert outcome.bounded
+
+
+def test_the_rule_counts_the_bonds_it_actually_configured():
+    """Under a bound only the first bonds are set, and the rule says so."""
+    from delfin.chemdarwin.space import get_source
+
+    from rdkit import Chem
+
+    from delfin.chemdarwin.space import unspecified_double_bonds
+
+    parent = _canonical("CC=CCC=CCC=CCC=CCC=CCN")
+    flat = len(unspecified_double_bonds(Chem.MolFromSmiles(parent)))
+    assert flat == 5, flat
+    outcome = get_source("stereo:enumerate").propose(_parent(parent),
+                                                     random.Random(7))
+    assert outcome.bounded
+    rule = outcome.found[0][1]
+    assert "4 of 5" in rule, rule
+    assert "the rest left as they were" in rule, rule

@@ -172,3 +172,17 @@ def test_the_space_verb_reaches_the_brics_source(tmp_path):
     assert rc == 0, "the BRICS source is advertised and cannot be reached"
     record = json.loads((out / "space.json").read_text(encoding="utf-8"))
     assert "brics:build" in json.dumps(record)
+
+
+def test_the_cap_is_not_crossed_by_the_configurations_of_one_assembly():
+    """One assembly can answer several configurations; the cap still holds.
+
+    Measured (2026-12-31): with a cap of 13 the source returned 14 products,
+    because the cap was checked only between assemblies.
+    """
+    from delfin.chemdarwin.space import BricsSource
+
+    source = BricsSource(max_products=13)
+    outcome = source.propose(_parents(SEED, PARTNER), random.Random(7))
+    assert len(outcome.found) <= 13, len(outcome.found)
+    assert outcome.bounded
