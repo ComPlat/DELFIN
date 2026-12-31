@@ -36,7 +36,10 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
+
+import pytest
 
 from delfin.agent import result_critic as rc
 from delfin.ontology.core.rules import Finding
@@ -151,6 +154,10 @@ def test_verdicts_are_identical_to_the_frozen_base():
     files = {str(p.relative_to(ROOT)): _verdict(rc.critique_output(p))
              for p in CORPUS}
     frozen_files = frozen["files"]
+    missing = sorted(set(frozen_files) - set(files))
+    assert not missing, (
+        f"frozen fixtures no longer in the corpus, so their verdicts would "
+        f"go unchecked: {missing}")
     for rel, rows in files.items():
         if rel in frozen_files:
             continue
@@ -177,3 +184,21 @@ def test_verdicts_are_identical_to_the_frozen_base():
         reports[rel] = rc.format_report(by_file)
     assert folders == frozen["folders"]
     assert reports == frozen["reports"], "the human report text drifted"
+
+
+def test_a_frozen_fixture_missing_from_the_corpus_fails_the_parity(monkeypatch):
+    """The parity check compares only the files both sides hold, so it must
+    also refuse a frozen file the corpus no longer holds: otherwise a deleted
+    or renamed fixture drops out of the comparison and its verdicts are never
+    checked again.
+
+    Failing input: the corpus minus one frozen file (the file stays on disk,
+    so only the corpus-side comparison can notice it).
+    """
+    frozen = json.loads(BASELINE.read_text(encoding="utf-8"))
+    gone = sorted(frozen["files"])[0]
+    corpus = [p for p in CORPUS if str(p.relative_to(ROOT)) != gone]
+    assert len(corpus) == len(CORPUS) - 1, gone
+    monkeypatch.setattr(sys.modules[__name__], "CORPUS", corpus)
+    with pytest.raises(AssertionError, match="no longer in the corpus"):
+        test_verdicts_are_identical_to_the_frozen_base()
