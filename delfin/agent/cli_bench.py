@@ -304,7 +304,6 @@ def cmd_bench(args: argparse.Namespace) -> int:
         print(f"\nbenchmark not started: {exc}", file=sys.stderr)
         return 2
 
-    _resume_journal = getattr(args, "resume", "") or ""
     _run_args = {
         "max_tokens": max_tokens, "repeats": repeats, "backend": backend,
         "provider": provider, "arm": _arm}
@@ -321,7 +320,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             on_replicate=_on_rep if repeats > 1 else None,
             learning_home=_learning_home,
             engine_factory=_factory,
-            resume=_resume_journal or None,
+            resume=getattr(args, "resume", "") or None,
             run_args=_run_args,
         )
     except _bmr.ResumeRefused as exc:

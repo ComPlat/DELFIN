@@ -27,7 +27,6 @@ import time
 from typing import Any, Callable, Iterable, Optional
 
 from .benchmark import (
-    asdict as _asdict,
     BenchmarkResult,
     Task,
     Trajectory,
@@ -1695,70 +1694,25 @@ def _run_suite_locked(
     _token = _ATTEMPT_WRITES.set(_attempts)
     _tasks = list(tasks)
     _journal = None
-    if resume:
-        # Imported here, not at module level: a run that does not
-        # resume never loads the journal machinery, and the growth
-        # of a resumable run lives in one module (bench_resume),
-        # never a second copy here.
-        from . import bench_resume as _bmr
-        _journal = _bmr.open_journal(
-            resume, tasks=_tasks, model=model, run_args=run_args)
+    # The journal is opened INSIDE the try: a refusal raises BEFORE any
+    # task runs, and the contextvar set above must still be reset (the
+    # duty measured a leak when a raise escaped between set and try).
     try:
-        _run_tasks(_tasks, out, model=model, backend=backend,
-                   provider=provider, profile_name=profile_name,
-                   engine_factory=engine_factory, max_tokens=max_tokens,
-                   repeats=repeats, progress=progress,
-                   on_replicate=on_replicate, run_once=run_once,
-                   learning_home=learning_home, journal=_journal)
+        from . import bench_resume as _bmr
+        if resume:
+            _journal = _bmr.open_journal(
+                resume, tasks=_tasks, model=model, run_args=run_args)
+        _bmr.run_task_loop(
+            _tasks, out, model=model, backend=backend,
+            provider=provider, profile_name=profile_name,
+            engine_factory=engine_factory, max_tokens=max_tokens,
+            repeats=repeats, progress=progress,
+            on_replicate=on_replicate, run_once=run_once,
+            learning_home=learning_home, journal=_journal)
     finally:
         _ATTEMPT_WRITES.reset(_token)
     _report_checkout_changes(_root, _before, _started_ts, _attempts)
     return out
-
-
-def _run_tasks(tasks, out, *, model, backend, provider, profile_name,
-               engine_factory, max_tokens, repeats, progress, on_replicate,
-               run_once, learning_home, journal=None) -> None:
-    """Every task of the suite, appended to ``out`` as it is scored.
-
-    With a ``journal`` (a resumable run) a task already stamped in the
-    journal is skipped and its recorded result reused verbatim; every
-    newly finished task is appended to the journal BEFORE the next one
-    starts, so a crash loses at most the task in flight, never a
-    finished result.
-    """
-    for task in tasks:
-        if journal is not None:
-            done = journal.payload_for(str(task.id))
-            if done is not None:
-                out.append(journal.reconstruct_result(done))
-                if progress is not None:
-                    try:
-                        progress(task, out[-1])
-                    except Exception:
-                        pass  # best-effort progress reporting
-                continue
-        per_task_replicate: Callable[..., None] | None = (
-            (lambda t: (lambda i, r: on_replicate(t, i, r)))(task)
-            if on_replicate is not None else None
-        )
-        result = run_task(
-            task,
-            model=model, backend=backend, provider=provider,
-            profile_name=profile_name, engine_factory=engine_factory,
-            max_tokens=max_tokens, repeats=repeats,
-            run_once=run_once,
-            on_replicate=per_task_replicate,
-            learning_home=learning_home,
-        )
-        out.append(result)
-        if journal is not None:
-            journal.append(task, _asdict(result))
-        if progress is not None:
-            try:
-                progress(task, result)
-            except Exception:
-                pass  # best-effort progress reporting
 
 
 def _report_checkout_changes(_root: Path, _before: dict, _started_ts: str,

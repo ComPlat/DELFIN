@@ -251,6 +251,59 @@ __all__ = ["ResumeJournal", "ResumeRefused", "STAMP_KEY",
            "open_journal", "resume_stamp", "read_journal"]
 
 
+def run_task_loop(tasks, out, *, model, backend, provider, profile_name,
+                  engine_factory, max_tokens, repeats, progress,
+                  on_replicate, run_once, learning_home,
+                  journal=None) -> None:
+    """Every task of the suite, appended to ``out`` as it is scored.
+
+    The per-task loop of a suite, kept here -- not in benchmark_runner
+    -- so the runner holds only the suite seam (lock, fingerprint,
+    journal open) and the growth of the resumable run stays in the
+    module the feature itself built.
+
+    With a ``journal`` (a resumable run) a task already stamped in the
+    journal is skipped and its recorded result reused verbatim; every
+    newly finished task is appended to the journal BEFORE the next one
+    starts, so a crash loses at most the task in flight, never a
+    finished result.
+    """
+    from . import benchmark as _bm
+    from .benchmark_runner import run_task
+    for task in tasks:
+        if journal is not None:
+            done = journal.payload_for(str(task.id))
+            if done is not None:
+                out.append(journal.reconstruct_result(done))
+                if progress is not None:
+                    try:
+                        progress(task, out[-1])
+                    except Exception:
+                        pass  # best-effort progress reporting
+                continue
+        per_task_replicate: Any | None = (
+            (lambda t: (lambda i, r: on_replicate(t, i, r)))(task)
+            if on_replicate is not None else None
+        )
+        result = run_task(
+            task,
+            model=model, backend=backend, provider=provider,
+            profile_name=profile_name, engine_factory=engine_factory,
+            max_tokens=max_tokens, repeats=repeats,
+            run_once=run_once,
+            on_replicate=per_task_replicate,
+            learning_home=learning_home,
+        )
+        out.append(result)
+        if journal is not None:
+            journal.append(task, _bm.asdict(result))
+        if progress is not None:
+            try:
+                progress(task, result)
+            except Exception:
+                pass  # best-effort progress reporting
+
+
 def read_journal(path: Path | str) -> ResumeJournal:
     """Read (never create) the journal at ``path``.
 
