@@ -91,6 +91,13 @@ _DEFAULTS = {
     # A GELB whose limit_by is one of these is the CPU load alone: under
     # member_key it neither holds the ramp nor refuses a start.
     "load_terms": ["load", "load5", "pytest"],
+    # A ROT pause that lasts is said, not only held: once the oldest
+    # ROT-frozen member has been frozen this long, one attention item names
+    # how many members are frozen, since when, the member-hours lost so far
+    # and what the watch reads; again every 4x this while it lasts. 0 = never.
+    # (2026-12-30/31: the root disk at 100 % froze 33 members for 8.5 h; the
+    # tick line read like any quiet night and nobody was told.)
+    "rot_alert_after_s": 1800.0,
 }
 
 #: The ``agent.swarm`` settings this module, ``member_tmp`` and ``run_order``
@@ -167,6 +174,7 @@ def config(cfg: dict | None = None) -> dict | None:
     # Anything but "hold" is the stricter rule (fail-safe).
     out["gelb"] = "hold" if str(out["gelb"]).strip().lower() == "hold" else "stop"
     out["gelb_start_min"] = min(1.0, max(0.0, float(out["gelb_start_min"])))
+    out["rot_alert_after_s"] = max(0.0, float(out["rot_alert_after_s"]))
     return out
 
 
@@ -203,7 +211,8 @@ def read(auto: dict, now: float | None = None) -> dict:
         out["why"] = "the host watch's reading is not a JSON object"
         return out
     for key in ("root_disk_pct", "limit_by", "dnodes_pct", "arc_pct", "home_ms",
-                "psi_io_full", "psi_mem_some", "dstate", "load1", "cores"):
+                "psi_io_full", "psi_mem_some", "dstate", "load1", "cores",
+                "calc_pool_pct", "cpu_temp", "nvme_temp"):
         if key in got:
             out[key] = got[key]
     ampel = str(got.get("ampel") or "").strip().upper()
@@ -335,7 +344,11 @@ def step(cfg: dict | None = None, now: float | None = None,
         return {"enabled": False}
     now = _now() if now is None else float(now)
     reading = read(auto, now) if reading is None else reading
-    new = ramp(auto, reading, _load(), now)
+    old = _load()
+    new = ramp(auto, reading, old, now)
+    # The ROT alarm's memory lives in the same file; the ramp writes a new
+    # dict each tick and would forget it (and so repeat the alarm).
+    new.update({k: old[k] for k in _ALARM_KEYS if k in old})
     new["reading"] = {k: reading.get(k) for k in
                       ("ampel", "headroom", "why", "age_s", "root_disk_pct", "limit_by")}
     _save(new)
@@ -632,11 +645,75 @@ def enforce(members: list[dict], cfg: dict | None = None,
         for m in members:
             if freeze_member(m["run"], m["id"], "rot", "the host watch shows ROT", cfg, now):
                 did["frozen"].append(f"{m['run']}/{m['id']}")
+        did["rot"] = rot_pause(auto, reading, cfg, now)
     elif fresh and reading["ampel"] in ("GRUEN", "GELB"):
         for run, tid, _a in _frozen("rot"):
             if thaw_member(run, tid, f"the host watch shows {reading['ampel']}", now):
                 did["thawed"].append(f"{run}/{tid}")
     return did
+
+
+#: Where :func:`rot_pause` remembers the episode it last alarmed for.
+_ALARM_KEYS = ("rot_alert_for", "rot_alert_at")
+
+#: The watch's fields an alarm quotes, when the reading carries them.
+_ROT_FIELDS = ("root_disk_pct", "calc_pool_pct", "psi_io_full", "home_ms", "arc_pct",
+               "dstate", "cpu_temp", "nvme_temp")
+
+
+def rot_pause(auto: dict, reading: dict, cfg: dict, now: float) -> dict:
+    """The ROT pause as it stands: how many members it holds and for how long.
+
+    The episode starts at the oldest ROT-frozen member's ``frozen_since``.
+    Past ``rot_alert_after_s`` it raises one attention item (and one more
+    every 4x that while it lasts): the freeze keeps every place taken and
+    starts nothing, and it clears nothing the members did not cause (a full
+    root disk, a hot CPU), so a person has to hear of it."""
+    held = [(run, tid, float(a["frozen_since"])) for run, tid, a in _frozen("rot")]
+    if not held:
+        return {"members": 0}
+    since = min(t for _r, _t, t in held)
+    hours = sum(now - t for _r, _t, t in held) / 3600
+    out = {"members": len(held), "min": round((now - since) / 60),
+           "member_hours": round(hours, 1), "alerted": False}
+    after = float(auto.get("rot_alert_after_s") or 0.0)
+    if after <= 0 or now - since < after:
+        return out
+    st = _load()
+    if (st.get("rot_alert_for") == since
+            and now - float(st.get("rot_alert_at") or 0.0) < 4 * after):
+        return out
+    fields = ", ".join(f"{k} {reading[k]}" for k in _ROT_FIELDS
+                       if reading.get(k) not in (None, ""))
+    try:
+        from . import member_tmp
+        own = f"{member_tmp.size_bytes(member_tmp.root(cfg)) / 1024 ** 3:.1f} GB"
+    except Exception:
+        own = "an unknown amount"
+    from . import guard
+    guard._attention(
+        "session_state",
+        f"Swarm: {len(held)} member(s) frozen by host ROT for {out['min']} min",
+        f"The host watch has shown ROT since "
+        f"{datetime.fromtimestamp(since, timezone.utc):%Y-%m-%d %H:%M} UTC "
+        f"({fields or 'it names no field'}). The pause keeps every place "
+        f"taken and starts nothing: {hours:.1f} member-hours so far. Freezing "
+        f"does not clear a cause the members did not make; their own temp "
+        f"folders hold {own}. Clear the cause: the next tick on GRUEN or "
+        f"GELB thaws them.")
+    st["rot_alert_for"], st["rot_alert_at"] = since, now
+    _save(st)
+    out["alerted"] = True
+    return out
+
+
+def tick_note(host: dict | None) -> str:
+    """The tick line's word on the host pause, "" when nothing is held."""
+    rot = ((host or {}).get("pause") or {}).get("rot") or {}
+    if not rot.get("members"):
+        return ""
+    return (f"ROT: {rot['members']} member(s) frozen for {rot['min']} min "
+            f"({rot['member_hours']} member-hours)")
 
 
 def tick(members: list[dict], now: float | None = None) -> dict:
@@ -663,6 +740,6 @@ def tick(members: list[dict], now: float | None = None) -> dict:
 
 __all__ = ["DEFAULTS", "after_spawn", "allowance", "apply_slice", "config", "default_path", "desired",
            "enforce", "freeze_member", "frozen_overlap", "in_quiet_window",
-           "member_env", "member_scope", "paused_file", "ramp", "read",
+           "member_env", "member_scope", "paused_file", "ramp", "read", "rot_pause",
            "silent_min", "slice_properties", "start_refusal", "step",
-           "thaw_member", "tick", "view", "view_safe"]
+           "thaw_member", "tick", "tick_note", "view", "view_safe"]
