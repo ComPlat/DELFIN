@@ -306,3 +306,83 @@ def test_the_ui_proof_reads_the_base_helper_in_the_run_repository(run, recorded)
     with m.patch.object(quality, "rev_blobs", spy):
         ui_proof.helper_available(run["wt"], "origin/main", [])
     assert seen == [str(run["repo"])]
+
+
+def test_the_review_tool_counts_the_commits_against_the_real_base(run, recorded, monkeypatch):
+    """``wave_review`` lists the member's commits over its base: against the
+    forged ``origin/main`` (a root commit) main's own commit would read as
+    the member's."""
+    from delfin.agent.swarm import mcp_server, run_gate
+    _plant(run)
+    log = run["d"] / "t1.jsonl"
+    log.write_text("")
+    st = {"repo": str(run["repo"]), "agents": {"t1": {
+        "worktree": str(run["wt"]), "branch": "wave/w1/t1", "log": str(log),
+        "task": {"base": "origin/main"}}}}
+    monkeypatch.setattr(run_gate, "require_started", lambda r: run["d"])
+    monkeypatch.setattr(wave, "load_state", lambda r: st)
+    got = json.loads(mcp_server.h_review("w1", "t1"))
+    assert [c.split(" ", 1)[1] for c in got["commits"]] == ["member"], got
+
+
+def test_the_landing_state_reads_the_head_the_harness_recorded(run, recorded):
+    """A ``.git`` pointed at a git directory whose HEAD names another commit
+    would make a refusal read as one of an older head, which is not
+    alerted on (``refused-stale-head``)."""
+    from delfin.agent.swarm import landing_state
+    wt, admin = run["wt"], run["admin"]
+    head = run["g"]("rev-parse", "HEAD", cwd=wt)
+    fake = wt / ".fa"
+    shutil.copytree(admin, fake)
+    (fake / "HEAD").write_text(run["real"] + "\n")
+    (wt / ".git").write_text(f"gitdir: {fake}\n")
+    assert landing_state._head_of(str(wt)) == head
+
+
+def test_a_replay_reads_a_named_tip_from_the_run_repository(run, recorded):
+    """``consuming_tests`` at a named ``rev``: the listing and the texts come
+    from one repository. A forged branch ref in the planted copy, whose
+    consuming test no longer names the module, would drop that test from
+    the selection."""
+    wt, g = run["wt"], run["g"]
+    (wt / "tests").mkdir()
+    (wt / "tests" / "test_uses_b.py").write_text("from delfin import b\n")
+    g("add", "tests/test_uses_b.py", cwd=wt)
+    g("commit", "-qm", "test first", cwd=wt)
+    base = g("rev-parse", "HEAD", cwd=wt)
+    (wt / "delfin" / "b.py").write_text("B = 1\n")
+    g("add", "delfin/b.py", cwd=wt)
+    g("commit", "-qm", "module", cwd=wt)
+    assert land.consuming_tests(wt, base, rev="wave/w1/t1") == (["tests/test_uses_b.py"], "")
+    _plant(run)
+    fake = wt / ".fc"
+    fk = {"GIT_DIR": str(fake), "GIT_INDEX_FILE": str(fake / "f-index")}
+    g("read-tree", "wave/w1/t1", cwd=wt, **fk)
+    (wt / "x.txt").write_text("x = 1\n")
+    blob = g("hash-object", "-w", "x.txt", cwd=wt, **fk)
+    (wt / "x.txt").unlink()
+    g("update-index", "--cacheinfo", f"100644,{blob},tests/test_uses_b.py", cwd=wt, **fk)
+    forged = g("commit-tree", g("write-tree", cwd=wt, **fk), "-m", "f", cwd=wt, **fk)
+    g("update-ref", "refs/heads/wave/w1/t1", forged, cwd=wt, GIT_DIR=str(fake))
+    assert land.consuming_tests(wt, base, rev="wave/w1/t1") == (["tests/test_uses_b.py"], "")
+
+
+def test_the_pin_check_reads_the_base_pin_where_a_worktree_config_cannot_reach(
+        run, recorded):
+    """A ``config.worktree`` naming a program under a key no override can
+    reach makes every git read on the worktree refuse. The base's pin read
+    there read as empty: a branch dropping a pinned task then passed."""
+    wt, g, repo = run["wt"], run["g"], run["repo"]
+    pin = "SUITE_TASKS: tuple[str, ...] = (\n{}\n)\n"
+    (repo / "delfin" / "agent").mkdir()
+    (repo / land._PIN_FILE).write_text(pin.format('    "a_task",\n    "b_task",'))
+    g("add", land._PIN_FILE, cwd=repo)
+    g("commit", "-qm", "pin", cwd=repo)
+    g("update-ref", "refs/remotes/origin/main", "HEAD", cwd=repo)
+    (wt / "delfin" / "agent").mkdir()
+    (wt / land._PIN_FILE).write_text(pin.format('    "a_task",'))
+    g("add", land._PIN_FILE, cwd=wt)
+    g("commit", "-qm", "drop b", cwd=wt)
+    assert "b_task" in land._foundation_pin_shrunk(wt, "origin/main", [land._PIN_FILE])
+    (run["admin"] / "config.worktree").write_text('[diff "x=y"]\n\ttextconv = true\n')
+    assert "b_task" in land._foundation_pin_shrunk(wt, "origin/main", [land._PIN_FILE])
