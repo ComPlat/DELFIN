@@ -860,7 +860,9 @@ def _opi_says(output: Path, eh: float, energy: str, reader) -> str:
         return ""
     if reader is not None:
         try:
-            reader(found)
+            # The gate's own signature (``reader(path, max_bytes)``, as
+            # every other read here): one argument was a TypeError.
+            reader(found, MAX_OUTPUT_BYTES)
         except SpecError:
             return ""
     return opi_witness.compare(eh, opi_witness.structured(found), energy)
@@ -1212,16 +1214,11 @@ def make_plot(spec: dict, *, out_dir: str = "", reader=None) -> str:
     the spec's own words and stays as it was."""
     read: list = []
 
-    def _reading(path, *rest):
+    def _reading(path, max_bytes):
         # Counted once the gate admitted the path and the file was read: a
         # refusal of the gate is the harness's own sentence, the same for
         # a path that exists and one that does not, and stays unfenced.
-        # ``_opi_says`` asks the gate alone (one argument) and reads the
-        # file itself; without a gate there is nothing to ask.
-        if reader is not None:
-            text = reader(path, *rest)
-        else:
-            text = read_text(path, *rest) if rest else ""
+        text = (reader or read_text)(path, max_bytes)
         read.append(path)
         return text
 
@@ -1232,6 +1229,6 @@ def make_plot(spec: dict, *, out_dir: str = "", reader=None) -> str:
             raise
         from delfin.agent import untrusted
         said = str(exc) if isinstance(exc, SpecError) else f"failed: {exc}"
-        raise SpecError(untrusted.wrap_as(
-            "output", "make_plot refusal quoting the files read",
-            said[:MAX_REFUSAL_TEXT], cap=MAX_REFUSAL_TEXT)) from exc
+        raise SpecError(untrusted.quoted(
+            "make_plot refusal quoting the files read", said,
+            MAX_REFUSAL_TEXT, "output")) from exc

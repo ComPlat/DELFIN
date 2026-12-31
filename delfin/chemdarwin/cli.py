@@ -137,9 +137,11 @@ def build_parser() -> argparse.ArgumentParser:
     # and a person who built a space can breed with it by changing the verb.
     run.add_argument("--source-data", action="append", default=[],
                      metavar="NAME=PATH", dest="source_data",
-                     help="data one named space source needs, as NAME=PATH "
+                     help="data one named space source needs, as NAME=VALUE "
                           "(repeatable), e.g. --source-data "
-                          "crem:mutate=fragments.db")
+                          "crem:mutate=fragments.db; a path for the sources "
+                          "that read a file, the attachment context as a "
+                          "SMARTS for crossover:graph")
     run.add_argument("--forbidden-file", default=None, metavar="PATH",
                      help="pattern file applied to every product of every "
                           "named space source: a newly formed match blocks "
@@ -217,9 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
     # record's definition, so the space names the exact data it grew from.
     space.add_argument("--source-data", action="append", default=[],
                        metavar="NAME=PATH", dest="source_data",
-                       help="data one source needs, as NAME=PATH "
-                            "(repeatable), e.g. "
-                            "--source-data crem:mutate=fragments.db")
+                       help="data one source needs, as NAME=VALUE "
+                            "(repeatable), e.g. --source-data "
+                            "crem:mutate=fragments.db; a path for the "
+                            "sources that read a file, the attachment "
+                            "context as a SMARTS for crossover:graph")
     # The rule-set source's chemist's constraints, read by the SAME loader
     # as the rule file itself (load_pattern_file: refused with the line
     # number, never silently dropped). The dashboard's tab starts with the
