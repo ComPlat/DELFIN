@@ -35,6 +35,8 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
+from delfin.common import relativity_table as _relativity_table
+
 __all__ = [
     "OrcaInputError", "Statement", "Block", "Item",
     "parse_job", "render_job", "parse_settings", "merge_settings", "split_jobs",
@@ -383,7 +385,9 @@ _FAMILIES = {
     "reference": {"rhf", "uhf", "rohf", "rks", "uks", "roks"},
     "RI approximation": {"ri", "rijcosx", "rijk", "rijonx", "rijdx", "nori"},
     "dispersion": {"d2", "d3", "d3bj", "d3zero", "d4"},
-    "relativity": {"zora", "dkh", "dkh2", "x2c"},
+    # every Hamiltonian keyword of ORCA 6.1.1 (delfin/common/relativity_table.py)
+    "relativity": {kw.lower() for kw in _relativity_table.HAMILTONIAN_KEYWORDS},
+    "relativistic one-centre": {kw.lower() for kw in _relativity_table.ONE_CENTER_KEYWORDS.values()},
     "guess": {"pmodel", "patom", "hueckel", "hcore", "moread"},
     "optimisation level": {"opt", "normalopt", "tightopt", "looseopt", "verytightopt", "sloppyopt",
                            "crudeopt", "copt", "zopt"},

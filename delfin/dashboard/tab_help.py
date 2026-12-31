@@ -89,7 +89,7 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
              "separately), RI approximations, SCF initial guess.",
              "functional, main_basisset, metal_basisset, main_basisset_rel, "
              "metal_basisset_rel, aux_jk, aux_jk_rel, ri_jkx, initial_guess, "
-             "relativity"),
+             "relativity, relativity_basis, relativity_one_center, soc_operator"),
             ("Solvation",
              "Implicit solvation model and solvent for every DFT job.",
              "implicit_solvation_model, solvent"),

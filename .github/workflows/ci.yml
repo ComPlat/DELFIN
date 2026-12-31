@@ -487,6 +487,7 @@ jobs:
         run: >
           pytest -q -p no:cacheprovider -rs --timeout=600 --timeout-method=signal
           tests/test_opi_*.py tests/test_orca_knowledge*.py
+          tests/test_relativity_inputs_match_the_golden_bytes.py
 
   toolchains:
     # The generalist benchmark's Node/TypeScript, Rust and Go tasks,
