@@ -39,6 +39,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from delfin.common.paths import is_within_or_unknown
+
 
 #: The environment NAME Bun is installed in; never a path (a path here would
 #: be one host's layout committed as everybody's).
@@ -72,10 +74,11 @@ def tool_dirs() -> list[str]:
     for bun in (_bun_env_bin(tc), _bun_home_bin()):
         if bun is not None and _has_bun(bun):
             out.append(str(bun))
-    hidden = str(Path.home() / ".delfin")
-    return [d for d in out
-            if not (os.path.realpath(d) + os.sep).startswith(
-                os.path.realpath(hidden) + os.sep)]
+    # Inside refuses here: a directory whose place cannot be told (a link
+    # loop, a component past PATH_MAX) may lie in the hidden tree, so it
+    # is left out with the ones that do.
+    hidden = Path.home() / ".delfin"
+    return [d for d in out if not is_within_or_unknown(d, hidden)]
 
 
 def member_path(path: str | None) -> str:
