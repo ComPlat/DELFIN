@@ -93,6 +93,18 @@ def measure(root: Path = ROOT,
                         if size > FUNCTION_LIMIT:
                             out[("function", f"{rel}::{qual}")] = size
                     walk(child, qual + ".")
+                else:
+                    # Every other statement is a body to descend into: a def
+                    # inside a try/if/with/for/while/match body -- handlers,
+                    # orelse, finalbody and every future statement spelling
+                    # included -- is the module's code, named under its parent
+                    # def/class path. Measured blind until 2026-12-30
+                    # (tab_agent.py's 320-line ``_on_tool_use``, nested inside
+                    # ``_on_send``, had no row). The prefix does not grow: a
+                    # statement is not a scope, and a future statement
+                    # spelling needs no allow-list entry here: else covers
+                    # every statement node, listed or not.
+                    walk(child, prefix)
 
         walk(tree, "")
     return out
@@ -248,6 +260,92 @@ def test_a_long_new_function_fails(tmp_path):
     assert found == [f"NEW function over {FUNCTION_LIMIT} lines: "
                      f"delfin/agent/f.py::huge has {FUNCTION_LIMIT + 1}. "
                      f"Split it; a row is not the fix."], found
+
+
+def _nested_module(header: list[str], close: list[str]) -> str:
+    """A module with a FUNCTION_LIMIT+6-line ``deep`` planted inside the last
+    statement of ``header``, closed by ``close``.
+
+    ``deep`` sits 4 spaces deeper than the last header line, so the planting
+    depth follows the header instead of being hand-spaced, and the module is
+    parsed before it is measured: an unparseable fixture proves nothing.
+    """
+    last = header[-1]
+    depth = len(last) - len(last.lstrip())
+    lines = header + [" " * (depth + 4) + "def deep():"]
+    lines += [" " * (depth + 8) + f"x{i} = {i}"
+              for i in range(FUNCTION_LIMIT + 5)]
+    lines += close
+    text = "\n".join(lines) + "\n"
+    ast.parse(text)
+    return text
+
+
+def test_a_def_inside_a_try_body_is_measured(tmp_path):
+    """A def nested in a try body is in the census, named with its path.
+
+    Red on the base: there ``walk`` recurses through def/class children only,
+    so a def planted under a Try is invisible -- measured on 4423b0334, where
+    ``_on_tool_use`` (320 lines, inside a Try inside ``_worker`` in
+    ``tab_agent.py``) had no row.
+    """
+    module = _nested_module(
+        ["def outer():", "    try:"],
+        ["    except Exception:", "        pass"])
+    root = _tree(tmp_path, {"delfin/agent/nested.py": module})
+    found = compare(measure(root), {})
+    # ``outer`` spans the try body too, so the guard reports it as well;
+    # asserting both is the honest measured outcome.
+    assert found == [
+        f"NEW function over {FUNCTION_LIMIT} lines: "
+        f"delfin/agent/nested.py::outer has 310. "
+        f"Split it; a row is not the fix.",
+        f"NEW function over {FUNCTION_LIMIT} lines: "
+        f"delfin/agent/nested.py::outer.deep has 306. "
+        f"Split it; a row is not the fix.",
+    ], found
+
+
+def test_the_nested_def_is_named_with_its_parent_path(tmp_path):
+    """The prefix walks statements transparently: try/if/with/for/while and
+    match-case do not add a segment, so the row name matches the one a def
+    inside a plain def body gets."""
+    module = _nested_module(
+        ["def outer():", "    if x:", "        with open('p') as f:",
+         "            for i in range(3):", "                while x:",
+         "                    match x:", "                        case 1:",
+         "                            try:"],
+        ["                            except Exception:",
+         "                                pass"])
+    root = _tree(tmp_path, {"delfin/agent/nested.py": module})
+    found = compare(measure(root), {})
+    assert any("::outer.deep" in f for f in found), found
+
+
+def test_plain_defs_are_unchanged(tmp_path):
+    """Control (green on the base too): the descent adds no finding for a
+    plain def, and a def inside a plain def body keeps the old spelling."""
+    body = "def outer():\n" + "".join(
+        f"    a{i} = {i}\n" for i in range(FUNCTION_LIMIT))
+    root = _tree(tmp_path, {"delfin/agent/plain.py": body})
+    found = compare(measure(root), {})
+    assert found == [f"NEW function over {FUNCTION_LIMIT} lines: "
+                     f"delfin/agent/plain.py::outer has "
+                     f"{FUNCTION_LIMIT + 1}. "
+                     f"Split it; a row is not the fix."], found
+
+
+def test_the_nested_def_has_a_row(tmp_path):
+    """Point B pins the fixture: the one nested def the fixed walk reveals
+    carries a row at today's size (320), so GREW fires if it grows.
+
+    Red on the base: the walk could not see the def there, so the row
+    check below would be STALE on main -- and the row is absent.
+    """
+    rows = parse(FIXTURE.read_text(encoding="utf-8"))
+    name = "delfin/dashboard/tab_agent.py::create_tab._on_send._worker._on_tool_use"
+    assert rows.get(("function", name)) == 320, sorted(
+        k for k in rows if k[0] == "function" and "tab_agent" in k[1])
 
 
 def test_a_paid_down_module_must_lower_its_row(tmp_path):
