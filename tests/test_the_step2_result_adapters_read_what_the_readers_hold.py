@@ -131,13 +131,25 @@ def _no_error_rule_verdicts(obj, registry):
     return findings
 
 
-def test_the_registry_control_passes_on_both():
-    """The control: the registry seals with the draft's classes on base AND
-    on this branch, so a green run here is not the adapters' doing. Named
-    failing input: a registry missing one of the eleven classes."""
+def test_the_registry_control_names_what_the_seven_adapters_write():
+    """The control, restated so it is red on the base for its own reason:
+    every kind the seven adapters write is a SEALED registry kind on this
+    branch. On base the seven kinds (chemical_shift, transition_energy,
+    infrared_intensity, redox_potential, spin_contamination,
+    relative_energy, energetic_span) are not registered, so this fails on
+    base with a missing kind -- it measured nothing on the base before this
+    line named the adapters' kinds. Named failing input: a kind the pack
+    never registered, or one the seal refuses."""
     from delfin.ontology.domains.chemistry import registry as build
 
     reg = build()
+    adapter_kinds = {
+        "chemical_shift", "transition_energy", "oscillator_strength",
+        "infrared_intensity", "redox_potential", "spin_contamination",
+        "relative_energy", "energetic_span",
+    }
+    missing = adapter_kinds - set(reg.property_kinds)
+    assert not missing, f"adapter kinds not registered: {missing}"
     assert len(reg.classes) == 11
     assert {"Compound", "Species", "Structure", "ConformerEnsemble",
             "Method", "Program", "Calculation", "Property", "Spectrum",
@@ -326,3 +338,130 @@ def test_span_adapter_reads_the_hand_barrier_of_the_committed_fixture():
     assert prop.value.conditions["tdts"] == "TS-1-aa"
     assert prop.value.conditions["tdi"] == "SM"
     _no_error_rule_verdicts(prop, registry())
+
+
+def test_nmr_adapter_falls_back_to_the_result_s_reference():
+    """The NMR adapter's per-shielding reference fallback: when a shielding
+    record carries no reference of its own, the result's stated reference is
+    the condition written. This drives the reader's own field (a shielding
+    with ``tms_ref`` None under a result stating 31.4) -- no hand-built
+    result object -- because the parse route always stamps the module
+    default onto both. Named failing input for the negated condition at
+    adapters.py:366: flipping ``is not None`` to ``is None`` would take the
+    result's reference for a shielding that HAS one and vice versa, and the
+    conditions asserted here would change."""
+    import dataclasses
+    from delfin.nmr_spectrum import NMRResult, NMRShielding, TMS_SHIELDING_1H
+    from delfin.ontology.domains.chemistry import adapters
+
+    own = NMRShielding(atom_index=0, orca_index=0, element="H",
+                       isotropic_ppm=31.0, anisotropy_ppm=1.0,
+                       tms_ref=50.0)
+    bare = NMRShielding(atom_index=1, orca_index=1, element="H",
+                        isotropic_ppm=31.0, anisotropy_ppm=1.0,
+                        tms_ref=None)
+    result = NMRResult(atoms=[], shieldings=[own, bare],
+                       tms_ref=TMS_SHIELDING_1H)
+    spectrum = adapters.nmr_spectrum_from_nmr_result(result, "calc-nmr-fb")
+    assert spectrum.lines[0][0].conditions["tms_reference_ppm"] == 50.0
+    assert spectrum.lines[1][0].conditions["tms_reference_ppm"] == \
+        TMS_SHIELDING_1H
+    # A record that carries NO reference anywhere gets no condition at all:
+    # the module default is not stated as if the record had it.
+    unstated = dataclasses.replace(result, tms_ref=None,
+                                   shieldings=[bare])
+    plain = adapters.nmr_spectrum_from_nmr_result(unstated, "calc-nmr-plain")
+    assert "tms_reference_ppm" not in plain.lines[0][0].conditions
+
+
+def test_redox_adapter_refuses_a_none_potential_before_the_reference():
+    """The redox adapter's None refusal, driven through the real reader:
+    with the '+3' Gibbs missing, calculate_redox_potentials leaves 'E_ox'
+    out (cli_calculations.py builds the key only when both states exist),
+    so the reader's own potential for that state is None. The refusal must
+    fire on the VALUE, so a mutant that drops the None guard and defaults
+    to 0.0 fails here with a property where the record states none. Named
+    failing input: ``potential_v`` None from the reader."""
+    from delfin.cli_calculations import calculate_redox_potentials
+    from delfin.ontology.domains.chemistry import adapters
+
+    no_plus3 = {k: v for k, v in GIBBS.items() if k != "+3"}
+    m1_avg, _m2, m3_mix, _flags = calculate_redox_potentials(
+        {"calc_method": "1"}, no_plus3, E_REF)
+    # The reader builds 'E_ox_3' only when BOTH '0' and '+3' exist
+    # (cli_calculations.py); without '+3' it states none for that state,
+    # and _avg_or_none keeps that None.
+    assert "E_ox_3" not in m1_avg
+    none_from_reader = m3_mix.get("E_ox_3")
+    assert none_from_reader is None
+    # The refusal is asserted by EXCEPTION TYPE, not by pytest.raises:
+    # on the real code the None potential raises ValueError (the reader's
+    # own refusal); on a mutant that drops the raise (adapters.py:464 ->
+    # ``pass``) the call falls through to Quantity(value=None), which the
+    # core refuses with UnitError -- and UnitError IS a ValueError, so a
+    # pytest.raises(ValueError) block catches BOTH and the mutant survives.
+    # This test re-raises the UnitError by exact type: the refusal is a
+    # ValueError (caught), the mutant's fall-through is a UnitError
+    # (re-raised, failing the test).
+    from delfin.common.units import UnitError
+    from delfin.ontology.domains.chemistry import adapters
+
+    try:
+        refused = adapters.redox_potential_property(none_from_reader,
+                                                    "calc-redox", "E_ox_3",
+                                                    "SHE")
+    except UnitError:
+        raise  # the dropped-raise mutant's fall-through: NOT the refusal
+    except ValueError:
+        refused = None
+    assert refused is None, (
+        f"a None potential was turned into a property {refused!r}; the "
+        "reader states none and the adapter must refuse, not default")
+    with pytest.raises(ValueError):
+        adapters.redox_potential_property(None, "calc-redox", "E_ox",
+                                          "Fc/Fc+")
+
+
+def test_spin_adapter_refuses_none_without_a_reference_value():
+    """The OCCUPIER adapter's None refusal stands on its own: no property,
+    no default. A mutant that drops the raise (adapters.py:500, replaced by
+    ``pass``) falls through to Quantity(value=None), which the core refuses
+    with UnitError -- and UnitError IS a ValueError, so catching ValueError
+    cannot tell the two apart. This test re-raises the UnitError by exact
+    type: the real refusal is a ValueError (caught), the mutant's
+    fall-through is a UnitError (re-raised, failing the test). Named
+    failing input: the reader's None (a closed-shell run, no UHF block)."""
+    from delfin.common.units import UnitError
+    from delfin.ontology.domains.chemistry import adapters
+
+    try:
+        refused = adapters.spin_contamination_property(None,
+                                                       "calc-occ-none")
+    except UnitError:
+        raise  # the dropped-raise mutant's fall-through: NOT the refusal
+    except ValueError:
+        refused = None
+    assert refused is None, (
+        f"a None deviation was turned into a property {refused!r}; the "
+        "reader states none and a zero deviation would claim a "
+        "measurement that was never taken")
+
+
+def test_span_adapter_states_dg_r_when_the_pathway_carries_one():
+    """The energetic-span adapter's dg_r condition: a pathway that carries
+    a reaction free energy states it, a pathway that carries None does not
+    -- ``is not None`` flipped to ``is None`` (adapters.py:569) would put
+    the dg_r on the None-span and take it off the stated one. Both spans
+    are dataclass instances of the reader's own type (gibbs_profile.types.
+    Span), built from the committed indolizine fixture's numbers."""
+    from delfin.gibbs_profile.types import Span
+    from delfin.ontology.domains.chemistry import adapters
+
+    stated = Span(pathway="aa", tdts="TS-1-aa", tdi="SM",
+                  delta_e=12.5502, dg_r=-1.2)
+    prop = adapters.energetic_span_property(stated, "calc-span-dg")
+    assert prop.value.conditions["dg_r_kcal_mol"] == -1.2
+    unstated = Span(pathway="ab", tdts="TS-1-ab", tdi="SM",
+                    delta_e=8.0, dg_r=None)
+    prop2 = adapters.energetic_span_property(unstated, "calc-span-none")
+    assert "dg_r_kcal_mol" not in prop2.value.conditions
