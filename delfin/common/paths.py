@@ -1,6 +1,7 @@
 """Path utilities for DELFIN."""
 from __future__ import annotations
 
+import errno
 import os
 import threading
 from contextlib import contextmanager
@@ -52,6 +53,53 @@ def resolve_path(path: Union[str, Path]) -> Path:
         return candidate
 
 
+#: Symlinks one resolution may follow before it is a loop (Linux MAXSYMLINKS).
+_MAX_LINK_HOPS = 40
+
+
+def resolve_links(path: Union[str, Path]) -> Path:
+    """``Path(path).resolve(strict=False)`` that raises on a symlink loop.
+
+    ``Path.resolve`` raises ``RuntimeError`` on a loop up to Python 3.12;
+    from 3.13 it delegates to ``os.path.realpath``, which returns the loop
+    lexically, where it sits. A containment check cannot rest on either, so
+    the walk is done here, one component at a time: ``..`` pops an already
+    resolved prefix, a link is replaced by its target, and more than
+    :data:`_MAX_LINK_HOPS` links raise ``OSError(ELOOP)`` -- the same answer
+    the kernel gives on an open. A component that is not a link (or does
+    not exist, or cannot be read) is kept as written, as ``strict=False``
+    does. A relative path is anchored at the process cwd.
+    """
+    text = os.fspath(path)  # a NUL byte: os.readlink raises ValueError
+    if not os.path.isabs(text):
+        text = os.path.join(os.getcwd(), text)
+    todo = [c for c in text.split(os.sep) if c][::-1]
+    parts: list[str] = []
+    hops = 0
+    while todo:
+        name = todo.pop()
+        if name == ".":
+            continue
+        if name == "..":
+            if parts:
+                parts.pop()
+            continue
+        here = os.sep + os.sep.join(parts + [name])
+        try:
+            target = os.readlink(here)
+        except OSError:
+            # Not a link (EINVAL), or nothing there: keep it lexically.
+            parts.append(name)
+            continue
+        hops += 1
+        if hops > _MAX_LINK_HOPS:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), text)
+        if os.path.isabs(target):
+            parts = []
+        todo.extend([c for c in target.split(os.sep) if c][::-1])
+    return Path(os.sep + os.sep.join(parts))
+
+
 def is_within(path: Union[str, Path], root: Union[str, Path], *,
               include_root: bool = True) -> bool:
     """Whether ``path`` lies inside ``root``, links followed — one check.
@@ -60,10 +108,9 @@ def is_within(path: Union[str, Path], root: Union[str, Path], *,
       write-target gate that must refuse a target AT the workspace root);
     * a question that cannot be answered is answered ``False``: an empty
       path or root (an empty path would resolve to the process cwd), a NUL
-      byte, and a symlink loop. On Python 3.10-3.12 ``resolve()`` raises on
-      a loop and the loop reads outside; from 3.13 on ``resolve(strict=False)``
-      no longer raises and a loop resolves lexically, where it sits
-      (``requires-python`` is ``<3.13`` today).
+      byte, and a symlink loop -- on every Python, because the links are
+      followed by :func:`resolve_links`, not by the version-dependent
+      ``Path.resolve`` (3.10-3.12 raise on a loop, 3.13+ do not);
     * ``False`` is the safe answer for a gate where inside GRANTS something
       (an exemption, a containment check before a read). A gate where inside
       REFUSES (``audit_ownership``) must treat an unresolvable path itself,
@@ -76,8 +123,8 @@ def is_within(path: Union[str, Path], root: Union[str, Path], *,
     if not path or not root:
         return False
     try:
-        p = Path(path).resolve(strict=False)
-        base = Path(root).resolve(strict=False)
+        p = resolve_links(path)
+        base = resolve_links(root)
     except (OSError, RuntimeError, ValueError):
         return False
     # One expression, so the containment idiom is the answer itself (the
@@ -131,8 +178,8 @@ def contained_path(root: Union[str, Path], relative: Union[str, Path]) -> Option
     base = Path(root)
     candidate = base / text
     try:
-        top = base.resolve()
-        resolved = candidate.resolve()
+        top = resolve_links(base)
+        resolved = resolve_links(candidate)
     except (OSError, RuntimeError, ValueError):
         return None
     if resolved == top or top not in resolved.parents:
@@ -172,6 +219,7 @@ __all__ = [
     "pushd",
     "resolve_path",
     "is_within",
+    "resolve_links",
     "get_runtime_dir",
     "scratch_path",
     "ensure_relative_link",
