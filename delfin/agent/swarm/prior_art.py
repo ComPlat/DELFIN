@@ -88,12 +88,24 @@ def definitions(path: str, source: str) -> dict[str, dict]:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return {}
+    return definitions_tree(path, tree)
+
+
+def definitions_tree(path: str, tree: ast.AST) -> dict[str, dict]:
+    """The records of :func:`definitions` for an ALREADY-PARSED ``tree``.
+
+    The parse is the caller's: a check that needs both the definitions and
+    something else from the same file (the CI check also reads its environment
+    flags) parses once and asks both, instead of twice. Same records, same
+    fields, same order.
+    """
     out: dict[str, dict] = {}
 
     def add(node, prefix: str) -> None:
         qual = f"{prefix}{node.name}"
         out[qual] = {"path": path, "line": node.lineno, "name": node.name,
                      "qualname": qual, "parts": name_parts(node.name),
+                     "kind": "class" if isinstance(node, ast.ClassDef) else "def",
                      "literals": _literals(node),
                      "lines": (node.end_lineno or node.lineno) - node.lineno + 1}
 
@@ -131,18 +143,55 @@ def rarity(existing: dict[str, dict]) -> tuple[dict, dict]:
     return parts, lits
 
 
+def _telling(literal: str) -> bool:
+    """A literal that can name a mechanism: one with a letter or a digit.
+
+    ``'<='``, ``'=='``, ``'": '`` are operators and punctuation every
+    comparison table or emitter spells the same way; measured 2026-12-31 on
+    the last 40 merged pull requests, a version ``compare`` "resembled" an
+    integer and an expression comparator through them alone.
+    """
+    return any(ch.isalnum() for ch in literal)
+
+
+def _role_free(new: dict, old: dict) -> tuple[frozenset, frozenset]:
+    """The name parts of two CLASSES without the role word they share last.
+
+    ``RandomSampleStrategy`` and ``RandomMutationStrategy`` are two members
+    of one strategy family, not one mechanism: the shared final part names
+    the interface both implement. Functions keep every part
+    (``standard_state_correction_kcal`` / ``standard_state_shift_kcal`` is
+    one computation). Two names whose other parts are the SAME keep the
+    role word: ``CacheStrategy`` in two modules is one class twice, not two
+    members of a family.
+    """
+    a, b = new["parts"], old["parts"]
+    if new.get("kind") == old.get("kind") == "class":
+        wa, wb = words(new["name"]), words(old["name"])
+        if wa and wb and wa[-1] == wb[-1] and a - {wa[-1]} != b - {wb[-1]}:
+            a, b = a - {wa[-1]}, b - {wb[-1]}
+    return a, b
+
+
 def resemblance(new: dict, old: dict, df: tuple[dict, dict] = ({}, {})) -> str:
     """Why ``new`` resembles ``old``, as a short clause, or ``""``.
 
     Only RARE name parts and literals count (``df`` from :func:`rarity`): two
-    bodies that both decode ``utf-8`` are not one mechanism.
+    bodies that both decode ``utf-8`` are not one mechanism. Only like kinds
+    are compared: a class record carries every literal of every method, so a
+    small function "resembled" a large class whose attribute names it reads
+    (``AgentEngine``); the class's methods are records of their own and are
+    compared with functions there.
     """
     if new["name"].startswith("__") or old["name"].startswith("__"):
         return ""
+    if new.get("kind", "def") != old.get("kind", "def"):
+        return ""
     parts_df, lits_df = df
     rare_p = lambda s: frozenset(x for x in s if parts_df.get(x, 0) <= RARE_PARTS)
-    rare_l = lambda s: frozenset(x for x in s if lits_df.get(x, 0) <= RARE_LITERALS)
-    a, b = rare_p(new["parts"]), rare_p(old["parts"])
+    rare_l = lambda s: frozenset(x for x in s if lits_df.get(x, 0) <= RARE_LITERALS
+                                 and _telling(x))
+    a, b = (rare_p(x) for x in _role_free(new, old))
     shared = a & b
     if len(shared) >= 2 and _jaccard(a, b) >= 0.5:
         return "name shares " + ", ".join(sorted(shared))
@@ -170,14 +219,45 @@ def candidates(added: dict[str, dict], existing: dict[str, dict],
     records; ``moved`` holds the keys of existing definitions the bundle
     deletes (a move is not prior art). A definition shorter than
     ``_MIN_BODY_LINES`` is too small to be a mechanism and is not compared.
+
+    The pair set is filtered through an inverted index of the RARE name parts
+    and literals of the existing side (an exact filter: :func:`resemblance`
+    returns "" unless it shares a rare part or >= 3 rare literals, and every
+    such shared token is an index entry, so no pair that could match is ever
+    skipped -- measured identical to the full scan on the 20-commit range of
+    2026-12-28: 259 pairs both ways, 0.5 s against 190 s). The verdict on
+    every pair is still :func:`resemblance`'s; the index only decides which
+    pairs it is asked about.
     """
     out: list[dict] = []
     df = rarity(existing)
+    parts_df, lits_df = df
+    rare_part = lambda s: parts_df.get(s, 0) <= RARE_PARTS
+    rare_lit = lambda s: lits_df.get(s, 0) <= RARE_LITERALS
+    part_ix: dict[str, list[str]] = {}
+    lit_ix: dict[str, list[str]] = {}
+    for okey, old in existing.items():
+        if old["lines"] < _MIN_BODY_LINES:
+            continue
+        for p in old["parts"]:
+            if rare_part(p):
+                part_ix.setdefault(p, []).append(okey)
+        for x in old["literals"]:
+            if rare_lit(x):
+                lit_ix.setdefault(x, []).append(okey)
     for key, new in sorted(added.items()):
         if new["lines"] < _MIN_BODY_LINES:
             continue
+        candidates_pairs: set[str] = set()
+        for p in new["parts"]:
+            if rare_part(p):
+                candidates_pairs.update(part_ix.get(p, ()))
+        for x in new["literals"]:
+            if rare_lit(x):
+                candidates_pairs.update(lit_ix.get(x, ()))
         hits = []
-        for okey, old in existing.items():
+        for okey in candidates_pairs:
+            old = existing[okey]
             if okey in moved or old["path"] == new["path"] and old["qualname"] == new["qualname"]:
                 continue
             if old["lines"] < _MIN_BODY_LINES:
