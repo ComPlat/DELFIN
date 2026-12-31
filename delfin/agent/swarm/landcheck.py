@@ -339,12 +339,9 @@ def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
 def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
     """The definitions main already has that the bundle's new ones resemble.
 
-    See :mod:`delfin.agent.swarm.prior_art`. The search is
-    ``prior_art.change_candidates``, the one the CI check
-    (``delfin.agent.ci_prior_art``) runs on every pull request: a definition
-    of a changed file that stays is compared as it stands at ``rev``, so a
-    split is not prior art for its own cut (#1651), and one the bundle
-    removes is a move or a rename, not prior art.
+    ``prior_art.change_candidates``, the search the CI check runs on every
+    pull request (``delfin.agent.ci_prior_art``): a split is not prior art
+    for its own cut (#1651), and a removed definition moved or was renamed.
     """
     from . import prior_art as pa
     changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
@@ -2043,20 +2040,15 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
         except OSError:
             text = ""
-        # The CI check's verdict (``prior_art.verdicts``). A row the bundle added
-        # or changed against main is unreviewed (nobody reads it here): it blocks.
-        # Both copies via git, the bundle's at HEAD: a worktree file can be a link.
+        # The CI check's verdict; both allowlists read via git (a file can be a link).
         try:
             from delfin.agent.ci_prior_art import load_allowlist_at as at
             allowed, main_rows = at(Path(wt), "HEAD"), at(Path(wt), base_sha)
         except Exception as exc:
             allowed, main_rows = {}, {}
             result["prior_art_error"] = f"allowlist: {str(exc)[:200]}"
-        new_rows = frozenset(k for k, why in allowed.items() if main_rows.get(k) != why)
-        result["prior_art_unexplained"] = [
-            {**c, "blocked_because": pa.UNREVIEWED_ALLOW} if kind == "unreviewed-allow" else c
-            for kind, c in pa.verdicts(result["prior_art"], text, allowed, new_rows)
-            if kind in pa.BLOCKING]
+        result["prior_art_unexplained"] = pa.land_gate_blocks(
+            result["prior_art"], text, allowed, main_rows)
     result["findings"] = blocking_findings(result)
     # A finding a person waived with a reason line in scratch/PR.md is not a
     # blocking finding. The waiver is READ, not promised (see :func:`waived`).

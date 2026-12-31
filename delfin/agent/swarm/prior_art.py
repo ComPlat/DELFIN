@@ -436,3 +436,16 @@ def verdicts(found: list[dict], pr_text: str,
             kind = "unexplained"
         out.append((kind, c))
     return out
+
+
+def land_gate_blocks(found: list[dict], pr_text: str, allowed: dict[str, str],
+                     main_rows: dict[str, str]) -> list[dict]:
+    """The candidates that block a landing: :func:`verdicts` with the rows of
+    the bundle's allowlist (``allowed``) that differ from main's
+    (``main_rows``) as unreviewed -- nobody reads a bundle's own row at the
+    land gate. An ``"unreviewed-allow"`` candidate carries
+    :data:`UNREVIEWED_ALLOW` as ``blocked_because``."""
+    new_rows = frozenset(k for k, why in allowed.items() if main_rows.get(k) != why)
+    return [{**c, "blocked_because": UNREVIEWED_ALLOW} if kind == "unreviewed-allow" else c
+            for kind, c in verdicts(found, pr_text, allowed, new_rows)
+            if kind in BLOCKING]
