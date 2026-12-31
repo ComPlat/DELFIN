@@ -30,14 +30,20 @@ are not done is not started), which is the graph form a parallel scheduler
 * ``set``: one kernel write through the device's edge. ``approval_required``
   pauses the run (``waiting_approval``, the request id in the checkpoint);
   ``resume`` after the person approved repeats the step with that id.
+  A resume is pinned to the document the checkpoint was created from: a
+  different document (even one edit away) is refused with both digests.
 * ``wait``: polls ``read`` until the comparison holds or ``timeout_s``.
 * ``transfer``: the registry moves the sample. Refused when the sample is
   not at ``from``, the position is not declared in ``to`` or already holds
   a sample. The physical move is a robot's or a person's; the next step at
-  the destination checks the container's barcode.
+  the destination checks the container's barcode. In a parallel run two
+  transfers never overlap: each holds the ``module:`` tokens of its source
+  AND destination while it runs, so two hand-overs into one module serialise.
 * ``measure``: reads the reader's barcode at the module; a barcode other
   than the sample's container stops the run (sample mix-up). Then
-  ``run=measure``, the signal is recorded as a measurement, ``run=idle``.
+  ``run=measure`` -- one kernel write through the same approval path as a
+  ``set`` step, so a hazardous run channel pauses the run like any other --
+  the signal is recorded as a measurement, ``run=idle``.
 
 The coordinator takes the module lock of every module the workflow uses
 for the whole run, so a second coordinator (or an agent session) cannot
@@ -69,6 +75,30 @@ from . import units as _units
 #: model's tool argument or ``--run-id``, and ``..``, a separator or an
 #: absolute path would put the run's files anywhere the account can write.
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def carrier_device(manifest, module_id: str, position: str):
+    """The device that HOLDS a container at ``position``, or None.
+
+    The one selection rule, shared by the runner (:meth:`Coordinator
+    ._carrier_for`) and the plan judge (:mod:`delfin.lab.plan`, which must
+    shape the very write the runner will make): a device that (a) declares
+    this position in its ``address`` and (b) has a writable ``container``
+    slot. More than one is a mis-wired manifest; the first in document
+    order is used so the outcome is deterministic rather than dependent on
+    dict order at run time. No device means a registry-only hand-over.
+    """
+    mod = manifest.modules.get(module_id)
+    if mod is None:
+        return None
+    for dev_id in mod.devices:
+        dev = manifest.devices.get(dev_id)
+        if dev is None or (dev.address or {}).get("position") != position:
+            continue
+        if "container" not in dev.writes:
+            continue
+        return dev
+    return None
 
 
 def run_path(run_id: str) -> Path:
@@ -173,19 +203,11 @@ class Coordinator:
         the first in document order is used so the outcome is deterministic
         rather than dependent on dict order at run time.
         """
-        mod = self.manifest.modules.get(module_id)
-        if mod is None:
+        dev = carrier_device(self.manifest, module_id, position)
+        if dev is None:
             return None, None
-        for dev_id in mod.devices:
-            dev = self.manifest.devices.get(dev_id)
-            if dev is None or (dev.address or {}).get("position") != position:
-                continue
-            if "container" not in dev.writes:
-                continue
-            client, d = self._client_for_device(dev_id)
-            if client is not None:
-                return client, d
-        return None, None
+        client, d = self._client_for_device(dev.id)
+        return client, d
 
     def run(self, wf: dict, run_id: str, *, parallel: int = 1) -> dict:
         """Run (or resume) a workflow.
@@ -228,16 +250,51 @@ class Coordinator:
             from . import record as _record
             _record.write(failed, self.manifest)   # a loss is data too
             return failed
-        cp = cp or {
-            "run_id": run_id, "workflow": wf, "status": "new", "done": [],
-            "samples": json.loads(json.dumps(wf.get("samples") or {})),
-            "log": [], "measurements": [], "deviations": [], "pending": None,
-            "started": self.clock(), "coordinator": self.name,
-            "person": self.person,
-            "manifest": {"version": self.manifest.version,
-                         "checksum": self.manifest.checksum}}
-        if cp["status"] == "completed":
+        if cp is None:
+            cp = {
+                "run_id": run_id, "workflow": wf, "status": "new", "done": [],
+                "samples": json.loads(json.dumps(wf.get("samples") or {})),
+                "log": [], "measurements": [], "deviations": [],
+                "pending": None, "started": self.clock(),
+                "coordinator": self.name, "person": self.person,
+                "manifest": {"version": self.manifest.version,
+                             "checksum": self.manifest.checksum}}
+            # The document the run is started from is pinned NOW, in the
+            # checkpoint itself: every later resume is judged against this
+            # digest, and the run record carries the same one (record.py).
+            from . import record as _record
+            cp["plan_digest"] = _record.plan_digest(wf)
+        elif cp["status"] == "completed":
+            # A completed run is over and its checkpoint is its record: it is
+            # handed back unchanged, whatever document is passed.
             return cp
+        else:
+            # A resume is pinned to the document the checkpoint was created
+            # from. The checkpoint's own copy is the truth of what the run
+            # started with; a different document (even one edit away: a new
+            # step, a changed value) would run steps the plan was never
+            # judged for, against samples the bench already moved. Refused
+            # with BOTH digests so the person sees exactly which documents
+            # disagree. A checkpoint older than this pin (no digest stored)
+            # falls back to comparing the stored document.
+            from . import record as _record
+            pinned_digest = cp.get("plan_digest") \
+                or _record.plan_digest(cp.get("workflow") or {})
+            if _record.plan_digest(wf) != pinned_digest:
+                reason = (f"the workflow document differs from the one run "
+                          f"{run_id} was started with (checkpoint "
+                          f"{pinned_digest[:12]}, given "
+                          f"{_record.plan_digest(wf)[:12]}); a resume runs "
+                          f"the document the run was judged for. Start a "
+                          f"new run id for a changed document.")
+                cp["status"] = "refused"
+                cp.setdefault("deviations", []).append(
+                    {"step": None, "reason": reason, "ts": self.clock()})
+                _save(run_id, cp)
+                return cp
+            # The steps run are the checkpoint's own, so the pin holds even
+            # when an equal-digest document object is passed by reference.
+            wf = cp.get("workflow") or wf
         for mod in self._modules(wf):
             node = self.manifest.modules[mod].node
             res = self.clients[node].call("lock_module", actor, module=mod)
@@ -307,8 +364,9 @@ class Coordinator:
         return None
 
     def _step_devices(self, st: dict) -> set:
-        """Every device a step will touch: the device, its reader and, for a
-        ``set``, the devices its interlocks may read.
+        """Every resource a step will touch: its devices, its reader, the
+        devices its interlocks may read, and -- for a ``transfer`` -- its
+        source AND destination module.
 
         Two steps that share a device must not run at once: the kernel takes
         one actor's lock per device and refuses the next, so a scheduler that
@@ -316,11 +374,22 @@ class Coordinator:
         ``locked`` refusals. Interlock references are included because reading
         a device is cheap but a write to one the other step is reading is the
         race worth preventing.
+
+        A transfer declares no device: it moves a sample between modules and
+        writes the destination's container slot. Two transfers into one
+        module would race the destination's registry (position taken,
+        carrier slot) and the module's own device locks, so a transfer holds
+        ``module:<id>`` tokens for both ends; the tokens are scheduler-side
+        names and collide with no device id.
         """
         out = set()
         for key in ("device", "reader"):
             if st.get(key):
                 out.add(str(st[key]))
+        if st.get("op") == "transfer":
+            for key in ("from", "to"):
+                if st.get(key):
+                    out.add(f"module:{st[key]}")
         dev = self.manifest.devices.get(str(st.get("device") or ""))
         if dev is not None and st.get("op") == "set":
             ch = dev.writes.get(str(st.get("channel") or ""))
@@ -703,12 +772,29 @@ class Coordinator:
                         f"{bc.get('value')!r} (fresh={bc.get('fresh')}), "
                         f"the registry expects {sample.get('container')!r} "
                         f"for {sid}"}
+            # The trigger is a kernel write through the SAME approval path as a
+            # `set` step: a hazardous run channel files a request and parks the
+            # run instead of measuring, and the grant is consumed here exactly
+            # where Kernel.set consumes it (safety.py, step 10-11). The grant
+            # this step was resumed with, read as the `set` op reads it.
+            if approval is None:
+                pend = cp.get("pending") or {}
+                if pend.get("step") == st["id"]:
+                    approval = pend.get("approval")
             res = client.call("set", actor, device=st["device"],
-                              channel="run", value="measure")
+                              channel="run", value="measure",
+                              approval=approval)
             if not res.get("ok"):
                 return res
             got = client.call("read", actor, device=st["device"])
             sig = (got.get("readings") or {}).get("signal") or {}
+            # The reset to the idle state carries NO grant: "idle" is the
+            # channel's own safe value, which the kernel exempts from
+            # approval (safety.py: _is_safe_value downgrades it to benign),
+            # so a cool-down never waits for a person -- and a grant
+            # already consumed by the trigger would be refused here as a
+            # replay. The trigger above is the write the approval path
+            # guards; this one only returns the instrument to idle.
             client.call("set", actor, device=st["device"], channel="run",
                         value="idle")
             m = {"sample": sid, "container": sample.get("container"),
