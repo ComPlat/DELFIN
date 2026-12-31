@@ -31257,8 +31257,7 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
     reach = _member_git_reach(perms)
     roots += [r for r in (git_roots if reach is None else reach[0]) if r not in roots]
-    hook_dirs = [str(Path(g) / name) for g in git_roots
-                 for name in _GIT_READ_ONLY_IN_THE_SANDBOX]
+    hook_dirs = _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX)
     tmp = _shell_sandbox._private_tmp_dir()
     mode = _ep.network_mode()
     # TMPDIR/TMP/TEMP point at the session scratch dir. The scratch dir is
@@ -32491,6 +32490,9 @@ def _bash_isolation_argv(
     _ordered.sort(key=lambda e: e[0].rstrip("/").count("/"))
     for r, flag in _ordered:
         args += [flag, r, r]
+    # A swarm member: the shared git directory read-only except what its own
+    # work writes, every sibling's ref held (_member_git_binds).
+    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # A git hook the command plants would run on the user's next git
     # command: existing hooks stay readable, new ones cannot be written.
     # The same holds for what tells git which programs to run -- the
@@ -32498,13 +32500,11 @@ def _bash_isolation_argv(
     # change there would act on the git commands that run outside the
     # sandbox afterwards, DELFIN's own and the user's. Commits, branches
     # and objects stay writable; `git config` from inside the sandbox is
-    # refused by the mount ("could not write config file").
-    for g in git_roots:
-        for name in _GIT_READ_ONLY_IN_THE_SANDBOX:
-            args += ["--ro-bind-try", str(Path(g) / name), str(Path(g) / name)]
-    # A swarm member: the shared git directory read-only except what its own
-    # work writes, every sibling's ref held (_member_git_binds).
-    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
+    # refused by the mount ("could not write config file"). AFTER the
+    # member's binds (a later bind covers an earlier one: its writable
+    # worktree git dir uncovered its config.worktree), each path made first.
+    for p in _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX):
+        args += ["--ro-bind-try", p, p]
     # What undo_changes restores from: read-only for every command.
     args += _shell_sandbox._undo_store_binds(perms)
     # Nobody saw this command: what _unasked_readonly lists is read-only.

@@ -274,6 +274,29 @@ def _git_metadata_roots(workspace) -> list[str]:
     return roots
 
 
+def _git_read_only_paths(git_roots, names) -> list[str]:
+    """``<root>/<name>`` for each git root and each of *names*
+    (``api_client._GIT_READ_ONLY_IN_THE_SANDBOX``), the ones git reads made
+    to exist first: a read-only bind of a missing path binds nothing, and
+    the command could then create it -- a ``config.worktree`` (read from
+    every git directory) or the common directory's ``hooks/`` and ``info/``,
+    which git outside the sandbox would act on. Empty, they change nothing
+    git does. Never raises."""
+    out = []
+    for g in git_roots:
+        for name in names:
+            p = os.path.join(str(g), name)
+            out.append(p)
+            try:
+                if name == "config.worktree" and not os.path.lexists(p):
+                    open(p, "x").close()
+                elif name in ("hooks", "info") and g == git_roots[-1]:
+                    os.makedirs(p, exist_ok=True)
+            except OSError:
+                continue
+    return out
+
+
 _SLURM_CONTROLLERS: Optional[list[str]] = None
 
 
@@ -522,7 +545,11 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
     # files git creates beside it (index.lock, config.lock), so on a
     # Landlock-only host the shell-command hook deny (_bash_denied_path) is
     # what stops a planted hook -- except for a swarm member, whose write
-    # roots never include the common directory (``git_reach`` above).
+    # roots never include the common directory (``git_reach`` above). Its
+    # own worktree git directory IS a write root (index.lock, HEAD.lock), so
+    # its config.worktree cannot be held here either: the harness checks it
+    # outside the cage at every tick (swarm.worktree_config), and the
+    # per-command git_config_watch puts a new program key back.
     # strict: where not even a filter can keep the command from the user's
     # sessions (tmux, the SSH agent, systemd), a locked or forced isolation
     # refuses the command; an unattended run proceeds on Landlock alone.
