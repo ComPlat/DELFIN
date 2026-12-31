@@ -58,6 +58,7 @@ from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+from .launch import install_wave_member_policy
 from .wtlock import lock_member_worktree, unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1316,6 +1317,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
+    install_wave_member_policy(run, tid, task, wt, record=record)
     from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()

@@ -350,3 +350,92 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
     member_files.mkdir(wt, ".delfin")
     member_files.write_text(wt, ".delfin/settings.json", json.dumps(settings, indent=2))
     return settings_path
+
+
+#: The roles a wave member's task id can name (``inspect.role_of``), mapped
+#: to the policy role whose deny patterns the member carries. A wave task
+#: has no ``role`` key -- only swarm.yaml specs do -- so the id is the only
+#: record of what a member was asked to be. ``"member"`` (an id of no known
+#: shape) is an ordinary member: the builder policy, which is COMMON +
+#: home-derived + NO_PUSH with no role extras.
+WAVE_ROLE_POLICY = {
+    "builder": "builder",
+    "arm": "builder",
+    "integrator": "builder",
+    "lander": "builder",
+    "fixer": "builder",
+    "reviewer": "reviewer",
+    "qs": "qs",
+    "member": "builder",
+}
+
+
+def wave_role_policy_role(tid: str, task: dict[str, Any] | None = None) -> str:
+    """The policy role a wave task of id ``tid`` carries, or ``""``.
+
+    The task's own ``role`` key wins when it names a known policy role;
+    else :func:`delfin.agent.swarm.inspect.role_of` reads the id's shape.
+    An id that matches no known shape is an ordinary member (``builder``
+    policy -- the same policy every composed wave's lander and fixer run
+    under); an explicit ``role`` key that is not a known policy role is
+    refused with ``""``, because a task that claims a role the policy does
+    not define cannot be given one safely. Fail closed: the caller must
+    treat ``""`` as a reason not to launch.
+    """
+    from . import inspect as _inspect
+    from .policy import ROLE_DENY
+    named = str((task or {}).get("role") or "")
+    if named:
+        return named if named in ROLE_DENY else ""
+    role = _inspect.role_of(tid, task)
+    return WAVE_ROLE_POLICY.get(role, "")
+
+
+def write_wave_member_policy(tid: str, task: dict[str, Any], wt: Path) -> Path:
+    """Install the role deny policy of a wave member through
+    :func:`write_member_settings` -- the one installer, called once.
+
+    ``wt`` is the member's worktree (the wave's ``<waves root>/<run>/<tid>``).
+    A wave task declares no write scope (the brief names files, not globs),
+    and the write gate reads no globs as "every path", so the member dict
+    carries the whole worktree as its scope -- exactly as wide as the
+    member is. The role's deny patterns come from
+    :mod:`delfin.agent.swarm.policy`, merged tighten-only. An unknown role
+    raises :class:`ValueError` (a ``PolicyError``) BEFORE anything is
+    written: the member is not started without a policy.
+    """
+    role = wave_role_policy_role(tid, task)
+    if not role:
+        raise ValueError(
+            f"member {tid!r}: its task names no role this policy knows "
+            f"(role {str((task or {}).get('role') or '')!r}); a member is "
+            "never started without its role's deny policy")
+    settings_path = write_member_settings(
+        {"name": tid,
+         "role": role,
+         "worktree": str(wt.name),
+         "owned": ["**"],
+         "permission_mode": "default"},
+        wt.parent)
+    return settings_path
+
+
+def install_wave_member_policy(run: str, tid: str, task: dict[str, Any],
+                               wt: Path, record=None) -> Path:
+    """Install the member's policy and refuse the launch fail-closed.
+
+    ``wave._launch`` calls this one entry point: the policy is written
+    through :func:`write_wave_member_policy` (the one installer), and a
+    task whose role the policy cannot resolve is recorded as
+    ``start_refused`` (``record``, wave's own) and raised as wave's
+    ``WaveError`` -- a member is never started without a policy. Kept
+    here so ``wave.py`` stays within its module-size ceiling; the
+    behaviour is the one the wave tests prove.
+    """
+    try:
+        return write_wave_member_policy(tid, task, wt)
+    except ValueError as exc:
+        if record is not None:
+            record(run, "start_refused", tid,
+                    why=f"role policy: {exc}"[:200])
+        raise
