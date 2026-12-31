@@ -266,7 +266,10 @@ def provenance(repo: Path, base: str, rev: str, changed: list[str], new,
     output needs a re-derivable row in ``tests/fixtures/PROVENANCE.json``.
     A ``cut:`` row is re-derived from the named commit's file and compared
     byte for byte; a row that does not reproduce the file is the finding."""
-    outputs = {p for p in new if p.startswith(FIXTURE_ROOTS)
+    # Every CHANGED fixture that sniffs as program output needs a row: a cut
+    # row can be attached to a file the bundle MODIFIES too, and a row that
+    # does not re-derive is a finding either way.
+    outputs = {p for p in changed if p.startswith(FIXTURE_ROOTS)
                and looks_like_program_output(p, texts.get(p) or "")}
     rows = _provenance_rows(repo, rev)
     # A synthetic row is checked even when the file does not sniff: a test
@@ -313,20 +316,22 @@ def provenance(repo: Path, base: str, rev: str, changed: list[str], new,
 
 
 def _read_as_output(repo: Path, rev: str, path: str) -> str:
-    """The test that reads ``path`` and calls it program output, or "".
+    """The test that reads ``path`` and presents it as program output, or "".
 
-    A test file at ``rev`` that names the fixture's path AND a program name
-    in the same line is read as presenting the fixture as that program's
-    output. The match is on the fixture's own path tail, so a test about
-    another file with a similar name is not read here."""
+    The rule the spec states: a ``synthetic:`` row's file may not be named
+    as program output in the tests that read it -- the test text says
+    synthetic. So a test that mentions the fixture's path AND a program
+    banner, WITHOUT the word ``synthetic`` anywhere in it, is the lie; a
+    test that says synthetic is honest whatever it reads."""
     from . import prechecks
     tail = path.rsplit("/", 1)[-1]
     tests = prechecks._grep(repo, rev, [tail], "tests")
     for test in sorted(tests):
         src = prechecks._text(repo, rev, test) or ""
-        for line in src.splitlines():
-            if tail in line and _BANNER.search(line):
-                return test
+        if "synthetic" in src.lower():
+            continue
+        if tail in src and _BANNER.search(src):
+            return test
     return ""
 
 
