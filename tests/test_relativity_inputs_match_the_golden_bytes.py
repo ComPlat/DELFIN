@@ -12,11 +12,28 @@ is a regression of a CONTROL that already ran.
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
 
-from tests.support import relativity_golden as rg
+
+def _load_golden_helper():
+    # Loaded by path, not as tests.support: the OPI CI job runs plain pytest,
+    # where only tests/ is on sys.path and the package name tests is not.
+    name = "_delfin_relativity_golden_helper"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parent / "support" / "relativity_golden.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+rg = _load_golden_helper()
 
 
 def _first_difference(old: str, new: str) -> str:
