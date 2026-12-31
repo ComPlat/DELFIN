@@ -31,6 +31,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import time
 
 import numpy as np
 import pytest
@@ -48,6 +49,9 @@ TWIN_SMILES = "[Zn](NC)(NC)(Cl)Cl"
 # the count-bound fixture: [Zn](PPh3)2 -- 9216 heavy-graph isomorphisms over 39 mapped heavy atoms
 # (measured), so the canonical enumeration hits the count bound (_MAP_OF_BUDGET) and is undecidable.
 COUNT_BOUND_SMILES = "[Zn]([P](c1ccccc1)(c1ccccc1)c1ccccc1)([P](c1ccccc1)(c1ccccc1)c1ccccc1)"
+# the single-amine fixture: one N-H (the X-H parent), two Cl -- NO automorphism twin, so the identity
+# fast path is the only wrong map on a native frame and the broken-bond tests below are unambiguous.
+ONE_AMINE_SMILES = "[Zn](NC)(Cl)Cl"
 
 
 @pytest.fixture(autouse=True)
@@ -264,12 +268,25 @@ def test_j5_count_bound_is_undecidable_and_deterministic(monkeypatch):
     syms, P = _embed(smi)
     m = Chem.MolFromSmiles(smi)
     # a NON-identity order: the identity fast path is unavailable, so the graph enumeration must run
-    # and hit the count bound (31104 isomorphisms > _MAP_OF_BUDGET) -> undecidable, deterministically
-    _, Pperm = _permute(syms, P, 3)
-    r1 = ML._structure_mapping(syms, Pperm, smi, m)
-    r2 = ML._structure_mapping(syms, Pperm, smi, Chem.MolFromSmiles(smi))
+    # and hit the count bound (9216 isomorphisms > _MAP_OF_BUDGET) -> undecidable, deterministically
+    s2, P2 = _permute(syms, P, 3)
+    r1 = ML._structure_mapping(s2, P2, smi, m)
+    r2 = ML._structure_mapping(s2, P2, smi, Chem.MolFromSmiles(smi))
     assert r1 is None, "the count-bound frame in a non-identity order must be undecidable (None)"
     assert r1 == r2, "the undecidable result must be deterministic (same twice)"
+    # the count bound is the DECISION: with the same enumeration unbounded (a huge budget) the frame
+    # IS decidable -- a map comes back.  The bound flips the verdict on this fixture; the mutant of
+    # the `n_tests > _MAP_OF_BUDGET` line must therefore change this result.  Measured (probe, not
+    # asserted -- timing is machine-dependent): bounded run hits the bound in ~8 s, the unbounded
+    # enumeration returns a 39-atom map in ~7 s.
+    saved = ML._MAP_OF_BUDGET
+    try:
+        ML._MAP_OF_BUDGET = 10_000_000
+        r3 = ML._structure_mapping(s2, P2, smi, Chem.MolFromSmiles(smi))
+    finally:
+        ML._MAP_OF_BUDGET = saved
+    assert r3 is not None, "the count bound must be what makes the frame undecidable"
+    assert len(r3) == sum(1 for s in syms if s != "H"), "the unbounded map must place every heavy atom"
 
 
 # -----------------------------------------------------------------------------------------------
@@ -282,6 +299,17 @@ def test_j6_rotation_and_mirror_keep_finding_set(monkeypatch):
     base = _finding_set(syms, P, smi)
     assert _finding_set(syms, _rot90_about_z(P), smi) == base, "rotation changed the finding set"
     assert _finding_set(syms, _mirror_x(P), smi) == base, "mirror changed the finding set"
+    # the map itself (not only the finding set) is geometry-invariant: the canonical choice keys on
+    # distances and the tie-break on rounded positions, so a rotation/mirror must give the SAME
+    # rdkit->atom assignment.  A mutant of the cost or tie-break comparison changes which of the
+    # automorphism twins is picked here.
+    m = Chem.MolFromSmiles(smi)
+    native = ML._structure_mapping(syms, P, smi, m)
+    assert native is not None
+    rot = ML._structure_mapping(syms, _rot90_about_z(P), smi, m)
+    mir = ML._structure_mapping(syms, _mirror_x(P), smi, m)
+    assert rot == native, f"rotation changed the map: {rot} != {native}"
+    assert mir == native, f"mirror changed the map: {mir} != {native}"
 
 
 # -----------------------------------------------------------------------------------------------
@@ -302,3 +330,52 @@ def test_j7_switch_off_matches_the_base_reading(monkeypatch):
     heavy = [i for i in range(len(syms)) if syms[i] != "H"]
     ident = {a.GetIdx(): heavy[a.GetIdx()] for a in m.GetAtoms()}
     assert r1 == ident, "off: the native frame keeps the historical identity fast path"
+    # the switch DISPATCHES: with the switch ON the same native frame goes through the order-free
+    # route -- there the identity is bond-checked and the canonical isomorphism is chosen, and on the
+    # broken-bond frame below the on reading must DIFFER from the off reading.  A mutant of the
+    # `_map_order_free_on()` dispatch (or of the SGC dispatch) makes on == off and fails here.
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    on_map = ML._structure_mapping(syms, P, smi, m)
+    assert on_map == ident, "on: a clean native frame still maps like the identity"
+    # now break one Zn-Cl bond: off keeps the (false) identity, on must reject it
+    Cl = [i for i, s in enumerate(syms) if s == "Cl"]
+    P2 = P.copy()
+    P2[Cl[0]] = P2[Cl[0]] + np.array([5.0, 0.0, 0.0])
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "0")
+    off_broken = ML._structure_mapping(syms, P2, smi, m)
+    assert off_broken == ident, "off: the historical identity is taken without the bond check"
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    on_broken = ML._structure_mapping(syms, P2, smi, m)
+    assert on_broken != ident, "on: the identity is rejected because a bond is not realised"
+    assert on_broken is not None, "on: the ligand fallback still places the ligand + metal"
+    # the SAME dispatch switch exists in smiles_geometry_check._assign_smiles_h (the H leg of the
+    # same product path): off = the historical file-order loop, on = the canonical assignment.  On a
+    # capacity-conflict frame the two readings MUST differ, so a mutant of that dispatch line is
+    # caught here too (it would make both branches run the same code and equalise the readings).
+    capacity_conflict = _capacity_conflict_frame()
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "0")
+    h_off = SG._assign_smiles_h(*capacity_conflict)
+    monkeypatch.setenv("WEDDELL2_MAP_ORDER_FREE", "1")
+    h_on = SG._assign_smiles_h(*capacity_conflict)
+    assert h_off != h_on, (
+        f"the H dispatch must change the reading on a capacity-conflict frame: off={h_off} on={h_on}")
+    assert h_on == {1: [3]}, f"on: only the H within O's SMILES-H capacity is assigned: {h_on}"
+    assert h_off == {1: [2, 3]}, f"off: the historical loop assigns both H's: {h_off}"
+
+
+def _capacity_conflict_frame():
+    """(m, syms, P, mapping) for methanol with TWO frame H's whose nearest host is the O (which
+    carries only ONE H in the SMILES) but whose distance to C is beyond C's cutoff: the file-order
+    loop (off) assigns both H's to O (no capacity), the canonical loop (on) honours the SMILES H
+    count and assigns only the nearer one.  Built by hand, no embed: deterministic on any machine."""
+    m = Chem.MolFromSmiles("CO")
+    assert m is not None
+    syms = ["C", "O", "H", "H"]
+    P = np.array([
+        [0.0, 0.0, 0.0],           # C  (idx 0, 3 H in the SMILES)
+        [1.43, 0.0, 0.0],          # O  (idx 1, 1 H in the SMILES)
+        [1.43 + 0.55, 0.83, 0.0],  # H_a (idx 2): d(O) = 0.996 A, d(C) = 2.147 A
+        [1.43 + 0.30, 1.10, 0.0],  # H_b (idx 3): d(O) = 1.140 A, d(C) = 2.050 A
+    ])
+    mapping = {0: 0, 1: 1}
+    return m, syms, P, mapping

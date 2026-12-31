@@ -416,12 +416,14 @@ def _identity_map_realises_bonds(syms, P, m, mp):
     """True when EVERY heavy SMILES bond is realised in the frame under `mp` (the bond criterion the
     eye already uses, _bond_criterion.bond_cutoff).  A frame whose heavy order happens to equal the
     RDKit order but which bonds a ligand to the wrong neighbour is NOT the identity map: this returns
-    False and the caller falls through to the graph isomorphism."""
+    False and the caller falls through to the graph isomorphism.  A bond whose ENDPOINT is not in the
+    map (an element missing from the frame) is a FAILED realisation, not a skipped one: without such a
+    check a frame that lost an element would be accepted as realising bonds it cannot show."""
     P = np.asarray(P, float)
     for b in m.GetBonds():
         ai, aj = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
         if ai not in mp or aj not in mp:
-            continue
+            return False
         ri = _COV.get(syms[mp[ai]], 1.5)
         rj = _COV.get(syms[mp[aj]], 1.5)
         if _dist(P[mp[ai]], P[mp[aj]]) > _bond_cutoff(ri, rj):
