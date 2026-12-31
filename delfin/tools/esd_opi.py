@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from delfin.common.logging import get_logger
-from delfin.utils import def2_ecp_tag
+from delfin.utils import def2_ecp_tag, metal_basis_for_element
 
 logger = get_logger(__name__)
 
@@ -285,8 +285,10 @@ def _new_basis_block(opi, metals: Sequence[str],
     unique = sorted({str(m).strip().capitalize() for m in metals if str(m).strip()})
     blocks = []
     for el in unique:
-        fields = {"newgto": opi["NewBasis"](element=el, basis=_kw(opi, metal_basis))}
-        if def2_ecp_tag(el, metal_basis, list(metals), dict(config or {})):
+        # a basis that exists for this metal, as the classic block writer
+        basis = metal_basis_for_element(el, metal_basis, list(metals), dict(config or {}))
+        fields = {"newgto": opi["NewBasis"](element=el, basis=_kw(opi, basis))}
+        if def2_ecp_tag(el, basis, list(metals), dict(config or {})):
             fields["newecp"] = opi["NewBasis"](element=el, basis=_kw(opi, "def2-ECP"))
         blocks.append(opi["BlockBasis"](**fields))
     return blocks
@@ -310,7 +312,10 @@ def _inline_atoms(
         xyz_path = esd_dir / xyz_name
     with open(xyz_path, "r", encoding="utf-8") as fh:
         all_lines = fh.readlines()
-    coord_lines = all_lines[2:]
+    # start.txt holds bare coordinate lines (no count/comment header), as
+    # the classic writer reads it (skip 0); every .xyz has the 2-line header.
+    skip = 0 if str(xyz_name) == "start.txt" else 2
+    coord_lines = all_lines[skip:]
     coord_lines = _apply_esd_newgto(
         coord_lines, found_metals=list(metals),
         metal_basisset=metal_basis, config=dict(config),

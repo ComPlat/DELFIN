@@ -114,9 +114,118 @@ def _is_harness(text: Any) -> bool:
         return False
 
 
+#: How far back _latest_inp_text looks for the input just written:
+#: assistant rows scanned, and total tool-call argument bytes parsed.
+_EXPERIENCE_SCAN_ROWS = 40
+_EXPERIENCE_SCAN_BYTES = 2_000_000
+
+#: Largest input text _latest_inp_text will hand to the experience
+#: parser. Advice needs only element counts and keywords, so honest
+#: inputs are far under this; a jumbo argument (an unclosed %block makes
+#: the parser's privacy scrub quadratic) is skipped, not parsed.
+_EXPERIENCE_INPUT_BYTES = 32_000
+
+
+def _latest_inp_text(engine: Any) -> str:
+    """The ORCA input this conversation wrote last, or ''.
+
+    Reads the engine's own message history: the newest ``write_file``/
+    ``edit_file`` tool call decides -- if its target path ends in
+    ``.inp``/``.txt`` and its content parses (with the experience
+    module's own input parser) into element counts and keywords, that is
+    the input being written and its text is returned; anything else
+    (prose, code, unparseable arguments) means no input was just written
+    and the answer is ''. Deciding on the newest write only is what
+    keeps this honest: advice belongs to the input being written, not to
+    one written fifty rounds ago, and it costs one JSON parse per turn.
+    The scan is bounded: _EXPERIENCE_SCAN_ROWS assistant rows,
+    _EXPERIENCE_SCAN_BYTES argument bytes.
+    """
+    import json as _json
+
+    msgs = getattr(engine, "messages", None) or ()
+    rows = 0
+    for m in reversed(msgs):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        rows += 1
+        if rows > _EXPERIENCE_SCAN_ROWS:
+            return ""
+        for call in reversed(m.get("tool_calls") or ()):
+            fn = (call or {}).get("function") or {}
+            if fn.get("name") not in ("write_file", "edit_file"):
+                continue
+            raw = fn.get("arguments")
+            if (not isinstance(raw, str) or not raw
+                    or len(raw) > _EXPERIENCE_SCAN_BYTES):
+                return ""
+            try:
+                args = _json.loads(raw)
+            except ValueError:
+                return ""
+            if not isinstance(args, dict):
+                return ""
+            path = str(args.get("path") or "")
+            if not path.lower().endswith((".inp", ".txt")):
+                return ""
+            content = args.get("content") or args.get("new_string") or ""
+            if not isinstance(content, str):
+                return ""
+            if len(content) > _EXPERIENCE_INPUT_BYTES:
+                return ""
+            from delfin.orca_knowledge.experience import parse_input
+            parsed = parse_input(content)
+            if parsed["element_counts"] and parsed["simple_input_keywords"]:
+                return content
+            return ""
+    return ""
+
+
+def experience_context(engine: Any) -> str:
+    """Recorded-experience advice for the input this conversation last
+    wrote, or ''.
+
+    The one product caller of ``delfin.orca_knowledge.experience``'s
+    lookup: when the conversation has written an ORCA input and the user
+    has set ``orca.experience_records`` to a records .jsonl (what
+    ``experience.main`` writes), the few most similar recorded runs --
+    each with its outcome, failed runs labelled FAILED -- go into the
+    memory context, fenced as untrusted notes. No input written, no store
+    configured, nothing similar: the empty string. A settings file that
+    cannot be read costs nothing either: this never raises and never
+    blocks the turn.
+    """
+    try:
+        inp_text = _latest_inp_text(engine)
+        if not inp_text:
+            return ""
+        from delfin.orca_knowledge.experience import (advice_for_input,
+                                                      store_path)
+
+        path = store_path()
+        if not path:
+            return ""
+        text = advice_for_input(inp_text, path)
+        if not text:
+            return ""
+        from . import untrusted
+        from .project_memory import _fence_nonce
+        # Recorded run outcomes are background for the input being
+        # written, not the project's conventions: the notes fence, as for
+        # recalled memory. Deterministic nonce (same scheme as the
+        # project-instruction fence): the block stays byte-stable between
+        # turns while the advice is unchanged, so the prompt prefix keeps
+        # its cache.
+        return untrusted.wrap_as("notes", "orca experience records", text,
+                                 nonce=_fence_nonce(text))
+    except Exception:
+        return ""
+
+
 def memory_context(engine: Any, user_text: str) -> str:
-    """The project rules, then the greeting hint; "" when neither applies."""
-    parts = [project_instructions(engine)]
+    """The project rules, then experience advice, then the greeting hint;
+    "" when none applies."""
+    parts = [project_instructions(engine), experience_context(engine)]
     if not _is_harness(user_text):
         parts.append(greeting_hint(user_text))
     return "\n\n".join(p for p in parts if p)
@@ -134,5 +243,5 @@ def user_message(user_text: str) -> str:
     return f"{user_text}\n\n{hint}" if hint else user_text
 
 
-__all__ = ["greeting_hint", "memory_context", "project_instructions",
-           "user_message", "verify_hint"]
+__all__ = ["experience_context", "greeting_hint", "memory_context",
+           "project_instructions", "user_message", "verify_hint"]

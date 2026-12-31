@@ -711,9 +711,9 @@ def test_the_high_spin_spelling_is_named_as_running_the_same():
          "multiplicity_ox1": 5, "BrokenSym_ox1": "3,1"})
     assert len(warnings) == 1, warnings
     note = warnings[0]
-    assert note.startswith("BrokenSym_ox1=3,1 with multiplicity_ox1=5: 5 is the high-spin spelling")
-    assert "Both spellings run the same" in note
-    assert "NA+NB+1 = 5" in note and "|NA-NB|+1 = 3" in note
+    assert note.startswith("multiplicity_ox1=5, BrokenSym_ox1=3,1: multiplicity 5 does not match "
+                           "BrokenSym 3,1 under DELFIN's ladder convention m=NA-NB+1 (= 3). "
+                           "5 is the high-spin spelling NA+NB+1, which runs the same in ORCA")
     assert ";" not in note
 
 
@@ -731,8 +731,8 @@ def test_a_multiplicity_of_neither_spelling_says_so():
     _errors, warnings = redox_broken_sym_findings(
         {"method": "manually", "oxidation_steps": "1",
          "multiplicity_ox1": 7, "BrokenSym_ox1": "3,1"})
-    assert [w for w in warnings if "7 is neither spelling of BrokenSym 3,1" in w
-            and "Both spellings run the same" in w], warnings
+    assert [w for w in warnings if "(= 3). 7 is not the high-spin spelling NA+NB+1 (= 5) "
+            "either, so check which state is meant. Both spellings run the same" in w], warnings
 
 
 # --- re-review 4 ----------------------------------------------------------------
@@ -787,7 +787,8 @@ def test_the_submit_hints_carry_the_broken_symmetry_notes():
     manual = _parity_ethanol_control("manually", oxidation_steps=1, multiplicity_ox1=4,
                                      BrokenSym_ox1="1,2")
     hints = get_multiplicity_hints(manual, ETHANOL_COORDS_PARITY)
-    assert [h for h in hints if h.startswith("BrokenSym_ox1=1,2 with multiplicity_ox1=4")], hints
+    assert [h for h in hints if h.startswith("multiplicity_ox1=4, BrokenSym_ox1=1,2: multiplicity 4 "
+                                             "does not match")], hints
     assert [h for h in hints if "site A to carry the larger number" in h], hints
     classic = _parity_ethanol_control("classic", oxidation_steps=1, multiplicity_ox1=2,
                                       BrokenSym_ox1="1,1")

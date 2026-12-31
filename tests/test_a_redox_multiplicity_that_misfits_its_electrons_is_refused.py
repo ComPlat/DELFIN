@@ -206,8 +206,11 @@ def test_another_multiplicity_or_a_swapped_pair_is_a_warning(caplog):
         validate_control_config({"multiplicity_red1": 4, "BrokenSym_red1": "2,1",
                                  "multiplicity_red2": 3, "BrokenSym_red2": "1,3"})
     said = " ".join(r.getMessage() for r in caplog.records)
-    assert "BrokenSym_red1=2,1 with multiplicity_red1=4: 4 is the high-spin spelling" in said
-    assert "BrokenSym_red2=1,3: ORCA wants site A to carry the larger number" in said
+    assert ("multiplicity_red1=4, BrokenSym_red1=2,1: multiplicity 4 does not match BrokenSym "
+            "2,1 under DELFIN's ladder convention m=NA-NB+1 (= 2). 4 is the high-spin spelling "
+            "NA+NB+1, which runs the same in ORCA") in said
+    assert ("multiplicity_red2=3, BrokenSym_red2=1,3: BrokenSym 1,3: ORCA wants site A to "
+            "carry the larger number") in said
 
 
 PAIRS = [(1, 1), (2, 1), (3, 1), (3, 2), (4, 2), (5, 2), (1, 2), (2, 2)]
@@ -228,26 +231,31 @@ def test_the_manual_pair_is_judged_by_the_rules_of_the_occupier_sequences(na, nb
         {"method": "manually", "oxidation_steps": "1",
          "multiplicity_ox1": m, "BrokenSym_ox1": f"{na},{nb}"})
     assert bool(errors) == any("unpaired electrons, impossible" in p for p in seq)
-    assert any("spelling" in w and "Both spellings run the same" in w for w in warnings) == any(
-        "listed as m=" in p for p in seq)
+    assert any("ladder convention m=NA-NB+1" in w and "high-spin spelling NA+NB+1" in w
+               and "run" in w and "the same in ORCA" in w
+               for w in warnings) == any("ladder convention" in p for p in seq)
     assert any("site A" in w for w in warnings) == any("site A" in p for p in seq)
 
 
 def test_the_occupier_sequence_check_says_what_it_said_before():
+    """The texts of origin/main's sequence check (control_validator.brokensym_pair_problems)."""
     problems = occupier_sequence_problems({"even_seq": [
         {"index": 1, "m": 1, "BS": "3,2"}, {"index": 2, "m": 3, "BS": "1,1"},
         {"index": 3, "m": 3, "BS": "1,3"}]})
     assert problems == [
         "sequence, even_seq index 1: BrokenSym 3,2 has 5 unpaired electrons, impossible with an "
         "even number of electrons; ORCA stops this run ('multiplicity ... -> impossible')",
-        "sequence, even_seq index 2: BrokenSym 1,1 is a multiplicity-1 state, listed as m=3",
-        "sequence, even_seq index 3: BrokenSym 1,3 -- ORCA wants site A to carry the larger number",
+        "sequence, even_seq index 2: multiplicity 3 does not match BrokenSym 1,1 under DELFIN's "
+        "ladder convention m=NA-NB+1 (= 1)",
+        "sequence, even_seq index 3: BrokenSym 1,3: ORCA wants site A to carry the larger number "
+        "of unpaired electrons (NA >= NB, ORCA 7.0 manual 5.28)",
     ]
 
 
 def test_the_shared_rules_are_the_ones_both_checks_call(monkeypatch):
-    """occupier_sequence_problems and the manual keys ask one function."""
-    from delfin.common import spin_parity
+    """The OCCUPIER sequence check and every check of a manual slot ask one function,
+    spin_parity.broken_symmetry_misfits, once per pair."""
+    from delfin.common import control_validator, spin_parity
 
     calls = []
     real = spin_parity.broken_symmetry_misfits
@@ -258,8 +266,84 @@ def test_the_shared_rules_are_the_ones_both_checks_call(monkeypatch):
 
     monkeypatch.setattr(spin_parity, "broken_symmetry_misfits", spy)
     occupier_sequence_problems({"even_seq": [{"index": 1, "m": 1, "BS": "1,1"}]})
-    spin_parity.redox_broken_sym_findings({"multiplicity_ox1": 1, "BrokenSym_ox1": "1,1"})
+    assert len(calls) == 1
+    control_validator.brokensym_pair_problems(3, "3,1")
     assert len(calls) == 2
+    spin_parity.redox_broken_sym_findings({"multiplicity_ox1": 1, "BrokenSym_ox1": "1,1"})
+    assert len(calls) == 3
+    control_validator.manual_spin_pair_notes({"multiplicity_red1": 2, "BrokenSym_red1": "2,1"})
+    assert len(calls) == 4
+
+
+def test_the_ladder_convention_is_read_from_one_line(monkeypatch):
+    """Both checks take the multiplicity of a pair from brokensym_ladder_multiplicity."""
+    from delfin.common import control_validator, spin_parity
+
+    monkeypatch.setattr(spin_parity, "brokensym_ladder_multiplicity", lambda na, nb: na + nb + 1)
+    assert control_validator.brokensym_ladder_multiplicity(3, 1) == 5
+    assert control_validator.brokensym_pair_problems(5, "3,1") == []
+    assert spin_parity.redox_broken_sym_findings(
+        {"multiplicity_ox1": 5, "BrokenSym_ox1": "3,1"}) == ([], [])
+
+
+# --- one contradiction, one message ----------------------------------------
+
+def _every_message_on(text: str) -> list:
+    """What VALIDATE says on ``text``: its errors and every hint group of the Submit tab."""
+    from delfin.config import (get_esd_hints, get_multiplicity_hints, get_occupier_hints,
+                               get_orca_name_hints, get_orca_override_hints)
+
+    return (_validate_on_ethanol_coordinates(text) + get_esd_hints(text)
+            + get_orca_override_hints(text) + get_occupier_hints(text)
+            + get_orca_name_hints(text) + get_multiplicity_hints(text, ETHANOL_XYZ))
+
+
+def _run_start_messages(text_keys: dict) -> list:
+    """What validate_control_config logs and refuses at the run start."""
+    from delfin.common import control_validator as cv
+
+    said = []
+    original = cv.logger.warning
+    cv.logger.warning = lambda msg, *args: said.append(msg % args)
+    cv._LOGGED_NOTES.clear()
+    try:
+        cv.validate_control_config(dict(text_keys))
+    except ValueError as exc:
+        said.extend(str(exc).split("; "))
+    finally:
+        cv.logger.warning = original
+    return said
+
+
+@pytest.mark.parametrize("m, pair, what", [
+    (4, "1,1", "cannot both hold"),               # parity clash (ox2 of ethanol, 24 e): error
+    (3, "1,1", "high-spin spelling NA+NB+1, which runs the same in ORCA"),
+    (5, "1,1", "is not the high-spin spelling NA+NB+1 (= 3) either"),
+])
+def test_one_contradiction_of_a_manual_slot_is_said_once(m, pair, what):
+    text = _ethanol(multiplicity_ox2=m, BrokenSym_ox2=pair)
+    mine = [s for s in _every_message_on(text) if "BrokenSym_ox2" in s]
+    assert len(mine) == 1 and what in mine[0], mine
+    config = {"method": "manually", "oxidation_steps": "1,2",
+              "multiplicity_ox2": str(m), "BrokenSym_ox2": pair}
+    said = [s for s in _run_start_messages(config) if "BrokenSym_ox2" in s]
+    assert len(said) == 1 and what in said[0], said
+
+
+def test_a_ladder_misfit_names_both_conventions_in_its_one_message():
+    """Under DELFIN's ladder m=NA-NB+1; the high-spin spelling NA+NB+1 runs the same."""
+    from delfin.common.spin_parity import redox_broken_sym_findings
+
+    errors, warnings = redox_broken_sym_findings(
+        {"method": "manually", "oxidation_steps": "1",
+         "multiplicity_ox1": 5, "BrokenSym_ox1": "3,1"})
+    assert errors == []
+    assert warnings == [
+        "multiplicity_ox1=5, BrokenSym_ox1=3,1: multiplicity 5 does not match BrokenSym 3,1 "
+        "under DELFIN's ladder convention m=NA-NB+1 (= 3). 5 is the high-spin spelling "
+        "NA+NB+1, which runs the same in ORCA: ORCA converges the high-spin state with NA+NB "
+        "unpaired electrons first and then flips to the broken-symmetry state "
+        "(ORCA 7.0 manual 5.28)"]
 
 
 # --- help texts -------------------------------------------------------------

@@ -215,8 +215,13 @@ def test_the_bench_module_is_not_wired_into_any_shipped_path():
     # Other bench modules may have their own switched readers (bench/explain is read by
     # common/weddell_judge.py behind WEDDELL2_EXPLAIN); this test names the modules of
     # this step, so it pins exactly what step A promises.
+    # The frame query is a PRODUCT command since wf-pick-cli: delfin/weddell/pick.py
+    # holds the implementation and delfin/cli_weddell_pick.py the command; both are
+    # named here.  No selection, SORT FRAMES or detector path reads any bench module.
     root = os.path.dirname(sup.HERE)
     step_a = ("fine_order", "frame_query", "isomer_key2", "crystal_decoys", "stereo_extra")
+    allowed = {os.path.join(root, "delfin", "weddell", "pick.py"),
+               os.path.join(root, "delfin", "cli_weddell_pick.py")}
     hits = []
     for base, _dirs, files in os.walk(os.path.join(root, "delfin")):
         if os.path.join("weddell", "bench") in base:
@@ -226,7 +231,9 @@ def test_the_bench_module_is_not_wired_into_any_shipped_path():
                 with open(os.path.join(base, f), encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
                 if any(name in text for name in step_a):
-                    hits.append(os.path.join(base, f))
+                    path = os.path.join(base, f)
+                    if path not in allowed:
+                        hits.append(path)
     assert hits == []
 
 
@@ -251,6 +258,7 @@ def test_the_command_line_says_cannot_judge_without_a_table(tmp_path):
     ens.write_text(sup.xyz_text(syms, pts) + sup.xyz_text(syms, pts * 1.05))
     env = {k: v for k, v in child_env(tmp_path).items()
            if k not in ("WEDDELL2_COD_COORD_TABLE", "DELFIN_CRYSTAL_TABLES_DIR")}
+    env["WEDDELL2_COD_COORD_TABLE"] = "none"         # the shipped COD table off too
     run = subprocess.run([sys.executable, "-m", "delfin.weddell.bench.fine_order", str(ens)],
                          capture_output=True, text=True, env=env, cwd=os.path.dirname(sup.HERE))
     assert run.returncode == 0, run.stderr
@@ -317,18 +325,23 @@ def _fo_nitrile():
 
 
 def test_a_torsion_over_a_linear_fragment_is_not_counted(small_table):
-    # Found by the COD dev measurement (1 of 2000 crystals): the likelihood member reads a torsion
-    # whose inner angle is 180 degrees; its value is rounding noise and changed F under a rotation.
-    from delfin.weddell.detectors.cod_coord_likelihood import _ang
+    # Found by the COD dev measurement (1 of 2000 crystals): a torsion whose inner angle is
+    # 180 degrees has a rounding-noise value that changed F under a rotation.  The member leaves
+    # it out of its rows (and its table) and counts it; F reads that count through the member's
+    # stable reading score_frame_detail.
+    from delfin.weddell.detectors.cod_coord_likelihood import _ang, rx_coords, score_frame_detail
     syms, pts = _fo_nitrile()
+    seen = []
+    every = [c for c in rx_coords(syms, pts, ill_defined=seen) if c[0] == "T"]
+    assert len(every) == 1 and len(seen) == 1
+    assert max(_ang(pts, *seen[0][:3]), _ang(pts, *seen[0][1:])) > 179.0
     rows, _ = score_frame(small_table, syms, pts)
-    tors = [r for r in rows if r[0] == "T"]
-    linear = [r for r in tors if max(_ang(pts, *r[1][:3]), _ang(pts, *r[1][1:])) > 179.0]
-    assert len(tors) == 2 and len(linear) == 1
+    assert len([r for r in rows if r[0] == "T"]) == 1
+    assert score_frame_detail(small_table, syms, pts)["ill_defined"] == 1
     rec = _fo_mod().fine_score(syms, pts, small_table)
     assert rec["ill_defined"] == 1
-    assert rec["n"] == len(rows) - 1 and rec["channels"]["T"]["n"] == 1
-    kept = [r[3] for r in rows if r not in linear]
+    assert rec["n"] == len(rows) and rec["channels"]["T"]["n"] == 1
+    kept = [r[3] for r in rows]
     assert rec["F"] == pytest.approx(sum(kept) / len(kept), abs=1e-12)
     for label, (s2, p2) in sup.variants(syms, pts).items():
         got = _fo_mod().fine_score(s2, p2, small_table)

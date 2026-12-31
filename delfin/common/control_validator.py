@@ -2219,6 +2219,21 @@ def _as_occupier_compare(value: Any) -> str:
     raise ValueError("must be FSPE or G")
 
 
+def occupier_compare_from_legacy_key(config) -> str | None:
+    """OCCUPIER_compare as a file without the key says it through the older one.
+
+    None when the file names OCCUPIER_compare itself or carries no value for
+    frequency_calculation_OCCUPIER; otherwise G for yes (true, 1, on) and FSPE
+    for anything else, the reading resolve_occupier_compare gives it.
+    """
+    if "OCCUPIER_compare" in config:
+        return None
+    legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
+    if not legacy:
+        return None
+    return "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
+
+
 def resolve_occupier_compare(config) -> str:
     """The energy OCCUPIER compares by, honouring the key that was set.
 
@@ -2250,6 +2265,47 @@ def resolve_occupier_compare(config) -> str:
             resolved, legacy_raw, resolved,
         )
     return resolved
+
+
+#: The occupier_selection words the OCCUPIER selection knows, per mode
+#: (delfin/reporting/occupier_reports.py, generate_summary_report_OCCUPIER).
+_OCCUPIER_SELECTION_WORDS = {
+    "rounding": frozenset({"rounding", "round", "gerundet", "runden"}),
+    "tolerance": frozenset({"tolerance", "toleranz", "toleranzband", "epsilon"}),
+    "truncation": frozenset({"truncation", "truncate"}),
+}
+
+
+def resolve_occupier_selection(value: Any) -> tuple[str, bool]:
+    """The selection mode an occupier_selection value runs, and whether the word is known.
+
+    Only the text before the first ``|`` is read, so the old template list
+    ``tolerance|truncation|rounding`` runs as tolerance. Every word that is not
+    a rounding or tolerance word has always run as truncation, and still does:
+    an old CONTROL file has to reproduce. A word that is not a truncation word
+    either (a typo such as ``tolerence``) returns ``known=False`` so the caller
+    can say that the run fell back to truncation.
+    """
+    word = str(value).lower().split("|")[0].strip()
+    for method, words in _OCCUPIER_SELECTION_WORDS.items():
+        if word in words:
+            return method, True
+    return "truncation", False
+
+
+def occupier_selection_note(value: Any) -> str:
+    """The warning for an occupier_selection word the selection does not know, else ""."""
+    if value is None or str(value).strip() == "":
+        return ""
+    _method, known = resolve_occupier_selection(value)
+    if known:
+        return ""
+    return (
+        f"occupier_selection={value} is not a known mode (tolerance, rounding, "
+        f"truncation): the OCCUPIER selection falls back to truncation at "
+        f"occupier_precision decimals, as it always has. Write tolerance for the "
+        f"default tie band."
+    )
 
 
 def _as_occupier_method(value: Any) -> str:
@@ -3656,6 +3712,129 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     return errors, notes
 
 
+# --- consistency checks between keys: warnings only, the run is unchanged ---
+
+def brokensym_ladder_multiplicity(na: int, nb: int) -> int:
+    """The multiplicity DELFIN's ladder pairs with ``BrokenSym NA,NB``: m = NA - NB + 1.
+
+    The convention lives in delfin.common.spin_parity.brokensym_ladder_multiplicity,
+    next to the three rules every BrokenSym check asks (broken_symmetry_misfits).
+    """
+    from delfin.common import spin_parity
+
+    return spin_parity.brokensym_ladder_multiplicity(na, nb)
+
+
+def brokensym_pair_problems(m: Any, bs: Any, parity: str | None = None) -> list[str]:
+    """What contradicts itself in a multiplicity / BrokenSym pair; [] when nothing does.
+
+    ``parity`` ("even"/"odd", the electron count) adds the check that NA+NB
+    unpaired electrons fit the electron count; without it that is not checked.
+    The rules are spin_parity.broken_symmetry_misfits, which the manual
+    slots are checked with too (spin_parity.redox_broken_sym_findings).
+    """
+    from delfin.common import spin_parity
+
+    text = _pair_text(bs)
+    if not text:
+        return []
+    try:
+        na, nb = (int(x) for x in text.split(","))
+    except ValueError:
+        return [f"BS {text!r} is not two numbers NA,NB"]
+    try:
+        m_val = int(m)
+    except (TypeError, ValueError):
+        m_val = None
+    return [problem for _rule, problem in spin_parity.brokensym_pair_texts(na, nb, m_val, parity)]
+
+
+def _pair_text(bs: Any) -> str:
+    """A BrokenSym value as text: the CONTROL parser reads "3,1" as the list [3, 1]."""
+    if isinstance(bs, (list, tuple)):
+        return ",".join(str(x).strip() for x in bs)
+    return str(bs or "").strip()
+
+
+def manual_spin_pair_notes(config: Mapping[str, Any]) -> list[str]:
+    """The warnings on the MANUALLY slots whose multiplicity and BrokenSym pair contradict each other.
+
+    One message per contradiction, from the one check of the slots
+    (spin_parity.redox_broken_sym_findings; slots 0, ox1-ox3, red1-red3):
+    a multiplicity other than the ladder's m=NA-NB+1 (naming the high-spin
+    spelling NA+NB+1, which runs the same in ORCA) and a pair with NA < NB.
+    A pair whose parity contradicts the multiplicity set with it is an error
+    there for a slot the run reads (ORCA stops such a run), and a warning
+    here for one it does not. The Submit tab shows these under Multiplicity
+    (config.get_multiplicity_hints) and validate_control_config logs them, so
+    control_value_notes leaves them out.
+    """
+    from delfin.common import spin_parity
+
+    return spin_parity.redox_broken_sym_findings(config)[1]
+
+
+def _is_placeholder_text(value: Any) -> bool:
+    text = str(value).strip()
+    return text.startswith("[") and text.endswith("]")
+
+
+def esd_list_notes(config: Mapping[str, Any]) -> list[str]:
+    """ESD lists that contradict each other (ESD_modul=yes only); warnings, nothing is changed.
+
+    An ISC couples states of different spin through spin-orbit coupling, an
+    IC two states of the same spin (ORCA 7.0 manual, ESD module). Both start
+    from the optimised geometry and Hessian of their two states, which only a
+    state named in ``states`` (or S0, always computed) gets.
+    """
+    if str(config.get("ESD_modul", "no")).strip().lower() != "yes":
+        return []
+    states = {"S0"} | {s.strip().upper() for s in esd_list_items(config.get("states"))}
+    notes: list[str] = []
+    for key, must_change in (("ISCs", True), ("ICs", False)):
+        for item in esd_list_items(config.get(key)):
+            match = re.match(r"^([ST])(\d+)>([ST])(\d+)$", normalized_transition(item))
+            if not match:
+                continue
+            a, b = f"{match.group(1)}{match.group(2)}", f"{match.group(3)}{match.group(4)}"
+            changes = match.group(1) != match.group(3)
+            if must_change and not changes:
+                notes.append(f"ISCs={item}: keeps its spin; an ISC changes it (S<->T), "
+                             f"did you mean ICs={item}?")
+            elif not must_change and changes:
+                notes.append(f"ICs={item}: changes its spin; an IC keeps it (S->S, T->T), "
+                             f"did you mean ISCs={item}?")
+            missing = [s for s in (a, b) if s not in states]
+            if missing:
+                notes.append(
+                    f"{key}={item}: {', '.join(missing)} not in states; the {key[:-1]} needs "
+                    f"the optimised geometry and Hessian of both states, which only a state "
+                    f"in states= gets"
+                )
+    return list(dict.fromkeys(notes))
+
+
+def eref_precedence_note(written: Mapping[str, Any]) -> str | None:
+    """A note when E_ref is a number and potential_reference is written as well.
+
+    A number in E_ref is subtracted as it stands, and potential_reference is
+    then not applied; the file says two things and one is ignored without a
+    word. ``written`` are the lines the CONTROL itself writes, before any
+    default is filled: a default potential_reference says nothing.
+    """
+    raw_ref = str(written.get("potential_reference", "") or "").strip()
+    raw_eref = str(written.get("E_ref", "") or "").strip()
+    if not raw_ref or not raw_eref or _is_placeholder_text(raw_ref):
+        return None
+    try:
+        value = float(raw_eref.replace(",", "."))
+    except ValueError:
+        return None
+    return (f"E_ref={raw_eref} and potential_reference={raw_ref} are both set: the number "
+            f"{value:g} V is subtracted and potential_reference is not applied. Clear E_ref "
+            f"to report against {raw_ref}, or drop potential_reference.")
+
+
 def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     """The warnings validate_control_config logs about values it does not refuse.
 
@@ -3665,12 +3844,15 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     validated: the Submit tab and the agent show them as hints
     (delfin.config.get_orca_name_hints); a run logs them at its start.
     Keys of a module this CONTROL leaves off (ESD, deltaSCF) get no note.
+    The multiplicity / BrokenSym slot notes are not here: they come once,
+    from spin_parity.redox_broken_sym_findings (manual_spin_pair_notes).
     """
     from delfin.common.control_advisory_keys import inert_keys
 
     inert = inert_keys(config)
     notes = [_advisory_note(spec, config.get(spec.name)) for spec in CONTROL_FIELD_SPECS
              if spec.advisory and spec.name not in inert]
+    notes.append(occupier_selection_note(config.get("occupier_selection")))
     return [n for n in notes if n] + _aux_ri_findings(config)[1] + _orca_value_notes(config)
 
 
@@ -3969,6 +4151,11 @@ def validate_control_config(config: MutableMapping[str, Any], *,
     # asking for FSPE. Left at that, a legacy file saying yes would move from
     # Gibbs free energies to electronic ones with nothing to show for it, so
     # the value is derived from the old key instead.
+    #
+    # The derived value is the file's own setting, spelled the old way, so it
+    # is recorded in _alias_fills like a GUPPY_* alias fill: read_control_file
+    # and OCCUPIER_parser then count OCCUPIER_compare as set by the user and
+    # do not overwrite it with the template's FSPE.
     if "OCCUPIER_compare" in config and not str(config.get("OCCUPIER_compare") or "").strip():
         # No semicolon in here: the errors are joined with "; " for display.
         errors.append(
@@ -3976,12 +4163,13 @@ def validate_control_config(config: MutableMapping[str, Any], *,
             "FINAL SINGLE POINT ENERGY) or G (Gibbs free energy, adds a "
             "frequency run per candidate)"
         )
-    elif "OCCUPIER_compare" not in config:
-        legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
-        if legacy:
-            validated["OCCUPIER_compare"] = (
-                "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
-            )
+    else:
+        derived = occupier_compare_from_legacy_key(config)
+        if derived is not None:
+            validated["OCCUPIER_compare"] = derived
+            fills = dict(validated.get("_alias_fills") or {})
+            fills["OCCUPIER_compare"] = derived
+            validated["_alias_fills"] = fills
 
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)
@@ -4014,7 +4202,13 @@ def validate_control_config(config: MutableMapping[str, Any], *,
     errors.extend(_aux_ri_findings(validated)[0])
     # Values the checks above do not refuse but a reader or ORCA would not
     # take as meant: warnings, each one once per process.
-    for note in control_value_notes(validated):
+    # The ESD list checks show on the Submit tab under ESD (config.get_esd_hints);
+    # the E_ref note reads the lines as written, before defaults are filled.
+    run_start_notes = control_value_notes(validated) + esd_list_notes(validated)
+    eref_note = eref_precedence_note(config)
+    if eref_note:
+        run_start_notes.append(eref_note)
+    for note in run_start_notes:
         if note not in _LOGGED_NOTES:
             _LOGGED_NOTES.add(note)
             logger.warning("CONTROL validation: %s", note)

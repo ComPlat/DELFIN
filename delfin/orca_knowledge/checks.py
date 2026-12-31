@@ -56,11 +56,26 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
+# Versions are compared where every ORCA version is read (versions.py).
+from .versions import holds_without_version, in_range
+
 #: Numeric comparison operators accepted by ``mult``/``charge`` conditions.
 _OPS = (">=", "<=", "==", ">", "<")
 
 _BLOCK_OPTION = re.compile(r"^[a-z][a-z0-9_-]*$")
 _ID_SHAPE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,119}$")
+
+#: Separators a functional name may hide: ``control_validator`` canonicalises
+# LC-B3LYP / LC_B3LYP / "LC B3LYP" and M06-2X / M062X to one functional
+# (``_FUNCTIONALS_NOSEP``), so an input may spell it either way and the
+# accusation must not depend on the spelling.
+_NOSEP = re.compile(r"[-_\s]")
+
+
+def _nosep(word: str) -> str:
+    """``word`` without the separators a functional spelling may vary in."""
+    return _NOSEP.sub("", str(word or "").strip().lower())
+
 
 # Element symbol -> d/f family of the periodic table (period families only;
 # main-group elements are named by symbol in conditions, not by family).
@@ -83,24 +98,6 @@ RELATION_KEYS = ("requires", "conflicts_with", "supersedes", "see_also")
 
 
 # ---------------------------------------------------------------- conditions
-
-def _version_tuple(version: str) -> tuple[int, ...]:
-    parts = []
-    for piece in str(version).strip().split("."):
-        m = re.match(r"\d+", piece)
-        if not m:
-            raise ValueError(f"not a version number: {version!r}")
-        parts.append(int(m.group(0)))
-    return tuple(parts or [0])
-
-
-def _compare_version(left: str, op: str, right: str) -> bool:
-    a, b = _version_tuple(left), _version_tuple(right)
-    n = max(len(a), len(b))
-    a += (0,) * (n - len(a))
-    b += (0,) * (n - len(b))
-    return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b, "==": a == b}[op]
-
 
 def _compare_int(left: Any, op: str, right: int) -> bool:
     if not isinstance(left, int):
@@ -242,24 +239,9 @@ def _eval(cond: Any, calc: dict, _path: str = "applies") -> bool:
         if version is None:
             # No version stated: the calc could be any version. Conservative:
             # true only when the range is not an upper bound.
-            return _versionless_ok(value)
-        return all(_compare_version(str(version), op, rhs)
-                   for op, rhs in (re.match(r"^(>=|<=|==|>|<)(.+)$", p).groups()
-                                   for p in value.replace(" ", "").split(",")))
+            return holds_without_version(value)
+        return in_range(str(version), value)
     raise ValueError(f"{_path}: unknown condition key {key!r}")
-
-
-def _versionless_ok(range_expr: str) -> bool:
-    """True when the range holds for *some* version we cannot pin down -- a
-    calc without a version is treated as "unknown", and a condition is true
-    only if it cannot be excluded for any version (i.e. its upper bounds are
-    open). Conservative: '>=6.0' -> True, '>=6.0,<7' -> True (most versions
-    fit), '<6.0' -> False."""
-    for op, rhs in (re.match(r"^(>=|<=|==|>|<)(.+)$", p).groups()
-                    for p in range_expr.replace(" ", "").split(",")):
-        if op in ("<", "<=", "=="):
-            return False
-    return True
 
 
 def applies(card: dict, calc: dict) -> bool:
@@ -347,6 +329,27 @@ def _pairs(entries: Any) -> list[list[str]] | None:
     return out
 
 
+def forbids_detail(card: dict, keyword: str) -> str:
+    """The detail for one forbidden-keyword hit.
+
+    Dispersion cards carry the executable pairing decision
+    (``delfin.orca_knowledge.dispersion_cards``): the detail is that
+    module's verdict for the functional named by ``keyword``, so the
+    finding states the parameter gap instead of restating the keyword.
+    An unknown dispersion keyword raises there and propagates -- fail
+    closed, the same contract ``evaluate_check`` gives malformed
+    conditions. Every other card keeps the generic detail.
+    """
+    if str(card.get("topic") or "") != "dispersion":
+        return f"forbidden keyword {keyword} is set"
+    from .dispersion_cards import _applies_keyword, pairing_finding
+
+    dispersion_kw = _applies_keyword(card.get("applies") or {})
+    if not dispersion_kw:
+        return f"forbidden keyword {keyword} is set"
+    return pairing_finding(keyword, dispersion_kw)
+
+
 def evaluate_check(card: dict, calc: dict) -> list[dict]:
     """The findings of one card's ``check`` against ``calc``.
 
@@ -376,8 +379,9 @@ def evaluate_check(card: dict, calc: dict) -> list[dict]:
         if kw.lower() not in keywords:
             finding(f"required keyword {kw} is not set")
     for kw in check.get("forbids_keyword") or []:
-        if kw.lower() in keywords:
-            finding(f"forbidden keyword {kw} is set")
+        if kw.lower() in keywords or any(
+                _nosep(k) == _nosep(kw) for k in keywords):
+            finding(forbids_detail(card, kw))
     pairs = _pairs(check.get("requires_block_option") or []) or []
     for block, option in pairs:
         if option not in (blocks.get(block) or {}):

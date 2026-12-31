@@ -58,6 +58,7 @@ from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+from .wtlock import lock_member_worktree, unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
@@ -1281,7 +1282,10 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
     ``landcheck.drop_worktree`` makes for exactly this leftover), then attach
     the member's existing branch when it has one -- its commits are its work
     and are not thrown away by starting the branch afresh -- else create it.
+    A LOCKED registration survives ``prune`` even with its directory missing,
+    so the harness lock is lifted first -- see ``wtlock``.
     """
+    unlock_member_worktree(repo, wt, _git)
     try:
         _git(repo, "worktree", "prune")
     except (subprocess.CalledProcessError, OSError):
@@ -1303,6 +1307,11 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     base = str(task.get("base") or "origin/main")
     if not wt.exists():
         _worktree_back(repo, wt, branch, base)
+    # Lock the worktree the harness made, so no git command can delete its
+    # registration while a member works in it. The cage
+    # (api_client._member_git_binds) is the control, this is the belt. See
+    # ``wtlock.lock_member_worktree`` for the measured detail.
+    lock_member_worktree(repo, wt, run, tid, _git)
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")

@@ -14,12 +14,49 @@ from ..utils import (
     get_git_commit_info,
 )
 from ..esd_results import ESDSummary, ISCResult, isc_total_note, observed_isc_rate, sublevel_rates
+from ..common.logging import get_logger
+from ..imag import imaginary_mode_mark
+from .occupier_reports import output_spin_coupled_note
+
+logger = get_logger(__name__)
+
+
+#: The outputs whose Gibbs free energies the redox potentials are computed
+#: from (workflows/pipeline.py, compute_summary).
+_REDOX_STATE_OUTPUTS = ("initial.out", "ox_step_1.out", "ox_step_2.out", "ox_step_3.out",
+                        "red_step_1.out", "red_step_2.out", "red_step_3.out")
 
 
 def _not_a_result(record) -> str:
     """The line's end for a rate that is not a result (esd_results sets ``problem``)."""
     problem = getattr(record, "problem", None)
     return f"  [NOT A RESULT: {problem}]" if problem else ""
+
+
+def _minimum_flag_block(output_dir: Path) -> str:
+    """The run's not-a-verified-minimum notes, one line per flagged stage.
+
+    Reads ``minimum_flags.json``, the record the classic/manual workflow writes
+    per step (delfin/workflows/engine/verified_minimum.py).  The values stay
+    in the report -- this says which structure they stand on, per the
+    2026-12-26 decision (flag, keep).  No record, or a run without classic
+    steps, adds nothing.
+    """
+    from delfin.workflows.engine.verified_minimum import read_record
+
+    lines = []
+    for stage_name, stage in sorted(read_record(Path(output_dir)).items()):
+        if not isinstance(stage, dict):
+            continue
+        if not stage.get("verified") and stage.get("note"):
+            lines.append(f"  ! {stage['note']}")
+        inherited = stage.get("inherited_note")
+        if inherited:
+            lines.append(f"  ! {stage_name} stands downstream of a flagged structure: {inherited}")
+    if not lines:
+        return ""
+    return ("STRUCTURES WITHOUT A VERIFIED MINIMUM (values kept; not skipped):\n"
+            + "\n".join(sorted(set(lines))))
 
 
 def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, E_ox_3,
@@ -212,6 +249,25 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
         "E_ref": (fmt_num(E_ref) if E_ref is not None else "need to be referenced!"),
     }
     calculated_block = format_block(calculated_properties)
+    # Every G the potentials are computed from that comes from a structure
+    # with an imaginary mode is named, with the mode (a mark, no change).
+    imag_marks = []
+    for state_out in _REDOX_STATE_OUTPUTS:
+        mark = imaginary_mode_mark(output_dir / state_out, config)
+        if mark:
+            imag_marks.append(f"G({state_out[:-4]}){mark}")
+    if imag_marks and calculated_block:
+        calculated_block += "\n" + "\n".join(imag_marks)
+    # A state computed as a pure spin state whose excess <S^2> looks like one
+    # antiparallel coupled pair (T16) is named, with the excess (a mark, no change).
+    coupled_marks = []
+    for state_out in _REDOX_STATE_OUTPUTS:
+        note = output_spin_coupled_note(output_dir / state_out)
+        if note:
+            coupled_marks.append(f"{state_out[:-4]}: {note}")
+            logger.warning("DELFIN.txt: %s %s", state_out[:-4], note)
+    if coupled_marks:
+        calculated_block = "\n".join(([calculated_block] if calculated_block else []) + coupled_marks)
 
     exp_pairs = [
         ("E_00", str(config.get("E_00_exp", "")).strip()),
@@ -278,7 +334,8 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
                 esd_lines.append("")  # Empty line
                 esd_lines.append("Gibbs Free Energies (Hartree):")
                 for state, gibbs in gibbs_data:
-                    esd_lines.append(f"  {state} = {fmt_hartree(gibbs)}")
+                    mark = imaginary_mode_mark(esd_summary.states[state].source, config)
+                    esd_lines.append(f"  {state} = {fmt_hartree(gibbs)}{mark}")
         if esd_summary.isc:
             if esd_lines:  # Add empty line before ISC section if there's already content
                 esd_lines.append("")
@@ -371,6 +428,9 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
                     esd_lines.append(f"  {transition} (mean) = {fmt_rate(record.rate_mean)}{detail}{_not_a_result(record)}")
         if esd_lines:
             sections.append("ESD:\n" + "\n".join(esd_lines))
+    flag_block = _minimum_flag_block(output_dir)
+    if flag_block:
+        sections.append(flag_block)
     middle = "\n\n".join(sections)
 
     # ---- write file ----------------------------------------------------------
