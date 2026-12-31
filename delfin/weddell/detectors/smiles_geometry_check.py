@@ -1117,4 +1117,44 @@ def ccdc_mapping(syms, P, smi):
     GM = isomorphism.GraphMatcher(Gc, Gs, node_match=lambda a, b: a["el"] == b["el"])
     if not GM.is_isomorphic():
         return None
+    if os.environ.get("WEDDELL2_MAP_ORDER_FREE", "0").strip() == "1":
+        return _ccdc_mapping_canonical(m, syms, P, Gc, Gs, GM, hv)
     return {sidx: cidx for cidx, sidx in GM.mapping.items()}
+
+
+def _ccdc_mapping_canonical(m, syms, P, Gc, Gs, GM, hv):
+    """WEDDELL2_MAP_ORDER_FREE: the ligand-map fallback keeps its role but takes the SAME tie rule as
+    the full-graph route -- among the bounded isomorphisms the one of smallest geometric cost, ties
+    broken by the canonical-rank / frame-position signature (REUSE find_ml_bond_length's cost and
+    signature, never a second copy).  Returns None when the count bound is reached (undecidable)."""
+    from delfin.weddell.detectors.find_ml_bond_length import (
+        _tie_signature, _canonical_ranks, _MAP_OF_BUDGET)
+    P = np.asarray(P, float)
+    ranks = _canonical_ranks(m)
+    best, best_key = None, None
+    n_tests = 0
+    for sig_map in GM.isomorphisms_iter():          # {crystal-heavy-idx: rdkit idx}
+        n_tests += 1
+        if n_tests > _MAP_OF_BUDGET:
+            return None                               # count bound reached: undecidable, not load-dependent
+        mp = {sidx: cidx for cidx, sidx in sig_map.items()}   # rdkit idx -> frame idx
+        cost = _map_geom_cost_from_mol(m, syms, P, mp)
+        key = (round(cost, 6), _tie_signature(mp, P, ranks))
+        if best_key is None or key < best_key:
+            best, best_key = mp, key
+    return best
+
+
+def _map_geom_cost_from_mol(mol, syms, P, mp):
+    """Geometric cost of a candidate map for an ALREADY-PARSED molecule (same rule as
+    find_ml_bond_length._map_geom_cost, which re-parses the SMILES; this avoids the second parse)."""
+    P = np.asarray(P, float)
+    cost = 0.0
+    for b in mol.GetBonds():
+        ai, aj = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        if ai not in mp or aj not in mp:
+            continue
+        ri = _strain_rcov(syms[mp[ai]])
+        rj = _strain_rcov(syms[mp[aj]])
+        cost += abs(float(np.linalg.norm(P[mp[ai]] - P[mp[aj]])) - (ri + rj))
+    return cost
