@@ -984,36 +984,61 @@ delfin chemdarwin run --oracle beta_hrs --budget 40 \
     --seed 7 --out runs/beta-ensemble
 ```
 
-The ensemble is deterministic (ETKDGv3 at the package's fixed seed, heavy
-atom RMSD pruning, force-field ordering so an ensemble of two starts at the
-same conformer an ensemble of eight does), one directory per conformer for
-the reason there is one per structure — xtb reads the restart file it finds
-where it runs — and ONE oracle call per molecule: the budget counts
-molecules, not programs, so `--budget 40` means the same thing at one
-conformer and at eight.
+The ensemble is deterministic — ETKDGv3 at the package's fixed seed on the
+CANONICAL SMILES, heavy-atom RMSD pruning, force-field ordering so that the
+first conformer of a run is its relaxed, lowest-energy member. The ordering
+does **not** make an ensemble of two a prefix of an ensemble of eight:
+asking for more conformers samples more of the surface and a lower member
+found there takes first place, so two sizes are two samples (measured on
+pentane and on the dibutylamino chromophore: a different first geometry at
+two and at eight). Each conformer gets its own directory, for the reason
+each structure does — xtb reads the restart file it finds where it runs —
+and the evidence exporter copies all of them as that cell's
+`conformer_outcomes`.
+
+It is ONE oracle call per molecule: the budget counts molecules, not
+programs, so `--budget 40` means the same thing at one conformer and at
+twelve. An ensemble stopped partway — the calculation policy refusing a
+launch, or the seam skipping one, after earlier conformers answered — is
+scored on the conformers that answered, and the record says which one
+stopped it and why. The programs that ran did run; throwing their numbers
+away charged the budget nothing and let the next call run them again.
 
 ### Measured: what the ensemble costs and what it changes
 
-How many conformers a molecule HAS is a property of the molecule, not a
-setting. Twelve embeddings, pruned at three thresholds (RDKit 2026.03.5):
+The protocol for every number in this section: twelve conformers requested
+(`--conformers 12`) on the canonical SMILES, RDKit 2026.03.5, beta_HRS in
+1e-30 esu over the same xtb → xtb4stda → std2 chain as every other number
+in this document, four cores. The requested count and the threshold are
+both part of the protocol: a different request samples a different set, and
+the canonical form is what a run embeds, so a table measured on the input
+string is not the table a run reproduces.
+
+How many conformers a molecule HAS is then a property of the molecule, not
+a setting:
 
 | molecule | 0.5 Å | 0.25 Å | 0.1 Å |
 | --- | --- | --- | --- |
 | DANS (the seed) | 1 | 1 | 1 |
 | thiobarbituric acceptor | 2 | 4 | 5 |
-| diphenylamino donor | 3 | 4 | 8 |
+| diphenylamino donor | 5 | 7 | 7 |
 | dibutylamino donor | 10 | 12 | 12 |
+| hexyloxy nitrostilbene | 12 | 12 | 12 |
 
-And what the ensemble then measures (beta_HRS, 1e-30 esu, same chain as
-every other number here, four cores):
+And what the ensemble measures at the default threshold (0.5 Å):
 
 | molecule | conformers | lowest | highest | spread | cost |
 | --- | --- | --- | --- | --- | --- |
-| DANS (the seed) | 1 | 231.33 | 231.33 | 0.0 % | 1.9 s |
-| thiobarbituric acceptor | 4 | 625.67 | 633.06 | 1.2 % | 18.4 s |
-| diphenylamino donor | 5 | 309.73 | 315.83 | 1.9 % | 17.2 s |
-| dibutylamino donor | 8 | 246.75 | 261.33 | 5.6 % | 31.3 s |
-| hexyloxy nitrostilbene | 10 | 78.78 | 81.34 | 3.1 % | 22.6 s |
+| DANS (the seed) | 1 | 231.33 | 231.33 | 0.0 % | 1.8 s |
+| thiobarbituric acceptor | 2 | 625.67 | 629.26 | 0.6 % | 8.4 s |
+| diphenylamino donor | 5 | 309.73 | 315.83 | 1.9 % | 17.7 s |
+| dibutylamino donor | 10 | 236.55 | 261.35 | 9.5 % | 34.6 s |
+| hexyloxy nitrostilbene | 12 | 78.78 | 81.79 | 3.7 % | 25.9 s |
+
+At 0.1 Å the finer sample moves the extremes by about a per cent and the
+conclusions not at all: the thiobarbituric acceptor keeps five conformers
+over 625.67-633.06 (1.2 %), the dibutylamino donor twelve over
+236.55-261.77 (9.6 %), and the other three rows are unchanged.
 
 Four things this says, and the fourth is the one that matters:
 
@@ -1021,19 +1046,22 @@ Four things this says, and the fourth is the one that matters:
    embeddings at every threshold tried. The single-conformer numbers in the
    tables above are not an approximation for it — there is nothing else to
    average.
-2. **A conjugated change moves beta by tens of per cent; a conformer moves
-   it by a few.** The isostere ladder spans 63 to 622 (a factor of ten)
-   while the widest ensemble here spans 5.6 %. So the published rankings in
-   this document survive their own caveat — which is a measurement, not a
+2. **A conjugated change moves beta by a factor; a conformer moves it by
+   per cent.** The isostere ladder spans 63 to 622 — a factor of ten —
+   while the widest ensemble here spans 9.5 %. So the published rankings in
+   this document survive their own caveat, which is a measurement, not a
    hope, and is what the caveat was there to find out.
-3. **Flexibility lives in the alkyl chains, not in the chromophore.** The
-   two molecules with the widest spread are the two with saturated chains;
-   the rigid acceptors and the aryl donors stay inside 2 %.
-4. **Two molecules within a few per cent of each other are not told apart
-   by one conformer each.** That is the rule this measurement buys: a
-   difference above ~6 % between flexible molecules is a difference between
-   molecules, and one below it is a difference between geometries until an
-   ensemble says otherwise.
+3. **Flexibility lives in the saturated chains, not in the chromophore.**
+   The two widest spreads belong to the two molecules with alkyl chains
+   (9.5 % and 3.7 %); the rigid acceptor and the aryl donor stay inside
+   2 %, and the seed has no spread at all.
+4. **Two chain-bearing molecules within about ten per cent of each other
+   are not told apart by one conformer each.** That is the rule this
+   measurement buys, and it is the reason to spend the ensemble: a
+   difference wider than the spread of the molecules being compared is a
+   difference between molecules, and one inside it is a difference between
+   geometries until an ensemble says otherwise. For rigid chromophores the
+   same rule costs nothing — their spread is under 2 %.
 
 The geometry source itself moves the number less than the conformers do. The
 ensemble path embeds with ETKDGv3 and relaxes with MMFF, the single-conformer

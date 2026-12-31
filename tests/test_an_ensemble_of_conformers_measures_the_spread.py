@@ -280,8 +280,17 @@ def test_the_policy_judges_every_conformer_launch(tmp_path):
     assert decision["launches"] == len(calls)
 
 
-def test_a_refused_conformer_names_itself_in_the_refusal(tmp_path):
-    """The run has to be able to say WHICH launch the policy stopped."""
+def test_a_refusal_after_a_measured_conformer_keeps_what_it_measured(
+        tmp_path):
+    """A truncated ensemble is fewer geometries measured, not none.
+
+    Measured on the first version of this code: a policy that refused
+    conformer 2 of 3 raised before the value of conformer 1 was kept, so
+    the run recorded no measurement, the budget was charged nothing -- and
+    the next call launched the same program again, for free, because
+    nothing was cached. The programs that ran did run; their numbers are
+    real and the budget owes them.
+    """
     calls: list = []
 
     def gate(geometry, work_dir):
@@ -289,12 +298,39 @@ def test_a_refused_conformer_names_itself_in_the_refusal(tmp_path):
 
     oracle = XtbGapOracle(runner=_runner(calls), work_root=tmp_path,
                           conformers=3, conformer_prune_rms=0.1, gate=gate)
-    with pytest.raises(OracleUnavailable) as exc:
-        oracle.score(Candidate(FLEXIBLE))
-    assert "conformer 2" in str(exc.value)
+    budgeted = BudgetedOracle(oracle, budget=4)
+    assert budgeted.score(Candidate(FLEXIBLE)) == 1.0
+    assert len(calls) == 1, "the refused launches must not have run"
+    key = next(iter(oracle.conformer_values))
+    assert oracle.conformer_values[key] == [1.0]
+    assert any("conformer 2" in reason
+               for reason in oracle.conformer_failures[key])
     decision = next(iter(oracle.policy_decisions.values()))
     assert decision["admitted"] is False
     assert decision["conformer"] == 2
+    assert decision["launches_admitted"] == 1
+    # And the measurement is charged and cached, so a repeat is free
+    # because it is a cache hit, not because it was never counted.
+    assert budgeted.used == 1
+    budgeted.score(Candidate(FLEXIBLE))
+    assert budgeted.hits == 1 and len(calls) == 1
+
+
+def test_a_refusal_of_the_first_launch_leaves_the_molecule_unmeasured(
+        tmp_path):
+    """Nothing ran, so there is nothing to score: unavailable, by name."""
+    calls: list = []
+
+    def gate(geometry, work_dir):
+        return "over the wall limit"
+
+    oracle = XtbGapOracle(runner=_runner(calls), work_root=tmp_path,
+                          conformers=3, conformer_prune_rms=0.1, gate=gate)
+    with pytest.raises(OracleUnavailable) as exc:
+        oracle.score(Candidate(FLEXIBLE))
+    assert "conformer 1" in str(exc.value)
+    assert calls == []
+    assert oracle.conformer_values == {}
 
 
 def test_an_ensemble_costs_the_budget_one_candidate(tmp_path):
@@ -402,3 +438,189 @@ def test_the_command_line_hands_the_ensemble_to_the_oracle():
     assert args.conformers == 5
     assert args.conformer_combine == "median"
     assert args.conformer_rms == 0.2
+
+
+def _run_with(oracle, seeds, **config):
+    """Execute a run whose registered xtb_gap IS *oracle*."""
+    import delfin.chemdarwin.registry as registry
+
+    monkeyed = dict(registry.ORACLES)
+    registry.ORACLES["xtb_gap"] = oracle
+    try:
+        return Run(RunConfig(seed=1, budget=2, oracle="xtb_gap",
+                             seeds=seeds, **config)).execute()
+    finally:
+        registry.ORACLES.clear()
+        registry.ORACLES.update(monkeyed)
+
+
+def test_the_evidence_carries_every_conformer_of_an_ensemble(tmp_path):
+    """The exported evidence must not say "one outcome" about eight.
+
+    Measured on the first version of this code: the ensemble wrote its
+    geometries one directory deeper than the exporter looked, so an
+    eight-conformer run exported an EMPTY conformer_outcomes list and the
+    record then stated "conformer sensitivity unknown from one outcome"
+    about a run that had measured eight of them.
+    """
+    from delfin.chemdarwin.evidence import (read_candidate_evidence,
+                                            write_evidence)
+
+    calls: list = []
+    oracle = XtbGapOracle(runner=_runner(calls), work_root=tmp_path,
+                          conformers=4, conformer_prune_rms=0.1)
+    record = _run_with(oracle, [FLEXIBLE], work_root=tmp_path)
+    manifest_path = write_evidence(record, tmp_path)
+    opened = read_candidate_evidence(manifest_path.parent,
+                                     record["best"]["smiles"])
+    outcomes = opened["conformer_outcomes"]
+    measured = record["conformer_ensemble"]["measured"][
+        record["best"]["smiles"]]["conformers"]
+    assert len(outcomes) == measured >= 2, (
+        f"{measured} conformers measured, {len(outcomes)} exported")
+    assert opened["statements"]["conformer_sensitive"]["sensitive"] is True
+    assert opened["coordinates"]["final"]
+
+
+def test_a_reused_oracle_does_not_lend_its_history_to_the_next_run(
+        tmp_path):
+    """A record names what THIS run measured, and nothing else.
+
+    The registry holds oracle instances as well as classes, so the same
+    oracle can serve two runs. Measured: a run over ethanol alone reported
+    the ensemble of the flexible molecule a previous run had measured.
+    """
+    oracle = XtbGapOracle(runner=_runner([]), work_root=tmp_path,
+                          conformers=3, conformer_prune_rms=0.1)
+    first = _run_with(oracle, [FLEXIBLE], work_root=tmp_path)
+    second = _run_with(oracle, ["CCCCCC"], work_root=tmp_path)
+    assert FLEXIBLE in first["conformer_ensemble"]["measured"]
+    assert FLEXIBLE not in second["conformer_ensemble"]["measured"], (
+        "the second run reported a molecule it never measured: "
+        f"{list(second['conformer_ensemble']['measured'])}")
+
+
+def test_the_record_keeps_every_conformer_value_it_combined(tmp_path):
+    """A combination a reader cannot check is a number to be trusted.
+
+    The doc says the mean and the median can be checked against the
+    per-conformer numbers in the record. They can only be checked if the
+    record carries them.
+    """
+    oracle = XtbGapOracle(
+        runner=_runner([], values={1: 1.0, 2: 2.0, 3: 9.0}),
+        work_root=tmp_path, conformers=3, conformer_combine="mean",
+        conformer_prune_rms=0.1)
+    record = _run_with(oracle, [FLEXIBLE], work_root=tmp_path)
+    measured = record["conformer_ensemble"]["measured"][FLEXIBLE]
+    assert len(measured["values"]) == measured["conformers"]
+    scored = [call["value"] for call in record["oracle_calls"]
+              if call["smiles"] == FLEXIBLE and not call["cached"]]
+    assert scored and abs(
+        scored[0] - sum(measured["values"]) / len(measured["values"])) < 1e-9
+
+
+def test_the_guard_refuses_an_ensemble_the_registry_handed_it(tmp_path):
+    """The refusal asks the oracle, not only the options.
+
+    Measured: a registered instance built with conformers of its own went
+    straight past an options-only check and was guarded anyway -- one
+    geometry judged, another scored.
+    """
+    import delfin.chemdarwin.registry as registry
+
+    oracle = XtbGapOracle(runner=_runner([]), work_root=tmp_path,
+                          conformers=3, conformer_prune_rms=0.1)
+    monkeyed = dict(registry.ORACLES)
+    registry.ORACLES["xtb_gap"] = oracle
+    try:
+        with pytest.raises(ValueError) as exc:
+            Run(RunConfig(seed=1, budget=2, oracle="xtb_gap",
+                          seeds=[FLEXIBLE], work_root=tmp_path,
+                          gap_floor_ev=0.5))
+        assert "--conformers" in str(exc.value)
+    finally:
+        registry.ORACLES.clear()
+        registry.ORACLES.update(monkeyed)
+
+
+def test_a_molecule_mmff_cannot_describe_falls_back_to_uff(tmp_path):
+    """RDKit reports "no parameters" as a code, not as an exception.
+
+    Measured: ``MMFFOptimizeMoleculeConfs`` answers ``(-1, -1.0)`` per
+    conformer for B(O)O. Reading that -1.0 as an energy ordered the
+    ensemble by a tie of sentinels and never reached the UFF fallback,
+    which parameterises this molecule and relaxes it to -0.1616 kcal/mol.
+    """
+    from unittest.mock import patch
+
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    from delfin.chemdarwin.conformers import _ordered_by_force_field
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("B(O)O"))
+    params = AllChem.ETKDGv3()
+    params.randomSeed = 0xF00D
+    ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=2, params=params))
+    assert not AllChem.MMFFHasAllMoleculeParams(mol)
+    assert AllChem.UFFHasAllMoleculeParams(mol)
+    with patch.object(AllChem, "UFFOptimizeMoleculeConfs",
+                      wraps=AllChem.UFFOptimizeMoleculeConfs) as uff:
+        order = _ordered_by_force_field(mol, ids)
+    assert uff.call_count == 1, "the UFF fallback was never reached"
+    assert sorted(order) == sorted(ids)
+
+
+def test_two_ensemble_sizes_are_two_samples_not_a_prefix(tmp_path):
+    """The honest version of the ordering claim, pinned.
+
+    An earlier docstring said the force-field order makes an ensemble of
+    two start at the same conformer an ensemble of eight does. It does not:
+    asking for more conformers samples more of the surface, and a lower
+    member found there takes first place. The claim is gone from the doc;
+    this keeps it from coming back.
+    """
+    two = embed_conformers("CCCCC", tmp_path / "two", "p", count=2,
+                           prune_rms=0.1)
+    eight = embed_conformers("CCCCC", tmp_path / "eight", "p", count=8,
+                             prune_rms=0.1)
+    assert len(eight) > len(two)
+    assert (two[0].read_text(encoding="utf-8")
+            != eight[0].read_text(encoding="utf-8")), (
+        "if this ever holds, the ensemble sizes really are nested and the "
+        "doc may say so again")
+
+
+def test_a_force_field_that_did_not_converge_does_not_set_the_order():
+    """A non-zero status is not an energy, whatever number follows it.
+
+    RDKit answers ``(status, energy)`` per conformer, and reports "no
+    parameters for this molecule" as ``(-1, -1.0)`` -- a perfectly finite
+    number that is not an energy. Reading it as one ordered the ensemble by
+    a tie of sentinels and skipped the fallback. Here the parameter check
+    is forced to pass and the optimiser to answer that status, which is the
+    case a real molecule reaches when a conformer fails to converge.
+    """
+    from unittest.mock import patch
+
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    from delfin.chemdarwin.conformers import _ordered_by_force_field
+
+    mol = Chem.AddHs(Chem.MolFromSmiles("CCCCC"))
+    params = AllChem.ETKDGv3()
+    params.randomSeed = 0xF00D
+    ids = list(AllChem.EmbedMultipleConfs(mol, numConfs=3, params=params))
+    assert len(ids) >= 2
+    with patch.object(AllChem, "MMFFHasAllMoleculeParams",
+                      return_value=True), \
+            patch.object(AllChem, "MMFFOptimizeMoleculeConfs",
+                         return_value=[(-1, -1.0)] * len(ids)), \
+            patch.object(AllChem, "UFFOptimizeMoleculeConfs",
+                         wraps=AllChem.UFFOptimizeMoleculeConfs) as uff:
+        order = _ordered_by_force_field(mol, ids)
+    assert uff.call_count == 1, (
+        "a force field that answered a failure status still set the order")
+    assert sorted(order) == sorted(ids)

@@ -222,9 +222,14 @@ def _measured_over_an_ensemble(candidate: Candidate, *, seam, geometries_of,
     and the record says how many did not, so nobody has to guess whether a
     number came from five conformers or from one.
 
-    An ensemble where EVERY conformer failed is an OracleFailure, and a
-    seam that cannot measure at all (SKIPPED) stays OracleUnavailable: the
-    distinction the single-geometry path makes is the same here.
+    An ensemble where EVERY conformer failed is an OracleFailure, and one
+    where nothing could be measured at all -- the seam SKIPPED, or the
+    calculation policy refused the very first launch -- stays
+    OracleUnavailable: the distinction the single-geometry path makes is
+    the same here. An ensemble STOPPED partway, by a refusal or a skip
+    after some conformers answered, is scored on the ones that answered,
+    because their programs ran and their numbers are real; what stopped it
+    is in *failures* beside them.
     """
     key = canonical(candidate.smiles)
     if key is None:
@@ -237,6 +242,7 @@ def _measured_over_an_ensemble(candidate: Candidate, *, seam, geometries_of,
     geometries = geometries_of(key)
     measured: list[float] = []
     reasons: list[str] = []
+    stopped = ""
     for position, geometry in enumerate(geometries, start=1):
         if gate is not None:
             refused = gate(geometry, geometry.parent)
@@ -245,29 +251,45 @@ def _measured_over_an_ensemble(candidate: Candidate, *, seam, geometries_of,
                     "admitted": False,
                     "reason": str(refused),
                     "conformer": position,
+                    "launches_admitted": position - 1,
                 }
-                raise OracleUnavailable(
+                stopped = (
                     f"the calculation policy refused the {launch} for "
                     f"conformer {position} of {len(geometries)}: {refused}")
+                break
         result = seam.measure(geometry.parent, geometry=geometry)
         if result.status is StepStatus.SKIPPED:
-            raise OracleUnavailable(result.error or nothing)
+            stopped = result.error or nothing
+            break
         if result.status is not StepStatus.SUCCESS or result.value is None:
             reasons.append(f"conformer {position}: {result.error or nothing}")
             continue
         measured.append(float(result.value))
-    if gate is not None and geometries:
-        decisions[key] = {
-            "admitted": True,
-            "reason": "admitted by the calculation policy",
-            "launches": len(geometries),
-        }
-    values[key] = list(measured)
-    if reasons:
-        failures[key] = list(reasons)
-    if not measured:
-        raise OracleFailure("; ".join(reasons) or nothing)
-    return combine(measured, combination)
+    else:
+        if gate is not None and geometries:
+            decisions[key] = {
+                "admitted": True,
+                "reason": "admitted by the calculation policy",
+                "launches": len(geometries),
+            }
+    # Written BEFORE any raise: the programs that already ran did run, and
+    # an exception that threw their numbers away left the run with no
+    # record of them and the budget uncharged -- so a repeat launched them
+    # again for free (measured on a policy that refused conformer 2 of 3:
+    # one launch, budget_used 0, no cached answer, and the same launch on
+    # the next call).
+    if measured:
+        values[key] = list(measured)
+    if reasons or stopped:
+        failures[key] = list(reasons) + ([stopped] if stopped else [])
+    if measured:
+        # Scored on the conformers that answered. A truncated ensemble is a
+        # measurement of fewer geometries, not of nothing: the record says
+        # how many answered, which conformer stopped it and why.
+        return combine(measured, combination)
+    if stopped:
+        raise OracleUnavailable(stopped)
+    raise OracleFailure("; ".join(reasons) or nothing)
 
 
 class _GeometryMeasured:
@@ -640,11 +662,11 @@ class BetaHrsOracle(_GeometryMeasured):
         property_name: forwarded unchanged.
 
     Conformers: one by default, several on request. MEASURED over the
-    ensemble (beta_HRS, 1e-30 esu): the seed DANS keeps one conformer out of
-    twelve embeddings at any pruning threshold, a thiobarbituric acceptor
-    spreads 1.2 % over four, a dibutylamino donor 5.6 % over eight -- so the
-    conformer moves beta by a few per cent where a conjugated change moves
-    it by a factor. NOT built here: a thermal average (it needs each
+    ensemble (beta_HRS, 1e-30 esu, twelve requested, pruned at 0.5 A): the
+    seed DANS keeps ONE conformer at every threshold tried, a thiobarbituric
+    acceptor spreads 0.6 % over two, a dibutylamino donor 9.5 % over ten --
+    so the conformer moves beta by per cent where a conjugated change moves
+    it by a factor, and the spread sits in the saturated chains. NOT built here: a thermal average (it needs each
     conformer's energy from this same chain), a solvent model, and
     vibrational contributions. All three move a measured beta, and a
     foundation that claimed them without running them would be claiming more

@@ -122,7 +122,12 @@ def _guarded(oracle, config: "RunConfig"):
     """
     if config.gap_floor_ev is None:
         return oracle
-    if int(config.oracle_options.get("conformers", 1) or 1) > 1:
+    if (int(config.oracle_options.get("conformers", 1) or 1) > 1
+            or int(getattr(oracle, "conformers", 1) or 1) > 1):
+        # Asked of the CONSTRUCTED oracle as well as of the options: a
+        # registered instance built with conformers of its own (which
+        # _build_oracle supports, and the tests use) carried an ensemble
+        # past an options-only check and was guarded anyway.
         # Refused, not quietly mismatched. The guard judges a molecule by
         # one geometry while the ensemble measures several, so a molecule
         # whose best conformer is the artefact and whose others are sound
@@ -154,7 +159,7 @@ def _guarded(oracle, config: "RunConfig"):
                                floor=config.gap_floor_ev)
 
 
-def _ensemble_record(oracle) -> dict:
+def _ensemble_record(oracle, measured_here=None) -> dict:
     """What the run measured per molecule when it measured conformers.
 
     The combination turns several numbers into one, and a record that kept
@@ -163,6 +168,12 @@ def _ensemble_record(oracle) -> dict:
     number is a property of the molecule; a spread of a factor says it is a
     property of the geometry, and the comparison with another molecule
     measured on one conformer means less than it looks.
+
+    Scoped to *measured_here*, the canonical SMILES THIS run measured: an
+    oracle instance reused by a second run still holds the first run's
+    conformer values, and a record that copied its whole state claimed
+    molecules the run never saw (measured: a run over ethanol alone reported
+    the ensemble of the flexible molecule a previous run had measured).
 
     Empty for a single-conformer run, so the key stays out of its record.
     """
@@ -174,11 +185,18 @@ def _ensemble_record(oracle) -> dict:
     for smiles, numbers in sorted(values.items()):
         if not numbers:
             continue
+        if measured_here is not None and smiles not in measured_here:
+            continue
         low = min(numbers)
         high = max(numbers)
         reference = max(abs(low), abs(high))
         measured[smiles] = {
             "conformers": len(numbers),
+            # Every value, in the order the conformers were measured, so a
+            # reader can check the combination instead of trusting it: a
+            # record that kept only the extremes could not be audited
+            # against the mean or the median it reported.
+            "values": [float(number) for number in numbers],
             "lowest": low,
             "highest": high,
             "spread_percent": (100.0 * (high - low) / reference
@@ -186,7 +204,8 @@ def _ensemble_record(oracle) -> dict:
         }
     failed = {smiles: list(reasons) for smiles, reasons
               in sorted((getattr(oracle, "conformer_failures", {})
-                         or {}).items())}
+                         or {}).items())
+              if measured_here is None or smiles in measured_here}
     return {
         "conformers": count,
         "combine": getattr(oracle, "conformer_combine", None),
@@ -877,7 +896,11 @@ class Run:
         guard = (self.oracle.oracle
                  if isinstance(self.oracle.oracle, DomainGuardedOracle)
                  else None)
-        ensemble = _ensemble_record(self.oracle.oracle)
+        # Only what THIS run measured: the oracle may be an instance a
+        # previous run used (the registry holds instances too).
+        measured_here = {key for call in self.oracle.calls
+                         if (key := canonical(call.smiles)) is not None}
+        ensemble = _ensemble_record(self.oracle.oracle, measured_here)
         out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,

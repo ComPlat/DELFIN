@@ -21,6 +21,7 @@ property is measured with.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from statistics import fmean, median
 
@@ -84,16 +85,37 @@ def xyz_block(mol, conf_id: int = -1) -> str:
 
 
 def _ordered_by_force_field(mol, ids: list[int]) -> list[int]:
-    """*ids* ordered by MMFF (or UFF) energy, lowest first.
+    """*ids* ordered by force-field energy, lowest first.
 
-    The order is what makes an ensemble of two comparable with an ensemble
-    of five: both start at the same conformer. When neither force field is
-    parameterised for the molecule the embedding order is kept, which is
+    The order makes the ensemble READABLE -- the first conformer of a run
+    is its relaxed, lowest-energy member -- and nothing more. It does NOT
+    make an ensemble of two a prefix of an ensemble of eight: asking for
+    more conformers samples more of the surface, and a lower one found
+    there takes first place (measured: pentane, and the dibutylamino
+    chromophore, give a different first geometry at two and at eight). An
+    ensemble is a sample at its own size, and two sizes are two samples.
+
+    MMFF is tried first and UFF second. RDKit reports "no parameters for
+    this molecule" as an OUTCOME CODE in each result, not as an exception:
+    ``MMFFOptimizeMoleculeConfs`` answers ``(-1, -1.0)`` per conformer for
+    a molecule it cannot parameterise. Reading that -1.0 as an energy
+    ordered every such molecule by a tie of sentinels and skipped the UFF
+    fallback that would have worked (measured on B(O)O, which UFF
+    parameterises and relaxes to -0.1616 kcal/mol). So the status code is
+    read, and a force field that did not converge for every conformer is
+    not used for the order.
+
+    When neither force field answers, the embedding order is kept, which is
     deterministic as well -- it is the seed that decides it.
     """
-    for optimise in (AllChem.MMFFOptimizeMoleculeConfs,
-                     AllChem.UFFOptimizeMoleculeConfs):
+    attempts = ((AllChem.MMFFHasAllMoleculeParams,
+                 AllChem.MMFFOptimizeMoleculeConfs),
+                (AllChem.UFFHasAllMoleculeParams,
+                 AllChem.UFFOptimizeMoleculeConfs))
+    for has_params, optimise in attempts:
         try:
+            if not has_params(mol):
+                continue
             results = optimise(mol, maxIters=400)
         except (ValueError, RuntimeError):
             continue
@@ -101,7 +123,11 @@ def _ordered_by_force_field(mol, ids: list[int]) -> list[int]:
         for position, outcome in enumerate(results):
             if position >= len(ids):
                 break
-            energies.append((float(outcome[1]), ids[position]))
+            status, energy = int(outcome[0]), float(outcome[1])
+            if status != 0 or not math.isfinite(energy):
+                energies = []
+                break
+            energies.append((energy, ids[position]))
         if energies:
             return [conf_id for _, conf_id in sorted(energies)]
     return list(ids)
