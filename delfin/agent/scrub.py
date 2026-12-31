@@ -156,13 +156,100 @@ _CHILD_ENV_DENIED_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 _URL_ENV_NAMES = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
                             "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL",
                             "NPM_CONFIG_REGISTRY"})
-_USERINFO_RE = re.compile(r"((?:^|\s)(?:[A-Za-z][\w+.-]*://)?)[^\s/@]+@")
+#: Where a URL authority, or a bare ``user:password@host`` token, ends: a
+#: path, query or fragment, whitespace, a quote, ``< >`` or a backslash
+#: (JSON's ``\/``). A comma or semicolon does not end it: both are legal in
+#: a password, and a host list (``http://u:p@h1,h2``) keeps its hosts.
+_AUTHORITY_END = "\\s/?#\"'`<>\\\\"
+#: The authority of every URL: after ``://`` or its JSON spelling ``:\/\/``.
+#: The authority stops before the next ``://``, so in
+#: ``http://a:b@h1,http://c:d@h2`` both URLs are seen. Every match starts at
+#: ``://`` and stops before the next one, so two matches never share a
+#: character and each character is read once: one pass, linear.
+_USERINFO_RE = re.compile(r":(//|\\/\\/)((?:[^:" + _AUTHORITY_END
+                          + r"]|:(?!//|\\/\\/))*)")
+#: A scheme-less token, as an env value spells a proxy
+#: (``HTTPS_PROXY=u:p@proxy:3128``): at the start of the text or after
+#: whitespace or a quote (characters a token cannot hold, so tokens never
+#: overlap), with an optional ``NAME=`` in front.
+_BARE_TOKEN_RE = re.compile(
+    r"(?:^|(?<=[\s\"'`]))([A-Za-z_][A-Za-z0-9_]*=)?([^" + _AUTHORITY_END
+    + r"]*@[^" + _AUTHORITY_END + r"]*)")
+#: What a bare token must hold after its ``@``: a host (a name or a
+#: bracketed IPv6 address), a numeric port at most, then the end, a list
+#: separator or a closing bracket. A container image digest
+#: (``image:1.2-slim@sha256:<hex>``) is no host and stays.
+_BARE_HOST_RE = re.compile(r"(?:\[[^\]]*\]|[\w%.-]+)(?::\d*)?(?:[,;)\]]|\Z)")
+_LIST_SEP_RE = re.compile(r"([,;])")
+
+
+def _strip_authority(seg: str, *, bare: bool) -> str:
+    """``seg`` (one authority, or a list of them) without its userinfo.
+
+    The userinfo of an item runs to the LAST ``@`` in it -- the ``@`` urllib
+    and curl split on, so a password holding a raw ``@`` goes whole. A
+    ``,`` or ``;`` starts a new item only where the text on both sides holds
+    an ``@``: ``u:p@h1;c:d@h2`` is two authorities, ``u:p;w@h`` one with a
+    ``;`` in its password, ``u:p@h1,h2`` one with a host list.
+
+    ``bare`` (no scheme in front): an item is stripped only when its
+    userinfo holds a ``:`` (a password), so an address (``a@b.c``), scp's
+    ``git@host:path`` and ``mailto:a@b.c`` stay, and only when a host
+    follows (:data:`_BARE_HOST_RE`), not an image digest."""
+    if "@" not in seg:
+        return seg
+    parts = _LIST_SEP_RE.split(seg)          # item, sep, item, sep, ...
+    # Pieces are collected and joined once per item: appending to a
+    # growing string would make a long list quadratic.
+    groups: list[list[str]] = [[parts[0]]]
+    has_at = "@" in parts[0]
+    seps: list[str] = []
+    for i in range(1, len(parts), 2):
+        nxt = parts[i + 1]
+        if has_at and "@" in nxt:
+            seps.append(parts[i])
+            groups.append([nxt])
+        else:
+            groups[-1] += [parts[i], nxt]
+            has_at = has_at or "@" in nxt
+    out = []
+    for k, pieces in enumerate(groups):
+        if k:
+            out.append(seps[k - 1])
+        item = "".join(pieces)
+        at = item.rfind("@")
+        if at < 0:
+            out.append(item)
+            continue
+        user, host = item[:at], item[at + 1:]
+        if bare:
+            name = user.split(":", 1)[0]
+            if (":" not in user or not name or "@" in name
+                    or name.lower() == "mailto"
+                    or not _BARE_HOST_RE.match(host)):
+                out.append(item)
+                continue
+        out.append(host)
+    return "".join(out)
 
 
 def without_userinfo(value: str) -> str:
-    """``value`` with every ``user:password@`` before a host removed
-    (``http://u:p@proxy:3128`` -> ``http://proxy:3128``)."""
-    return _USERINFO_RE.sub(r"\1", str(value))
+    """``value`` with the userinfo (``user:password@``) of every URL in it
+    removed, and nothing else changed:
+    ``http://u:p@proxy:3128`` -> ``http://proxy:3128``,
+    ``http://a:b@h1,http://c:d@h2`` -> ``http://h1,http://h2``.
+
+    Every scheme (``ssh``, ``ftp``, ``postgres``, ``git+ssh``) and a user
+    name without a password (``https://TOKEN@host``) are covered. A
+    scheme-less ``user:password@host`` token is stripped too; one without a
+    password (``a@b.c``, ``git@host:path``) is no credential and stays byte
+    for byte. Linear in the length of ``value``."""
+    text = _USERINFO_RE.sub(
+        lambda m: ":" + m.group(1) + _strip_authority(m.group(2), bare=False),
+        str(value))
+    return _BARE_TOKEN_RE.sub(
+        lambda m: (m.group(1) or "") + _strip_authority(m.group(2), bare=True),
+        text)
 
 
 @functools.lru_cache(maxsize=1)
