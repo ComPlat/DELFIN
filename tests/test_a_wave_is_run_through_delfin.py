@@ -163,9 +163,9 @@ def test_a_member_works_in_its_own_worktree_and_cannot_push(waves):
     assert out["started"] == ["a"]
     a = _wait_ended("r1", "a")
     wt = Path(a["worktree"])
-    assert a["branch"] == "wave/r1/a"
+    assert a["branch"] == "wave/r1/a/head"   # a new run: the per-member layout
     assert subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=wt,
-                          capture_output=True, text=True).stdout.strip() == "wave/r1/a"
+                          capture_output=True, text=True).stdout.strip() == "wave/r1/a/head"
     push = subprocess.run(["git", "config", "--get", "remote.origin.pushurl"], cwd=wt,
                           capture_output=True, text=True).stdout.strip()
     assert push == wave._PUSH_NOWHERE
