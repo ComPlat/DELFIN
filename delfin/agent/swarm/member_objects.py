@@ -178,52 +178,73 @@ def _regular(p: Path):
     return st if stat.S_ISREG(st.st_mode) else None
 
 
-def _copy_if_changed(src: Path, dst: Path) -> bool:
-    """Copy regular file ``src`` (no link followed) to ``dst`` when ``dst``
-    differs in size or modification time. True when copied."""
-    st = _regular(src)
-    if st is None:
+def _copy_if_changed(dfd: int, name: str, dst: Path, budget: list) -> bool:
+    """Copy regular file ``name`` of directory fd ``dfd`` (no link followed,
+    a FIFO never waited on) to ``dst`` when ``dst`` differs in size or
+    modification time. True when copied. ``budget`` holds the bytes the
+    store may still hold: a store over :data:`MAX_PACK` raises before
+    anything more is copied (a sparse file costs the member nothing)."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    except OSError:
         return False
-    have = _regular(dst)
-    if have is not None and (have.st_size, have.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
-        return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(dst.name + ".tmp")
-    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as fin, open(tmp, "wb") as fout:
-        shutil.copyfileobj(fin, fout)
+    with os.fdopen(fd, "rb") as fin:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        budget[0] -= st.st_size
+        if budget[0] < 0:
+            raise ValueError("the member's object store is over the import limit")
+        have = _regular(dst)
+        if have is not None and (have.st_size, have.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
+            return False
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(dst.name + ".tmp")
+        with open(tmp, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
     os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
     os.replace(tmp, dst)
     return True
 
 
+def _open_dir(name, dir_fd=None):
+    """A directory fd for ``name`` (no link followed), or None."""
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError:
+        return None
+
+
 def _snapshot(priv: Path, objects: Path, hexlen: int) -> list[Path]:
     """Copy ``priv``'s loose objects and packs into ``objects`` (the
     harness's own store); return the packs that changed. Names that are not
-    a loose object or a pack, links and ``info/`` are left out."""
+    a loose object or a pack, links (also of directories) and ``info/`` are
+    left out; a store over :data:`MAX_PACK` raises ValueError."""
     changed: list[Path] = []
-    try:
-        top = sorted(os.listdir(priv))
-    except OSError:
+    budget = [MAX_PACK]
+    top = _open_dir(priv)
+    if top is None:
         return changed
-    for d in top:
-        if len(d) == 2 and set(d) <= _HEX:
-            try:
-                names = os.listdir(priv / d)
-            except OSError:
-                continue
-            for n in names:
-                if len(n) == hexlen - 2 and set(n) <= _HEX:
-                    _copy_if_changed(priv / d / n, objects / d / n)
     try:
-        packs = os.listdir(priv / "pack")
-    except OSError:
-        packs = []
-    for n in packs:
-        stem = n[len("pack-"):-len(".pack")]
-        if n.startswith("pack-") and n.endswith(".pack") and set(stem) <= _HEX:
-            if _copy_if_changed(priv / "pack" / n, objects / "pack" / n):
-                changed.append(objects / "pack" / n)
+        for d in sorted(os.listdir(top)):
+            sub = (_open_dir(d, top) if d == "pack" or (len(d) == 2 and set(d) <= _HEX)
+                   else None)
+            if sub is None:
+                continue
+            try:
+                for n in sorted(os.listdir(sub)):
+                    if d != "pack":
+                        if len(n) == hexlen - 2 and set(n) <= _HEX:
+                            _copy_if_changed(sub, n, objects / d / n, budget)
+                        continue
+                    stem = n[len("pack-"):-len(".pack")]
+                    if (n.startswith("pack-") and n.endswith(".pack") and set(stem) <= _HEX
+                            and _copy_if_changed(sub, n, objects / "pack" / n, budget)):
+                        changed.append(objects / "pack" / n)
+            finally:
+                os.close(sub)
+    finally:
+        os.close(top)
     return changed
 
 
@@ -418,10 +439,26 @@ def _changed_since(p: Path, since_ns: int):
     return st if st.st_ctime_ns >= since_ns else None
 
 
+def _dir_ident(p: Path):
+    """``[dev, ino]`` of directory ``p``; "link" for anything else that is
+    there (a link, a file); None when nothing is."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    return [st.st_dev, st.st_ino] if stat.S_ISDIR(st.st_mode) else "link"
+
+
 def verify_shared(repo, record=None) -> dict:
     """Check what changed in the shared store of ``repo`` since the last
     check recorded in ``record`` (a JSON file the harness owns; None: check
-    everything). ``{"ok", "bad": [...], "checked": {...}, "seconds"}``."""
+    everything). ``{"ok", "bad": [...], "checked": {...}, "seconds"}``.
+
+    A directory of the store (``objects/``, each loose object directory,
+    ``pack/``, ``info/``, ``info/commit-graphs/``) is recorded by its inode:
+    one swapped in by rename keeps the old ctime of every file it holds, so
+    a directory that is not the one recorded is checked whole, and a link
+    in its place is refused."""
     t0 = time.monotonic()
     started = time.time_ns()
     bad: list[str] = []
@@ -440,18 +477,35 @@ def verify_shared(repo, record=None) -> dict:
             rec = json.loads(Path(record).read_text())
         except (OSError, ValueError):
             rec = {}
-    since = int((rec.get(key) or {}).get("ns", 0)) if isinstance(rec.get(key), dict) else 0
+    last = rec.get(key) if isinstance(rec.get(key), dict) else {}
+    since = int(last.get("ns", 0))
+    seen = last.get("dirs") if isinstance(last.get("dirs"), dict) else {}
+    dirs: dict = {}
+
+    def since_for(rel: str, p: Path, base: int) -> int:
+        """The watermark for directory ``p``: 0 when it is not the one recorded."""
+        ident = _dir_ident(p)
+        if ident is None:
+            return base
+        if ident == "link":
+            bad.append(f"objects/{rel} is not a directory of the store (a link?)")
+            return 0
+        dirs[rel] = ident
+        return base if seen.get(rel) == ident else 0
+
     fmt = _object_format(repo)
     hexlen = 40 if fmt == "sha1" else 64
     for name in ("alternates", "http-alternates"):
         if os.path.lexists(objects / "info" / name):
             bad.append(f"objects/info/{name} exists: another store is read as this one")
+    top = since_for(".", objects, since)
     for d in sorted(os.listdir(objects)):
         if not (len(d) == 2 and set(d) <= _HEX):
             continue
-        for n in os.listdir(objects / d):
+        d_since = since_for(d, objects / d, top)
+        for n in os.listdir(objects / d) if d in dirs else []:
             p = objects / d / n
-            st = _changed_since(p, since)
+            st = _changed_since(p, d_since)
             if st is None:
                 continue
             if not (len(n) == hexlen - 2 and set(n) <= _HEX):
@@ -460,30 +514,38 @@ def verify_shared(repo, record=None) -> dict:
             if not stat.S_ISREG(st.st_mode) or not _rehash_loose(p, d + n, fmt):
                 bad.append(f"loose object {d}{n}: content is not its id")
     pack_dir = objects / "pack"
-    for n in sorted(os.listdir(pack_dir)) if pack_dir.is_dir() else []:
+    p_since = since_for("pack", pack_dir, top)
+    for n in sorted(os.listdir(pack_dir)) if "pack" in dirs else []:
         if not n.endswith(".pack"):
-            if n.endswith(".bitmap") and _changed_since(pack_dir / n, since):
+            if n.endswith(".bitmap") and _changed_since(pack_dir / n, p_since):
                 bad.append(f"pack/{n}: a bitmap index changed (not verifiable here)")
             continue
         pack = pack_dir / n
         sides = [pack, pack.with_suffix(".idx"), pack.with_suffix(".rev")]
-        if not any(_changed_since(s, since) for s in sides):
+        if not any(_changed_since(s, p_since) for s in sides):
             continue
         checked["packs"] += 1
         if not _pack_matches(repo, pack):
             bad.append(f"pack/{n}: its index does not match its content")
+    i_since = since_for("info", objects / "info", top)
+    graphs = objects / "info" / "commit-graphs"
+    g_since = since_for("info/commit-graphs", graphs, i_since)
+    layers = ([graphs / n for n in os.listdir(graphs)]
+              if "info/commit-graphs" in dirs else [])
     for part, args in (("graph", ("commit-graph", "verify", "--no-progress")),
                        ("midx", ("multi-pack-index", "verify", "--no-progress"))):
-        paths = ([objects / "info" / "commit-graph", objects / "info" / "commit-graphs"]
-                 if part == "graph" else [pack_dir / "multi-pack-index"])
-        if any(_changed_since(p, since) for p in paths):
+        watched = ([(objects / "info" / "commit-graph", i_since), (graphs, i_since)]
+                   + [(p, g_since) for p in layers] if part == "graph"
+                   else [(pack_dir / "multi-pack-index", p_since)])
+        if any(_changed_since(p, w) for p, w in watched):
             checked[part] = True
             out = _git(repo, *args, timeout=600)
             if out.returncode:
                 bad.append(f"{args[0]} verify: {(out.stderr or '').strip()[-200:]}")
     ok = not bad
     if record is not None and ok:
-        rec[key] = {"ns": started, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        rec[key] = {"ns": started, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "dirs": dirs}
         tmp = Path(record).with_name(Path(record).name + ".tmp")
         tmp.write_text(json.dumps(rec, indent=1, sort_keys=True))
         os.replace(tmp, record)

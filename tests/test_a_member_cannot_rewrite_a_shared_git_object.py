@@ -420,3 +420,153 @@ def test_the_tick_imports_and_holds_before_any_stage(world, tmp_path, monkeypatc
     (world["common"] / "objects" / "info" / "alternates").write_text("/tmp\n")
     monkeypatch.setattr(MO, "_CHECKED", {})
     assert "alternates" in MO.tick(["w999"])["w999"]["objects_held"]
+
+
+# -- review of #1764: the import's reading of the member's store ----------------------
+
+def test_a_forged_tip_commit_is_refused(world, monkeypatch):
+    """The tip's own commit object forged into a valid commit: ``index-pack
+    --strict`` takes the pack (its links resolve) under the content's id, so
+    the closing walk is what finds the tip missing and refuses it."""
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    tip = _member_commit(world)
+    main = world["g"]("rev-parse", "main", cwd=world["repo"])
+    tree = world["g"]("rev-parse", "main^{tree}", cwd=world["repo"])
+    body = (f"tree {tree}\nparent {main}\nauthor t <t@x> 1 +0000\n"
+            f"committer t <t@x> 1 +0000\n\nforged\n").encode()
+    _forge_private(world, tip, body, kind=b"commit")
+    got = MO.import_run("w999", _state(world))
+    assert got["t1"]["refused"] == [tip], got
+    assert MO._missing(world["repo"], [tip]) == {tip}
+
+
+def _import_view(world) -> Path:
+    return world["run_dir"] / ".t1.objects-import" / "objects"
+
+
+def test_the_import_follows_no_directory_link_of_the_store(world, monkeypatch, tmp_path):
+    """The member makes its store's ``pack/`` a link to a directory of the
+    harness's: nothing there is copied (the cage may not read it)."""
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    _member_commit(world)
+    other = tmp_path / "other"
+    world["g"]("init", "-q", str(other), cwd=tmp_path)
+    world["g"]("commit", "-q", "--allow-empty", "-m", "x", cwd=other)
+    world["g"]("repack", "-adq", cwd=other)
+    pack = world["priv"] / "pack"
+    shutil.rmtree(pack)
+    pack.symlink_to(other / ".git" / "objects" / "pack")
+    MO.import_run("w999", _state(world))
+    assert not list((_import_view(world) / "pack").glob("*.pack"))
+
+
+def test_the_import_never_blocks_on_a_fifo(world, monkeypatch):
+    """lstat saw a regular file and the member swapped in a FIFO before the
+    open (``_regular`` answering "regular" for it stands for that race): the
+    harness's tick must not block on it."""
+    import threading
+
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    _member_commit(world)
+    fifo = world["priv"] / "pack" / ("pack-" + "c" * 40 + ".pack")
+    os.mkfifo(fifo)
+    reg = os.lstat(world["priv"] / "info" / "alternates")
+    monkeypatch.setattr(MO, "_regular", lambda p: reg if Path(p) == fifo else os.lstat(p)
+                        if Path(p).is_file() else None)
+    th = threading.Thread(target=MO.import_run, args=("w999", _state(world)), daemon=True)
+    th.start()
+    th.join(30)
+    blocked = th.is_alive()
+    if blocked:                       # let the thread go
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        th.join(10)
+    assert not blocked
+
+
+def test_a_store_over_the_import_limit_is_refused_before_it_is_copied(world, monkeypatch):
+    """A sparse file costs the member nothing; copying it costs the harness
+    its size on disk, every tick (a pack that fails its index is dropped)."""
+    from delfin.agent.swarm import wave
+    monkeypatch.setattr(wave, "run_dir", lambda run: world["run_dir"])
+    monkeypatch.setattr(wave, "record", lambda *a, **k: None)
+    monkeypatch.setattr(MO, "MAX_PACK", 1 << 20)
+    tip = _member_commit(world)
+    big = world["priv"] / "pack" / ("pack-" + "b" * 40 + ".pack")
+    with open(big, "wb") as fh:
+        fh.truncate(2 << 20)
+    spy = []
+    real = shutil.copyfileobj
+    monkeypatch.setattr(shutil, "copyfileobj", lambda a, b, *k: spy.append(1) or real(a, b, *k))
+    got = MO.import_run("w999", _state(world))
+    assert got["t1"]["refused"] == [tip] and "limit" in got["t1"]["why"], got
+    assert not (_import_view(world) / "pack" / big.name).exists()
+
+
+# -- review of #1764: the interim check against a directory swapped in -----------------
+
+def _forged_copy_of(world, src: Path, dst: Path):
+    """A copy of loose object directory ``src`` at ``dst`` with main's
+    a.txt forged in it, made BEFORE a check: every file keeps that ctime."""
+    shutil.copytree(src, dst)
+    p = dst / world["blob"][2:]
+    os.chmod(p, 0o644)
+    p.write_bytes(zlib.compress(b"blob 7\x00forged\n"))
+
+
+def test_the_interim_check_finds_a_swapped_object_directory(world, tmp_path):
+    objs = world["common"] / "objects"
+    d = world["blob"][:2]
+    _forged_copy_of(world, objs / d, objs / "prep")
+    rec = tmp_path / "verified.json"
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    os.rename(objs / d, objs / "old")
+    os.rename(objs / "prep", objs / d)
+    assert _harness_reads_main(world) == "forged\n"         # the forgery is live
+    assert not MO.verify_shared(world["repo"], rec)["ok"]
+
+
+def test_the_interim_check_finds_a_linked_object_directory(world, tmp_path):
+    objs = world["common"] / "objects"
+    d = world["blob"][:2]
+    _forged_copy_of(world, objs / d, tmp_path / "elsewhere")
+    rec = tmp_path / "verified.json"
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    os.rename(objs / d, objs / "old")
+    os.symlink(tmp_path / "elsewhere", objs / d)
+    assert _harness_reads_main(world) == "forged\n"
+    assert not MO.verify_shared(world["repo"], rec)["ok"]
+
+
+def test_the_interim_check_finds_a_swapped_pack_directory(world, tmp_path):
+    world["g"]("repack", "-adq", cwd=world["repo"])
+    objs = world["common"] / "objects"
+    shutil.copytree(objs / "pack", objs / "packprep")
+    idx = next((objs / "packprep").glob("*.idx"))
+    data = bytearray(idx.read_bytes())
+    data[-50] ^= 1
+    os.chmod(idx, 0o644)
+    idx.write_bytes(bytes(data))
+    rec = tmp_path / "verified.json"
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    os.rename(objs / "pack", objs / "oldpack")
+    os.rename(objs / "packprep", objs / "pack")
+    assert not MO.verify_shared(world["repo"], rec)["ok"]
+
+
+def test_the_interim_check_finds_a_split_commit_graph_edited_in_place(world, tmp_path):
+    world["g"]("commit-graph", "write", "--reachable", "--split", cwd=world["repo"])
+    rec = tmp_path / "verified.json"
+    assert MO.verify_shared(world["repo"], rec)["ok"]
+    g = next((world["common"] / "objects" / "info" / "commit-graphs").glob("*.graph"))
+    data = bytearray(g.read_bytes())
+    data[len(data) // 2] ^= 1
+    os.chmod(g, 0o644)
+    with open(g, "r+b") as fh:        # in place: its directory does not change
+        fh.write(bytes(data))
+    assert not MO.verify_shared(world["repo"], rec)["ok"]
