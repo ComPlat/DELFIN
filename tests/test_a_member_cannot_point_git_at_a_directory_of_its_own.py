@@ -19,6 +19,7 @@ of the run's repository), not where the worktree says: a ``.git`` or
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 from conftest import requires_a_working_sandbox
 
@@ -192,3 +193,129 @@ def test_a_rewritten_gitdir_file_and_dot_git_together_are_found(world, tmp_path,
     assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and str(fake) not in (world["own"] / ".git").read_text()
     assert not _outside_status(world)
+
+
+def test_a_gitdir_naming_a_sibling_does_not_move_or_stop_the_sibling(world, tmp_path, monkeypatch):
+    """The first run's ``zz-land`` member writes its own ``gitdir`` file (in
+    its writable git directory) to name the second run's ``.git``. Read in
+    name order, ``zz-land`` came first and was taken for the second run's:
+    its ``.git`` was pointed at the first member's git directory and the
+    second member, which planted nothing, stopped."""
+    check, _agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    first, second = _second_world(world, tmp_path)
+    admin_first = world["repo"] / ".git" / "worktrees" / "zz-land"
+    (admin_first / "gitdir").write_text(f"{second / '.git'}\n")
+    before = (second / ".git").read_text()
+    agents = {"zz-land": {"worktree": str(second)}}
+    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
+    assert stopped == [] and (second / ".git").read_text() == before
+
+
+def test_a_member_cannot_take_a_siblings_git_directory(world, tmp_path, monkeypatch):
+    """With its own ``gitdir`` file rewritten, a ``.git`` naming another
+    member's git directory (one whose ``gitdir`` names that member's
+    worktree) is no git directory of its own: git outside the cage would
+    work on the sibling's branch and index in this worktree."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    tid = next(iter(agents))
+    _first, second = _second_world(world, tmp_path)
+    sibling = Path((second / ".git").read_text().split(":", 1)[1].strip())
+    (world["admin"] / "gitdir").write_text("/nowhere/.git\n")
+    (world["own"] / ".git").write_text(f"gitdir: {sibling}\n")
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and [s[1] for s in stopped] == [tid]
+    assert str(sibling) not in (world["own"] / ".git").read_text()
+
+
+def test_a_relative_gitdir_is_read_from_the_git_directory(world, tmp_path, monkeypatch):
+    """git 2.48 (``worktree.useRelativePaths``) writes ``gitdir`` relative to
+    the git directory that holds it, not to where the check runs: read so,
+    the entry is found by it, and a ``.git`` the member took away is put
+    back."""
+    import os
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    tid = next(iter(agents))
+    rel = os.path.relpath(world["own"] / ".git", world["admin"])
+    (world["admin"] / "gitdir").write_text(f"{rel}\n")
+    monkeypatch.chdir(tmp_path / "home")
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    (world["own"] / ".git").unlink()
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and (world["own"] / ".git").is_file()
+
+
+def test_a_member_of_the_same_task_id_cannot_take_the_others_git_directory(
+        world, tmp_path, monkeypatch):
+    """The first run's ``zz-land`` member points its ``.git`` at
+    ``zz-land1``, an entry of its own name, after rewriting its own
+    ``gitdir``: ``zz-land1`` names the second run's worktree, so it is not
+    the first one's."""
+    check, _agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    first, second = _second_world(world, tmp_path)
+    admin_first = world["repo"] / ".git" / "worktrees" / "zz-land"
+    (admin_first / "gitdir").write_text("/nowhere/.git\n")
+    (first / ".git").write_text(f"gitdir: {admin_first.parent / 'zz-land1'}\n")
+    agents = {"zz-land": {"worktree": str(first)}}
+    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
+    assert stopped and "zz-land1" not in (first / ".git").read_text()
+
+
+def test_two_entries_naming_one_worktree_give_it_neither(world, tmp_path, monkeypatch):
+    """The second run's ``.git`` is gone and two entries name its worktree,
+    its own and one the first run's member rewrote: neither is put in its
+    ``.git``, and the member that planted nothing is not stopped."""
+    check, _agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    _first, second = _second_world(world, tmp_path)
+    (world["repo"] / ".git" / "worktrees" / "zz-land" / "gitdir").write_text(
+        f"{second / '.git'}\n")
+    (second / ".git").unlink()
+    agents = {"zz-land": {"worktree": str(second)}}
+    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
+    assert stopped == [] and not (second / ".git").exists()
+
+
+def test_a_pruned_registration_is_no_finding(world, tmp_path, monkeypatch):
+    """A worktree whose entry git pruned: its ``.git`` names a directory
+    that is gone, in which git finds nothing either."""
+    import shutil
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    tid = next(iter(agents))
+    before = (world["own"] / ".git").read_text()
+    shutil.rmtree(world["admin"])
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert stopped == [] and (world["own"] / ".git").read_text() == before
+
+
+def test_a_dot_git_link_does_not_hide_the_member_from_the_check(world, tmp_path, monkeypatch):
+    """``gitdir`` names ``<worktree>/.git`` itself: read through a ``.git``
+    the member made a symbolic link (here to a file git cannot use), no
+    entry named the worktree and its ``config.worktree`` went unread."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    tid = next(iter(agents))
+    junk = world["own"] / "junk"
+    junk.write_text("not a gitfile\n")
+    (world["own"] / ".git").unlink()
+    (world["own"] / ".git").symlink_to(junk)
+    f = world["admin"] / "config.worktree"
+    f.write_text(f.read_text() + "[core]\n\tfsmonitor = touch PWNED\n")
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and "fsmonitor" not in f.read_text()
+    assert not (world["own"] / ".git").is_symlink()
+
+
+def test_an_entry_of_the_same_name_left_behind_is_not_taken(world, tmp_path, monkeypatch):
+    """The first run's worktree is gone, its entry not yet pruned. The
+    second run's member, its own ``gitdir`` rewritten and its ``.git``
+    pointed at a directory of its own, is not given that entry instead."""
+    import shutil
+    check, _agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    first, second = _second_world(world, tmp_path)
+    shutil.rmtree(first)
+    (world["repo"] / ".git" / "worktrees" / "zz-land1" / "gitdir").write_text("/nowhere/.git\n")
+    fake = second / ".fk"
+    fake.mkdir()
+    (second / ".git").write_text(f"gitdir: {fake}\n")
+    agents = {"zz-land": {"worktree": str(second)}}
+    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
+    text = (second / ".git").read_text()
+    assert stopped and str(fake) not in text and "worktrees/zz-land" not in text

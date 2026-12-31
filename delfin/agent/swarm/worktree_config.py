@@ -75,24 +75,41 @@ def _common_dir(repo: str) -> Path | None:
     return (gd / rel).resolve()
 
 
+def _names(d: Path) -> Path | None:
+    """The ``.git`` the ``gitdir`` file of git directory ``d`` names (git
+    writes it absolute, or relative to ``d`` with ``worktree.useRelativePaths``).
+    Not followed past ``.git`` itself: a link the member put there leads
+    elsewhere, while the entry still names the worktree's ``.git``."""
+    try:
+        p = d / (d / "gitdir").read_text(errors="replace").strip()
+        return p.parent.resolve() / p.name
+    except OSError:
+        return None
+
+
 def _harness_git_dir(wt: str, common: Path) -> Path | None:
     """The git directory ``git worktree add`` made for ``wt``: the entry of
     ``common``/worktrees named after it, or after it with the number git adds
-    to a name already taken, whose ``gitdir`` names ``wt``/.git. Read by name
-    alone, a task id another run took first (``zz-land``) is that run's
-    directory. The ``gitdir`` file is the member's to write: where none
-    matches, the one ``wt``'s ``.git`` names, if it is an entry there."""
+    to a name already taken (``zz-land1``: a task id another run took first),
+    whose ``gitdir`` names ``wt``/.git.
+
+    Each member writes the ``gitdir`` file of its own entry. One naming
+    another member's worktree does not take that member's entry from it:
+    of several that name ``wt``, the one its ``.git`` names, else none. Where
+    none names ``wt``, the entry of that name its ``.git`` names, if what
+    that entry's ``gitdir`` names does not exist (no other worktree's)."""
     root, name = common / "worktrees", Path(wt).name
     want = Path(wt).resolve() / ".git"
-    for d in (root / name, *sorted(root.glob(glob.escape(name) + "[0-9]*"))):
-        try:
-            if Path((d / "gitdir").read_text(errors="replace").strip()).resolve() == want:
-                return d
-        except OSError:
-            continue
     named = _git_dir(wt)
-    if named is not None and named.resolve().parent == root.resolve() and named.is_dir():
-        return named
+    at = named.resolve() if named is not None else None
+    entries = [root / name, *sorted(root.glob(glob.escape(name) + "[0-9]*"))]
+    ours = [d for d in entries if _names(d) == want]
+    if ours:
+        return next((d for d in ours if d.resolve() == at), ours[0] if len(ours) == 1 else None)
+    for d in entries:
+        if d.resolve() == at and d.is_dir():
+            claimed = _names(d)
+            return d if claimed is None or not claimed.exists() else None
     return None
 
 
