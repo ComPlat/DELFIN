@@ -129,11 +129,12 @@ def iter_files(roots: list[str]):
 def scan(paths: list[str]):
     """One pass over the trees: definitions and per-file reference sets.
 
-    Returns ``(definitions, product_files, test_count, docs_count, skipped)``:
-    ``definitions`` is a list of ``{name, file, line}`` for every top-level
-    ``def``/``class``; ``product_files[name]`` is the set of product files
-    whose text references ``name``; ``test_count``/``docs_count`` the number
-    of test / docs files that name it.
+    Returns ``(definitions, product_files, test_count, docs_count, exported,
+    skipped)``: ``definitions`` is a list of ``{name, file, line}`` for every
+    top-level ``def``/``class``; ``product_files[name]`` is the set of product
+    files whose text references ``name``; ``test_count``/``docs_count`` the
+    number of test / docs files that name it; ``exported`` the names named in
+    a ``__all__`` (public API rule); ``skipped`` the unreadable files.
     """
     definitions: list[dict] = []
     product_files: dict[str, set[str]] = {}
