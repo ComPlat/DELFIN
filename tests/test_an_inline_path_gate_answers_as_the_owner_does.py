@@ -19,12 +19,23 @@ such a component. Pinned per gate, red on the base:
 from __future__ import annotations
 
 import os
+import shutil
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
+import conftest
+
 SEG = "d" * 200
+
+#: A user namespace that may bind: the real-mount half of the identity rule.
+#: Through the census decorator (``conftest.requires_a_cage_layer``), so an
+#: environment that promised a cage fails here instead of skipping.
+needs_unshare = conftest.requires_a_cage_layer(
+    sys.platform.startswith("linux") and shutil.which("unshare") is not None,
+    "Linux unshare")
 
 
 @contextmanager
@@ -131,15 +142,11 @@ class TestIsWithinOrUnknown:
                                           include_root=False) is False
         assert paths.is_within_or_unknown(tmp_path / "Other", root) is False
 
+    @needs_unshare
     def test_a_bind_mount_of_the_root_is_inside(self, tmp_path):
         # The same identity rule, measured for real where a user namespace
         # may bind (skipped where unprivileged namespaces are off).
-        import shutil
         import subprocess
-        import sys
-        if not sys.platform.startswith("linux") or not shutil.which(
-                "unshare"):
-            pytest.skip("needs Linux unshare")
         root, alias = tmp_path / "hidden", tmp_path / "alias"
         (root / "bin").mkdir(parents=True)
         alias.mkdir()
