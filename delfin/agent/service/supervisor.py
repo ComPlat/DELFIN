@@ -51,8 +51,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from delfin.common.paths import is_within_or_unknown
-
 from . import attention_feed, clusters_feed, eventlog, protocol, rundir
 
 # The session, hosted-session and client classes and the constants and
@@ -1110,6 +1108,7 @@ class Supervisor:
     def _sessions_in(self, path: Path) -> list[str]:
         """Ids of the running, starting and sleeping sessions whose folder
         is *path* or inside it; one whose place cannot be told may be."""
+        from delfin.common.paths import is_within_or_unknown
         def inside(cwd) -> bool:  # inside refuses the merge: unknown counts
             return is_within_or_unknown(str(cwd) or ".", path)
         ids = [sid for sid, s in self.sessions.items()
