@@ -895,6 +895,7 @@ def path_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
                         Sequence[Optional[float]]], None]] = None,
                    should_stop: Optional[Callable[[], bool]] = None,
                    on_stage: Optional[Callable[[str], None]] = None,
+                   start: Optional[str] = None,
                    ) -> Dict[str, Any]:
     """Two structures in, a converged saddle out: the path finder into OptTS.
 
@@ -956,12 +957,30 @@ def path_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
     ``'estimate'``, ``'walk'``, and the two halves' times as
     ``'path_seconds'`` and ``'saddle_seconds'``.  ``'stage'`` says which half
     it got to.
+
+    *start* picks the estimate: ``'idpp'``, the highest image of an
+    interpolated band (:func:`delfin.dashboard.path_idpp.estimate`), or
+    ``'path'``, xtb's path finder.  Unset, it is ``'idpp'`` for GFN2 in the gas
+    phase, where it was measured, and ``'path'`` otherwise.  Measured
+    2026-12-31 from GFN2 IRC ends, judged by an independent Hessian and
+    displace-and-relax check: Baker-Chan 20/22 valid saddles against 5/22,
+    41 held-out Grambow reactions 36/41 against 12/41, at about 0.6x the CPU
+    time.
     """
     started = time.perf_counter()
-    walked = _gfn.walk_the_path(reactant, product, method, charge=charge,
-                                uhf=uhf, solvent=solvent,
-                                solvation_model=solvation_model,
-                                points=points, runs=runs, timeout=path_timeout)
+    if start is None:
+        start = ('idpp' if str(method or '').lower() == 'gfn2'
+                 and not solvent else 'path')
+    if start == 'idpp':
+        from . import path_idpp
+        walked = path_idpp.estimate(reactant, product, method, charge=charge,
+                                    uhf=uhf, solvent=solvent, cores=cores)
+    else:
+        walked = _gfn.walk_the_path(reactant, product, method, charge=charge,
+                                    uhf=uhf, solvent=solvent,
+                                    solvation_model=solvation_model,
+                                    points=points, runs=runs,
+                                    timeout=path_timeout)
     path_seconds = time.perf_counter() - started
     numbers = {'stage': 'path', 'walk': walked, 'path_seconds': path_seconds,
                'seconds': path_seconds,
