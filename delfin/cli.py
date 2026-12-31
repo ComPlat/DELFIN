@@ -578,6 +578,10 @@ def _parse_override_step_list(raw_steps) -> list[int]:
         return []
     if isinstance(raw_steps, int):
         return [raw_steps] if raw_steps > 0 else []
+    if isinstance(raw_steps, (list, tuple, set)):
+        # The validated run config carries the lists as lists (['1', '2']);
+        # their text form "['1', '2']" would parse as no step at all.
+        raw_steps = ",".join(str(x) for x in raw_steps)
     tokens = str(raw_steps).replace(";", ",").split(",")
     result: list[int] = []
     for tok in tokens:
@@ -600,6 +604,10 @@ def _invalidate_stage_files(base_name: str, workspace_root: Path) -> None:
     force set, not because its output is missing, and deleting a finished
     ``.out`` is what left junk in its place whenever the rerun failed. The
     recalc wrapper moves it aside and restores it unless the rerun is complete.
+    The run's ``minimum_flags.json`` goes with the inputs: the rerun rebuilds
+    the record from its own results (``delfin/workflows/engine/verified_minimum.py``),
+    so no stage inherits a note from a run whose inputs are gone -- stale
+    flags never survive into a rerun's first stage.
     """
     for suffix in (".inp", ".inp.fprint"):
         path = workspace_root / f"{base_name}{suffix}"
@@ -609,6 +617,14 @@ def _invalidate_stage_files(base_name: str, workspace_root: Path) -> None:
                 logger.info("[recalc] Removed downstream %s (override cascade)", path.name)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[recalc] Could not remove %s: %s", path.name, exc)
+    record = workspace_root / "minimum_flags.json"
+    if record.exists():
+        try:
+            record.unlink()
+            logger.info("[recalc] Removed minimum_flags.json (override cascade: "
+                        "the rerun rebuilds the record)")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[recalc] Could not remove minimum_flags.json: %s", exc)
 
 
 def _write_occuper_or_classic_failure_line(workspace_root: Path, failed_desc: str) -> None:
@@ -1716,6 +1732,12 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.repro_bundle import main as _repro_main
 
         return _repro_main(arg_list[1:])
+    if arg_list[:2] == ["weddell", "pick"]:
+        # The frames of an ensemble that satisfy every condition of --where, in
+        # fine order (the frame query, delfin/weddell/pick.py).
+        from delfin.cli_weddell_pick import main as _weddell_pick_main
+
+        return int(_weddell_pick_main(arg_list[2:]) or 0)
     if arg_list[:2] == ["weddell", "judge"]:
         # Every frame of an ensemble, judged in parallel with progress on stderr
         # (the dashboard's SORT FRAMES wrapper, delfin/common/weddell_judge.py).
