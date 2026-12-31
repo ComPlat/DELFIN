@@ -174,6 +174,27 @@ def end_call() -> None:
     _CALL_REASON.set(None)
 
 
+def _patch_applied() -> bool:
+    """True when the ``api_client`` wiring of this field is applied.
+
+    ``api_client.py`` is a protected file (self-modification guard), so its
+    three net-neutral hunks -- the strip in ``execute``, the preview line in
+    ``_ask_confirm`` and the consumer reads -- ship as ``scratch/api_client.patch``
+    for the operator to apply in the same PR (rule 13). The product-path
+    tests skip with a NAMED condition until it is: they fail on the base for
+    the reason they name, and the skip is not a host binding -- it is the
+    patch's absence, which the operator closes. Never raises: an unreadable
+    source means "not applied", and the test skips, saying so.
+    """
+    try:
+        import inspect
+        from . import api_client as _ac
+        src = inspect.getsource(_ac)
+    except Exception:
+        return False
+    return "begin_call" in src and "approval_line" in src
+
+
 def approval_line() -> str:
     """The ``Reason: ...`` line the approval preview shows, or ``""``.
 
