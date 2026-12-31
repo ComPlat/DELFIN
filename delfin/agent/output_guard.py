@@ -316,13 +316,14 @@ _REST_OF_A_TOKEN = {
 # ---------------------------------------------------------------------------
 #
 # A token with an invisible character inside it (U+200B, U+2060, U+FEFF and
-# every other format character, category Cf), a soft hyphen (U+00AD, also
-# Cf), written in fullwidth or other compatibility letters (``ｇｈｐ＿...``,
+# every other format character, category Cf, and the other default-ignorable
+# characters: variation selectors, U+034F, the Hangul fillers), a soft
+# hyphen (U+00AD, also Cf), written in fullwidth or other compatibility letters (``ｇｈｐ＿...``,
 # which NFKC folds to ASCII) or with its ``_``/``-`` URL-encoded
 # (``ghp%5F...``, ``sk%2Dant%2D...``) is read by a person, a terminal or a
 # URL decoder as the key, and matched none of the shapes above: each of them
 # stops at the first character outside its alphabet. These passes match the
-# same shapes on a folded view -- format characters dropped, every other
+# same shapes on a folded view -- format and other ignorable characters dropped, every other
 # non-ASCII character in its NFKC form, ``%5F``/``%2D`` decoded where a
 # token character sits next to them -- and redact the ORIGINAL span the
 # match came from, so the rest of the text stays byte for byte as it was.
@@ -348,6 +349,20 @@ _FOLD_TOKEN_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
+#: The rest of Unicode's Default_Ignorable_Code_Point outside category Cf,
+#: as (first, last) code points: the combining grapheme joiner, the Hangul
+#: fillers, the Khmer inherent vowels, the Mongolian free variation
+#: selectors, the variation selectors and their supplement. Drawn by no
+#: terminal, so dropped by the fold like a format character.
+_IGNORABLE_NOT_CF = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                     (0x180B, 0x180D), (0x180F, 0x180F), (0x3164, 0x3164),
+                     (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0xE0100, 0xE01EF))
+
+
+def _ignorable(cp: int) -> bool:
+    return any(a <= cp <= b for a, b in _IGNORABLE_NOT_CF)
+
+
 class _FoldedChar(dict):
     """character -> its fold ('' for a format character), memoised. Used as
     the table of ``str.translate``; bounded by what it is asked."""
@@ -355,7 +370,7 @@ class _FoldedChar(dict):
     def __missing__(self, ch):
         import unicodedata
         c = ch if isinstance(ch, str) else chr(ch)
-        folded = ("" if unicodedata.category(c) == "Cf"
+        folded = ("" if unicodedata.category(c) == "Cf" or _ignorable(ord(c))
                   else unicodedata.normalize("NFKC", c))
         if len(self) > 1 << 16:
             self.clear()
@@ -424,15 +439,27 @@ class _FoldView:
 
 
 _PERCENT_UNIT = re.compile(r"%(?:5[Ff]|2[Dd])")
+_NON_ASCII_RUN = re.compile(r"[^\x00-\x7f]+")
+
+
+def _folds_to_itself(text):
+    """Whether every non-ASCII run of *text* is its own fold. The ASCII
+    characters are their own fold by definition, so only the runs are looked
+    up: one ``translate`` over the whole text cost a lookup per character."""
+    table = _FOLDED_CHAR
+    for run in _NON_ASCII_RUN.findall(text):
+        if run.translate(table) != run:
+            return False
+    return True
 
 
 def _fold_view(text):
     """The :class:`_FoldView` of *text*, or None when folding changes nothing
-    -- the case for almost every text, decided by one ``translate`` and one
-    search."""
+    -- the case for almost every text, decided by a ``translate`` of its
+    non-ASCII runs and one search."""
     if not text:
         return None
-    if text.isascii() or text.translate(_FOLDED_CHAR) == text:
+    if text.isascii() or _folds_to_itself(text):
         if not _PERCENT_UNIT.search(text):
             return None
     pieces: list = []

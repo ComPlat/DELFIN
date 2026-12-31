@@ -270,3 +270,48 @@ def test_a_fold_that_raises_in_the_branch_gate_is_unscanned(monkeypatch):
         raise MemoryError("fold")
     monkeypatch.setattr(og, "folded_shape_hit", boom)
     assert land._shape_kind("Gr\u00fc\u00dfe aus Karlsruhe") == "unscanned"
+
+
+def test_a_text_the_fold_leaves_alone_is_decided_on_its_non_ascii_runs(monkeypatch):
+    """The fast path looks up only the non-ASCII characters: a result with
+    an umlaut, an Angstrom or a degree sign (NFKC leaves them as they are)
+    is the common case of a chemistry tool result, and its ASCII bulk folds
+    to itself by definition. RED on the first version of this pass: one
+    lookup per character of the whole text (about 13 % on a typical 12 kB
+    result, measured against the scan without the fold)."""
+    lookups = []
+
+    class Spy(og._FoldedChar):
+        def __getitem__(self, ch):
+            lookups.append(ch)
+            return super().__getitem__(ch)
+
+    monkeypatch.setattr(og, "_FOLDED_CHAR", Spy())
+    text = ("Bond length 1.42 \u00c5 at 298 \u00b0C, Gr\u00fc\u00dfe. " + "x" * 400 + "\n") * 50
+    assert og._fold_view(text) is None
+    assert len(lookups) < 50 * 8, len(lookups)
+
+
+#: Invisible characters outside category Cf: the rest of Unicode's
+#: Default_Ignorable_Code_Point (variation selectors, the combining grapheme
+#: joiner, the Mongolian free variation selectors, the Khmer inherent vowels,
+#: the Hangul fillers). A terminal draws none of them, so a reader sees the key.
+_IGNORABLE_NOT_CF = {"vs1": "\ufe00", "vs16": "\ufe0f", "vs17": "\U000e0100",
+                     "vs256": "\U000e01ef", "cgj": "\u034f", "mongolian-fvs1": "\u180b",
+                     "mongolian-fvs4": "\u180f", "khmer-aq": "\u17b4",
+                     "hangul-choseong-filler": "\u115f", "hangul-jungseong-filler": "\u1160",
+                     "hangul-filler": "\u3164", "halfwidth-hangul-filler": "\uffa0"}
+
+
+@pytest.mark.parametrize("name", sorted(_IGNORABLE_NOT_CF))
+def test_an_ignorable_mark_inside_a_key_is_redacted(name):
+    """RED on the first version of this pass, which dropped category Cf only:
+    ``gh<U+FE0F>p_<36>`` came back unchanged, prefix and all."""
+    ch = _IGNORABLE_NOT_CF[name]
+    drop = set(_IGNORABLE_NOT_CF.values())
+    for shape, token in sorted(TOKENS.items()):
+        for where in (2, len(token) // 3, len(token) - 6):
+            out = og.scrub_secrets(f"log: {token[:where]}{ch}{token[where:]} end",
+                                   exact_values=())
+            assert not _leaked(token, "".join(c for c in out if c not in drop)), (
+                shape, where, ascii(out))
