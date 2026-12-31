@@ -29,7 +29,8 @@ part is file text, not the harness's: it is fenced, the status line in
 front of it stays the harness's own, and the fence marks the turn as having
 read text it did not write, as a read of the same file does. A diff that
 only adds the text the model wrote (a new file) quotes nothing and stays
-unfenced.
+unfenced, unless its status line names a path that does not print as one
+visible line (:func:`names_what_does_not_print`).
 
 A tool added later is fenced until someone names it here as the harness's
 own; a reader listed nowhere can no longer hand a file to the model bare
@@ -45,7 +46,8 @@ from __future__ import annotations
 
 __all__ = [
     "HARNESS_RESULT_TOOLS", "FENCED_AT_SOURCE", "JSON_OUTPUT_TOOLS",
-    "FILE_ECHO_TOOLS", "quotes_file_text", "needs_fence", "fence",
+    "FILE_ECHO_TOOLS", "quotes_file_text", "names_what_does_not_print",
+    "needs_fence", "fence",
     "overhead", "was_cut",
 ]
 
@@ -150,13 +152,31 @@ def quotes_file_text(fn_name: str, text: str) -> bool:
     return _diff_quotes_file(str(obj.get("diff_excerpt") or ""))
 
 
+def names_what_does_not_print(fn_name: str, text: str) -> bool:
+    """Whether the status line of a :data:`FILE_ECHO_TOOLS` result is not
+    one visible line as it stands (``untrusted.spelt_line`` changes it).
+    The path in it is the resolved one, so a planted link puts its
+    target's name there, a name the model never wrote; such a result is
+    fenced, which spells that line and holds the diff headers that repeat
+    the name inside the fence. A printable path changes nothing."""
+    if _base(fn_name) not in FILE_ECHO_TOOLS:
+        return False
+    text = str(text or "")
+    if text.lstrip().startswith("{"):
+        return False
+    from . import untrusted
+    head = text.partition("\n")[0]
+    return untrusted.spelt_line(head) != head
+
+
 def needs_fence(fn_name: str, text: str) -> bool:
     """Whether the loop fences this result of ``fn_name``: every tool but
     the named exemptions, not an error envelope, for the shell tools a
     JSON object."""
     base = _base(fn_name)
     if base in HARNESS_RESULT_TOOLS:
-        return quotes_file_text(base, text)
+        return (quotes_file_text(base, text)
+                or names_what_does_not_print(base, text))
     # FENCED_AT_SOURCE is a promise, not an exemption: the tool is waived
     # only when its result demonstrably CARRIES the fence it claims. The
     # membership test alone trusted a producer that stopped marking --

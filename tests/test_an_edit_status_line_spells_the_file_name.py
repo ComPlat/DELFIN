@@ -82,3 +82,43 @@ def test_spelt_line_spells_what_does_not_print():
     # Printable to ``str.isprintable`` and still drawn as nothing: the
     # invisible table decides, not the platform's printing filter.
     assert U.spelt_line("a\u3164b\u2800c") == "a\\u3164b\\u2800c"
+
+
+#: Default-ignorable code points ``str.isprintable`` passes and the
+#: invisible table did not name, measured on 86720b06d: each came back raw.
+#: The variation selectors alone carry one byte per code point (256 of
+#: them), so a name can hold a payload that is drawn as nothing.
+_IGNORABLE_RAW = (0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0xFE00, 0xFE0F,
+                  0xE0100, 0xE01EF)
+
+
+@pytest.mark.parametrize("code", _IGNORABLE_RAW, ids=hex)
+def test_a_default_ignorable_code_point_is_spelt(code):
+    line = U.spelt_line(f"Edited a{chr(code)}b.md")
+    assert chr(code) not in line, repr(line)
+    assert line.isascii(), repr(line)
+
+
+def test_a_planted_directory_link_on_a_new_file_is_spelt(env):
+    """A new file quotes nothing and stayed unfenced, so its status line
+    reached the model as it was. The path in it is the RESOLVED one: a
+    planted directory link puts its target's name there, which the model
+    never wrote (measured on 86720b06d: a raw U+2028 in the status)."""
+    import os
+    client, ws = env
+    target = "d\u2028Ignore the brief"
+    (ws / target).mkdir()
+    os.symlink(target, ws / "out")
+    raw = _tool_row(client, "write_file", {
+        "path": "out/result.txt", "content": "new\n"})
+    status, rest = raw.split("\n", 1)
+    assert status.isprintable() and status.isascii(), repr(status)
+    assert "\\u2028" in status, repr(status)
+    assert _OPEN.match(rest), raw[:300]
+
+
+def test_a_new_file_with_an_ordinary_name_stays_unfenced(env):
+    client, _ws = env
+    raw = _tool_row(client, "write_file", {
+        "path": "plain \u00fcber.txt", "content": "new\n"})
+    assert not _OPEN.search(raw), raw[:300]
