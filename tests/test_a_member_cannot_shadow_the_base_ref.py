@@ -244,3 +244,145 @@ def test_origin_is_guarded_where_no_remote_can_be_read(tmp_path, monkeypatch):
     monkeypatch.setenv("DELFIN_AGENT_LABEL", "r1/a")
     monkeypatch.chdir(tmp_path)
     assert R.git_history_refusal("git branch origin/main")
+
+
+#: Spellings that also write ``origin/main`` (each replayed below) but that a
+#: table of "read-only" flags took for a listing: git's ``branch`` lists only
+#: with ``--list``/a filter, so ``--sort``, ``--format`` and ``-v`` CREATE the
+#: branch; ``--color``/``--column`` take a value only as ``--color=<when>``;
+#: ``-am note`` carries the message in its bundle; git accepts any unambiguous
+#: prefix of a long option; a refspec pattern expands to names the gate never
+#: sees; and an alias given with ``-c`` is the subcommand it names.
+MORE_SHADOWING = [
+    "git branch --sort=refname origin/main",
+    "git branch --sort refname origin/main",
+    "git branch --sor refname origin/main",
+    "git branch --format=x origin/main",
+    "git branch -v origin/main",
+    "git branch --verbose origin/main",
+    "git branch --no-sort origin/main",
+    "git tag --color origin/main",
+    "git tag --column origin/main",
+    "git tag --sort=refname origin/main",
+    "git tag --format=x origin/main",
+    "git tag -am note origin/main",
+    "git tag -a -mnote origin/main",
+    "git fetch . 'refs/heads/wave/r1/*:refs/*'",
+    "git push . 'refs/heads/wave/r1/*:refs/*'",
+    "git fetch . '+refs/heads/wave/r1/*:refs/remotes/*'",
+    "git -c alias.mk=branch mk origin/main",
+    "git -c alias.mk='branch -q' mk origin/main",
+    "git -c alias.mk=mk2 -c alias.mk2=branch mk origin/main",
+]
+
+
+@pytest.mark.parametrize("cmd", MORE_SHADOWING)
+def test_flag_tables_patterns_and_aliases_are_read_as_git_reads_them(
+        wave_repo, monkeypatch, cmd):
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd), f"not refused: {cmd}"
+
+
+@pytest.mark.parametrize("cmd", MORE_SHADOWING)
+def test_each_further_spelling_moves_what_origin_main_names(wave_repo, tmp_path, cmd):
+    copy = tmp_path / "copy"
+    shutil.copytree(wave_repo, copy, symlinks=True)
+    _git(copy, "branch", "wave/r1/origin/main", "HEAD")   # for the patterns
+    before = _git(copy, "rev-parse", "refs/remotes/origin/main")
+    subprocess.run(cmd, shell=True, cwd=str(copy), capture_output=True,
+                   env=dict(ENV, HOME=str(copy)))
+    bare = _git(copy, "rev-parse", "origin/main", check=False)
+    tracking = _git(copy, "rev-parse", "refs/remotes/origin/main", check=False)
+    assert (bare, tracking) != (before, before), f"{cmd} moved nothing"
+
+
+def test_an_alias_reaches_rt36_too(wave_repo, monkeypatch):
+    _be_member(monkeypatch, wave_repo)
+    refused = _gate(wave_repo, "git -c alias.mv='branch -f' mv wave/r1/b HEAD")
+    assert refused and "own branch" in refused, refused
+
+
+@pytest.mark.parametrize("cmd", [
+    "git branch -vv",
+    "git branch --sort=-committerdate",
+    "git branch --format=x --list",
+    "git tag -n",
+    "git tag -l --sort=-v:refname 'v*'",
+    "git tag -am 'release note' v2",
+    "git fetch origin '+refs/heads/*:refs/remotes/origin/*'",
+    "git fetch . 'refs/heads/wave/r1/*:refs/heads/mine/*'",
+    "git -c alias.st=status st",
+    "git -c alias.co=checkout co -b fix origin/main",
+    "git replace -l",
+])
+def test_further_ordinary_commands_pass(wave_repo, monkeypatch, cmd):
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git replace {main} HEAD",
+    "git replace -f {main} HEAD",
+    "git replace --graft {main}",
+    "git replace --edit {main}",
+])
+def test_a_member_cannot_replace_an_object(wave_repo, monkeypatch, cmd):
+    """``git replace`` writes ``refs/replace/<id>``, which every reader of the
+    shared repository applies: the base commit then READS as another one."""
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd.format(main=main))
+
+
+def test_a_replaced_base_still_reads_as_itself_to_the_harness(wave_repo):
+    """The gate's own reads ignore ``refs/replace``: a member that made the
+    true base read as its own second-to-last commit (a file write needs no
+    command) would otherwise have every diff against that base show only its
+    last commit, and the rest land unreviewed."""
+    from delfin.agent import safe_git
+    from delfin.agent.swarm import base_ref
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    (wave_repo / "hidden.txt").write_text("unreviewed\n")
+    _git(wave_repo, "add", "hidden.txt")
+    _git(wave_repo, "commit", "-qm", "hidden")
+    hidden = _git(wave_repo, "rev-parse", "HEAD")
+    (wave_repo / "shown.txt").write_text("reviewed\n")
+    _git(wave_repo, "add", "shown.txt")
+    _git(wave_repo, "commit", "-qm", "shown")
+    fake = _git(wave_repo, "commit-tree", f"{hidden}^{{tree}}", "-m", "base")
+    _git(wave_repo, "replace", main, fake)
+    assert _git(wave_repo, "diff", "--name-only", main, "HEAD") == "shown.txt"
+    sha = base_ref.refresh_base(wave_repo, "origin/main")["sha"]
+    assert sha == main
+    seen = safe_git.run(["diff", "--name-only", sha, "HEAD"], wave_repo).stdout
+    assert "hidden.txt" in seen.split(), seen
+
+
+def test_a_symbolic_tracking_ref_does_not_steer_the_forced_refresh(wave_repo):
+    """A member that turns ``refs/remotes/origin/main`` into a symbolic ref
+    to a sibling's branch would have the forced fetch write the remote's main
+    THROUGH it, over the sibling's work. The refresh writes the tracking ref
+    itself and leaves the sibling's branch where it was."""
+    from delfin.agent.swarm import base_ref
+    main = _git(wave_repo, "rev-parse", "refs/remotes/origin/main")
+    sibling = _git(wave_repo, "rev-parse", "wave/r1/a")
+    _git(wave_repo, "symbolic-ref", "refs/remotes/origin/main",
+         "refs/heads/wave/r1/a")
+    got = base_ref.refresh_base(wave_repo, "origin/main")
+    assert got["sha"] == main and got["ok"] is True, got
+    assert _git(wave_repo, "rev-parse", "wave/r1/a") == sibling
+    assert _git(wave_repo, "symbolic-ref", "-q", "refs/remotes/origin/main",
+                check=False) == ""
+
+
+@pytest.mark.parametrize("cmd", [
+    "git branch ORIGIN/main",
+    "git branch Origin/Main HEAD~1",
+    "git fetch . HEAD:refs/HEADS/origin/main",
+    "git fetch . HEAD~1:refs/remotes/Origin/main",
+])
+def test_a_case_folded_name_is_refused(wave_repo, monkeypatch, cmd):
+    """On a case-insensitive file system (macOS, Windows) a loose
+    ``refs/heads/ORIGIN/main`` IS the file ``refs/heads/origin/main``."""
+    _be_member(monkeypatch, wave_repo)
+    assert _gate(wave_repo, cmd), cmd

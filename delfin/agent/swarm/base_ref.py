@@ -177,6 +177,14 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
         # would take a planted refs/heads/origin/main for the base.
         out["remote"] = remote
         out["before"] = remote_tracking_tip(repo, base, timeout=timeout)
+        # A SYMBOLIC tracking ref (a file write makes one) would have the
+        # forced fetch write the remote's main through it, over whatever it
+        # names -- a sibling member's branch. The operator's own tracking ref
+        # is a plain ref: the symbolic one is removed, the fetch recreates it.
+        if _operator_git(["symbolic-ref", "-q", f"refs/remotes/{base}"], repo,
+                         timeout=timeout).returncode == 0:
+            _operator_git(["update-ref", "--no-deref", "-d",
+                           f"refs/remotes/{base}"], repo, timeout=timeout)
         # FORCED (``+``), as git's own default refspec is: the tracking ref
         # lives in the shared ``refs/``, so a member can move it (a fetch
         # from ``.`` or a file write), and a plain refspec then refuses the

@@ -396,6 +396,37 @@ def _subcommand_refusal(sub: str, args: list[str]) -> str:
     return ""
 
 
+def _without_alias(globals_: list[str], sub: str,
+                   args: list[str]) -> tuple[str, list[str]]:
+    """(subcommand, arguments) once the ``-c alias.<name>=<words>`` given
+    on the command line are expanded, as git expands them (an alias of an
+    alias included): ``git -c alias.mk=branch mk origin/main`` IS ``git
+    branch origin/main``. A ``!`` alias runs a program and is the bash
+    gate's (api_client); it is left as it stands. Aliases in the
+    repository's own configuration are the operator's: a member's cage
+    cannot write ``config``."""
+    import shlex
+    aliases: dict[str, str] = {}
+    for i, a in enumerate(globals_):
+        spec = (globals_[i + 1] if a == "-c" and i + 1 < len(globals_)
+                else a[2:] if a.startswith("-c") and len(a) > 2 else "")
+        key, _, value = spec.partition("=")
+        if key.lower().startswith("alias."):
+            aliases[key[len("alias."):].lower()] = value
+    for _ in range(len(aliases)):
+        value = aliases.get(sub.lower())
+        if value is None or value.lstrip().startswith("!"):
+            break
+        try:
+            words = shlex.split(value)
+        except ValueError:
+            break
+        if not words:
+            break
+        sub, args = words[0], words[1:] + args
+    return sub, args
+
+
 def git_history_refusal(command: str) -> str:
     """The refusal for a git act that removes the way back, or ""."""
     if "git" not in (command or "").lower():
@@ -415,7 +446,8 @@ def git_history_refusal(command: str) -> str:
             return why
         if at >= len(rest):
             continue
-        why = _subcommand_refusal(rest[at], rest[at + 1:])
+        sub, args = _without_alias(rest[:at], rest[at], rest[at + 1:])
+        why = _subcommand_refusal(sub, args)
         if why:
             return why
     return ""
