@@ -143,3 +143,18 @@ def test_under_the_promise_a_missing_cage_fails(monkeypatch):
     monkeypatch.delenv("DELFIN_EXPECT_ISOLATION")
     marked = conftest.requires_a_working_sandbox(caged)
     assert [m.name for m in getattr(marked, "pytestmark", [])] == ["skip"]
+
+
+def test_under_the_promise_a_missing_layer_fails(monkeypatch):
+    """The one-layer form keeps the same promise: fail under it, skip without."""
+    def caged():
+        return "ran"
+
+    assert conftest.requires_a_cage_layer(True, "Landlock")(caged) is caged
+    monkeypatch.setenv("DELFIN_EXPECT_ISOLATION", "1")
+    with pytest.raises(pytest.fail.Exception, match="Landlock is not functional"):
+        conftest.requires_a_cage_layer(False, "Landlock")(caged)()
+
+    monkeypatch.delenv("DELFIN_EXPECT_ISOLATION")
+    marked = conftest.requires_a_cage_layer(False, "Landlock")(caged)
+    assert [m.name for m in getattr(marked, "pytestmark", [])] == ["skip"]
