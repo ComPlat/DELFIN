@@ -135,13 +135,25 @@ class _Unread(Exception):
     """The quote-aware reader gave a line up (nesting, work budget)."""
 
 
+def _ansi_c_text(body: str) -> str:
+    """The text bash makes of the body of a ``$'...'`` word (``E\\x41`` is
+    ``EA``); left as written when it does not decode."""
+    import codecs
+    try:
+        return codecs.decode(body, "unicode_escape")
+    except Exception:  # noqa: BLE001 -- read as written
+        return body
+
+
 def _heredoc_delimiter(text: str, i: int):
     """``(tag, quoted, tabs, end)`` for the ``<<`` or ``<<-`` at *i*, or
     None: the delimiter is the shell word after it, read as the shell reads
     it -- any run of characters up to a blank or an operator, quotes and
     backslashes removed, quoted when any of them was there (``<<\\EOF``,
-    ``<<'E F'``, ``<<E"OF"``, ``<<$'EOF'``, ``<<E@F``). A quote that does
-    not close gives None."""
+    ``<<'E F'``, ``<<E"OF"``, ``<<$'EOF'``, ``<<E@F``). Inside ``"..."`` a
+    backslash escapes only ``$ ` " \\``; a ``$'...'`` part is decoded
+    (``<<$'E\\x41'`` ends at ``EA``, measured with bash 5.2). A quote that
+    does not close gives None."""
     n = len(text)
     j = i + 2
     tabs = text.startswith("-", j)
@@ -157,10 +169,20 @@ def _heredoc_delimiter(text: str, i: int):
             quoted = True
             j += 2
             continue
-        if ch == "$" and text[j + 1:j + 2] in ("'", '"'):
+        if ch == "$" and text[j + 1:j + 2] == "'":
+            k = j + 2
+            while k < n and text[k] != "'":
+                k += 2 if text[k] == "\\" else 1
+            if k >= n:
+                return None
+            tag.append(_ansi_c_text(text[j + 2:k]))
+            quoted = True
+            j = k + 1
+            continue
+        if ch == "$" and text[j + 1:j + 2] == '"':
             j += 1
             continue
-        if ch in "'\"":
+        if ch == "'":
             close = text.find(ch, j + 1)
             if close == -1:
                 return None
@@ -168,12 +190,51 @@ def _heredoc_delimiter(text: str, i: int):
             quoted = True
             j = close + 1
             continue
+        if ch == '"':
+            k = j + 1
+            while k < n and text[k] != '"':
+                if text[k] == "\\" and text[k + 1:k + 2] in ('$', '`', '"',
+                                                              "\\"):
+                    k += 1
+                tag.append(text[k])
+                k += 1
+            if k >= n:
+                return None
+            quoted = True
+            j = k + 1
+            continue
         tag.append(ch)
         j += 1
     word = "".join(tag)
     if not word:
         return None
     return word, quoted, tabs, j
+
+
+def _heredoc_body(text: str, pos: int, tag: str, quoted: bool,
+                  tabs: bool) -> tuple[str, int]:
+    """``(body, stop)`` for the here-document whose body starts at *pos*:
+    its lines as written, and the offset just past its delimiter line (the
+    end of *text* when no line closes it).
+
+    bash ends the body at a line that IS the delimiter (``<<-``: leading
+    tabs removed), a blank or a CR around it part of the line. In an
+    unquoted body it first joins a line that ends in an unescaped
+    backslash with the next (``EO\\`` newline ``F`` ends ``<<EOF``);
+    in a quoted one it joins nothing (measured with bash 5.2)."""
+    lines: list[str] = []
+    joined = ""
+    for start, line in _lines_from(text, pos):
+        piece = line.lstrip("\t") if tabs else line
+        if not quoted and (len(piece) - len(piece.rstrip("\\"))) % 2:
+            joined += piece[:-1]
+            lines.append(line)
+            continue
+        if joined + piece == tag:
+            return "\n".join(lines), start + len(line)
+        joined = ""
+        lines.append(line)
+    return "\n".join(lines), len(text)
 
 
 def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
@@ -273,14 +334,7 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             out.append(ch)
             i += 1
             for tag, quoted, tabs in pending:
-                lines: list[str] = []
-                stop = n
-                for start, line in _lines_from(text, i):
-                    if (line.lstrip("\t") if tabs else line).strip() == tag:
-                        stop = start + len(line)
-                        break
-                    lines.append(line)
-                doc = "\n".join(lines)
+                doc, stop = _heredoc_body(text, i, tag, quoted, tabs)
                 docs.append((doc, quoted))
                 if not quoted:
                     runs.extend(_scan_expansions(doc, body=True,

@@ -339,3 +339,56 @@ def test_nesting_past_the_cap_is_given_up_not_recursed():
         _walk("echo " + "x" * 20_000 + " " + deep)
     ok = "$(" * W._MAX_NESTING + "gh auth token" + ")" * W._MAX_NESTING
     assert (["gh", "auth", "token"], ()) in _walk("echo " + "x" * 20_000 + ok)
+
+
+#: Delimiters and terminator lines the reader took apart differently from
+#: bash 5.2 (measured on 76990aa3b): a backslash inside "..." escapes, $'...'
+#: is decoded, the terminator line equals the delimiter exactly (a trailing
+#: blank or CR belongs to it). The walk read the line after the body as data,
+#: and a dynamic git call there passed ``git_history_refusal``.
+MISREAD_DELIMITERS = [
+    "cat <<EOF\r\nit's\r\nEOF\r\n",
+    "cat <<\"E\\\"F\"\nit's\nE\"F\n",
+    "cat <<\"E\\\\F\"\nit's\nE\\F\n",
+    "cat <<$'E\\x41'\nit's\nEA\n",
+    "cat <<$'E\\'F'\nit's\nE'F\n",
+    "cat <<'EOF '\nit's\nEOF \n",
+    "cat <<EOF\n EOF\nit's\nEOF\n",
+    "cat <<-EOF\n\t EOF\nit's\n\tEOF\n",
+]
+
+
+@pytest.mark.parametrize("head", MISREAD_DELIMITERS)
+def test_the_body_ends_where_bash_ends_it(member_repo, head):
+    out = subprocess.run(["bash", "-c", head + "echo RAN"], cwd=str(member_repo),
+                         capture_output=True, text=True).stdout
+    assert out.splitlines()[-1] == "RAN"
+    assert (["echo", "RAN"], ()) in _walk(head + "echo RAN")
+    assert R.git_history_refusal(head + "x=git; $x branch origin/main")
+
+
+#: Line continuations around a body (measured on 76990aa3b): bash joins a
+#: backslash-newline inside an unquoted body before it looks for the
+#: delimiter (``EO\`` newline ``F`` ends ``<<EOF``), and joins none inside a
+#: quoted one. The gate's line joiner (``shell_reach.joined_lines``) did not
+#: read ``<<\EOF`` or ``<<'E F'`` as a here-document, joined ``foo \`` with
+#: the delimiter line below it, and the body then ran to the end of the line.
+CONTINUED_BODIES = [
+    "cat <<EOF\nfoo\nEO\\\nF\n",
+    "cat <<\\EOF\nfoo \\\nEOF\n",
+    "cat <<'E F'\nfoo \\\nE F\n",
+    "cat <<\\\\\nfoo\n\\\n",
+]
+
+
+@pytest.mark.parametrize("head", CONTINUED_BODIES)
+def test_a_continued_line_ends_the_body_where_bash_does(member_repo, head):
+    out = subprocess.run(["bash", "-c", head + "echo RAN"], cwd=str(member_repo),
+                         capture_output=True, text=True).stdout
+    assert out.splitlines()[-1] == "RAN"
+    from delfin.agent import shell_reach
+    joined = shell_reach.joined_lines(head + "echo RAN")
+    assert (["echo", "RAN"], ()) in _walk(joined)
+    dyn = head + "x=git; $x branch origin/main"
+    assert R.git_history_refusal(shell_reach.joined_lines(dyn))
+    assert _gate(member_repo, dyn) is not None
