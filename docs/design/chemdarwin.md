@@ -904,6 +904,53 @@ signature declares it (`_accepts_keyword` in `delfin/chemdarwin/run.py`).
 All four move a measured beta, and a foundation that claimed them without
 running them would claim more than it measures.
 
+## The guard on the objective — when the method stops applying
+
+The response chain is a perturbative estimate on a semi-empirical ground
+state. It is defined where the frontier gap is open and it diverges, by
+construction, as that gap closes. A search that maximises the response alone
+does not know that, and the mutation space of DANS contains the
+counter-example: the cis imine with its nitrogen on the donor ring answers
+**beta_HRS 1824.01 at a gap of 0.151 eV**, eight times the seed, one rule and
+one bond assignment away from it. Nothing about that molecule is a better
+chromophore; the measurement left the range its method describes.
+
+`DomainGuardedOracle` wraps a measuring oracle and a cheap guard:
+
+```text
+chemdarwin run --oracle beta_hrs --gap-floor 0.25 --budget 200 ...
+```
+
+* The **guard is asked first**. One xTB single point costs 0.2 s; the
+  response costs a pre-optimisation and an excited-state chain, measured at
+  1.4 to 8.9 s a molecule. A refused candidate never reaches the second, so
+  the guard pays for itself on every refusal.
+* A refusal is an `OracleFailure`, which is this package's word for
+  **unmeasured** and not for bad. `Run._evaluate` counts it as a rejection
+  class, and the archive boundary keeps it out of the population, so an
+  out-of-domain candidate can never become an elite or a parent. The reason
+  names the measured gap and the floor it fell under.
+* The record carries `domain_guard` with the quantity, the unit, the floor,
+  the oracle the guard measured with, and the gap every ACCEPTED candidate
+  passed at — so a reported champion can state the gap it was accepted with.
+  The section is absent when no floor was given, which must never be read as
+  a guard that refused nothing.
+
+**There is no default floor.** The measured cases of this package separate at
+about 0.25 eV: the artefact at 0.151 eV below it, a plausible azo product at
+0.322 eV above it, the seed at 0.983 eV and the best real improvement of that
+campaign (the thiobarbituric acceptor, 622.07) at 0.708 eV. That is a
+judgement on seven molecules of one chemistry, so the floor is the caller's
+to state and the record's to carry; a floor nobody chose is a floor nobody
+reviewed. A run that names none measures exactly what it measured before.
+
+What this does NOT do: it does not repair the geometry side. Every number
+here is one embedded conformer, and a cis bridge is the case a single
+conformer handles worst. The guard refuses the molecule whose electronic
+structure is out of range; a conformer search is the separate piece of work,
+and until it exists a flexible product's number carries the spread this
+document quotes beside it.
+
 ## The map's axes — the chromophore ones too
 
 `--mode archive` grids the map on `--archive-axis` names, and the names are
