@@ -58,6 +58,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable, Optional
 
+from delfin.common.paths import is_within
+
 __all__ = [
     "Entry", "Provenance", "GLOBAL", "PROJECT", "DEFAULT_TOPICS",
     "global_dir", "project_dir", "render_entry", "parse_entry",
@@ -260,9 +262,10 @@ def read_entries(folder: Path | str, *, layer: str = GLOBAL) -> list[Entry]:
     for p in sorted(d.glob("*.md")):
         if p.name in _RESERVED or p.is_symlink():
             continue
+        # A link out of the folder is not this folder's knowledge.
+        if not is_within(p, d):
+            continue
         try:
-            # A link out of the folder is not this folder's knowledge.
-            p.resolve().relative_to(d.resolve())
             with open(p, encoding="utf-8", errors="replace") as fh:
                 raw = fh.read(16_000)
         except (OSError, ValueError):

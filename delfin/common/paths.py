@@ -140,6 +140,53 @@ def is_within(path: Union[str, Path], root: Union[str, Path], *,
     return include_root if p == base else base in p.parents
 
 
+def is_within_or_unknown(path: Union[str, Path], root: Union[str, Path], *,
+                         include_root: bool = True) -> bool:
+    """:func:`is_within` for a gate where inside REFUSES something.
+
+    The question :func:`is_within` cannot answer (an empty path or root, a
+    NUL byte, a symlink loop, a component past PATH_MAX or behind EACCES)
+    is answered ``True`` here: a path whose place is unknown may lie inside,
+    so the refusal stands.
+
+    The text comparison is case-sensitive, and on a case-insensitive file
+    system (macOS APFS by default, Windows NTFS) ``~/.DELFIN`` names the
+    same directory as ``~/.delfin`` while it reads outside -- the unsafe
+    answer here (``os.path.normcase`` does not fold case on macOS). So a
+    path the text puts outside is asked once more by identity: when the
+    root's ``(st_dev, st_ino)`` is the path's own or an existing
+    ancestor's, it is inside. That holds whatever the file system folds
+    (case, Unicode normalisation) and for a bind mount of the root too. A
+    component that cannot be inspected answers ``True``.
+    """
+    if not path or not root:
+        return True
+    try:
+        p = resolve_links(path)
+        base = resolve_links(root)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    if is_within(path, root, include_root=include_root):
+        return True
+    try:
+        top = os.stat(base)
+    except FileNotFoundError:
+        return False  # no root on disk: nothing can alias it
+    except OSError:
+        return True
+    want = (top.st_dev, top.st_ino)
+    for i, here in enumerate((p, *p.parents)):
+        try:
+            st = os.stat(here)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # not there (yet): its first existing ancestor decides
+        except OSError:
+            return True
+        if (st.st_dev, st.st_ino) == want:
+            return include_root or i > 0
+    return False
+
+
 def get_runtime_dir() -> Path:
     """Return the working directory for DELFIN runs (respects DELFIN_SCRATCH)."""
     env_path = os.getenv(SCRATCH_ENV)

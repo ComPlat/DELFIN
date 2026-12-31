@@ -21,6 +21,8 @@ from . import state_file as _state_file
 from .state_paths import state_root
 from typing import Any
 
+from delfin.common.paths import contained_path, is_within
+
 from . import german as _german
 from . import safe_git
 
@@ -711,22 +713,10 @@ def register_office_workspace(path: Path | str) -> None:
 
 def is_office_workspace(path: Path | str) -> bool:
     """True when ``path`` is a registered office folder or lies inside one."""
-    try:
-        target = Path(path).expanduser().resolve()
-    except OSError:
-        return False
+    target = Path(path).expanduser()
     with _OFFICE_WS_LOCK:
         known = set(_load_office_workspaces())
-    for entry in known:
-        try:
-            root = Path(entry)
-            if target == root:
-                return True
-            target.relative_to(root)
-            return True
-        except (OSError, ValueError):
-            continue
-    return False
+    return any(is_within(target, entry) for entry in known)
 
 
 def _spec_memory_domain(role_id: str) -> str:
@@ -832,9 +822,10 @@ def filter_memory_index(
                 survivors += 1
             continue
         rel = match.group(1).strip()
+        target = contained_path(memory_dir, rel)
+        if target is None:
+            continue
         try:
-            target = (memory_dir / rel).resolve()
-            target.relative_to(Path(memory_dir).resolve())
             text = target.read_text(encoding="utf-8", errors="replace")
         except (OSError, ValueError):
             continue
@@ -1944,11 +1935,9 @@ def record_memory_recall(
     except OSError:
         return 0
     for fname in wanted:
-        try:
-            p = (resolved_memory_dir / fname).resolve()
-            p.relative_to(resolved_memory_dir)
-        except (OSError, ValueError):
+        if contained_path(resolved_memory_dir, fname) is None:
             continue
+        p = (resolved_memory_dir / fname).resolve()
         if not p.is_file():
             continue
         try:
@@ -2021,11 +2010,9 @@ def record_stale_hits(
     except OSError:
         return 0
     for fname in wanted:
-        try:
-            p = (resolved_memory_dir / fname).resolve()
-            p.relative_to(resolved_memory_dir)
-        except (OSError, ValueError):
+        if contained_path(resolved_memory_dir, fname) is None:
             continue
+        p = (resolved_memory_dir / fname).resolve()
         if not p.is_file():
             continue
         try:
