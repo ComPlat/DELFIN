@@ -211,7 +211,11 @@ def _derives(n, bound, names, depth=0):
                 else:
                     n = recv
                 continue
-            if isinstance(f, ast.Name) and f.id in ("Path", "str") and n.args:
+            # resolve_links is the owner's link walk: a copy built on it is
+            # still a copy, so it reads as a wrapper like Path()/resolve().
+            if isinstance(f, ast.Name) and f.id in ("Path", "str",
+                                                    "resolve_links") \
+                    and n.args:
                 n = n.args[0]
                 continue
             return False
@@ -357,7 +361,16 @@ def _same_name(x, y):
 ]
 
 
-@pytest.mark.parametrize("snippet", [COPY_SNIPPET, COPY_SNIPPET_2])
+COPY_SNIPPET_3 = '''
+def _hidden_walked(path, root):
+    p = resolve_links(path)
+    r = resolve_links(root)
+    return p == r or r in p.parents
+'''
+
+
+@pytest.mark.parametrize("snippet", [COPY_SNIPPET, COPY_SNIPPET_2,
+                                     COPY_SNIPPET_3])
 def test_the_walk_fires_on_a_fresh_copy(snippet):
     tree = ast.parse("from pathlib import Path\n" + snippet)
     copies = {n.name for n in ast.walk(tree)
