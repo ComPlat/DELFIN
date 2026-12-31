@@ -963,15 +963,7 @@ def _git(repo: Path, *args: str, cwd: Path | None = None,
     from delfin.agent import safe_git
     from .worktree_config import git_env       # never the git directory a member names
     env = {**(git_env(cwd or repo) or {}), **(env or {})} or None
-    if env is None:
-        return safe_git.check_output(list(args), str(cwd or repo)).strip()
-    r = safe_git.run(list(args), str(cwd or repo), env=env)
-    if r.returncode == safe_git.MISSING:
-        raise FileNotFoundError(r.stderr)
-    if r.returncode != 0:
-        raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout,
-                                            r.stderr)
-    return r.stdout.strip()
+    return safe_git.check_output(list(args), str(cwd or repo), env=env).strip()
 
 
 #: How often, and how far apart, a git configuration write that met a busy
