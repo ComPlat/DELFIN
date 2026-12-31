@@ -21,6 +21,7 @@ recorded for the watcher. A cancel touches only the user's active jobs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -52,7 +53,7 @@ _FAKE_SBATCH = """\
 import json, os, sys
 keep = ("DELFIN_MODE", "DELFIN_JOB_NAME", "DELFIN_INP_FILE", "DELFIN_REPO", "DELFIN_VENV",
         "DELFIN_OMPI_HOME", "DELFIN_ORCA_BASE", "DELFIN_STAGE_VENV", "DELFIN_TMP_FALLBACK",
-        "TMPDIR")
+        "TMPDIR", "DELFIN_APPROVED_SHA256")
 state = os.environ["FAKE_STATE"]
 with open(os.path.join(state, "sbatch.jsonl"), "a") as log:
     log.write(json.dumps({{"cwd": os.getcwd(), "args": sys.argv[1:],
@@ -283,7 +284,8 @@ def test_an_approved_batch_runs_the_commits_job_script_in_the_jobs_folder(cluste
                            "DELFIN_VENV": str(install_dir / ".venv"),
                            "DELFIN_OMPI_HOME": "/opt/ompi", "DELFIN_ORCA_BASE": "/opt/orca",
                            "DELFIN_STAGE_VENV": "0", "DELFIN_TMP_FALLBACK": "/tmp",
-                           "TMPDIR": None}
+                           "TMPDIR": None, "DELFIN_APPROVED_SHA256": hashlib.sha256(
+                               (remote / jobs.APPROVED_MANIFEST).read_bytes()).hexdigest()}
     (record,) = jobs.records(cluster="kcist")
     assert {k: record[k] for k in ("job_id", "session_id", "commit", "kind")} == {
         "job_id": "4242", "session_id": "s1", "commit": SHA, "kind": "delfin"}
@@ -327,7 +329,8 @@ def test_results_brought_back_into_a_folder_are_not_uploaded_again(cluster, monk
     assert job.paths == ("CONTROL.txt", "input.txt") and job.files == 2
     (done,) = jobs.submit(conn, batch)
     remote = cluster.home / done["remote_dir"][2:]
-    assert sorted(p.name for p in remote.iterdir()) == ["CONTROL.txt", "input.txt"]
+    assert sorted(p.name for p in remote.iterdir()) == [jobs.APPROVED_MANIFEST, "CONTROL.txt",
+                                                         "input.txt"]
     assert (folder / "kcist-123" / "initial.out").exists()
 
 
@@ -388,3 +391,184 @@ def test_a_cancel_touches_only_the_users_active_jobs(cluster, monkeypatch):
         with pytest.raises(jobs.JobRefused):
             jobs.cancel(conn, ids)
     assert (cluster.state / "scancel.log").read_text().split() == ["51901"]
+
+
+# --- the approval is bound to the files' contents ---------------------------------
+
+ORCA = "! HF def2-SVP PAL4\n%maxcore 1000\n* xyz 0 1\nO 0 0 0\n*\n"
+
+
+def _orca_batch(cluster, monkeypatch):
+    folder = cluster.folder("h2o", {"h2o.inp": ORCA, "h2o.xyz": "1\n\nO 0 0 0\n"})
+    conn = cluster.connect(monkeypatch)
+    batch = _plan(cluster, conn, [{"folder": "h2o", "input": "h2o.inp", "time": "30min"}])
+    assert batch.ok, batch.problems
+    return folder, conn, batch
+
+
+def _same_length_same_time(path: Path, old: str, new: str) -> None:
+    """The replay: a rewrite of the same byte length, the time stamp set back."""
+    st = path.stat()
+    text = path.read_text(encoding="utf-8")
+    assert len(old) == len(new) and old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    import os
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert (path.stat().st_size, path.stat().st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+
+
+def test_a_same_length_rewrite_with_its_old_time_is_not_submitted(cluster, monkeypatch):
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    _same_length_same_time(folder / "h2o.inp", "%maxcore 1000", "%maxcore 9000")
+    with pytest.raises(RemoteError, match=r"approved \(changed: h2o\.inp\)"):
+        jobs.submit(conn, batch)
+    assert cluster.sbatch_calls() == [] and jobs.records() == []
+
+
+def test_an_edit_is_named_and_an_unchanged_folder_goes(cluster, monkeypatch):
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    (folder / "h2o.xyz").write_text("1\nmoved\nO 0 0 1\n", encoding="utf-8")
+    with pytest.raises(RemoteError, match=r"changed: h2o\.xyz\)"):
+        jobs.submit(conn, batch)
+    batch = _plan(cluster, conn, [{"folder": "h2o", "input": "h2o.inp", "time": "30min"}])
+    (done,) = jobs.submit(conn, batch)
+    remote = cluster.home / done["remote_dir"][2:]
+    manifest = (remote / jobs.APPROVED_MANIFEST).read_bytes()
+    assert manifest == jobs.approved_manifest(batch.jobs[0])
+    assert subprocess.run(["sha256sum", "--quiet", "--strict", "-c", jobs.APPROVED_MANIFEST],
+                          cwd=remote).returncode == 0
+    (call,) = cluster.sbatch_calls()
+    assert call["env"]["DELFIN_APPROVED_SHA256"] == hashlib.sha256(manifest).hexdigest()
+
+
+def test_a_file_swapped_between_the_check_and_the_upload_is_not_submitted(cluster,
+                                                                         monkeypatch):
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    upload = conn.upload
+
+    def swap_then_upload(src, dest, **kw):        # after the local check, before rsync
+        if "--from0" in kw.get("extra", ()):
+            _same_length_same_time(folder / "h2o.inp", "%maxcore 1000", "%maxcore 9000")
+        return upload(src, dest, **kw)
+    monkeypatch.setattr(conn, "upload", swap_then_upload)
+    with pytest.raises(RemoteError, match="not the approved ones"):
+        jobs.submit(conn, batch)
+    assert cluster.sbatch_calls() == []
+
+
+TEMPLATE = Path(jobs.__file__).resolve().parents[1] / "submit_templates" / "submit_delfin.sh"
+
+
+def test_the_job_does_not_start_on_inputs_changed_in_the_queue(tmp_path):
+    (tmp_path / "h2o.inp").write_text(ORCA, encoding="utf-8")
+    digest = hashlib.sha256(ORCA.encode()).hexdigest()
+    manifest = f"{digest}  h2o.inp\n".encode()
+    (tmp_path / jobs.APPROVED_MANIFEST).write_bytes(manifest)
+    (tmp_path / "h2o.inp").write_text(ORCA.replace("1000", "9000"), encoding="utf-8")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SLURM_JOB_ID": "7",
+           "SLURM_SUBMIT_DIR": str(tmp_path),
+           "DELFIN_APPROVED_SHA256": hashlib.sha256(manifest).hexdigest()}
+    ran = subprocess.run(["bash", str(TEMPLATE)], cwd=tmp_path, env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert ran.returncode == 3 and "not the approved ones" in ran.stderr
+    # A manifest rewritten to fit the new input does not match the digest sbatch kept.
+    new = hashlib.sha256(ORCA.replace("1000", "9000").encode()).hexdigest()
+    (tmp_path / jobs.APPROVED_MANIFEST).write_bytes(f"{new}  h2o.inp\n".encode())
+    ran = subprocess.run(["bash", str(TEMPLATE)], cwd=tmp_path, env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert ran.returncode == 3 and "not the approved ones" in ran.stderr
+
+
+def test_a_kept_batch_carries_the_sums_and_an_old_one_is_asked_again(cluster, monkeypatch):
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    kept = jobs.batch_from_dict(json.loads(json.dumps(jobs.batch_to_dict(batch))))
+    assert kept.jobs[0].fingerprint == batch.jobs[0].fingerprint
+    assert all(len(d) == 64 for _p, _s, d in kept.jobs[0].fingerprint)
+    old = jobs.batch_to_dict(batch)
+    for entry in old["jobs"][0]["fingerprint"]:       # kept before sums: a time stamp
+        entry[2] = (folder / entry[0]).stat().st_mtime_ns
+    with pytest.raises(RemoteError, match="changed after the batch was approved"):
+        jobs.submit(conn, jobs.batch_from_dict(old))
+    assert cluster.sbatch_calls() == []
+
+
+def test_a_file_with_delfins_manifest_name_is_refused(cluster, monkeypatch):
+    cluster.folder("fe", {**WORKFLOW, jobs.APPROVED_MANIFEST: "x"})
+    batch = _plan(cluster, cluster.connect(monkeypatch), [{"folder": "fe"}])
+    assert not batch.ok and "DELFIN's own" in " ".join(batch.problems)
+
+
+def test_sums_rewritten_to_fit_a_swapped_file_are_not_the_approved_ones(cluster, monkeypatch):
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    upload = conn.upload
+
+    def swap_both(src, dest, **kw):               # the file and its sum, made to agree
+        if "--from0" in kw.get("extra", ()):
+            _same_length_same_time(folder / "h2o.inp", "%maxcore 1000", "%maxcore 9000")
+        else:
+            held = Path(str(src)) / jobs.APPROVED_MANIFEST
+            new = hashlib.sha256((folder / "h2o.inp").read_bytes()).hexdigest()
+            held.write_text("".join(
+                f"{new if rel == 'h2o.inp' else digest}  {rel}\n"
+                for rel, _s, digest in batch.jobs[0].fingerprint), encoding="utf-8")
+        return upload(src, dest, **kw)
+    monkeypatch.setattr(conn, "upload", swap_both)
+    with pytest.raises(RemoteError, match="not the approved ones"):
+        jobs.submit(conn, batch)
+    assert cluster.sbatch_calls() == []
+
+
+def test_a_named_pipe_in_a_folder_is_refused_not_waited_on(cluster, monkeypatch):
+    import os
+    import threading
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    os.mkfifo(folder / "pipe.xyz")                 # planted after the approval
+    out: dict = {}
+
+    def go():
+        try:
+            jobs.submit(conn, batch)
+        except RemoteError as exc:
+            out["why"] = str(exc)
+    worker = threading.Thread(target=go, daemon=True)
+    worker.start()
+    worker.join(20)
+    assert not worker.is_alive(), "reading a named pipe hung the submit"
+    assert "not a regular file" in out["why"] and cluster.sbatch_calls() == []
+    planned = _plan(cluster, conn, [{"folder": "h2o", "input": "h2o.inp", "time": "30min"}])
+    assert not planned.ok and "not a regular file" in " ".join(planned.problems)
+
+
+def test_names_rsync_would_read_as_comments_are_uploaded(cluster, monkeypatch):
+    folder = cluster.folder("h2o", {"h2o.inp": ORCA, "#guess.xyz": "1\n\nO 0 0 0\n",
+                                    ";notes.txt": "x\n"})
+    conn = cluster.connect(monkeypatch)
+    batch = _plan(cluster, conn, [{"folder": "h2o", "input": "h2o.inp", "time": "30min"}])
+    assert batch.ok, batch.problems
+    (done,) = jobs.submit(conn, batch)
+    remote = cluster.home / done["remote_dir"][2:]
+    assert (remote / "#guess.xyz").read_bytes() == (folder / "#guess.xyz").read_bytes()
+    assert (remote / ";notes.txt").is_file()
+
+
+def test_a_login_node_without_sha256sum_says_so(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("cut", "cat", "dirname", "basename"):      # everything but sha256sum
+        found = subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True,
+                               text=True).stdout.strip()
+        if found:
+            (bin_dir / tool).symlink_to(found)
+    (tmp_path / jobs.APPROVED_MANIFEST).write_bytes(b"")
+    env = {"PATH": str(bin_dir), "HOME": str(tmp_path)}
+    bash = subprocess.run(["sh", "-c", "command -v bash"], capture_output=True,
+                          text=True).stdout.strip()
+    ran = subprocess.run([bash, "-c", jobs._SUBMIT, "delfin-submit", str(tmp_path), "/x",
+                          "orca", "h2o.inp", "h2o", "0" * 64], env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert ran.returncode == 3 and "sha256sum" in ran.stderr and "not on" in ran.stderr
+    ran = subprocess.run([bash, str(TEMPLATE)], cwd=tmp_path, capture_output=True, text=True,
+                         timeout=60, env={**env, "SLURM_JOB_ID": "7",
+                                          "SLURM_SUBMIT_DIR": str(tmp_path),
+                                          "DELFIN_APPROVED_SHA256": "0" * 64})
+    assert ran.returncode == 3 and "sha256sum" in ran.stderr and "not on" in ran.stderr

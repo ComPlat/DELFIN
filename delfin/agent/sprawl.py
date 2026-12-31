@@ -24,7 +24,10 @@ THE CONDITIONS, each from a way work gets lost:
 * merged into the base -- a branch with commits the base does not contain is
   somebody's work, and squash merges leave exactly that;
 * clean -- an uncommitted or untracked file is work no commit records;
-* unlocked -- ``git worktree lock`` is a person saying "not this one";
+* unlocked -- ``git worktree lock`` is a person saying "not this one"; a
+  lock whose reason starts ``swarm member `` is the swarm harness holding a
+  member's worktree (``swarm.wtlock``), kept too but named as the harness's
+  (``branch_cleanup.lock_reason``), never as a person's;
 * no live process -- a shell, an editor or an agent standing in the tree is
   using it, asked of the processes (``dashboard.worktree_use``) rather than
   of a registry that a plain ``cd`` never writes to;
