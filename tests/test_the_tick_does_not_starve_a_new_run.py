@@ -407,3 +407,37 @@ def test_the_tick_rebuilds_a_share_record_that_is_not_an_object(swarm):
     guard._save(st)
     _tick_repo(swarm)
     assert isinstance(guard._load()["start_share"], dict)
+
+
+def test_the_share_is_bounded_per_tick_and_in_its_record():
+    """However many places went elsewhere and however many runs wait, one
+    tick gives at most ``SHARE_TRIES`` places and keeps a bounded count."""
+    views = [_v(f"w{i}", fresh=True, idle_since=float(i)) for i in range(20)]
+    share = {"t": 1.0, "given": 10 ** 6}
+    runs, places = run_order.share_step(share, views, 100.0, 4)
+    assert places == run_order.SHARE_TRIES
+    assert len(runs) == 2 * run_order.SHARE_TRIES
+    assert share["given"] <= run_order.SHARE_TRIES * 4
+
+
+def test_the_share_gives_only_the_places_it_offers(swarm, monkeypatch):
+    """One place offered, two runs able to take it: one member, not two."""
+    calls = []
+
+    def fake(run, tasks, state, live, cfg, share=False):
+        calls.append(run)
+        return {"started": ["t"]}
+    monkeypatch.setattr(run_order.startable, "start_or_why_not", fake)
+    for r in ("a", "b"):
+        wave.run_dir(r).mkdir(parents=True)
+        (wave.run_dir(r) / "tasks.json").write_text("[]")
+    out = run_order.give({"runs": ["a", "b"], "places": 1}, [], {}, {})
+    assert calls == ["a"] and len(out) == 1
+
+
+def test_both_knobs_off_leave_the_share_record_alone(swarm):
+    """Off is off: no count is kept, so turning it on later starts clean."""
+    _plant(swarm, "r1")
+    share: dict = {}
+    run_order.plan(share, dict(wave.settings(), start_age_step_s=0, start_share_every=0))
+    assert share == {}
