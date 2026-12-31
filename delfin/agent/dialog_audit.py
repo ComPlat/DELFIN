@@ -83,6 +83,11 @@ def record(*, answer: str, tool: str = "", args: Optional[dict] = None,
             "session_id": str(session_id or getattr(
                 perms, "task_session_id", "") or ""),
         }
+        # The reason the CALL arrived with (the catalog-level reason field),
+        # distinct from ``reason`` above, which is a refusal's. Empty stays
+        # absent, so a record without one looks exactly as before.
+        if ctx is not None and ctx.get("call_reason"):
+            rec["call_reason"] = str(ctx["call_reason"])[:300]
         for key, value in (("by", by), ("session_key", session_key)):
             if value:
                 rec[key] = value
@@ -102,8 +107,10 @@ def asking(perms, name: str, args: dict, kind: str) -> Iterator[dict]:
     """The gate's side of one question. The caller sets ``ctx["answer"]``;
     the record is written on exit unless a broker already wrote it."""
     from .api_client import _bare_tool_name
+    from .reason_field import current_reason
     ctx = {"perms": perms, "tool": _bare_tool_name(name), "args": args or {},
-           "kind": kind, "answer": "asked", "written": False}
+           "kind": kind, "answer": "asked", "written": False,
+           "call_reason": current_reason() or ""}
     outer = getattr(_LOCAL, "asking", None)
     _LOCAL.asking = ctx
     try:

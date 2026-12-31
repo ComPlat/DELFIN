@@ -1943,11 +1943,8 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
                     "prompt": {
                         "type": "string",
                     },
-                    "reason": {
-                        "type": "string",
-                    },
                 },
-                "required": ["delay_seconds", "prompt", "reason"],
+                "required": ["delay_seconds", "prompt"],
             },
         },
     },
@@ -1970,9 +1967,6 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
                         "type": "string",
                     },
                     "prompt": {
-                        "type": "string",
-                    },
-                    "reason": {
                         "type": "string",
                     },
                     "fire_immediately": {
@@ -2255,10 +2249,6 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Replacement text.",
                     },
-                    "reason": {
-                        "type": "string",
-                        "description": "Why this improves the skill.",
-                    },
                     "evidence": {
                         "type": "array",
                         "items": {
@@ -2282,7 +2272,7 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
                         "minItems": 1,
                     },
                 },
-                "required": ["name", "old", "new", "reason",
+                "required": ["name", "old", "new",
                              "evidence"],
             },
         },
@@ -2799,6 +2789,12 @@ _DOC_TOOLS_OPENAI: list[dict[str, Any]] = [
     },
 ]
 
+# One `reason` argument at the catalog level: every ACTING tool's schema gets
+# the field here, once, so no tool has to hand-write it (and the three that did
+# are removed). reason_field imports nothing from api_client or this module, so
+# the dependency direction the catalogue keeps (see the module docstring) holds.
+from . import reason_field as _reason_field  # noqa: E402
+_reason_field.inject_reason_fields(_DOC_TOOLS_OPENAI)
 
 
 _SCHEMA_CHARS_PER_TOKEN = 4
