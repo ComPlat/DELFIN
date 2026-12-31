@@ -60,9 +60,16 @@ def test_a_job_folder_that_moved_keeps_its_fingerprint(tmp_path):
 
 
 def test_a_changed_dependency_still_counts(tmp_path):
+    # content, not size:mtime: a dependency whose BYTES changed counts.  Same
+    # size AND same mtime, different bytes -- a size:mtime fingerprint (the
+    # form the base hashes) is blind to this and would skip; only a content
+    # hash sees the change.  Red on the base for that reason; green here.
     job = _job(tmp_path)
     smart_recalc.store_fingerprint(job / "S1.inp")
-    os.utime(job / "S0.gbw", ns=(1, 1))
+    dep = job / "S0.gbw"
+    st = dep.stat()
+    dep.write_bytes(b"\x01" * st.st_size)
+    os.utime(dep, ns=(st.st_atime_ns, st.st_mtime_ns))
 
     assert not smart_recalc.fingerprint_unchanged(job / "S1.inp")
 
