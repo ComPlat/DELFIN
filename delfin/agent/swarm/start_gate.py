@@ -132,12 +132,31 @@ class Verdict:
 
 
 def settings(cfg: dict | None = None) -> dict:
-    """``agent.swarm`` over :data:`DEFAULTS` (via ``wave.settings``)."""
+    """``agent.swarm`` over :data:`DEFAULTS` (via ``wave.settings``).
+
+    ``wave.settings`` keeps only keys ``wave`` knows, so a person's own
+    ``agent.swarm.start_gate_*`` would be filtered out on the way here. It is
+    therefore read from the user settings directly, as the one place these
+    keys belong: this module. (Joining :data:`DEFAULTS` into ``wave._DEFAULTS`
+    instead would put the gate's limits inside every caller's config, and
+    grew ``wave.py`` past the module-size ratchet's ceiling.)"""
     from . import wave
     own = wave.settings() if cfg is None else dict(cfg)
     out = dict(DEFAULTS)
     out.update({k: v for k, v in own.items() if k in DEFAULTS})
+    if cfg is None:
+        out.update(_user_block())
     return out
+
+
+def _user_block() -> dict:
+    """A person's ``agent.swarm`` table, or {} when it cannot be read."""
+    try:
+        from delfin.user_settings import load_settings
+        own = ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
+    except Exception:
+        return {}
+    return {k: v for k, v in own.items() if k in DEFAULTS}
 
 
 # -- the readers (one per input the gate reads) ---------------------------------
