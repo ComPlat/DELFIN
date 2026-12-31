@@ -71,9 +71,6 @@ _DEFAULTS = {
     # Members alive across ALL runs; 0 is no limit. max_parallel is one
     # run's: three runs started side by side ran 21 members (2026-11-24).
     "max_live": 0,
-    # Free places for runs that wait (swarm/run_order.py): one ageing level per
-    # step of waiting, one place in N for a run that never started; 0 is off.
-    "start_age_step_s": 7200, "start_share_every": 4,
     # The swarm's size decided from what its members measured, instead of a
     # number a person keeps adjusting: {"min": 1, "max": 100, "interval_s":
     # 300, "per_key": 8, "slow_s": 120}. Unset (None) is OFF and the shipped
@@ -124,7 +121,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice properties, headroom, temp
+    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice, headroom, temp, run order
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
@@ -1711,9 +1708,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                 host_room.note_room(run, room_ok, room_why, launched,
                                     any(ready(t) for t in queue))
                 break
-            if share:
+            if share:        # one launch; else on to the next (deadline unused)
                 break
-            continue
         if not launched:
             left = wait_deadline - time.monotonic()
             if left <= 0.0:

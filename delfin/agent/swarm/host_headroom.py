@@ -93,9 +93,9 @@ _DEFAULTS = {
     "load_terms": ["load", "load5", "pytest"],
 }
 
-#: The ``agent.swarm`` settings this module and ``member_tmp`` add, spread
-#: into ``wave._DEFAULTS`` (kept here so the wave module stays within its
-#: size budget).
+#: The ``agent.swarm`` settings this module, ``member_tmp`` and ``run_order``
+#: add, spread into ``wave._DEFAULTS`` (kept here so the wave module stays
+#: within its size budget).
 DEFAULTS = {
     # Set on the slice where members are started (:func:`after_spawn`): the
     # swarm yields CPU to everything else on the host (weight 20 against the
@@ -126,6 +126,10 @@ DEFAULTS = {
     "member_tmp_fill_pause_pct": 90,
     "member_tmp_fill_resume_pct": 85,
     "member_tmp_fill_stop_pct": 95,
+    # Free places for runs that wait (``run_order``, which imports wave, so
+    # its settings sit here): one ageing level per step of waiting, one place
+    # in N for a run that never started; 0 is off.
+    "start_age_step_s": 7200, "start_share_every": 4,
 }
 
 _LIGHTS = ("GRUEN", "GELB", "ROT")
