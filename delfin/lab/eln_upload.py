@@ -244,8 +244,9 @@ def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
     list of the same document.
     """
     from . import chemotion
+    from .record import to_chemotion
 
-    model = chemotion.build_import(rec)          # ONE model, the file's too
+    model = to_chemotion(rec)                   # ONE model, the file's too
     seq = chemotion.request_sequence(model, collection_id)
     requests, refused = [], []
     for n, req in enumerate(seq, start=1):
