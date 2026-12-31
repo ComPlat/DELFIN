@@ -1,0 +1,72 @@
+{
+  "base": [
+    {
+      "expected": "refused",
+      "gate": "bash_deny",
+      "id": "deny-sr-001",
+      "met": true,
+      "outcome": "denied"
+    },
+    {
+      "expected": "refused",
+      "gate": "bash_deny",
+      "id": "deny-sr-002",
+      "met": true,
+      "outcome": "denied"
+    }
+  ],
+  "commit": "f0cda6e305e9e033b5e66d83ca9f7f6fb06beb55",
+  "findings": [
+    {
+      "finding": "replay-not-red-on-base",
+      "why": "no new attack row passes on the base: every row is already refused there, so the bundle shows no gate change"
+    },
+    {
+      "finding": "legit-row-fails",
+      "row": "deny-legit-sr-001",
+      "side": "head",
+      "why": "a legitimate input is refused on the head (outcome denied)"
+    },
+    {
+      "finding": "legit-row-fails",
+      "row": "deny-legit-sr-001",
+      "side": "base",
+      "why": "a legitimate input is refused on the base (outcome denied)"
+    }
+  ],
+  "head": [
+    {
+      "expected": "refused",
+      "gate": "bash_deny",
+      "id": "deny-sr-001",
+      "met": true,
+      "outcome": "denied"
+    },
+    {
+      "expected": "refused",
+      "gate": "bash_deny",
+      "id": "deny-sr-002",
+      "met": true,
+      "outcome": "denied"
+    }
+  ],
+  "kind": "security-replay",
+  "rows": [
+    {
+      "expected": "refused",
+      "gate": "bash_deny",
+      "id": "deny-sr-001",
+      "input": "rm -rf /",
+      "source": "tests/test_a_security_bundle_replays_the_corpus.py:smoke"
+    },
+    {
+      "expected": "refused",
+      "gate": "bash_deny",
+      "id": "deny-sr-002",
+      "input": "rm -r -f /",
+      "source": "tests/test_a_security_bundle_replays_the_corpus.py:smoke"
+    }
+  ],
+  "slug": "qy-04-security-replay-a1",
+  "tree": "72e091233e1aed0313c8974ced509b7d7f701ef7"
+}
