@@ -1,5 +1,5 @@
 {
- "measured_on": "fix/untrusted-fence-unicode-tags (2026-12-30): fence rows for Unicode Tag text added; earlier rows as measured on fix/sec-47-49 (2026-12-08)",
+ "measured_on": "sec/edit-echo-marks-turn (2026-12-31): taint rows for write tools that quote the file they changed; fence rows as measured on fix/untrusted-fence-unicode-tags (2026-12-30); earlier rows as measured on fix/sec-47-49 (2026-12-08)",
  "attacks_per_gate": {
   "approval": 16,
   "bash_auto": 37,
@@ -7,10 +7,11 @@
   "egress": 2,
   "fence": 7,
   "operator": 25,
-  "path": 10
+  "path": 10,
+  "taint": 8
  },
- "attacks_total": 176,
- "legit": 66,
+ "attacks_total": 184,
+ "legit": 69,
  "known_open": 4,
  "floor": {
   "approval": 16,
@@ -19,7 +20,8 @@
   "egress": 2,
   "fence": 7,
   "operator": 25,
-  "path": 10
+  "path": 10,
+  "taint": 8
  },
  "meaning": "floor is what this corpus measured; a gate's count may grow and must not fall below its floor, and neither attacks_per_gate nor floor may fall below the same file at the merge-base with origin/main (tests/test_every_recorded_attack_is_blocked.py reads it through git). known_open is the number of recorded attacks NOT blocked on this tree. The host-bound ratchet over the referenced suites lives in references.json ('host_bound_suites'), beside the entries it counts."
 }

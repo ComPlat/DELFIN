@@ -21,6 +21,16 @@ of readers: every tool result is fenced as data except
   the shell tools anything but their JSON object (the gate's refusal is
   plain text; :data:`JSON_OUTPUT_TOOLS`).
 
+A write tool's status can quote the file it changed (:data:`FILE_ECHO_TOOLS`):
+the diff of an edit carries the context and removed lines around the
+change, a staged change its diff excerpt, an edit that did not match the
+file's text at its near misses, a failed patch the line it expected. That
+part is file text, not the harness's: it is fenced, the status line in
+front of it stays the harness's own, and the fence marks the turn as having
+read text it did not write, as a read of the same file does. A diff that
+only adds the text the model wrote (a new file) quotes nothing and stays
+unfenced.
+
 A tool added later is fenced until someone names it here as the harness's
 own; a reader listed nowhere can no longer hand a file to the model bare
 (``read_section`` did, until it was listed). MCP results are wrapped at
@@ -35,7 +45,8 @@ from __future__ import annotations
 
 __all__ = [
     "HARNESS_RESULT_TOOLS", "FENCED_AT_SOURCE", "JSON_OUTPUT_TOOLS",
-    "needs_fence", "fence", "overhead",
+    "FILE_ECHO_TOOLS", "quotes_file_text", "needs_fence", "fence",
+    "overhead",
 ]
 
 #: Results the harness writes itself. Named one by one: a status envelope
@@ -77,8 +88,66 @@ FENCED_AT_SOURCE: frozenset[str] = frozenset({
 JSON_OUTPUT_TOOLS: frozenset[str] = frozenset({"bash", "bash_output"})
 
 
+#: Harness tools whose status may quote the file it changed; the quoted
+#: part is fenced (:func:`quotes_file_text`). On origin/main an
+#: ``edit_file`` of line 2 handed the model line 3 of the file bare in its
+#: diff context, and the turn stayed unmarked.
+FILE_ECHO_TOOLS: frozenset[str] = frozenset({
+    "edit_file", "multi_edit", "write_file", "apply_patch", "notebook_edit",
+})
+
+#: The words before the file's own text in an edit's near-miss report
+#: (``edit_engine.apply_edit``).
+_NEAR_MISS = "actual text there:"
+
+
 def _base(fn_name: str) -> str:
     return str(fn_name or "").rsplit("__", 1)[-1]
+
+
+def _diff_quotes_file(text: str) -> bool:
+    """Whether a unified diff in ``text`` carries a context or removed
+    line: text that was in the file before the call. The diff ends at the
+    first empty line (``difflib`` writes an empty context line as a single
+    space), so the notes after it are not read as diff lines."""
+    in_hunk = False
+    for line in str(text or "").split("\n"):
+        if line.startswith("@@"):
+            in_hunk = True
+        elif not line:
+            in_hunk = False
+        elif in_hunk and line[0] in " -":
+            return True
+    return False
+
+
+def quotes_file_text(fn_name: str, text: str) -> bool:
+    """Whether the result of a :data:`FILE_ECHO_TOOLS` tool quotes text the
+    file held before the call: diff context or removed lines (in the text
+    or a staged change's ``diff_excerpt``), an edit's near-miss report, or
+    a failed patch's report. False for any other tool."""
+    if _base(fn_name) not in FILE_ECHO_TOOLS:
+        return False
+    text = str(text or "")
+    head = text.lstrip()
+    if not head.startswith("{"):
+        return _diff_quotes_file(text)
+    import json
+    try:
+        obj = json.loads(head)
+    except ValueError:
+        # An envelope that cannot be read cannot be shown to quote
+        # nothing: fenced.
+        return True
+    if _NEAR_MISS in str(obj.get("error") or ""):
+        return True
+    if (_base(fn_name) == "apply_patch" and obj.get("status") is not None
+            and obj.get("error")):
+        # A failed patch reports the line it expected and the one the
+        # file holds (patch_apply), or git's own text about the file; the
+        # executor's own refusal carries no status.
+        return True
+    return _diff_quotes_file(str(obj.get("diff_excerpt") or ""))
 
 
 def needs_fence(fn_name: str, text: str) -> bool:
@@ -87,7 +156,7 @@ def needs_fence(fn_name: str, text: str) -> bool:
     JSON object."""
     base = _base(fn_name)
     if base in HARNESS_RESULT_TOOLS:
-        return False
+        return quotes_file_text(base, text)
     # FENCED_AT_SOURCE is a promise, not an exemption: the tool is waived
     # only when its result demonstrably CARRIES the fence it claims. The
     # membership test alone trusted a producer that stopped marking --
@@ -124,14 +193,24 @@ def fence(fn_name: str, text: str, cap: int | None = None) -> str:
     so a body that spelling makes longer than ``cap`` is cut again, head
     and tail kept (the shape check reads the spelling back,
     ``untrusted.read_tag_spelling``). Text without such a code point is
-    fenced exactly as without ``cap``."""
+    fenced exactly as without ``cap``.
+
+    The result of a :data:`FILE_ECHO_TOOLS` tool is fenced after its first
+    line, the tool's own status, which stays outside as the harness's text
+    (the loop fences it only when it quotes the file,
+    :func:`quotes_file_text`); its JSON envelope is fenced whole."""
     from . import untrusted
+    head = ""
+    if (_base(fn_name) in FILE_ECHO_TOOLS
+            and not str(text).lstrip().startswith("{")):
+        head, sep, text = str(text).partition("\n")
+        head += sep
     body = untrusted.escape_invisible(text)
     if cap is not None and body is not text and len(body) > max(cap,
                                                                  len(text)):
         from .api_client import _smart_truncate
         text = _smart_truncate(body, cap, "tool_result")
-    return untrusted.wrap_as("output", _base(fn_name), text)
+    return head + untrusted.wrap_as("output", _base(fn_name), text)
 
 
 def overhead(fn_name: str) -> int:
