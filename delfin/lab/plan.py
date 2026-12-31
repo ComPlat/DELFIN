@@ -224,12 +224,19 @@ def _check_transfer(st, manifest, workflow, where: str,
     carrier = carrier_device(manifest, to, str(st.get("position") or ""))
     if carrier is None:
         return None                      # registry-only hand-over: no write
-    # The runner writes the sample's container name to the carrier slot; an
-    # empty name is refused by the kernel's own dry run (safety.py
-    # _normalise), so the judge shapes the write and lets the kernel say it
-    # in its words rather than duplicating the check here.
-    container = str((samples.get(sid) or {}).get("container") or "")
-    return {"device": carrier.id, "channel": "container", "value": container}
+    # The runner writes the sample's container name to the carrier slot. An
+    # UNDECLARED container is the plan's own gap (the sample says nothing
+    # about what moves), so it is a structural problem here; a DECLARED
+    # value the kernel would refuse (an empty name, safety.py _normalise)
+    # still goes to the kernel, which says it in its own words.
+    declared = (samples.get(sid) or {}).get("container")
+    if declared is None or not str(declared).strip():
+        problems.append(f"{where}: the hand-over writes the container of "
+                        f"sample {sid!r} to {carrier.id}.container, but the "
+                        f"document declares no container for it")
+        return None
+    return {"device": carrier.id, "channel": "container",
+            "value": str(declared)}
 
 
 def _check_hold(st, where: str, problems: list) -> None:
