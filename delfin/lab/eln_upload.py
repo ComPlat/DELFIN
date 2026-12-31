@@ -242,13 +242,17 @@ def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
     is over the SENT sequence AND the server it is sent to: a person approves
     what will happen, where, and the skipped steps are reported in the refusal
     list of the same document.
+
+    The model comes through ``record.to_chemotion`` -- the SAME named model
+    ``write_import`` writes to ``chemotion_import.zip`` and the upload's
+    docstring names; calling ``chemotion.build_import`` directly here left
+    that wrapper without a product caller. The delegation is pure, so the
+    sequence answer is unchanged (the control test in
+    tests/test_a_wire_x6.py pins sent+refused == the model's own requests).
     """
     from . import chemotion, record
 
     model = record.to_chemotion(rec)             # ONE model, the file's too
-    # The wrapper is a pure delegation, so the model carries no marker of
-    # the route that built it; the wire is proven by tests/test_a_wire_x6.py,
-    # which swaps the delegation target and watches this call site follow.
     seq = chemotion.request_sequence(model, collection_id)
     requests, refused = [], []
     for n, req in enumerate(seq, start=1):
