@@ -50,7 +50,9 @@ import re
 #: the base (``land_base.absent_on_base``), and before that it was reported
 #: NOT MEASURED -- so the early hint must not refuse the landing a second time.
 BLOCKING = {"stale-pin": True, "git-identity": True, "base-import": False,
-            "path-compare": False}
+            "path-compare": False,
+            "fixture-personal-data": True, "fixture-provenance-missing": True,
+            "fixture-parse-error": True, "fixture-twin": False}
 
 #: Spellings that give a scratch repository an identity.
 _IDENTITY = re.compile(r"user\.name|user\.email|GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)"
@@ -72,11 +74,13 @@ def run(wt, base: str, rev: str = "HEAD") -> list[dict]:
     builder acts on.
     """
     from . import landcheck as lc
+    from . import precheck_fixtures
     changed = lc.changed_paths(wt, base, rev)
     out = (stale_pins(wt, base, rev, changed)
            + missing_identity(wt, base, rev, changed)
            + base_imports(wt, base, rev)
-           + unnormalised_compares(wt, base, rev, changed))
+           + unnormalised_compares(wt, base, rev, changed)
+           + precheck_fixtures.run(wt, base, rev))
     for f in out:
         f["blocking"] = BLOCKING[f["cls"]]
     return sorted(out, key=lambda f: (f["file"], f["line"], f["cls"]))
