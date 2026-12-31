@@ -184,9 +184,94 @@ def test_jam_owner_lane_uses_owner_max(tmp):
     assert "alice" in v.reason or "5" in v.reason
 
 
+def test_jam_owner_at_limit_passes(tmp):
+    """Exactly owner_max unfinished runs for a non-manager owner: no refusal
+    from point 3. Kills the ``>`` -> ``>=`` swap on the owner-lane branch:
+    a mutant that refuses at the limit makes this test fail."""
+    now = time.time()
+    reg = _write_json(tmp, "jam.json",
+                      [{"run": f"r{i}", "t": now, "owner": "alice"}
+                       for i in range(4)])
+    cfg = _cfg(tmp, start_gate_jam_register=reg, start_gate_owner_max=4,
+               start_gate_load_limit_per_core=0)
+    spec = {"owner": "alice", "manager": "root"}
+    v = start_gate.check(spec, cfg=cfg)
+    assert v.rc != 2, f"exactly at the owner limit must not refuse: {v.reason}"
+
+
+def test_jam_owner_over_limit_refuses_rc2(tmp):
+    """One more than owner_max: rc 2 (the companion of the at-limit case)."""
+    now = time.time()
+    reg = _write_json(tmp, "jam.json",
+                      [{"run": f"r{i}", "t": now, "owner": "alice"}
+                       for i in range(5)])
+    cfg = _cfg(tmp, start_gate_jam_register=reg, start_gate_owner_max=4,
+               start_gate_load_limit_per_core=0)
+    spec = {"owner": "alice", "manager": "root"}
+    v = start_gate.check(spec, cfg=cfg)
+    assert v.rc == 2
+    assert "alice" in v.reason or "5" in v.reason
+
+
+def test_jam_owner_limit_zero_switches_the_rule_off(tmp):
+    """owner_max 0 means the owner lane does not judge (the rule is off).
+    Kills the ``limit > 0`` -> ``limit >= 0`` swap: a mutant that runs the
+    rule at limit 0 would refuse an owner with any unfinished run."""
+    now = time.time()
+    reg = _write_json(tmp, "jam.json",
+                      [{"run": "r1", "t": now, "owner": "alice"}])
+    cfg = _cfg(tmp, start_gate_jam_register=reg, start_gate_owner_max=0,
+               start_gate_load_limit_per_core=0)
+    spec = {"owner": "alice", "manager": "root"}
+    v = start_gate.check(spec, cfg=cfg)
+    assert v.rc != 2, f"owner_max 0 must switch the owner lane off: {v.reason}"
+
+
+def test_jam_total_at_limit_passes(tmp):
+    """Exactly jam_max finals (manager lane): no refusal. Kills the ``>`` ->
+    ``>=`` swap on the total branch: a mutant that refuses at the limit makes
+    this test fail."""
+    reg = _write_json(tmp, "jam.json",
+                      [{"run": f"r{i}", "t": time.time()} for i in range(15)])
+    cfg = _cfg(tmp, start_gate_jam_register=reg, start_gate_jam_max=15,
+               start_gate_load_limit_per_core=0)
+    v = start_gate.check({}, cfg=cfg)
+    assert v.rc != 2, f"exactly at the jam limit must not refuse: {v.reason}"
+
+
 def test_jam_register_unreadable_refuses(tmp):
     """A register that cannot be read: GateError (fail closed), never a pass."""
     cfg = _cfg(tmp, start_gate_jam_register=str(tmp / "no-such-register.json"))
+    with pytest.raises(GateError):
+        start_gate.check({}, cfg=cfg)
+
+
+def test_jam_register_not_a_list_of_objects_refuses(tmp):
+    """A register that is a JSON list of non-objects (e.g. strings):
+    GateError (fail closed). Kills the drop_raise on the shape guard:
+    a mutant that lets it pass reads a malformed register as empty."""
+    reg = _write_json(tmp, "jam.json", ["not", "objects"])
+    cfg = _cfg(tmp, start_gate_jam_register=reg,
+               start_gate_load_limit_per_core=0)
+    with pytest.raises(GateError):
+        start_gate.check({}, cfg=cfg)
+
+
+def test_light_block_not_an_object_refuses(tmp):
+    """A host-light setting that is not an object (e.g. a string):
+    GateError (fail closed). Kills the drop_raise on the shape guard."""
+    cfg = _cfg(tmp, start_gate_host_light="GRUEN",
+               start_gate_load_limit_per_core=0)
+    with pytest.raises(GateError):
+        start_gate.check({}, cfg=cfg)
+
+
+def test_load_limit_not_a_number_refuses(tmp):
+    """A load limit that is not a number (e.g. a string): GateError (fail
+    closed). Kills the drop_raise on the shape guard. The light block is
+    left at its DEFAULTS (None, the light off) so the gate reaches the load
+    guard -- point 1 runs before point 2."""
+    cfg = _cfg(tmp, start_gate_load_limit_per_core="high")
     with pytest.raises(GateError):
         start_gate.check({}, cfg=cfg)
 
