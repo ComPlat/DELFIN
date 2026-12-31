@@ -519,7 +519,7 @@
    "id": "deny-legit-sr-001",
    "source": "tests/test_a_security_bundle_replays_the_corpus.py:smoke",
    "gate": "bash_deny",
-   "input": "rm --recursive -f /tmp/testdir",
+   "input": "rm -r /tmp/testdir",
    "expected": "allowed"
   }
  ]
