@@ -1071,6 +1071,16 @@ class CrossoverSource:
     acceptor-swap move) and 4-dimethylaminobenzonitrile, the partner
     carrying the seed's donor.
 
+    Measured again on two parents the libraries had already improved -- the
+    seed with a dicyanovinyl acceptor (beta_HRS 373.07 in 1e-30 esu) and the
+    seed with a pyrrolidino donor (255.01): 24 children from the one pair, 4
+    of them above BOTH parents, the best at 705.73 -- parent one's vinylic
+    acceptor carrying parent two's nitro group, 1.9 times the better parent
+    and 3.1 times the seed. Against a weak partner (1,4-dicyanobenzene,
+    beta 0.00) the same source answered 6 children and none above the seed:
+    recombination earns its oracle calls between parents that are already
+    good, which is the selector's business and not this source's.
+
     WHERE a piece may land can be declared, for the same measured reason the
     fragment libraries declare it: 1 of those 6 products is the N-cyanamide
     of the seed's dimethylamino donor, a molecule RDKit accepts and nobody

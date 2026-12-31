@@ -372,6 +372,42 @@ visible: a recombination answers products from both sides of a pair in one
 proposal, and with the frontier molecule as the fixed reference, three of the
 six products entered a space whose protected nitro group they had lost.
 
+### Measured: crossover of two improved parents, beta as the objective
+
+The point of recombination is to put two beneficial changes from different
+parents into one child. Measured end to end on 2026-12-31 with the response
+chain of this package (xtb preopt, std2, 1064 nm, beta_HRS in 1e-30 esu), both
+parents themselves grown from the stilbene seed by the shipped NLO libraries:
+
+| molecule | beta_HRS |
+| --- | --- |
+| seed, 4-dimethylamino-4'-nitrostilbene | 230.89 |
+| parent 1, acceptor to dicyanovinyl | 373.07 |
+| parent 2, donor to pyrrolidin-1-yl | 255.01 |
+| **best child, cyano-nitro-vinyl acceptor** | **705.73** |
+| second child, dicyanovinyl on an extended polyene bridge | 643.91 |
+| third child, dicyanovinyl with the pyrrolidino donor | 423.36 |
+
+The best child
+(`CN(C)c1ccc(/C=C/c2ccc(C=C(C#N)[N+](=O)[O-])cc2)cc1`) carries parent 1's
+vinylic acceptor scaffold with parent 2's nitro group on it: 1.9 times the
+better parent and 3.1 times the seed, and a cyano-nitro-vinyl acceptor is a
+class the push-pull literature knows. 24 children came out of the one pair,
+4 of them above both parents; one child is the seed itself, which is what a
+true recombination of two of its own mutants should be able to give back.
+
+What the number is and is not: beta_HRS from the tight-binding response chain
+on ONE embedded conformer, with no solvent model and no vibrational
+contribution. The ORDERING is the claim -- the same chain puts benzene at 0.00
+and 1,4-dicyanobenzene, the centrosymmetric partner of the first measurement,
+at 0.00 as well.
+
+A second measurement says as much about the method: crossed with a WEAK
+partner (1,4-dicyanobenzene, beta 0.00) the same source answered 6 children,
+none above the seed and the best at 108. Recombination is worth its oracle
+calls between two parents that are already good, which is how the genetic
+literature uses it and how the loop's selector should feed it.
+
 ## The model level — the caller's program, under a contract
 
 Scaffold decoration (LibINVENT), linker design (Link-INVENT), flow networks
