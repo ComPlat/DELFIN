@@ -118,7 +118,7 @@ _GATE_SELF_PATHS = (
     # The gate's own secret SEARCH. ``credential_refusal`` calls
     # ``secret_in``/``redact_secret`` from here, so a branch that changed it
     # changed what the search means and was judged by its own version of it.
-    "delfin/agent/output_guard.py",
+    "delfin/agent/output_guard.py", "delfin/agent/secret_shapes.py",
     # The fence every untrusted body reaches the agent in (``untrusted.wrap``):
     # the gate reads branch prose through it.
     "delfin/agent/untrusted.py",
