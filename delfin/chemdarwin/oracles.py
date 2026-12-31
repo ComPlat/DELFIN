@@ -628,6 +628,22 @@ class DomainGuardedOracle:
     def method_words(self) -> tuple[str, ...]:
         return tuple(getattr(self.oracle, "method_words", ()))
 
+    def __getattr__(self, attribute: str):
+        """Everything else about this oracle is the measurement's own.
+
+        ``Run.record`` reads ``property_name`` and ``policy_decisions`` off
+        the oracle the budget wrapper holds, which is this wrapper once a
+        floor is given. Answering only this class's own attributes made a
+        guarded run report a null property and no policy decision at all:
+        the same measurement, a poorer record. Only an attribute this class
+        does not define reaches here, so the guard's own state is never
+        shadowed by the measurement's.
+        """
+        oracle = self.__dict__.get("oracle")
+        if oracle is None or attribute.startswith("__"):
+            raise AttributeError(attribute)
+        return getattr(oracle, attribute)
+
     def score(self, candidate: Candidate) -> float:
         """The property, once the guard says the method still applies.
 
@@ -637,8 +653,9 @@ class DomainGuardedOracle:
         candidate whose guard could not be measured either.
         """
         measured = self.guard.score(candidate)
-        if not isinstance(measured, (int, float)) or not math.isfinite(
-                float(measured)):
+        if (isinstance(measured, bool)
+                or not isinstance(measured, (int, float))
+                or not math.isfinite(float(measured))):
             raise OracleFailure(
                 f"the {self.quantity} guard answered {measured!r} for "
                 f"{candidate.smiles!r}, which is not a number to compare "
@@ -653,4 +670,13 @@ class DomainGuardedOracle:
                 f"unmeasured, not bad")
         key = canonical(candidate.smiles) or candidate.smiles
         self.passed[key] = measured
+        if self.guard is self.oracle:
+            # The objective IS the quantity the guard measures, so one
+            # measurement answers both questions. Measuring it twice ran the
+            # same binary over its own restart files and the two answers
+            # straddled the floor (measured on CCO: 12.310325982426 passed
+            # the guard, 12.310315975556 was reported as the best, under a
+            # floor of 12.31032), so the record said the champion had
+            # cleared a floor it had not.
+            return measured
         return self.oracle.score(candidate)

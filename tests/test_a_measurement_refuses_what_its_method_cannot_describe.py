@@ -237,3 +237,99 @@ def test_a_run_that_named_a_floor_builds_the_guard_around_its_oracle(tmp_path):
     assert built.name == "beta_hrs"
     assert type(built.guard).__name__ == "XtbGapOracle"
     assert not math.isnan(built.floor)
+
+
+class MeasuredWithRecord(Measured):
+    """A measurement that carries what the record reads off it."""
+
+    property_name = "beta_hrs_esu_30"
+
+    def __init__(self, value: float = 42.0) -> None:
+        super().__init__(value)
+        self.policy_decisions = {
+            SEED: {"admitted": True, "reason": "admitted by the policy"}}
+
+
+def test_the_record_of_a_guarded_run_still_names_the_property_measured():
+    """The record reads the property off the wrapped oracle: it must pass through."""
+    config = RunConfig(seed=1, budget=4, oracle="qed", seeds=[SEED])
+    run = Run(config)
+    measured = MeasuredWithRecord()
+    run.oracle = BudgetedOracle(
+        DomainGuardedOracle(measured, guard=Gap({SEED: 0.983}), floor=0.25),
+        config.budget)
+    run._evaluate(Candidate(smiles=SEED))
+    record = run.record()
+    assert record["property_name"] == "beta_hrs_esu_30", (
+        "a guarded run reports no property: the evidence derives the score "
+        "from this field, and a number alone does not say what was measured")
+
+
+def test_a_policy_decision_the_measurement_recorded_reaches_the_record():
+    """Guarding must not hide which launches the calculation policy admitted."""
+    config = RunConfig(seed=1, budget=4, oracle="qed", seeds=[SEED])
+    run = Run(config)
+    run.oracle = BudgetedOracle(
+        DomainGuardedOracle(MeasuredWithRecord(), guard=Gap({SEED: 0.983}),
+                            floor=0.25),
+        config.budget)
+    run._evaluate(Candidate(smiles=SEED))
+    decisions = run.record()["policy_decisions"]
+    assert decisions[SEED]["admitted"] is True, decisions
+
+
+def test_the_guard_is_not_given_the_objectives_choice_of_property(tmp_path):
+    """A property option belongs to the objective; the guard measures the gap.
+
+    Forwarded, it made the guard compare a total energy in hartrees against a
+    floor in eV and call the result a gap -- or made the guard
+    unconstructible, when the objective's property was one only the response
+    chain answers.
+    """
+    from delfin.chemdarwin.run import GAP_PROPERTY_NAME, _build_oracle
+
+    config = RunConfig(seed=1, budget=2, oracle="beta_hrs", seeds=[SEED],
+                       work_root=tmp_path, gap_floor_ev=0.25,
+                       oracle_options={"property_name": "beta_hrs_au",
+                                       "cores": 2})
+    built = _build_oracle(config)
+    assert built.guard.property_name == GAP_PROPERTY_NAME
+    assert built.oracle.property_name == "beta_hrs_au"
+    assert built.property_name == "beta_hrs_au", (
+        "the record would read the guard's property as the measurement's")
+
+
+def test_the_gap_objective_is_measured_once_and_not_twice(tmp_path):
+    """Two runs of one binary in one directory straddled the floor by 1e-5 eV."""
+    from delfin.chemdarwin.run import _build_oracle
+
+    config = RunConfig(seed=1, budget=2, oracle="xtb_gap", seeds=[SEED],
+                       work_root=tmp_path, gap_floor_ev=0.25)
+    built = _build_oracle(config)
+    assert built.guard is built.oracle, (
+        "the gap objective is guarded by a second copy of itself")
+    counted = Measured(value=1.75)
+    once = DomainGuardedOracle(counted, guard=counted, floor=0.25)
+    assert once.score(Candidate(smiles=SEED)) == 1.75
+    assert counted.calls == [SEED], (
+        f"the measurement ran {len(counted.calls)} times for one candidate")
+    assert once.passed == {SEED: 1.75}
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_boolean_is_not_a_measured_value(answer):
+    """bool is an int in Python: True would pass any floor under 1.0 as 1.0."""
+    oracle, measured, _gap = guarded({SEED: answer})
+    with pytest.raises(OracleFailure):
+        oracle.score(Candidate(smiles=SEED))
+    assert measured.calls == []
+    assert oracle.passed == {}
+
+
+def test_the_budget_meters_the_objective_and_not_the_guard():
+    """Stated, not discovered: the budget caps the measurements it was set for."""
+    oracle, _measured, gap = guarded({SEED: 0.983})
+    budgeted = BudgetedOracle(oracle, 1)
+    assert budgeted.score(Candidate(smiles=SEED)) == 42.0
+    assert budgeted.used == 1
+    assert gap.calls == [SEED], "the guard did not run at all"

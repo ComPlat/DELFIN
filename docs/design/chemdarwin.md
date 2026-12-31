@@ -930,6 +930,17 @@ chemdarwin run --oracle beta_hrs --gap-floor 0.25 --budget 200 ...
   class, and the archive boundary keeps it out of the population, so an
   out-of-domain candidate can never become an elite or a parent. The reason
   names the measured gap and the floor it fell under.
+* The **budget meters the objective, not the guard**. `--budget` caps the
+  measurements the run was given a budget for; the guard is the cheap
+  precondition of each one and is not counted, so a budget of 200 still buys
+  200 response measurements.
+* When the objective IS the quantity the guard measures (`--oracle xtb_gap
+  --gap-floor ...`), it is measured ONCE and the same number answers both
+  questions. Measuring it twice ran the same binary over its own restart
+  files in the same directory, and the two answers straddled the floor
+  (measured on ethanol: 12.310325982426 eV passed the guard, 12.310315975556
+  eV was reported as the best, under a floor of 12.31032 eV) — a record that
+  said its champion had cleared a floor it had not.
 * The record carries `domain_guard` with the quantity, the unit, the floor,
   the oracle the guard measured with, and the gap every ACCEPTED candidate
   passed at — so a reported champion can state the gap it was accepted with.
@@ -949,7 +960,12 @@ here is one embedded conformer, and a cis bridge is the case a single
 conformer handles worst. The guard refuses the molecule whose electronic
 structure is out of range; a conformer search is the separate piece of work,
 and until it exists a flexible product's number carries the spread this
-document quotes beside it.
+document quotes beside it. Nor does it repair the restart behaviour of the
+binaries: a guarded run repeated into the SAME work directory can record a
+gap in `passed_at` that differs in its last digits from the first run's,
+because xTB reads the restart file it left there. That predates the guard
+and is why each structure gets its own directory; a fresh work directory
+reproduces to every digit.
 
 ## The map's axes — the chromophore ones too
 

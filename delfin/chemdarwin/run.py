@@ -66,6 +66,18 @@ SCHEMA_VERSION = 1
 #: --gap-floor rather than running unguarded.
 GAP_ORACLE_NAME = "xtb_gap"
 
+#: The property that oracle must be answering for its number to BE a gap.
+GAP_PROPERTY_NAME = "homo_lumo_gap_eV"
+
+#: The oracle options the guard may be built with: the infrastructure of a
+#: measurement (where it may run, how long, on how many cores, at which
+#: charge), never the objective's choice of property. Forwarding
+#: ``property_name`` to the guard made it compare a total energy in hartrees
+#: against a floor in eV and call the result a HOMO-LUMO gap (measured on
+#: CCO: refused at "-11.384 eV" where the gap is 12.310 eV), and a beta-only
+#: property name made the guard unconstructible.
+GUARD_OPTION_NAMES = ("gate", "timeout_s", "cores", "charge", "mult")
+
 
 def _build_oracle(config: "RunConfig"):
     """The oracle ``config`` names, built the way its own class asks to be.
@@ -110,6 +122,12 @@ def _guarded(oracle, config: "RunConfig"):
     """
     if config.gap_floor_ev is None:
         return oracle
+    if (config.oracle == GAP_ORACLE_NAME
+            and getattr(oracle, "property_name", None) == GAP_PROPERTY_NAME):
+        # The objective already IS the gap: the guard is that same
+        # measurement, asked once (see DomainGuardedOracle.score).
+        return DomainGuardedOracle(oracle, guard=oracle,
+                                   floor=config.gap_floor_ev)
     guard_cls = ORACLES.get(GAP_ORACLE_NAME)
     if not isinstance(guard_cls, type):
         raise ValueError(
@@ -117,7 +135,8 @@ def _guarded(oracle, config: "RunConfig"):
             f"the gap, and this build has no such registered oracle")
     options = {name: value
                for name, value in config.oracle_options.items()
-               if _accepts_keyword(guard_cls, name)}
+               if name in GUARD_OPTION_NAMES
+               and _accepts_keyword(guard_cls, name)}
     guard = guard_cls(work_root=config.work_root, **options)
     return DomainGuardedOracle(oracle, guard=guard,
                                floor=config.gap_floor_ev)
