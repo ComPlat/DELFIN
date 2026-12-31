@@ -2951,9 +2951,9 @@ def build_review_prompt(diff: str, brief: str,
         {"role": "system", "content": REVIEW_SYSTEM},
         {"role": "user", "content":
             _REVIEW_FRAME_BRIEF
-            + untrusted.wrap("branch task brief", brief)
+            + untrusted.wrap("branch task brief", brief, cap=MAX_REVIEW_BRIEF)
             + _REVIEW_FRAME_DIFF
-            + untrusted.wrap("branch diff", diff or "")
+            + untrusted.wrap("branch diff", diff or "", cap=MAX_REVIEW_DIFF)
             + "\n"},
     ]
     if coverage and coverage.strip():
@@ -3887,10 +3887,15 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     if not diff.strip():
         rec["verdict"] = "no-diff"
         return False, f"nothing to review: the diff against {base} is empty", rec
-    if len(diff) > MAX_REVIEW_DIFF:
+    from delfin.agent import untrusted
+    # Measured as the reviewer reads it: the fence spells an invisible code
+    # point out, up to ten characters for one, and a diff cut there would
+    # be reviewed without its middle.
+    shown = len(untrusted.escape_invisible(diff))
+    if shown > MAX_REVIEW_DIFF:
         rec["verdict"] = "diff-too-large"
         return False, (f"diff too large for one independent review "
-                       f"({len(diff)} chars > {MAX_REVIEW_DIFF}); split the branch"), rec
+                       f"({shown} chars > {MAX_REVIEW_DIFF}); split the branch"), rec
     task = agent.get("task") or {}
     brief = (task.get("orig_brief") or task.get("brief") or "").strip()
     if not brief:
@@ -4242,7 +4247,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
     -- ``skipped`` for a member whose process is still running (its tree can
     change under the lander; nothing is written into it, it is seen again
-    next pass).
+    next pass), and for a land-line stage not yet its run's cut (landline).
 
     A dry run DOES write the generated members section into the member's
     ``scratch/PR.md``. That is deliberate and was previously silent: the
@@ -4288,6 +4293,9 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 if os.path.lexists(wt / "scratch" / "PR.md"):
                     done("refused", "scratch/PR.md is not a regular file reached through "
                                     "no link; the lander does not follow it")
+                continue
+            from . import landline  # a land-line stage lands only as its run's cut
+            if landline.blocks_landing(run, tid, results, log):
                 continue
             # A member still running can change its tree under the lander
             # (swap a link in between a check and a use); its branch is
