@@ -343,3 +343,78 @@ def test_an_unreviewed_row_blocks_only_what_nothing_else_answers():
                                 frozenset(rows))
     assert [k for k, _ in got] == ["unreviewed-allow", "private", "explained"]
     assert _prior_art().BLOCKING == {"unexplained", "unreviewed-allow"}
+
+
+def test_the_land_gate_reads_no_allow_file_through_a_link(repo, tmp_path):
+    """The bundle's rows are read from its commit, never from the worktree
+    file: a link there to a file of the operator's put that file's lines into
+    the gate's finding (the reader quotes a malformed row), and a FIFO there
+    would hang the duty."""
+    import os
+    _bundle_with_a_copy(repo)
+    outside = tmp_path / "operator-only.json"
+    outside.write_text('{"token": "sk-not-for-the-member"}\n')
+    target = os.path.join(repo.wt, _ALLOW)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    os.symlink(outside, target)
+    result = _duty(repo)
+    # The commit has no allow file: no row, no error, the link never read.
+    assert not result.get("prior_art_error"), result.get("prior_art_error")
+    assert "sk-not-for-the-member" not in repr(result)
+    assert any(f.startswith("possible duplicate") for f in result["findings"]), \
+        result["findings"]
+
+
+def test_main_s_rows_are_read_at_the_commit_or_refused(tmp_path):
+    """``load_allowlist_at``: absent at the revision is empty; a malformed
+    copy, an unknown revision and an allow path that is a directory are
+    refusals, never an empty list (an empty list would read as "nothing
+    reviewed", which here is strict, but a refusal must say it could not
+    read)."""
+    import subprocess
+    from delfin.agent.ci_prior_art import CheckError, load_allowlist_at
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(tmp_path), *a], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "x").write_text("x\n")
+    git("add", "x")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+    assert load_allowlist_at(tmp_path, "HEAD") == {}
+    allow = tmp_path / _ALLOW
+    allow.parent.mkdir(parents=True)
+    allow.write_text(_ROW)
+    git("add", _ALLOW)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "b")
+    assert load_allowlist_at(tmp_path, "HEAD") == {"delete": "the plan file keeps its own undo log"}
+    assert load_allowlist_at(tmp_path, "HEAD~1") == {}
+    # The worktree copy is not what is read: the commit is.
+    allow.write_text("delete\tsomething else\n")
+    assert load_allowlist_at(tmp_path, "HEAD")["delete"].startswith("the plan file")
+    with pytest.raises(CheckError):
+        load_allowlist_at(tmp_path, "no-such-rev")
+    allow.write_text("delete-without-a-reason\n")
+    git("add", _ALLOW)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+    with pytest.raises(CheckError):
+        load_allowlist_at(tmp_path, "HEAD")
+    git("rm", "-q", _ALLOW)
+    (tmp_path / _ALLOW).mkdir(parents=True)
+    (tmp_path / _ALLOW / "f").write_text(_ROW)
+    git("add", _ALLOW)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "d")
+    with pytest.raises(CheckError):
+        load_allowlist_at(tmp_path, "HEAD")
+
+
+def test_a_malformed_allow_list_on_main_holds_the_landing(repo):
+    """A list the gate cannot read answers nothing: the duty says the search
+    could not run, and the bundle is not ok."""
+    repo.advance_main(_ALLOW, "delete-without-a-reason\n")
+    _bundle_with_a_copy(repo)
+    result = _duty(repo)
+    assert "allowlist" in (result.get("prior_art_error") or ""), result.get("prior_art_error")
+    assert any("prior-art search could not run" in f for f in result["findings"])
+    assert not result["ok"]

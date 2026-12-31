@@ -2109,12 +2109,12 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
         except OSError:
             text = ""
-        # The CI check's verdict (``prior_art.verdicts``). A row the bundle
-        # added or changed against main is unreviewed: in CI a person reads it
-        # in the diff, here nobody does, so it blocks.
+        # The CI check's verdict (``prior_art.verdicts``). A row the bundle added
+        # or changed against main is unreviewed (nobody reads it here): it blocks.
+        # Both copies via git, the bundle's at HEAD: a worktree file can be a link.
         try:
-            from delfin.agent.ci_prior_art import load_allowlist, load_allowlist_at
-            allowed, main_rows = load_allowlist(Path(wt)), load_allowlist_at(Path(wt), base_sha)
+            from delfin.agent.ci_prior_art import load_allowlist_at as at
+            allowed, main_rows = at(Path(wt), "HEAD"), at(Path(wt), base_sha)
         except Exception as exc:
             allowed, main_rows = {}, {}
             result["prior_art_error"] = f"allowlist: {str(exc)[:200]}"
