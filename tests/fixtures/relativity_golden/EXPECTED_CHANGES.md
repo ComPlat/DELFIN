@@ -72,3 +72,15 @@ goldens hold every writer on the template and the set-basis variant only:
   of theory from) now asks the writers' own resolver (`select_rel_and_aux`,
   `set_main_basisset`) and names the Hamiltonian, Rel1C/RelFull and the bases
   the jobs got, instead of naming ZORA for every relativistic value.
+
+## 3. esd_opi_S0: the S0 geometry has every atom (main's fix 9fa9b08ee, 31.12.2026)
+
+The OPI ESD writer read the run's start geometry `start.txt` as if it had an
+xyz header and skipped its first two lines. `start.txt` holds bare coordinate
+lines, so the S0 input lost its first two atoms, in every system the metal and
+the first donor (Fe and N in the Fe ammine case). The goldens of this pull
+request were written before that fix and recorded the missing atoms. main's
+commit 9fa9b08ee ("esd_opi: start.txt has no xyz header, every atom is read")
+reads every line. The 40 esd_opi_S0 goldens (all relativity values and
+systems) are rewritten after merging main. Each gains exactly the two missing
+atom lines (+80 lines, nothing else changes). No other golden changes.
