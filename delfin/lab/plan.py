@@ -489,6 +489,13 @@ def run(manifest, proposal: Proposal, run_id: str, *, person: str,
     if not proposal.ok:
         raise ValueError("this plan was not judged valid, so it is not run: "
                          + "; ".join(proposal.problems))
+    # The run id names the run directory and is a caller-supplied argument
+    # (the model's `run_id` or `--run-id`): refuse one that is not one plain
+    # name BEFORE the approval gate files a request for a run that could
+    # never start. run_path is the one validator (workflow.py) -- no second
+    # copy of the rule here.
+    from .workflow import run_path as _run_path
+    _run_path(run_id)
     from . import approvals as _approvals
     from . import audit as _audit
     from . import store as _store
