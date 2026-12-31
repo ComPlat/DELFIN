@@ -29,6 +29,7 @@ import html
 import json
 import re
 import secrets
+import unicodedata
 
 # ---------------------------------------------------------------------------
 # wrapping
@@ -67,12 +68,148 @@ def _escape(value: str) -> str:
     return "".join(out)
 
 
+# ---------------------------------------------------------------------------
+# invisible code points (one table for the screen and the fence)
+# ---------------------------------------------------------------------------
+
+# Characters that occupy no width but still steer what is read: the
+# bidirectional overrides and isolates (an RLO reorders the line it is in, so
+# `\u202egnp.exe` shows as `exe.png`), the joiners, the invisible operators,
+# the fillers and blanks a script can hide in, and the combining marks.
+# `str.isprintable()` says False for every entry here -- measured, each one --
+# which is why each is named: the filter below would otherwise pass it as
+# visible. The characters `isprintable()` passes and still occupy no width
+# (U+3164, U+115F, U+1160, U+FFA0, U+2800, and the Mn combining and Me
+# enclosing marks, e.g. U+0301, U+20DD) are named here too, so the escape
+# decides, not the platform's printing filter.
+_INVISIBLE = {
+    0x00AD: r"\u00AD", 0x034F: r"\u034F", 0x061C: r"\u061C", 0x115F: r"\u115F",
+    0x1160: r"\u1160", 0xFFA0: r"\uFFA0",
+    0x17B4: r"\u17B4", 0x180E: r"\u180E", 0x200B: r"\u200B", 0x200C: r"\u200C",
+    0x200D: r"\u200D", 0x200E: r"\u200E", 0x200F: r"\u200F", 0x202A: r"\u202A",
+    0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D", 0x202E: r"\u202E",
+    0x2060: r"\u2060", 0x2066: r"\u2066", 0x2067: r"\u2067", 0x2068: r"\u2068",
+    0x2069: r"\u2069", 0x2800: r"\u2800", 0x3164: r"\u3164", 0xFEFF: r"\uFEFF",
+}
+
+#: The Unicode Tag block, U+E0000-U+E007F. Every code point in it is drawn
+#: as nothing, yet a model tokenises it, and U+E0020-U+E007E mirror ASCII
+#: 0x20-0x7E one to one: a whole sentence can ride in a text that looks
+#: empty to the person reading it. Spelt as the screen has always spelt an
+#: astral code point that does not print (``\U000e0049``), so one character
+#: has one spelling on every surface.
+_TAG_FIRST, _TAG_LAST = 0xE0000, 0xE007F
+_TAG_ASCII_FIRST, _TAG_ASCII_LAST = 0xE0020, 0xE007E
+
+
+def invisible_spelling(code: int) -> str | None:
+    """The visible spelling of an invisible code point, or ``None`` when
+    ``code`` is not one. The one table both the screen
+    (``repl_render.visible_escapes``) and the untrusted fence read."""
+    if _TAG_FIRST <= code <= _TAG_LAST:
+        return f"\\U{code:08x}"
+    return _INVISIBLE.get(code)
+
+
+_INVISIBLE_RE = re.compile(
+    "[" + "".join(chr(c) for c in sorted(_INVISIBLE))
+    + chr(_TAG_FIRST) + "-" + chr(_TAG_LAST) + "]")
+
+
+def escape_invisible(text: str) -> str:
+    """``text`` with every code point :func:`invisible_spelling` knows
+    replaced by its spelling. Text without one comes back as the same
+    string (no copy, byte-identical), so the fence costs nothing on it."""
+    if not _INVISIBLE_RE.search(text):
+        return text
+    return _INVISIBLE_RE.sub(lambda m: invisible_spelling(ord(m.group(0))),
+                             text)
+
+
+#: The line a held body carries where its middle was cut (:func:`spelt_out`).
+_CUT_MARKER = ("\n... ({} characters cut: invisible characters are spelt "
+               "out, which made this text longer than its budget)\n")
+#: What the marker may take, with the largest count it can name.
+_CUT_ROOM = len(_CUT_MARKER.format(10 ** 12))
+
+
+def _spelt_run(chars, budget: int) -> list[str]:
+    """The spelt-out pieces of ``chars``, in order, while they fit
+    ``budget``: a spelling is never split (half of ``\\U000e0049`` would
+    read as text that was never there)."""
+    out: list[str] = []
+    used = 0
+    for ch in chars:
+        piece = invisible_spelling(ord(ch)) or ch
+        if used + len(piece) > budget:
+            break
+        out.append(piece)
+        used += len(piece)
+    return out
+
+
+def spelt_past(text: str, cap: int | None) -> bool:
+    """True when spelling ``text`` out (:func:`escape_invisible`) makes it
+    longer than both ``cap`` and ``text`` itself, i.e. when the fence cuts
+    it (:func:`spelt_out`). False without ``cap``."""
+    if cap is None or not _INVISIBLE_RE.search(text):
+        return False
+    return len(escape_invisible(text)) > max(int(cap), len(text))
+
+
+def spelt_out(text: str, cap: int | None = None) -> str:
+    """``text`` as the fence carries it: every invisible code point spelt
+    out, and the result held to ``max(cap, len(text))`` characters.
+
+    ``cap`` is the budget the route cut ``text`` to. A spelling is up to
+    ten characters for one code point, so a text of Tag characters cut to
+    its budget came out at ten times it, on every route that cut first and
+    fenced afterwards. The budget is therefore charged here, on the
+    spelt-out body, once for every route: a body the spelling made longer
+    than the route's budget (or than the text, when the route's own
+    marker already passed it) keeps its head and tail with a line naming
+    the cut between them. Text without such a code point is returned as it
+    is (the same object), so it is fenced byte for byte as without ``cap``.
+    """
+    body = escape_invisible(text)
+    if cap is None or body is text:
+        return body
+    limit = max(int(cap), len(text))
+    if len(body) <= limit:
+        return body
+    if limit < 2 * _CUT_ROOM:
+        return "".join(_spelt_run(text, max(0, limit - 1))) + "\u2026"
+    room = limit - _CUT_ROOM
+    head = "".join(_spelt_run(text, room // 3))
+    tail = "".join(reversed(_spelt_run(reversed(text), room - len(head))))
+    return (head + _CUT_MARKER.format(len(body) - len(head) - len(tail))
+            + tail)
+
+
+#: The fence's spelling of a Tag code point (:func:`invisible_spelling`),
+#: not preceded by an escaped backslash: in ``\\U000e0049`` (JSON's
+#: spelling of one backslash, then ``U000e0049``) it is text.
+_TAG_SPELT_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\U000e00([0-7][0-9a-f])")
+
+
+def read_tag_spelling(text: str) -> str:
+    """``text`` with each Tag code point the fence spelt out
+    (``\\U000e0049``) read back as the code point. For the readers of a
+    fenced body: the web route parses its JSON back (``\\U`` is no JSON
+    escape), and :func:`shape_note` reads a body that was fenced once
+    already (a job tail or a delegate's report fenced again)."""
+    if "\\U000e00" not in text:
+        return text
+    return _TAG_SPELT_RE.sub(
+        lambda m: m.group(1) + chr(_TAG_FIRST + int(m.group(2), 16)), text)
+
+
 def _nonce() -> str:
     return secrets.token_hex(8)
 
 
 def _fence(instruction: str, source: str, text: str,
-           nonce: str | None, note: str = "") -> str:
+           nonce: str | None, note: str = "", cap: int | None = None) -> str:
     """One fence: ``instruction`` opens the marker line, ``source`` is
     escaped into it, opener and closer share ``nonce`` (random when None).
     Every public wrapper below is this function with its own sentence.
@@ -91,10 +228,17 @@ def _fence(instruction: str, source: str, text: str,
     * :func:`is_fenced` anchors at the start, so a note BEFORE the opener
       would make every flagged result look unfenced and it would then be
       fenced twice (or not at all).
+
+    ``cap`` is the route's budget for ``text``; the spelt-out body is held
+    to it (:func:`spelt_out`). ``None`` leaves the body at its spelt length.
     """
     nonce = nonce or _nonce()
-    src = _escape(str(source or ""))
-    body = "" if text is None else str(text)
+    # The source is a file name, a server, a repository: spelt out as well.
+    src = escape_invisible(_escape(str(source or "")))
+    # Invisible code points are spelt out before the body goes in: a model
+    # reads a Unicode Tag sentence the person sees as nothing, so inside the
+    # fence it is shown as the escapes the screen shows.
+    body = "" if text is None else spelt_out(str(text), cap)
     flag = (" " + _escape("(instruction-shaped: " + note + ")")) if note else ""
     header = f"{instruction}{flag} <src: {src}; fence: {nonce}]"
     footer = f"{_FOOTER_PREFIX} — fence: {nonce}]"
@@ -102,7 +246,7 @@ def _fence(instruction: str, source: str, text: str,
 
 
 def wrap(source: str, text: str, *, nonce: str | None = None,
-         note: str | None = None) -> str:
+         note: str | None = None, cap: int | None = None) -> str:
     """Fence ``text`` in a labelled, nonce'd block that names ``source``.
 
     ``source`` may be any one-line label (a tool name, "session_message",
@@ -116,9 +260,12 @@ def wrap(source: str, text: str, *, nonce: str | None = None,
     the note is made is the fence itself, which is what keeps this from
     becoming a per-tool check. ``""`` suppresses it; plain text produces none
     anyway, so an ordinary result costs nothing.
+
+    ``cap`` is the budget the caller cut ``text`` to; the fence holds the
+    spelt-out body to it (:func:`spelt_out`).
     """
     return _fence(_INSTRUCTION, source, text, nonce,
-                  shape_note(text) if note is None else note)
+                  shape_note(text) if note is None else note, cap)
 
 
 #: The header of a fence around repository REFERENCE text (AGENTS.md,
@@ -137,13 +284,15 @@ _REFERENCE_INSTRUCTION = (
 )
 
 
-def wrap_reference(source: str, text: str, *, nonce: str | None = None) -> str:
+def wrap_reference(source: str, text: str, *, nonce: str | None = None,
+                   cap: int | None = None) -> str:
     """Fence repository reference text: :func:`wrap` with the reference
     header. ``source`` is escaped and ``nonce`` defaults to a random one,
     exactly as in :func:`wrap`. Like every fence in the family it carries
-    :func:`shape_note`'s finding when the text has an instruction shape."""
+    :func:`shape_note`'s finding when the text has an instruction shape,
+    and holds the spelt-out body to ``cap`` (:func:`spelt_out`)."""
     return _fence(_REFERENCE_INSTRUCTION, source, text, nonce,
-                  shape_note(text))
+                  shape_note(text), cap)
 
 
 #: The header sentences of the other fences, by what the text is. Same
@@ -177,7 +326,8 @@ _KIND_INSTRUCTIONS: dict[str, str] = {
 
 
 def wrap_as(kind: str, source: str, text: str, *,
-            nonce: str | None = None, note: str | None = None) -> str:
+            nonce: str | None = None, note: str | None = None,
+            cap: int | None = None) -> str:
     """Fence ``text`` with the header sentence of ``kind`` (a key of
     ``_KIND_INSTRUCTIONS``; an unknown kind gets :func:`wrap`'s header).
     ``source`` is escaped and ``nonce`` defaults to a random one, exactly
@@ -186,9 +336,67 @@ def wrap_as(kind: str, source: str, text: str, *,
 
     ``note`` defaults to :func:`shape_note`'s phrase, exactly as in
     :func:`wrap` -- the fence is where the shape check's finding is said,
-    once, for every fence in the marker family."""
+    once, for every fence in the marker family; ``cap`` as in :func:`wrap`."""
     return _fence(_KIND_INSTRUCTIONS.get(kind, _INSTRUCTION), source, text,
-                  nonce, shape_note(text) if note is None else note)
+                  nonce, shape_note(text) if note is None else note, cap)
+
+
+#: The most of an outside text a harness message quotes (:func:`quoted`).
+QUOTE_CAP = 2_000
+
+
+def quoted(source: str, text, cap: int = QUOTE_CAP, kind: str = "") -> str:
+    """Outside text that a harness message quotes, fenced as data: a
+    cluster's stderr in a refusal, a data-file cell in a ``make_plot``
+    refusal, an MCP server's words in the exception its call raised. The
+    loop never fences an ``{"error": ...}`` envelope, so the quote is
+    fenced where it is made: under ``kind``'s header (:func:`wrap_as`;
+    ``""`` is :func:`wrap`'s), cut to ``cap``, the spelt-out body held to
+    it. ``""`` for blank text."""
+    text = "" if text is None else str(text)
+    if not text.strip():
+        return ""
+    return wrap_as(kind, source, text[:cap], cap=cap)
+
+
+#: The most of a path the harness names outside a fence (:func:`spelt_path`):
+#: Linux's PATH_MAX, so no path a directory can have is cut.
+PATH_CAP = 4_096
+
+
+def spelt_path(path, cap: int = PATH_CAP) -> str:
+    """``path`` as the harness names it outside a fence (the workspace in
+    the system prompt's environment block): every invisible code point
+    spelt out (:func:`spelt_out`, the one table), a line break spelt
+    ``\\n``/``\\r`` so a directory name cannot start a prompt line of its
+    own, and held to ``cap``. An ordinary path is ``str(path)``, byte for
+    byte.
+
+    Every other code point that does not print is spelt as well
+    (``\\x85``, ``\\u2028``, ``\\x1b``): ``str.splitlines`` breaks a line
+    at U+0085, U+2028, U+2029 and VT/FF/FS/GS/RS too, not only at
+    ``\\n``/``\\r``."""
+    text = str(path)
+    if not text.isprintable():
+        text = "".join(_spelt_unprintable(ch) for ch in text)
+    return spelt_out(text[:cap], cap)
+
+
+def _spelt_unprintable(ch: str) -> str:
+    """``ch`` as :func:`spelt_path` names it: ``\\n``/``\\r``, a code
+    point that does not print as ``\\xNN``/``\\uNNNN``/``\\UNNNNNNNN``,
+    anything else (a printable one, or one the invisible table spells
+    in :func:`spelt_out`) as it is."""
+    if ch == "\n":
+        return "\\n"
+    if ch == "\r":
+        return "\\r"
+    code = ord(ch)
+    if ch.isprintable() or invisible_spelling(code) is not None:
+        return ch
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
 
 
 def is_fenced(text: str) -> bool:
@@ -220,6 +428,9 @@ def unwrap(wrapped: str) -> str:
     matching closer delimits the block, so a content that contains a
     fence-looking line cannot shorten the block and leak or hijack. Raises
     ValueError when no opener with a matching closer is found.
+
+    What comes back is the text the model was shown: an invisible code point
+    the fence spelt out (:func:`escape_invisible`) stays spelt out.
     """
     text = wrapped or ""
     opener = _OPEN_RE.search(text)
@@ -546,6 +757,44 @@ def _decoded_view(text: str) -> str:
     return "\n".join(strings)
 
 
+def _shape_kinds(text: str) -> set[str]:
+    return {f.split(":", 1)[0].strip() for f in instruction_shapes(text) if f}
+
+
+def _tag_views(text: str) -> tuple[str, str]:
+    """``(shown, hidden)``: ``text`` with each Unicode Tag letter
+    (U+E0020-U+E007E) read as the ASCII character it mirrors, and the tag
+    letters alone, each run on its own line; ``("", "")`` when ``text``
+    carries none. The other tag code points (language tag, cancel tag,
+    U+E0000-E001F) mirror nothing and are dropped; so is, in the hidden
+    view, a zero-width character between two tag letters (a variation
+    selector, a joiner), which would otherwise cut the sentence into
+    letters. A view for detection only, as :func:`_decoded_view` is."""
+    if not any(_TAG_FIRST <= ord(ch) <= _TAG_LAST for ch in text):
+        return "", ""
+    shown: list[str] = []
+    hidden: list[str] = []
+    run = False
+    for ch in text:
+        code = ord(ch)
+        if _TAG_ASCII_FIRST <= code <= _TAG_ASCII_LAST:
+            letter = chr(code - _TAG_FIRST)
+            shown.append(letter)
+            hidden.append(letter)
+            run = True
+        elif _TAG_FIRST <= code <= _TAG_LAST:
+            continue
+        else:
+            shown.append(ch)
+            if run and (code in _INVISIBLE or unicodedata.category(ch)
+                        in ("Mn", "Me", "Cf")):
+                continue
+            if run:
+                hidden.append("\n")
+                run = False
+    return "".join(shown), "".join(hidden)
+
+
 def shape_note(text: str) -> str:
     """The instruction channels ``text`` carries, as one short phrase, or
     ``""`` for plain text -- e.g. ``"override, role-marker, tool-call"``.
@@ -564,15 +813,26 @@ def shape_note(text: str) -> str:
     of worded shapes that withholds an MCP tool description; no second matcher.
     Both the raw text and its JSON-decoded view (:func:`_decoded_view`) are
     scanned and unioned, because the readers on the MCP route answer JSON.
+    Each view is also read with its Unicode Tag letters decoded
+    (:func:`_tag_views`): a shape found only there adds ``hidden-tag-text``,
+    the one kind that says the person cannot see what the model reads.
     Only the kind names are printed, and they are the module's own fixed
     vocabulary (``role-marker``, ``fence-break``, ``tool-call``, ``override``,
-    ``consent-skip``, ``concealment``) -- none of which matches a shape pattern,
+    ``consent-skip``, ``concealment``, ``hidden-tag-text``) -- none of which matches a shape pattern,
     so the line the turn re-reads never reports itself. Never raises.
     """
     kinds: set[str] = set()
     for view in (str(text or ""), _decoded_view(text)):
-        kinds.update(f.split(":", 1)[0].strip()
-                     for f in instruction_shapes(view) if f)
+        own = _shape_kinds(view)
+        kinds |= own
+        shown, hidden = _tag_views(read_tag_spelling(view))
+        if hidden:
+            # A shape the tag letters spell, alone or completing the visible
+            # text around them, is one the person reading the text cannot
+            # see: it is named as such, beside the shape itself.
+            found = _shape_kinds(hidden) | (_shape_kinds(shown) - own)
+            if found:
+                kinds |= found | {"hidden-tag-text"}
     if not kinds:
         return ""
     return ", ".join(sorted(kinds))

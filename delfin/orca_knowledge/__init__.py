@@ -42,6 +42,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import versions as _versions
 from .checks import applies, check_graph, findings  # noqa: F401  (re-exported)
 from .coverage import (  # noqa: F401  (re-exported)
     CoverageError, covers_block, covered_writers, emitted_blocks,
@@ -115,8 +116,9 @@ _CATALOG: dict | None = None
 #: The ``*_rejected`` lists of the catalog hold what OPI lists (OPI 3 lists
 #: ORCA 7's vocabulary) and ORCA's own parser of ``orca_parser_version``
 #: (6.1.1) refused. They are refused for an ORCA older than this; ORCA 7
-#: knows them.
-REJECTED_BELOW = (7, 0, 0)
+#: knows them. The boundary is the ``orca7_vocabulary`` row of
+#: :data:`delfin.orca_knowledge.versions.FEATURES`.
+REJECTED_BELOW = _versions.since("orca7_vocabulary")
 
 #: The sets built from one catalog object, per answer of _rejections_apply.
 _SETS: dict[tuple, tuple] = {}
@@ -152,7 +154,7 @@ def _rejections_apply() -> bool:
             version = tuple(int(x) for x in text.split("."))
         except ValueError:
             return True
-    return tuple(version) < REJECTED_BELOW
+    return not _versions.feature("orca7_vocabulary", tuple(version))
 
 
 def _keywords() -> tuple[set[str], set[str], set[str], dict[str, set[str]]]:
@@ -454,7 +456,8 @@ def cards(*, include_unverified: bool = False, topic: str | None = None) -> list
 
 def check_store() -> list[str]:
     """Every problem of the shipped store: unreadable files, invalid cards,
-    duplicate ids."""
+    duplicate ids, and drift between the executable dispersion tables and
+    the shipped card data."""
     problems: list[str] = []
     seen: dict[str, str] = {}
     for path in _files():
@@ -470,6 +473,8 @@ def check_store() -> list[str]:
             if cid in seen:
                 problems.append(f"{path.name} {cid}: duplicate id (also in {seen[cid]})")
             seen[cid] = path.name
+    from .dispersion_cards import card_drift
+    problems.extend(card_drift())
     return problems
 
 
