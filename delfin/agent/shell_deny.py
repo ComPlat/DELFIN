@@ -62,6 +62,29 @@ _SINK = (r"(?:[\\'\"]{0,2}|(?:exec|command)\s+)?"
          r"(?:[\\'\"]{0,2})(?:sh|bash|zsh|dash|ksh|mksh|ash|csh|tcsh|fish|pwsh"
          r"|python[23]?|perl|ruby|node)\b")
 
+# The bound on the one-pass gap between a fetch word and its pipe stage, as
+# ONE decision every new entry reuses: the number is baked into a regex
+# string everywhere else, and a bound a test cannot observe is a bound no
+# mutant can kill. The builder guards it, so a changed or dropped bound is
+# a changed pattern or a missing refusal, and the bundle's tests call the
+# builder directly (tests/test_fetch_and_run_procsubst_rows_are_blocked.py).
+_FETCH_GAP_MAX = 512
+
+
+def _bounded_fetch_gap(gap_max: int) -> str:
+    """The bounded one-pass gap the fetch-and-run entries share.
+
+    Input: ``gap_max``, the most characters the gap reads. Output: the gap
+    pattern ``(?:(?!\\b(?:curl|wget)\\b)[^|;&]){0,gap_max}``. A bound that is
+    not positive is refused: it would either read nothing (the entry blind)
+    or repeat unboundedly (the quadratic shape the linear-time suite exists
+    to keep out).
+    """
+    if gap_max <= 0:
+        raise ValueError("the fetch gap bound must be positive")
+    return r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0," + str(gap_max) + "}"
+
+
 BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*[fF]|-[a-zA-Z]*[fF][a-zA-Z]*[rR])\b",
     # The same delete, spelled with the flags apart. The pattern above
@@ -202,7 +225,8 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     # stderr+stdout pipe (`|&`): the same fetch-and-run through a pipe the
     # two entries above never read, because their gap stops at `|` alone.
     r"\b(?:curl|wget2|wget|lynx|curlie)\b"
-    r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,512}\|&\s*" + _SINK,
+    + _bounded_fetch_gap(_FETCH_GAP_MAX)
+    + r"\|&\s*" + _SINK,
     # Fetch-then-run through a FILE: a write by a fetcher (-o/-O/-sSLo, the
     # flag a fetched payload needs to land on disk), a separator, and a
     # shell or interpreter that runs what was written. `curl URL && sh
@@ -212,7 +236,7 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     # branch reads the source spelling `. ./f`.
     r"\b(?:curl|wget2|wget|lynx|curlie)\b"
     r"\s+-{1,2}[oOsS]\S{0,32}\s+[^|\s;&]{1,256}\s+"
-    r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,512}"
+    + _bounded_fetch_gap(_FETCH_GAP_MAX) +
     r"(?:[;&]\s*){1,2}"
     r"(?:" + _SINK + r"|\.\s*/?[\w./-]{1,256}\b|" + r"\.<?\(\s*" + _FETCHER + r")",
     # ... -o /tmp/i writes the payload; `sh /tmp/i` runs it. The URL is
@@ -223,7 +247,8 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     # the fetched text as a program; `curl | jq .` filters data and stays
     # allowed, because without -f nothing fetched is executed.
     r"\b(?:curl|wget2|wget|lynx|curlie)\b"
-    r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,512}\|\s*(?:awk|sed|jq)\s+-[fF]\b",
+    + _bounded_fetch_gap(_FETCH_GAP_MAX)
+    + r"\|\s*(?:awk|sed|jq)\s+-[fF]\b",
     # Privilege runners beside `sudo` / `su -`: the same fetched payload
     # through the runner an unattended profile answers for.
     r"\bpkexec\b",

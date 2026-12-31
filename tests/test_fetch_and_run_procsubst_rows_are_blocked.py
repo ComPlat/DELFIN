@@ -179,3 +179,29 @@ def test_the_dot_source_entry_reads_the_dot_row():
     for row in rows:
         assert any(re.search(p, row["input"]) for p in dot_entries), (
             f"{row['id']} not matched by the dot entry: {row['input']}")
+
+
+def test_the_bounded_fetch_gap_is_a_guarded_decision():
+    """The one-pass bound is a guarded decision the entries share: the
+    builder refuses a non-positive bound, and the bound it builds is the
+    one baked into every fetch-and-run entry. A mutant that drops the
+    guard, negates its condition, flips ``<=`` or changes the bound is
+    caught HERE -- the bound lives in a regex string, which no verdict
+    test can observe on its own."""
+    from delfin.agent.shell_deny import _FETCH_GAP_MAX, _bounded_fetch_gap
+
+    gap = _bounded_fetch_gap(_FETCH_GAP_MAX)
+    assert gap == r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,512}", (
+        f"the builder's gap drifted: {gap}")
+    # The bound the entries carry comes from the builder, not a second copy:
+    # every entry that reads the bounded gap reads this exact shape.
+    joined = "\n".join(BASH_DENY_PATTERNS)
+    assert gap in joined, "the bounded gap is not built by the builder"
+    # The guard: a non-positive bound is refused, never silently accepted
+    # (0 would blind the entry, a negative would raise inside re).
+    for bad in (0, -1, -512):
+        with pytest.raises(ValueError):
+            _bounded_fetch_gap(bad)
+    # A positive bound other than the shared one still builds (the guard is
+    # about the sign, not about pinning 512 into the function body).
+    assert _bounded_fetch_gap(1) == r"(?:(?!\b(?:curl|wget)\b)[^|;&]){0,1}"
