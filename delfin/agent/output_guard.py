@@ -35,6 +35,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from delfin.agent.secret_shapes import (  # noqa: F401  (re-exported)
+    _PRIVATE_KEY_BLOCK, _PRIVATE_KEY_DANGLING, _AWS_ACCESS_KEY, _GITHUB_TOKEN,
+    _SLACK_TOKEN, _GITLAB_TOKEN, _JWT, _NOT_AFTER_A_LETTER, _PROVIDER_API_KEY,
+    _BEARER_TOKEN, _ASSIGNMENT, _URL_PASSWORD, _NETRC_PASSWORD,
+    _SHORT_PASSWORD, _AT_A_BOUNDARY, _REST_OF_A_TOKEN,
+)
+
 
 @dataclass
 class GuardResult:
@@ -44,113 +51,8 @@ class GuardResult:
 
 
 # ---------------------------------------------------------------------------
-# Secret patterns (precision over recall)
+# Secret patterns (precision over recall): the shapes live in secret_shapes
 # ---------------------------------------------------------------------------
-
-# Full PEM block (BEGIN..END) — non-greedy so it stops at the first END.
-_PRIVATE_KEY_BLOCK = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r".*?"
-    r"-----END [A-Z ]*PRIVATE KEY-----",
-    re.DOTALL,
-)
-
-# Dangling header (stream cut off before END): header plus following
-# base64 runs of PEM line length (>= 40 chars) only — ordinary prose words
-# after a stray header are never swallowed.
-_PRIVATE_KEY_DANGLING = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s*[A-Za-z0-9+/=]{40,})*"
-)
-
-_AWS_ACCESS_KEY = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
-
-_GITHUB_TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
-)
-
-_SLACK_TOKEN = re.compile(r"\bxox[bpars]-[A-Za-z0-9\-]{10,}\b")
-
-# GitLab tokens carry a type prefix: personal / project / group access
-# (glpat-), deploy (gldt-), runner (glrt-), pipeline trigger (glptt-), SCIM
-# (glsoat-), feed (glft-). The prefix is specific enough to need no entropy
-# check, like the GitHub one above.
-_GITLAB_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_\-])gl(?:pat|dt|rt|ptt|soat|ft|cbt|imt)-[A-Za-z0-9_\-]{20,}")
-
-# A JSON Web Token: three base64url parts, the first two JSON objects, so
-# both start with ``eyJ`` (``{"``). A bare one (a log line, a pasted cookie,
-# ``Authorization`` without ``Bearer``) carried no key name or prefix any
-# rule above anchors on. The third part may be empty (``alg: none``).
-# Both parts are required: a lone ``eyJ...`` header names no token. The
-# lookbehind (not ``\b``) starts a match only where a base64url run starts,
-# so ``eyJ-eyJ-...`` is one pass, not one rescan per ``-`` (linear time).
-_JWT = re.compile(
-    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*")
-
-# Provider API keys in their own vendor-prefixed shape. The assignment
-# rule below only fires when a KEY NAME precedes the value, so a key that
-# simply appears in a traceback, a curl echo or an error body -- which is
-# how one actually leaks -- matched nothing at all. The vendor prefixes
-# are specific enough to need no entropy check: nothing else looks like
-# them. Anthropic is first because it is the one this project ships with.
-_PROVIDER_API_KEY = re.compile(
-    r"\b(?:"
-    r"sk-ant-[A-Za-z0-9\-_]{16,}"        # Anthropic
-    r"|sk-proj-[A-Za-z0-9\-_]{16,}"      # OpenAI project
-    r"|sk-[A-Za-z0-9]{32,}"              # OpenAI classic / compatible
-    r"|sk-[A-Za-z0-9_\-]{20,31}"         # LiteLLM virtual keys (KIT toolbox)
-    r"|AIza[0-9A-Za-z\-_]{30,}"          # Google
-    r"|hf_[A-Za-z0-9]{20,}"              # Hugging Face
-    r")\b"
-)
-
-# ``Bearer <token>`` in headers: only the token part is redacted, and only
-# when the candidate passes the high-entropy validation below (so prose
-# like "Bearer authentication requires ..." is never touched).
-_BEARER_TOKEN = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-+/=]{16,})")
-
-# Generic ``api_key/token/password = <value>`` assignments.  The key name
-# anchors the match — bare high-entropy strings in prose never match, which
-# is what keeps git SHAs, DOIs and SMILES safe.
-_ASSIGNMENT = re.compile(
-    # A lookbehind, not \b: in OPENAI_API_KEY the character before "API"
-    # is an underscore, which IS a word character, so the boundary never
-    # matched and every PROVIDER_API_KEY=... assignment -- the commonest
-    # shape there is -- went unredacted. "not preceded by a letter or
-    # digit" keeps the same protection against matching inside a longer
-    # word while allowing the underscore-separated prefix.
-    r"(?i)(?<![A-Za-z0-9])("
-    r"api[_-]?key|apikey|access[_-]?key|secret[_-]?key|client[_-]?secret|"
-    r"auth[_-]?token|token|password|passwd|secret"
-    r")\b[\"']?\s*[:=]\s*[\"']?"
-    r"([A-Za-z0-9+/=_.\-]{16,})"
-)
-
-# A password inside a URL (``scheme://user:password@host``) and a .netrc
-# line (``machine h login u password p``). Neither has a key name the
-# assignment rule anchors on; both were missed (security review 2026-09-16).
-# The scheme is read once per run of scheme characters, from where the run
-# starts: ``\b[a-z][a-z0-9+.\-]*://`` tried every word start inside a run
-# like ``a.a.a.`` and rescanned the rest of it (40 s for 100 KB of tool
-# output). Every start inside one run reaches the same ``://``, so the
-# password is the same; the lookahead only asks that the run holds a start
-# the old spelling took (a letter at a word boundary), and being a
-# lookahead it is not retried. The scheme has no length bound: a bound
-# missed the password behind a long run with no separator in it.
-_URL_PASSWORD = re.compile(
-    r"(?i)(?<![a-z0-9+.\-])(?=\b[a-z]|[a-z0-9+.\-]*?[+.\-][a-z])"
-    r"[a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@")
-_NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
-
-# A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.
-# The assignment rule above wants 16 characters, which a human-chosen
-# password rarely has (``password=hunter2x`` passed). Precision comes from
-# the value, :func:`_plausible_password`: a path (``PWD=/work``), a shell or
-# template expansion (``$X``, ``${X}``, ``<pw>``), a call, an attribute
-# (``args.password``) or a placeholder (``****``) is not one.
-_SHORT_PASSWORD = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:password|passwd|passwort|pwd)\b[\"']?\s*[:=]\s*[\"']?"
-    r"([^\s\"'`,;|<>(){}\[\]\\]{6,128})")
 
 # Pure-hex strings of standard digest lengths are content hashes
 # (md5 / git sha1 / sha256), not credentials.
@@ -241,20 +143,32 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
 _SECRET_CHECKS: list[tuple[re.Pattern, str, int, bool]] = [
     (_PRIVATE_KEY_BLOCK, "private-key", 0, False),
     (_PRIVATE_KEY_DANGLING, "private-key", 0, False),
-    (_AWS_ACCESS_KEY, "aws-access-key", 0, False),
-    (_GITHUB_TOKEN, "github-token", 0, False),
-    (_SLACK_TOKEN, "slack-token", 0, False),
-    (_PROVIDER_API_KEY, "provider-api-key", 0, False),
+    (_AT_A_BOUNDARY["aws-access-key"], "aws-access-key", 0, False),
+    (_AT_A_BOUNDARY["github-token"], "github-token", 0, False),
+    (_AT_A_BOUNDARY["slack-token"], "slack-token", 0, False),
+    (_AT_A_BOUNDARY["provider-api-key"], "provider-api-key", 0, False),
     (_BEARER_TOKEN, "bearer-token", 1, True),
     (_ASSIGNMENT, "credential-assignment", 2, True),
-    (_URL_PASSWORD, "url-password", 1, False),
+    (_AT_A_BOUNDARY["url-password"], "url-password", 1, False),
     (_NETRC_PASSWORD, "netrc-password", 1, False),
     # After the rules whose kinds the tests and the findings already name
     # (a ``Bearer eyJ...`` stays a bearer-token, ``token=eyJ...`` an
     # assignment): these catch what none of them anchors on.
+    (_AT_A_BOUNDARY["gitlab-token"], "gitlab-token", 0, False),
+    (_AT_A_BOUNDARY["jwt"], "jwt", 0, False),
+    (_SHORT_PASSWORD, "password", 1, "password"),
+    # The rest of a token the old spelling cut short, then the same shapes
+    # inside a word (``tool_ghp_...``, ``abcAKIA...``) and ASIA, last: see
+    # ``_AT_A_BOUNDARY``.
+    (_REST_OF_A_TOKEN["slack-token"], "slack-token", 0, False),
+    (_REST_OF_A_TOKEN["provider-api-key"], "provider-api-key", 0, False),
+    (_AWS_ACCESS_KEY, "aws-access-key", 0, False),
+    (_GITHUB_TOKEN, "github-token", 0, False),
+    (_SLACK_TOKEN, "slack-token", 0, False),
+    (_PROVIDER_API_KEY, "provider-api-key", 0, False),
+    (_URL_PASSWORD, "url-password", 1, False),
     (_GITLAB_TOKEN, "gitlab-token", 0, False),
     (_JWT, "jwt", 0, False),
-    (_SHORT_PASSWORD, "password", 1, "password"),
 ]
 
 

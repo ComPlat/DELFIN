@@ -106,6 +106,7 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     "wave rework": ("precondition", "arguments", "twice"),
     "wave review-record": ("arguments", "bad-findings", "twice"),
     "wave land-pcov": _PRECOND,
+    "wave from-findings": ("arguments",),
     "wave mcp": "serves the verbs over stdio and never returns; driving it "
                 "would block the suite",
     # -- verbs main's parser declares and this integration drives ------------
