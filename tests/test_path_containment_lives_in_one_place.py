@@ -467,24 +467,8 @@ INLINE_ALLOW = {
 }
 
 #: In a file of the safety frame (swarm/spec.py PROTECTED_GLOBS): moved
-#: only with the user's approval.
-INLINE_PROTECTED = frozenset({
-    "api.py::_resolve_within_roots",
-    "agent/api_client.py::_bash_symlink_escapes",
-    "agent/api_client.py::bind_agent_workspace",
-    "agent/api_client.py::_execute_grep_file",
-    "agent/api_client.py::_in_runtime_masked_dir",
-    "agent/api_client.py::_is_ancestor_of_workspace",
-    "agent/api_client.py::_is_forbidden_workspace_root",
-    "agent/api_client.py::_keep_unapproved_change",
-    "agent/api_client.py::_own_scratch_target",
-    "agent/api_client.py::_read",
-    "agent/api_client.py::_scoped_test_dir",
-    "agent/api_client.py::_workspace_is_locked",
-    "agent/sandbox.py::_in_workspace",
-    "agent/sandbox.py::_is_tree_walk_root",
-    "agent/shell_sandbox.py::_inside",
-})
+#: only with the user's approval. Empty: a new one is routed, not listed.
+INLINE_PROTECTED: frozenset = frozenset()   # all 15 routed 2026-12-31
 
 #: Found on the first walk (2026-12-31), not yet routed through the owner.
 #: Each conversion removes its line; the list only shrinks (stale names fail
