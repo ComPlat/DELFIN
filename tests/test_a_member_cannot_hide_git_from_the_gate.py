@@ -352,6 +352,7 @@ MISREAD_DELIMITERS = [
     "cat <<\"E\\\\F\"\nit's\nE\\F\n",
     "cat <<$'E\\x41'\nit's\nEA\n",
     "cat <<$'E\\'F'\nit's\nE'F\n",
+    "cat <<$\"EOF\"\nit's\nEOF\n",
     "cat <<'EOF '\nit's\nEOF \n",
     "cat <<EOF\n EOF\nit's\nEOF\n",
     "cat <<-EOF\n\t EOF\nit's\n\tEOF\n",
@@ -423,9 +424,30 @@ def test_two_subshells_keep_their_here_document():
     """``((cd x); cat <<'EOF' ...)`` is two subshells to bash, not
     arithmetic: its body is a here-document, and its apostrophe opens
     nothing."""
-    cmd = "((cd .); cat <<'EOF'\nit's\nEOF\n)\necho RAN"
-    assert (["echo", "RAN"], ()) in _walk(cmd)
-    out = subprocess.run(["bash", "-c", cmd], capture_output=True,
-                         text=True).stdout
-    assert out.splitlines()[-1] == "RAN"
+    for cmd in ("((cd .); cat <<'EOF'\nit's\nEOF\n)\necho RAN",
+                "((cat <<\\EOF); (true))\nit's\nEOF\necho RAN"):
+        assert (["echo", "RAN"], ()) in _walk(cmd), cmd
+        out = subprocess.run(["bash", "-c", cmd], capture_output=True,
+                             text=True).stdout
+        assert out.splitlines()[-1] == "RAN", cmd
     assert ["cat"] in [w for w, _ in _walk("((x=1<<2)); cat <<'EOF'\nit's\nEOF")]
+
+
+def test_a_continued_line_is_one_line_to_the_reader(member_repo):
+    """bash removes a backslash-newline outside single quotes before it
+    splits words: ``g\\<newline>it`` is ``git``. The walk kept the newline
+    inside the word (measured on 76990aa3b)."""
+    assert R.git_history_refusal("g\\\nit branch origin/main")
+    assert R.git_history_refusal("x=git; \\\n$x branch origin/main")
+    assert (["git", "branch", "origin/main"], ()) in _walk(
+        "echo a;\\\ngit branch origin/main")
+    assert (["echo", "a\\\nb"], ()) in _walk("echo 'a\\\nb'")
+
+
+def test_a_delimiter_quote_that_does_not_close_is_no_here_document():
+    """bash refuses such a line; the reader reads no body, so every line
+    after is read as a command."""
+    assert W._heredoc_delimiter("cat <<'EOF\nx\nEOF", 4) is None
+    assert W._heredoc_delimiter('cat <<"E\\"F\nx', 4) is None
+    assert W._heredoc_delimiter("cat <<$'E\\'F\nx", 4) is None
+    assert W._heredoc_delimiter("cat <<'E F'x\n", 4)[:3] == ("E Fx", True, False)

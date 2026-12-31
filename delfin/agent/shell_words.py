@@ -299,7 +299,10 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
     while i < n:
         ch = text[i]
         if ch == "\\" and quote not in ("'", _ANSI_C):
-            out.append(text[i:i + 2])
+            # A backslash-newline is removed before words are split: the
+            # line goes on (``g\\`` newline ``it`` is ``git``).
+            if text[i + 1:i + 2] != "\n":
+                out.append(text[i:i + 2])
             i += 2
             continue
         if quote in ("'", _ANSI_C):

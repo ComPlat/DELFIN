@@ -375,3 +375,15 @@ def test_the_cli_backend_hook_refuses_a_removal_too():
     import inspect
     assert "operator_command" in inspect.getsource(cli_gate)
     assert approval_guard.operator_command("env -u DELFIN_AGENT_SESSION pytest")
+
+
+def test_a_removal_is_read_when_the_quote_aware_walk_gives_up(monkeypatch):
+    """The line split is read as well as the walk: where the walk raises,
+    a removal it would have found is still found."""
+    from delfin.agent import approval_guard, shell_words
+
+    def gives_up(_cmd):
+        raise shell_words._Unread("measured")
+    monkeypatch.setattr(shell_words, "_quote_aware_parts", gives_up)
+    assert approval_guard.marker_removal(
+        "unset DELFIN_AGENT_SESSION; probe")
