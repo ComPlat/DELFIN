@@ -32,7 +32,10 @@ put back the same way and the member stopped.
 """
 from __future__ import annotations
 
+import contextlib
+import glob
 import os
+import time
 from pathlib import Path
 
 from . import wave
@@ -70,18 +73,22 @@ def _common_dir(repo: str) -> Path | None:
 
 def _harness_git_dir(wt: str, common: Path) -> Path | None:
     """The git directory ``git worktree add`` made for ``wt``: the entry of
-    ``common``/worktrees named after it, else the one whose ``gitdir`` names
-    ``wt``/.git (git adds a number to a name already taken)."""
-    first = common / "worktrees" / Path(wt).name
-    if first.is_dir():
-        return first
-    want = str(Path(wt).resolve() / ".git")
-    for d in sorted((common / "worktrees").glob("*")):
+    ``common``/worktrees named after it, or after it with the number git adds
+    to a name already taken, whose ``gitdir`` names ``wt``/.git. Read by name
+    alone, a task id another run took first (``zz-land``) is that run's
+    directory. The ``gitdir`` file is the member's to write: where none
+    matches, the one ``wt``'s ``.git`` names, if it is an entry there."""
+    root, name = common / "worktrees", Path(wt).name
+    want = Path(wt).resolve() / ".git"
+    for d in (root / name, *sorted(root.glob(glob.escape(name) + "[0-9]*"))):
         try:
-            if (d / "gitdir").read_text(errors="replace").strip() == want:
+            if Path((d / "gitdir").read_text(errors="replace").strip()).resolve() == want:
                 return d
         except OSError:
             continue
+    named = _git_dir(wt)
+    if named is not None and named.resolve().parent == root.resolve() and named.is_dir():
+        return named
     return None
 
 
@@ -122,6 +129,9 @@ def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str
             continue
         found = []
         for path, value, name in (_redirects(wt, gd, common) if common else []):
+            if path.is_dir() and not path.is_symlink():   # a cage that cannot hold .git
+                with contextlib.suppress(OSError):
+                    path.rename(path.with_name(f"{path.name}.planted.{time.time_ns()}"))
             watch._restore(path, value)
             found.append(name)
         f = gd / "config.worktree"

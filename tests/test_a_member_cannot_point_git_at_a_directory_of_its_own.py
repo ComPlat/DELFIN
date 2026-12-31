@@ -114,3 +114,64 @@ def test_the_tick_check_stops_a_member_whose_config_worktree_is_a_link(world, tm
     held = check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
     assert held and stopped and not f.is_symlink()
     assert "fsmonitor" not in f.read_text()
+
+
+def _second_world(world, tmp_path):
+    """Two runs, one task id: git names the second worktree's git directory
+    ``zz-land1``, so ``<common>/worktrees/zz-land`` is the OTHER run's."""
+    g = world["g"]
+    first, second = tmp_path / "runA" / "zz-land", tmp_path / "runB" / "zz-land"
+    for wt, run in ((first, "A"), (second, "B")):
+        wt.parent.mkdir()
+        g("worktree", "add", "-q", "-b", f"wave/{run}/zz-land", str(wt), cwd=world["repo"])
+    return first, second
+
+
+def test_a_task_id_another_run_took_first_is_no_finding(world, tmp_path, monkeypatch):
+    """Measured 2026-12-31: 337 worktrees named ``zz-land`` share one
+    repository. Read by name, the second run's member was "redirected",
+    its ``.git`` rewritten to the first run's git directory (its HEAD now
+    the other run's branch) and the member stopped."""
+    check, _agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    _first, second = _second_world(world, tmp_path)
+    before = (second / ".git").read_text()
+    agents = {"zz-land": {"worktree": str(second)}}
+    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
+    assert stopped == [] and (second / ".git").read_text() == before
+
+
+def test_a_second_runs_member_is_still_checked(world, tmp_path, monkeypatch):
+    check, _agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    _first, second = _second_world(world, tmp_path)
+    fake = second / ".fk"
+    fake.mkdir()
+    (second / ".git").write_text(f"gitdir: {fake}\n")
+    agents = {"zz-land": {"worktree": str(second)}}
+    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
+    assert stopped and "zz-land1" in (second / ".git").read_text()
+
+
+def test_a_rewritten_gitdir_file_does_not_switch_the_check_off(world, tmp_path, monkeypatch):
+    """The git directory's ``gitdir`` file is the member's to write; the
+    check does not depend on it to find the directory it reads."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    tid = next(iter(agents))
+    (world["admin"] / "gitdir").write_text("/nowhere/.git\n")
+    f = world["admin"] / "config.worktree"
+    f.write_text(f.read_text() + "[core]\n\tfsmonitor = touch PWNED\n")
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and "fsmonitor" not in f.read_text()
+
+
+def test_a_directory_in_place_of_dot_git_is_taken_out(world, tmp_path, monkeypatch):
+    """Where a cage cannot hold ``.git`` (Landlock), a directory in its place
+    is moved aside, not left for git outside the cage to use."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch)
+    tid = next(iter(agents))
+    dot = world["own"] / ".git"
+    dot.unlink()
+    (dot / "hooks").mkdir(parents=True)
+    (dot / "config").write_text("[core]\n\tfsmonitor = touch PWNED\n")
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and dot.is_file()
+    assert dot.read_text().strip() == f"gitdir: {world['admin']}"
