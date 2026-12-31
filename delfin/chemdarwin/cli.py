@@ -119,6 +119,30 @@ def build_parser() -> argparse.ArgumentParser:
                           "Refused candidates are recorded as unmeasured, "
                           "never as bad. No default: the floor is a "
                           "judgement the run has to state")
+    run.add_argument("--conformers", type=int, default=1, metavar="N",
+                     help="measure N conformers per molecule and combine "
+                          "them (default 1: one embedded conformer, the "
+                          "measurement every number in the docs was made "
+                          "with). Conformers closer than --conformer-rms "
+                          "are the same geometry and are not measured "
+                          "twice, so a rigid molecule costs one run however "
+                          "many are asked for (measured: DANS keeps 1 of 12 "
+                          "at any threshold, a dibutylamino donor keeps 10)")
+    run.add_argument("--conformer-combine", default="max",
+                     choices=("max", "mean", "median", "min"),
+                     help="how the ensemble becomes one number: max (the "
+                          "best accessible conformer, what a selector that "
+                          "keeps the highest is really selecting on), mean, "
+                          "median, or min. Not a thermal average: that "
+                          "needs each conformer's energy from the method "
+                          "that measures the property, which the seam does "
+                          "not return")
+    run.add_argument("--conformer-rms", type=float, default=0.5,
+                     metavar="ANGSTROM",
+                     help="heavy-atom RMSD under which two conformers count "
+                          "as the same geometry (default 0.5). It decides "
+                          "how many conformers exist: measured on a "
+                          "thiobarbituric acceptor, 2 at 0.5 and 5 at 0.1")
     run.add_argument("--seed", type=_seed_value, required=True,
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
@@ -526,8 +550,18 @@ def run_cli(argv: list[str]) -> int:
                                # that runs a binary) receives these: every
                                # launch is judged by the calculation policy
                                # and killed at the bound.
-                               oracle_options={"gate": _policy_gate,
-                                               "timeout_s": _wall_limit()})
+                               oracle_options={
+                                   "gate": _policy_gate,
+                                   "timeout_s": _wall_limit(),
+                                   # The ensemble, for an oracle that
+                                   # measures on a geometry. One conformer
+                                   # is the default and takes exactly the
+                                   # path it took before this existed.
+                                   "conformers": args.conformers,
+                                   "conformer_combine":
+                                       args.conformer_combine,
+                                   "conformer_prune_rms":
+                                       args.conformer_rms})
             # Registered inside the try so a rule file's refusals — a path
             # that does not exist, a malformed line, a duplicate operator
             # name — reach the command line's answer like every other

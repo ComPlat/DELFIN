@@ -122,6 +122,18 @@ def _guarded(oracle, config: "RunConfig"):
     """
     if config.gap_floor_ev is None:
         return oracle
+    if int(config.oracle_options.get("conformers", 1) or 1) > 1:
+        # Refused, not quietly mismatched. The guard judges a molecule by
+        # one geometry while the ensemble measures several, so a molecule
+        # whose best conformer is the artefact and whose others are sound
+        # would be judged on a geometry that produced none of its score.
+        # Pairing them means guarding each conformer and dropping the ones
+        # the guard refuses, which is the next step and is not built.
+        raise ValueError(
+            "--gap-floor and --conformers cannot be combined yet: the guard "
+            "measures one geometry per molecule and the ensemble measures "
+            "several, so the guard would judge a conformer the score was "
+            "not taken from. Run with one or the other")
     if (config.oracle == GAP_ORACLE_NAME
             and getattr(oracle, "property_name", None) == GAP_PROPERTY_NAME):
         # The objective already IS the gap: the guard is that same
@@ -141,6 +153,47 @@ def _guarded(oracle, config: "RunConfig"):
     return DomainGuardedOracle(oracle, guard=guard,
                                floor=config.gap_floor_ev)
 
+
+def _ensemble_record(oracle) -> dict:
+    """What the run measured per molecule when it measured conformers.
+
+    The combination turns several numbers into one, and a record that kept
+    only the one would hide the fact a reader needs most: how far apart the
+    conformers of that molecule were. A spread of a few per cent says the
+    number is a property of the molecule; a spread of a factor says it is a
+    property of the geometry, and the comparison with another molecule
+    measured on one conformer means less than it looks.
+
+    Empty for a single-conformer run, so the key stays out of its record.
+    """
+    count = int(getattr(oracle, "conformers", 1) or 1)
+    if count <= 1:
+        return {}
+    measured = {}
+    values = getattr(oracle, "conformer_values", {}) or {}
+    for smiles, numbers in sorted(values.items()):
+        if not numbers:
+            continue
+        low = min(numbers)
+        high = max(numbers)
+        reference = max(abs(low), abs(high))
+        measured[smiles] = {
+            "conformers": len(numbers),
+            "lowest": low,
+            "highest": high,
+            "spread_percent": (100.0 * (high - low) / reference
+                               if reference else 0.0),
+        }
+    failed = {smiles: list(reasons) for smiles, reasons
+              in sorted((getattr(oracle, "conformer_failures", {})
+                         or {}).items())}
+    return {
+        "conformers": count,
+        "combine": getattr(oracle, "conformer_combine", None),
+        "prune_rms_angstrom": getattr(oracle, "conformer_prune_rms", None),
+        "measured": measured,
+        **({"failed": failed} if failed else {}),
+    }
 
 def _accepts_keyword(cls: type, name: str) -> bool:
     """Whether ``cls`` can be constructed with ``name=``.
@@ -824,6 +877,7 @@ class Run:
         guard = (self.oracle.oracle
                  if isinstance(self.oracle.oracle, DomainGuardedOracle)
                  else None)
+        ensemble = _ensemble_record(self.oracle.oracle)
         out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,
@@ -851,6 +905,11 @@ class Run:
                                  "passed_at": dict(sorted(
                                      guard.passed.items()))}}
                if guard is not None else {}),
+            # The conformer ensemble, when the run measured more than one
+            # geometry per molecule: the settings, and per molecule how far
+            # apart its conformers were. Absent for a single-conformer run,
+            # whose records are unchanged.
+            **({"conformer_ensemble": ensemble} if ensemble else {}),
             "selector": self.selector.name,
             "operators": self.operator_names,
             # WHICH data each source-backed operator drew from: the path,

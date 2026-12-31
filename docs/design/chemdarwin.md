@@ -836,9 +836,10 @@ measure" is not "this candidate is bad".
 
 Because it is registered like any other oracle, the run wraps it in
 `BudgetedOracle` and it inherits the budget and the cache unchanged; a
-repeated candidate costs no measurement. What it does **not** do: search
-conformers. One embedded conformer is enough for the foundation, and a
-contributed oracle deciding otherwise is that oracle's decision.
+repeated candidate costs no measurement. Conformers: one by default, the
+measurement every number in this document was made with, and several on
+request (`--conformers`, see "Conformers — how much of beta is the geometry?"
+below), which is one oracle call either way.
 
 The xTB launch behind `delfin-agent chemdarwin oracle` goes through
 `calc_policy.judge_command` first, like any other calculation the agent
@@ -897,8 +898,10 @@ pin the product's default run returned a hyperpolarisability that changed
 from call to call, and nothing said so. A beta that cannot be reproduced
 cannot be an oracle, which is how this was found.
 
-**Not built here:** a conformer search, a solvent model, vibrational
-contributions, and a wall-clock bound — the workflow takes no timeout
+**Not built here:** a thermal average over conformers (the ensemble measures
+them and the record states their spread; weighting them needs each
+conformer's energy from this same chain, which the seam does not return), a
+solvent model, vibrational contributions, and a wall-clock bound — the workflow takes no timeout
 argument, so the command line's wall limit is passed only to an oracle whose
 signature declares it (`_accepts_keyword` in `delfin/chemdarwin/run.py`).
 All four move a measured beta, and a foundation that claimed them without
@@ -958,15 +961,109 @@ reviewed. A run that names none measures exactly what it measured before.
 What this does NOT do: it does not repair the geometry side. Every number
 here is one embedded conformer, and a cis bridge is the case a single
 conformer handles worst. The guard refuses the molecule whose electronic
-structure is out of range; a conformer search is the separate piece of work,
-and until it exists a flexible product's number carries the spread this
-document quotes beside it. Nor does it repair the restart behaviour of the
+structure is out of range; the conformer ensemble is the separate piece of
+work and is measured in its own section below — and the two are refused
+together on purpose, because a guard that judged one geometry while the
+score came from another would be reporting a verdict about a calculation it
+did not look at. Nor does it repair the restart behaviour of the
 binaries: a guarded run repeated into the SAME work directory can record a
 gap in `passed_at` that differs in its last digits from the first run's,
 because xTB reads the restart file it left there. That predates the guard
 and is why each structure gets its own directory; a fresh work directory
 reproduces to every digit.
 
+## Conformers — how much of beta is the geometry?
+
+Every beta in this document above this line was measured on ONE embedded
+conformer, and every table said so. `--conformers N` measures several and
+says, in the record, how far apart they were:
+
+```
+delfin chemdarwin run --oracle beta_hrs --budget 40 \
+    --conformers 8 --conformer-combine max --conformer-rms 0.5 \
+    --seed 7 --out runs/beta-ensemble
+```
+
+The ensemble is deterministic (ETKDGv3 at the package's fixed seed, heavy
+atom RMSD pruning, force-field ordering so an ensemble of two starts at the
+same conformer an ensemble of eight does), one directory per conformer for
+the reason there is one per structure — xtb reads the restart file it finds
+where it runs — and ONE oracle call per molecule: the budget counts
+molecules, not programs, so `--budget 40` means the same thing at one
+conformer and at eight.
+
+### Measured: what the ensemble costs and what it changes
+
+How many conformers a molecule HAS is a property of the molecule, not a
+setting. Twelve embeddings, pruned at three thresholds (RDKit 2026.03.5):
+
+| molecule | 0.5 Å | 0.25 Å | 0.1 Å |
+| --- | --- | --- | --- |
+| DANS (the seed) | 1 | 1 | 1 |
+| thiobarbituric acceptor | 2 | 4 | 5 |
+| diphenylamino donor | 3 | 4 | 8 |
+| dibutylamino donor | 10 | 12 | 12 |
+
+And what the ensemble then measures (beta_HRS, 1e-30 esu, same chain as
+every other number here, four cores):
+
+| molecule | conformers | lowest | highest | spread | cost |
+| --- | --- | --- | --- | --- | --- |
+| DANS (the seed) | 1 | 231.33 | 231.33 | 0.0 % | 1.9 s |
+| thiobarbituric acceptor | 4 | 625.67 | 633.06 | 1.2 % | 18.4 s |
+| diphenylamino donor | 5 | 309.73 | 315.83 | 1.9 % | 17.2 s |
+| dibutylamino donor | 8 | 246.75 | 261.33 | 5.6 % | 31.3 s |
+| hexyloxy nitrostilbene | 10 | 78.78 | 81.34 | 3.1 % | 22.6 s |
+
+Four things this says, and the fourth is the one that matters:
+
+1. **The seed is rigid.** DANS keeps a single conformer out of twelve
+   embeddings at every threshold tried. The single-conformer numbers in the
+   tables above are not an approximation for it — there is nothing else to
+   average.
+2. **A conjugated change moves beta by tens of per cent; a conformer moves
+   it by a few.** The isostere ladder spans 63 to 622 (a factor of ten)
+   while the widest ensemble here spans 5.6 %. So the published rankings in
+   this document survive their own caveat — which is a measurement, not a
+   hope, and is what the caveat was there to find out.
+3. **Flexibility lives in the alkyl chains, not in the chromophore.** The
+   two molecules with the widest spread are the two with saturated chains;
+   the rigid acceptors and the aryl donors stay inside 2 %.
+4. **Two molecules within a few per cent of each other are not told apart
+   by one conformer each.** That is the rule this measurement buys: a
+   difference above ~6 % between flexible molecules is a difference between
+   molecules, and one below it is a difference between geometries until an
+   ensemble says otherwise.
+
+The geometry source itself moves the number less than the conformers do. The
+ensemble path embeds with ETKDGv3 and relaxes with MMFF, the single-conformer
+path embeds once and relaxes nothing: DANS measures 231.33 on the first and
+230.90 on the second, a difference of 0.19 % — smaller than every ensemble
+spread in the table.
+
+### What it is not
+
+**Not a thermal average.** Weighting conformers by a Boltzmann factor needs
+each conformer's energy from the method that measures the property, and the
+seam returns the property alone. `--conformer-combine` therefore offers
+`max`, `mean`, `median` and `min` — each a statement a reader can check
+against the per-conformer numbers in the record — and refuses `boltzmann` by
+name rather than quietly serving a mean. The force-field energies that ORDER
+the conformers are not used to weight them, for the same reason: MMFF is not
+the method the property is measured with.
+
+**Not a torsion search.** Pruning is by heavy-atom RMSD, which separates a
+folded chain from an extended one and barely separates two twists of the
+same aryl–aryl junction. For the twist itself the map already has an axis
+(`backbone_twist`, below) measured over 64 conformers.
+
+**Not combinable with `--gap-floor` yet, and refused rather than
+mismatched.** The guard judges a molecule by one geometry while the ensemble
+measures several, so a molecule whose best conformer is the artefact and
+whose others are sound would be judged on a geometry its score was not taken
+from. Guarding each conformer — dropping the ones the guard refuses and
+keeping the rest — is the next piece of work; until it exists, asking for
+both is a `ValueError` that says why.
 ## The map's axes — the chromophore ones too
 
 `--mode archive` grids the map on `--archive-axis` names, and the names are
