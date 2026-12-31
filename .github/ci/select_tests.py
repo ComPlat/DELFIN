@@ -17,8 +17,10 @@ Output
          "seconds": float, "suite_seconds": float}
 
     ``files`` are the test files to run (``mode == "selected"``); ``active``
-    is how many of the N shards carry them (1..N): shards M+1..N have
-    nothing to run and say so (``ci_shards.py idle``). In full mode
+    is how many of the N shards carry them (1..N): the fewest whose
+    slowest planned shard fits ``SHARD_TARGET_SECONDS``, never more than
+    ``MAX_ACTIVE``; shards M+1..N have nothing to run and say so
+    (``ci_shards.py idle``). In full mode
     ``files`` is empty, ``active`` is N and the shards run the suite as on
     main.
 
@@ -97,7 +99,6 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
-import math
 import os
 import re
 import subprocess
@@ -155,6 +156,23 @@ DIST_BUILD = re.compile(r"""sdist|bdist_wheel|build_meta|egg_info|"""
 
 #: A selection carrying this share of the suite's seconds runs the suite.
 FULL_ABOVE = 0.6
+
+#: The planned seconds of tests one shard of a selection may carry. 20 min:
+#: a selected shard spends about 4 min more on checkout, install and
+#: collection (#1706, 2026-12-31: 31.3 min wall for 27.3 min of tests), so
+#: the slowest shard stays near 24 min of wall time against the job's
+#: 40-minute limit, the 1.3x margin for a slow runner included. The rule it
+#: replaced (one full-run shard's share of the suite per active shard) put
+#: #1706's 1788 files on 3 shards at 29-33 min of tests each, and one was
+#: cancelled at the limit.
+SHARD_TARGET_SECONDS = 1200.0
+
+#: The most shards a selection is spread over. Not more: the organisation
+#: shares 20 runners. Not fewer: a selection just under ``FULL_ABOVE`` of the
+#: measured suite (10016 s on 2026-12-31) carries about 6010 s, which needs
+#: six shards at ``SHARD_TARGET_SECONDS``; anything heavier runs the full
+#: suite on every shard of the matrix.
+MAX_ACTIVE = 6
 
 #: Directory names too general to count as naming the files below them.
 GENERIC_DIRS = frozenset({"tests", "delfin", ""})
@@ -462,6 +480,24 @@ def _full(reason: str, **extra) -> dict:
     return {"mode": "full", "reason": reason, "files": [], **extra}
 
 
+def active_shards(chosen: list[str], durations: dict[str, float],
+                  shards: int) -> int:
+    """How many shards carry the ``chosen`` files: the fewest k whose plan
+    (``ci_shards.plan``, weighted as the shards weight it) leaves no shard
+    above ``SHARD_TARGET_SECONDS``; ``min(shards, MAX_ACTIVE)`` when none
+    does. Never more shards than files, and at least one."""
+    cap = max(1, min(shards, MAX_ACTIVE, len(chosen) or 1))
+    default = ci_shards.unmeasured_weight(chosen, durations)
+    for k in range(1, cap):
+        assignment = ci_shards.plan(chosen, durations, k)
+        load = [0.0] * k
+        for f, shard in assignment.items():
+            load[shard - 1] += durations.get(f, default)
+        if max(load) <= SHARD_TARGET_SECONDS:
+            return k
+    return cap
+
+
 def select(changed: list[str], files: list[str], texts: dict[str, str],
            durations: dict[str, float], shards: int,
            always_run: list[str], suite_workflow: str = "",
@@ -547,9 +583,7 @@ def select(changed: list[str], files: list[str], texts: dict[str, str],
     if suite_seconds and seconds >= FULL_ABOVE * suite_seconds:
         return _full(f"the selection carries {seconds / suite_seconds:.0%} "
                      "of the suite", **common, **stats)
-    per_shard = suite_seconds / shards if shards else seconds
-    active = max(1, min(shards, math.ceil(seconds / per_shard)
-                        if per_shard else 1, len(chosen) or 1))
+    active = active_shards(chosen, durations, shards)
     return {"mode": "selected",
             "reason": f"{len(reached)} test files reach the "
                       f"{len(changed)} changed files; "
