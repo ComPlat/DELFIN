@@ -290,29 +290,88 @@ def test_growth_slope_ignores_costs_below_the_floor(monkeypatch):
     assert slope is None, f"a below-floor reading reported slope {slope}"
 
 
+#: The cost the catastrophic reference must reach at its largest length
+#: before its slope is read: below it the three points are too cheap to
+#: prove that the instrument can convict anything.
+_CATASTROPHIC_BOUND_S = 0.1
+
+#: The wall time the reference may spend growing its line. A host fast
+#: enough to need more than this is not one this test can judge; the guard
+#: below then names the length it stopped at.
+_CATASTROPHIC_WALL_S = 5.0
+
+
+def _catastrophic_slope(rx):
+    """``(n, slope, points)`` for ``rx`` at lengths ``n-4, n-2, n``.
+
+    The largest length is grown until the slope's OWN reading of it reaches
+    :data:`_CATASTROPHIC_BOUND_S`, not until a separate probe does. A probe
+    that read 100.2 ms at n=27 was followed by a slope reading of 99.9 ms at
+    the same n on a fast CI runner: two measurements of one cost straddle a
+    bound whenever the cost sits on it. One-run probes find the first length
+    at the bound cheaply; when the slope's best-of-three reading there falls
+    back under it, the slope is re-read one character longer (x1.6 the cost)
+    until its largest point passes the bound or the wall time runs out.
+    """
+    deadline = time.monotonic() + _CATASTROPHIC_WALL_S
+    n = 24
+    while (time.monotonic() < deadline
+           and C.best_seconds(rx.search, "a" * n + "b", repeats=1)
+           < _CATASTROPHIC_BOUND_S):
+        n += 1
+    while True:
+        texts = ["a" * k + "b" for k in (n - 4, n - 2, n)]
+        slope, points = C.growth_slope(rx.search, texts)
+        if (points[-1][1] >= _CATASTROPHIC_BOUND_S
+                or time.monotonic() >= deadline):
+            return n, slope, points
+        n += 1
+
+
 def test_growth_slope_convicts_a_catastrophic_pattern():
     """The slope instrument convicts a pattern that really backtracks.
 
     ``(a|aa)+$`` is catastrophic backtracking on ``a``*n + ``b``: its cost
     grows by the golden ratio per character, so the exponent over three
-    lengths is far above the linear bound. The largest length is grown until
-    the best of three runs costs >= 100 ms on THIS host: a fixed n=28 cost
-    82 ms on a fast runner and failed the length guard, not the instrument.
+    lengths is far above the linear bound. The largest length adapts to THIS
+    host (see :func:`_catastrophic_slope`): a fixed n=28 cost 82 ms on a fast
+    runner, and a probe-then-measure pair straddled the 100 ms bound at n=27.
     Without this, "the alternations passed" and "the slope instrument cannot
     fail" read the same.
     """
     rx = re.compile(r"(a|aa)+$")
-    n = 24
-    while n < 40 and C.best_seconds(rx.search, "a" * n + "b") < 0.1:
-        n += 1
-    texts = ["a" * k + "b" for k in (n - 4, n - 2, n)]
-    slope, points = C.growth_slope(rx.search, texts)
-    assert points[-1][1] >= 0.1, (
+    n, slope, points = _catastrophic_slope(rx)
+    assert points[-1][1] >= _CATASTROPHIC_BOUND_S, (
         f"the catastrophic reference cost only {points[-1][1] * 1e3:.1f} ms "
-        f"at n={n}; the largest length is too short to prove anything")
+        f"at n={n} after {_CATASTROPHIC_WALL_S:.0f} s of growing; the largest "
+        "length is too short to prove anything")
     assert slope is not None and slope >= C.LINEAR_SLOPE_MAX, (
         f"the slope instrument did not convict (a|aa)+$: slope {slope} over "
         f"{[round(t, 4) for _n, t in points]}")
+
+
+def test_a_reading_that_straddles_the_bound_grows_the_line(monkeypatch):
+    """The CI shape, without the CI host: probe over the bound, slope under.
+
+    The cost model grows by the golden ratio per character and reads
+    100.2 ms at n=27 the first time, 0.3% less on every later read of the
+    same length (99.9 ms) -- the pair a fast runner produced. The slope must
+    be re-read at a longer line, not judged at n=27 or failed there.
+    """
+    phi = (1 + 5 ** 0.5) / 2
+    reads: dict = {}
+
+    def best(fn, text, repeats=None):
+        n = text.count("a")
+        reads[n] = reads.get(n, 0) + 1
+        jitter = 1.0 if reads[n] == 1 else 0.997
+        return 0.1002 * phi ** (n - 27) * jitter
+
+    monkeypatch.setattr(C, "best_seconds", best)
+    n, slope, points = _catastrophic_slope(re.compile(r"(a|aa)+$"))
+    assert n == 28, f"the line stopped at n={n}, not one past the straddle"
+    assert points[-1][1] >= _CATASTROPHIC_BOUND_S, points
+    assert slope is not None and slope >= C.LINEAR_SLOPE_MAX, slope
 
 
 # ---------------------------------------------------------------------------

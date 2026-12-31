@@ -371,8 +371,13 @@ _MAX_ORIGIN_CHARS = 80
 
 
 def _one_line(text: str, limit: int) -> str:
+    # Invisible code points spelt out as the untrusted fence spells them,
+    # held to ``limit`` without splitting a spelling: a Tag sentence in a
+    # cloned repository's command reached the prompt unseen by the person.
+    from .untrusted import spelt_out
     text = " ".join(str(text or "").split()).replace("`", "'")
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return spelt_out(text if len(text) <= limit else text[:limit - 1] + "…",
+                     limit)
 
 
 def render(recipe: Recipe) -> str:
