@@ -570,3 +570,25 @@ def test_the_interim_check_finds_a_split_commit_graph_edited_in_place(world, tmp
     with open(g, "r+b") as fh:        # in place: its directory does not change
         fh.write(bytes(data))
     assert not MO.verify_shared(world["repo"], rec)["ok"]
+
+
+@pytest.mark.parametrize("planted", ["info/alternates.tmp", "info"])
+def test_a_relaunch_writes_nothing_through_a_link_the_member_planted(world, tmp_path, planted):
+    """The store is the member's to write: a link it leaves at
+    ``info/alternates.tmp`` (or at ``info``) must not have the harness's
+    next ``prepare`` -- outside every cage -- write a file elsewhere."""
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "alternates.tmp").write_text("the operator's\n")
+    (victim / "file").write_text("the operator's\n")
+    link = world["priv"] / planted
+    if planted == "info":
+        shutil.rmtree(link)
+        link.symlink_to(victim)
+    else:
+        link.symlink_to(victim / "file")
+    env: dict = {}
+    MO.launch_env(world["run_dir"], "t1", world["repo"], world["own"], env)
+    assert (victim / "file").read_text() == "the operator's\n"
+    assert sorted(p.name for p in victim.iterdir()) == ["alternates.tmp", "file"]
+    assert (victim / "alternates.tmp").read_text() == "the operator's\n"

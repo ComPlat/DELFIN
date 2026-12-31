@@ -75,14 +75,41 @@ def private_dir(run_dir, tid: str) -> Path:
 
 def prepare(priv, common) -> Path:
     """Make member store ``priv`` for the shared common directory ``common``:
-    ``pack/``, ``info/``, the mount point and ``info/alternates``."""
+    ``pack/``, ``info/``, the mount point and ``info/alternates``. The store
+    is the member's to write, and this runs outside every cage at each
+    launch: no link it left is followed (OSError instead: no names, fail
+    closed)."""
     priv = Path(priv)
-    for sub in ("pack", "info", SHARED_MOUNT):
-        (priv / sub).mkdir(parents=True, exist_ok=True)
-    alt = priv / "info" / "alternates"
-    tmp = alt.with_name("alternates.tmp")
-    tmp.write_text(f"{SHARED_MOUNT}\n")
-    os.replace(tmp, alt)
+    priv.mkdir(parents=True, exist_ok=True)
+    top = _open_dir(priv)
+    if top is None:
+        raise OSError(f"{priv} is not a directory")
+    try:
+        for sub in ("pack", "info", SHARED_MOUNT):
+            try:
+                os.mkdir(sub, dir_fd=top)
+            except FileExistsError:
+                pass
+        if any(not stat.S_ISDIR(os.lstat(sub, dir_fd=top).st_mode)
+               for sub in ("pack", SHARED_MOUNT)):
+            raise OSError(f"{priv}: a link or file where a directory belongs")
+        info = _open_dir("info", top)
+        if info is None:
+            raise OSError(f"{priv}/info is not a directory")
+        try:
+            try:
+                os.unlink("alternates.tmp", dir_fd=info)
+            except FileNotFoundError:
+                pass
+            fd = os.open("alternates.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o644, dir_fd=info)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(f"{SHARED_MOUNT}\n")
+            os.replace("alternates.tmp", "alternates", src_dir_fd=info, dst_dir_fd=info)
+        finally:
+            os.close(info)
+    finally:
+        os.close(top)
     return priv
 
 
