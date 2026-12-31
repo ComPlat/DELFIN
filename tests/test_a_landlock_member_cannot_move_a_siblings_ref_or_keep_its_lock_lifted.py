@@ -501,13 +501,17 @@ def test_a_member_running_before_the_harness_locked_worktrees_is_locked_not_held
     assert _held("dp", "a") and not _held("dp", "b")
 
 
-def test_a_damaged_snapshot_is_moved_aside_and_the_check_starts_again(waves):
+def test_a_damaged_snapshot_is_moved_aside_and_the_check_starts_again(waves, monkeypatch):
     """The snapshot is written through ``state_file``: a damaged one (a kill
     mid-write, a full disk) is moved aside with its bytes kept, and the check
     snapshots every member again -- nobody held, the ref still guarded."""
     ag = _start("dm", ("a", "SLEEP=60"))
     snap = wave.run_dir("dm") / ref_guard._SNAPSHOT
     snap.write_text('{"a": {"ref": ')
+    told = []
+    from delfin.agent import attention
+    monkeypatch.setattr(attention, "emit_attention",
+                        lambda kind, **k: told.append((kind, k["title"])) or "")
     assert ref_guard.check_run("dm", live={"a"}, stop=False) == []
     aside = sorted(snap.parent.glob(snap.name + ".unreadable-*"))
     assert [p.read_text() for p in aside] == ['{"a": {"ref": '], aside
@@ -515,6 +519,13 @@ def test_a_damaged_snapshot_is_moved_aside_and_the_check_starts_again(waves):
     assert got["a"]["ref"] == ag["a"]["branch"]
     assert got["a"]["sha"] == _tip(waves, ag["a"]["branch"])
     assert not _held("dm", "a")
+    # The restart is not silent: what was compared from scratch is on the
+    # record, with where the damaged bytes went.
+    evs = [json.loads(x) for x in (wave.run_dir("dm") / "events.jsonl")
+           .read_text().splitlines() if x.strip()]
+    lost = [e for e in evs if e["kind"] == "ref_guard_snapshot_unreadable"]
+    assert [e["aside"] for e in lost] == [str(aside[0])], lost
+    assert told == [("session_state", "run dm: the ref guard's snapshot was damaged")]
 
 
 def test_the_registrations_are_read_once_per_check_not_once_per_member(waves, monkeypatch):

@@ -134,13 +134,29 @@ def _owner_moved_it(admin: str, prev: str, tip: str) -> bool:
     return bool(tip) and tip in news[start + 1:]
 
 
-def _load(path: Path) -> dict:
+def _load(path: Path, run: str) -> dict:
     """The snapshot to check against and then rewrite. A damaged one (not
     JSON, not an object) is moved aside by ``state_file`` -- its bytes kept
     for a person -- and the check starts from an empty snapshot, as for a
-    run it has never seen: every member is snapshotted again, nobody held."""
-    snap, _aside = read_json_for_write(path, default={},
-                                       valid=lambda d: isinstance(d, dict))
+    run it has never seen: every member is snapshotted again, nobody held.
+    The file lies in the run directory, outside every cage, and is written
+    atomically, so damage comes from outside; the restart is recorded (one
+    ``ref_guard_snapshot_unreadable`` event and an attention item), since
+    what moved before it is no longer compared."""
+    snap, aside = read_json_for_write(path, default={},
+                                      valid=lambda d: isinstance(d, dict))
+    if aside is not None:
+        from . import wave
+        wave.record(run, "ref_guard_snapshot_unreadable", aside=str(aside))
+        try:
+            from delfin.agent.attention import emit_attention
+            emit_attention("session_state",
+                           title=f"run {run}: the ref guard's snapshot was damaged",
+                           detail=f"moved aside to {aside}; every member ref and "
+                                  "lock is snapshotted again from now",
+                           workspace=str(wave.root()))
+        except Exception:  # noqa: BLE001 -- the event above is the record
+            pass
     return dict(snap)
 
 
@@ -164,7 +180,7 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
         agents[launching["id"]] = {**agents.get(launching["id"], {}), **launching}
     d = wave.run_dir(run)
     path = d / _SNAPSHOT
-    snap = _load(path)
+    snap = _load(path, run)
     if live is None:
         live = {t for t, a in agents.items() if a.get("pid") and wave.member_alive(a)}
     if launching:
