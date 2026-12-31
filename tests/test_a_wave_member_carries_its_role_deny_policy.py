@@ -208,3 +208,15 @@ def test_an_ordinary_member_id_is_not_refused_by_the_policy(waves):
     for pattern in policy.deny_patterns_for("builder"):
         assert pattern in deny, (
             f"the ordinary member lacks the common pattern {pattern!r}")
+    # A bare member carries the BUILDER policy, not another role's: the
+    # reviewer set adds the git-commit deny patterns, and a member mapped
+    # to the wrong role would carry (or lack) them. Assert the boundary
+    # both ways -- no reviewer extra beyond the builder set, no builder
+    # pattern missing -- so flipping the ordinary-member mapping in
+    # WAVE_ROLE_POLICY is caught here, not by a reviewer's own launch.
+    reviewer_only = set(policy.deny_patterns_for("reviewer")) - set(
+        policy.deny_patterns_for("builder"))
+    for pattern in reviewer_only:
+        assert pattern not in deny, (
+            f"the ordinary member carries a reviewer-only pattern "
+            f"{pattern[:40]!r}: it was mapped to the wrong role")
