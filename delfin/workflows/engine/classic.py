@@ -2482,7 +2482,10 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
     base_charge = _parse_int(config.get('charge'))
     base_multiplicity = _parse_int(kwargs.get('ground_multiplicity'), fallback=1)
     esd_enabled = str(config.get('ESD_modul', 'no')).strip().lower() == 'yes'
-    ground_broken_sym = kwargs.get('ground_broken_sym', '')
+    # The initial job takes CONTROL BrokenSym_0, as the ox/red steps take
+    # BrokenSym_oxN/redN; an OCCUPIER result handed in by the caller wins.
+    ground_broken_sym = (kwargs.get('ground_broken_sym', '')
+                         or _extract_manual_broken_sym(config.get('BrokenSym_0', '')))
     initial_job_id: Optional[str] = None
 
     def _filtered_neutral_properties() -> str:
@@ -2666,6 +2669,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                             main_basisset=main_basis,
                             metal_basisset=metal_basis,
                             mode='lambda_p',
+                            # the neutral SP is in the state of initial.out (four-point scheme)
+                            neutral_broken_sym=ground_broken_sym,
                         )
 
                 if not run_orca_with_intelligent_recovery(ox_inputs[idx], ox_outputs[idx], isolate=True,
@@ -2765,6 +2770,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                             main_basisset=main_basis,
                             metal_basisset=metal_basis,
                             mode='lambda_m',
+                            # the neutral SP is in the state of initial.out (four-point scheme)
+                            neutral_broken_sym=ground_broken_sym,
                         )
 
                 if not run_orca_with_intelligent_recovery(red_inputs[idx], red_outputs[idx], isolate=True,
