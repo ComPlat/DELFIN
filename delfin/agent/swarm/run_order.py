@@ -23,10 +23,10 @@ anyway:
   runs while a run waits with a ready task and nothing live, the tick gives
   one place per ``start_share_every`` counted (at most ``SHARE_TRIES`` a
   tick) to the waiting runs FIRST -- before the resume drain and before any
-  stage, one member per run, a run that never started before all others,
-  then the longest wait. A run that started its first member is offered
-  again whenever it waits with nothing live, so its other ready tasks do not
-  starve either. Each place is one member (``wave.start(share=True)``) and
+  stage, one member per run: a person's priority first, then a run that
+  never started, then the longest wait. A run that started its first member
+  is offered again whenever it waits with nothing live, so its other ready
+  tasks do not starve either. Each place is one member (``wave.start(share=True)``) and
   may be one a queued resume of the same provider was waiting for;
   everything else -- ``max_live``, the provider and model caps, the host's
   room, holds, daily quotas -- still decides. A waiting run that got a place
@@ -157,12 +157,13 @@ def share_step(share: dict, views: list[dict], now: float,
         else:
             others += new
     given = others if got_fresh else int(share.get("given") or 0) + others
-    # Every run that waits with nothing live; one that never started first,
-    # one the share offered a place and that could not take it last (a run
-    # its model's roster or a hold refuses would otherwise head every offer).
+    # Every run that waits with nothing live: a person's priority first, then
+    # one that never started, one the share offered a place and that could
+    # not take it last (a run its model's roster or a hold refuses would
+    # otherwise head every offer).
     passed = set(share.get("passed") or [])
     waiting = sorted((v for v in views if v["idle_since"] is not None),
-                     key=lambda v: (v["run"] in passed, not v["fresh"], -v["priority"],
+                     key=lambda v: (v["run"] in passed, -v["priority"], not v["fresh"],
                                     float(v["idle_since"]), v["run"]))
     places = min((given + 1) // every, len(waiting), SHARE_TRIES) if every > 0 else 0
     share.clear()
@@ -195,6 +196,10 @@ def plan(share: dict, cfg: dict, now: float | None = None) -> tuple[list[str], d
         runs, places = share_step(share, views, now, every)
         return order(views, now, step), {"runs": runs, "places": places}
     except Exception:  # noqa: BLE001 -- the old order, never a dead tick
+        # A record this module cannot read (a torn or hand-edited store) is
+        # rebuilt from the next tick on, so one bad write does not turn the
+        # share off for good.
+        share.clear()
         return wave.runs_oldest_first(), none
 
 

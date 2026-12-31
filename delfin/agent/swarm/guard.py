@@ -1233,7 +1233,9 @@ def _tick(start_tasks: bool) -> dict:
     # its ageing orders the loop (2026-12-30: new runs waited behind stages).
     did["resumes"] = []
     everyone, cfg = wave.live_members(), wave.settings()
-    fair = st.setdefault("start_share", {})          # the share's count, kept here
+    fair = st.get("start_share")                     # the share's count, kept here
+    if not isinstance(fair, dict):
+        fair = st["start_share"] = {}
     order, offer = run_order.plan(fair, cfg)
     did["start_share"] = run_order.give(offer, everyone, cfg, fair) if start_tasks else []
     for run in order:

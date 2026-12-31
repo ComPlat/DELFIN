@@ -376,3 +376,34 @@ def test_the_tick_visits_the_longest_idle_run_first(swarm, monkeypatch):
     did = _tick_repo(swarm)
     assert did["runs"]["old2"].get("started") == ["b"], did["runs"]
     assert not did["runs"]["old1"].get("started"), did["runs"]
+
+
+def test_a_persons_priority_wins_inside_the_share_too():
+    """Among the runs that wait, a run a person raised takes the share's
+    place before a never-started run of a lower priority."""
+    views = [_v("fresh0", fresh=True, idle_since=50.0),
+             _v("raised", priority=5, began=1.0, starts=[1.0], idle_since=60.0)]
+    runs, places = run_order.share_step({"t": 1.0, "given": 3}, views, 100.0, 4)
+    assert (runs[0], places) == ("raised", 1), runs
+
+
+@pytest.mark.parametrize("damaged", [{"t": "x"}, {"t": 1.0, "fresh": 3}, {"t": 1.0, "given": "x"}])
+def test_a_damaged_share_record_is_rebuilt_not_kept(swarm, damaged):
+    """A share record the tick cannot read gives the old order once and is
+    rebuilt, so the share is not off for ever after one bad write."""
+    _plant(swarm, "r1")
+    share = dict(damaged)
+    order, offer = run_order.plan(share, wave.settings())
+    assert order == wave.runs_oldest_first() and offer["places"] == 0
+    run_order.plan(share, wave.settings())
+    assert isinstance(share.get("t"), float) and share.get("given") == 0, share
+
+
+def test_the_tick_rebuilds_a_share_record_that_is_not_an_object(swarm):
+    """A store whose ``start_share`` is no object is the tick's to replace,
+    not a share that stays off."""
+    st = guard._load()
+    st["start_share"] = [1, 2]
+    guard._save(st)
+    _tick_repo(swarm)
+    assert isinstance(guard._load()["start_share"], dict)
