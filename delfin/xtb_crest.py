@@ -11,7 +11,9 @@ from .global_manager import get_global_manager
 from .common.staged_paths import is_staged, unmap_staged
 from .orca import run_orca
 from .qm_runtime import find_tool_executable, run_tool
+from .agent.run_evidence import crest_terminated_normally
 from .xyz_io import modify_file2
+from .agent.run_evidence import crest_terminated_normally
 from . import smart_recalc
 
 
@@ -63,12 +65,23 @@ def _orca_ok(out_path: str | Path) -> bool:
         return False
 
 def _strip_xyz_header(src_path: str | Path, dst_path: str | Path):
+    """Copy src to dst, dropping the 2-line XYZ header (count + comment).
+
+    The header is stripped ONLY when line 1 is an integer atom count — a
+    headerless xyz is copied unchanged, so a file that is already bare
+    coordinates does not lose its first two atoms (package brief, point B;
+    the same guard cli_manta._atom_lines and cli_fukui._strip_xyz_header use).
+    """
     src = Path(src_path)
     dst = Path(dst_path)
-    with src.open("r", encoding="utf-8") as f:
-        lines = f.readlines()
-    with dst.open("w", encoding="utf-8") as f:
-        f.writelines(lines[2:])
+    with src.open("r", encoding="utf-8") as sf:
+        lines = sf.readlines()
+    with dst.open("w", encoding="utf-8") as df:
+        if len(lines) >= 2 and lines[0].strip().isdigit():
+            df.writelines(lines[2:])
+        else:
+            # headerless xyz: no atom-count line — keep every atom
+            df.writelines(lines)
 
 
 def _count_coordinate_atoms(path: str | Path) -> int:
@@ -582,8 +595,8 @@ def run_crest_workflow(PAL, solvent, charge, multiplicity, input_file="start.txt
     crest_out = work / "CREST.out"
     crest_best = work / "crest_best.xyz"
 
-    # recalc skip: reuse existing result if it is already present
-    if _recalc_on() and crest_best.exists() and crest_out.exists():
+    # recalc skip: reuse existing result if it finished normally
+    if _recalc_on() and crest_best.exists() and crest_out.exists() and crest_terminated_normally(crest_out):
         logging.info("[recalc] skipping CREST; crest_best.xyz already present.")
     else:
         # run CREST
@@ -685,11 +698,11 @@ def XTB_SOLVATOR(source_file, multiplicity, charge, solvent, number_explicit_sol
     out = work / "output_XTB_SOLVATOR.out"  # <-- bugfix: dedicated out-file name
     xyz = work / "XTB_SOLVATOR.solvator.xyz"
 
-    # copy the source into the working file (strip the XYZ header if present)
+    # copy the source into the working file (strip the XYZ header only
+    # when line 1 is an integer atom count — a headerless xyz keeps all
+    # its atoms, package brief point B)
     if abs_source.suffix.lower() == ".xyz":
-        with abs_source.open("r", encoding="utf-8") as sf, inp.open("w", encoding="utf-8") as tf:
-            lines = sf.readlines()
-            tf.writelines(lines[2:])
+        _strip_xyz_header(abs_source, inp)
     else:
         shutil.copyfile(abs_source, inp)
 

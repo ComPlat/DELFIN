@@ -24,6 +24,14 @@ from delfin.config import parse_control_text
 
 ORCA_TERMINATED_NORMALLY = "ORCA TERMINATED NORMALLY"
 XTB_TERMINATED_NORMALLY = "normal termination of xtb"
+#: CREST's own end-of-run line (package brief a-chem-crest-termination).
+#: NOT yet confirmed against a real CREST.out — no CREST fixture exists in
+#: tests/fixtures and no real run has been possible in this cage; confirm on
+#: a real output before trusting a SUCCESS/skip that depends on it. CREST
+#: prints the line with a trailing period (the documented phrase); the
+#: whole-line regex also tolerates the bare form so a real log either way
+#: is matched.
+CREST_TERMINATED_NORMALLY = "CREST terminated normally."
 
 #: xtb's end-of-run lines, each matched as a whole line. A plain substring
 #: test is wrong: "abnormal termination of xtb" contains the normal phrase.
@@ -31,6 +39,13 @@ XTB_NORMAL_END = re.compile(
     r"^\s*" + re.escape(XTB_TERMINATED_NORMALLY) + r"\s*$", re.M)
 XTB_ABNORMAL_END = re.compile(
     r"^\s*ab" + re.escape(XTB_TERMINATED_NORMALLY) + r"\s*$", re.M)
+#: CREST's end-of-run line, whole line. CREST runs xTB underneath, so its
+#: log also carries xtb's own termination lines; only CREST's own line says
+#: the CREST search itself finished. The optional trailing period keeps the
+#: documented "CREST terminated normally." spelling and the bare form
+#: matched, both as whole lines.
+CREST_NORMAL_END = re.compile(
+    r"^\s*" + re.escape(CREST_TERMINATED_NORMALLY.rstrip(".")) + r"\.?\s*$", re.M)
 
 
 def xtb_log_ended_normally(text: str) -> bool:
@@ -39,6 +54,41 @@ def xtb_log_ended_normally(text: str) -> bool:
     return (XTB_NORMAL_END.search(text) is not None
             and "abnormal termination" not in text)
 
+
+def crest_log_ended_normally(text: str) -> bool:
+    """True when a CREST log carries its normal-termination line, matched
+    as a whole line (#1682's rule: a substring test would also match an
+    abnormal end that mentions the normal phrase). A truncated or killed
+    CREST.out lacks it, and an xtb line inside the log does not stand in
+    for it."""
+    return CREST_NORMAL_END.search(text) is not None
+
+
+#: How many trailing bytes of a log :func:`crest_terminated_normally` reads:
+#: the termination line sits at the end of a normal run, and the cap bounds
+#: the read of an arbitrarily large output. A log whose marker lies earlier
+#: than this window is not accepted as terminated (the caller reruns the
+#: stage). The xTB tail window is tadf_xtb's own (its _xtb_log_ended_normally).
+TERMINATION_TAIL_BYTES = 8192
+
+
+def crest_terminated_normally(out_path) -> bool:
+    """True when a CREST output holds CREST's own whole-line
+    normal-termination statement (see :data:`CREST_TERMINATED_NORMALLY`).
+
+    A truncated or abnormally ended CREST.out lacks the line, so a result
+    is accepted only with it. Fail-closed: a missing or unreadable log has
+    no termination marker, the same rule xtb's reader follows. Reads only
+    the tail (:data:`TERMINATION_TAIL_BYTES`) to bound the work on large
+    outputs.
+    """
+    try:
+        size = Path(out_path).stat().st_size
+        with Path(out_path).open(encoding="utf-8", errors="replace") as handle:
+            handle.seek(max(0, size - TERMINATION_TAIL_BYTES))
+            return crest_log_ended_normally(handle.read())
+    except OSError:
+        return False
 #: ORCA's own statement of how long it ran, read the same way
 #: delfin/reporting/delfin_collector.py:211 reads it. An engine that
 #: states its run time can be checked against the wall time the files

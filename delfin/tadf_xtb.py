@@ -20,7 +20,7 @@ from delfin.global_manager import get_global_manager
 from delfin.orca import run_orca
 from delfin.qm_runtime import get_xtb4stda_runtime_status, resolve_tool, run_tool
 from delfin import smart_recalc
-from delfin.agent.run_evidence import xtb_log_ended_normally
+from delfin.agent.run_evidence import xtb_log_ended_normally, crest_terminated_normally
 
 logger = get_logger(__name__)
 
@@ -510,7 +510,11 @@ def _run_crest(
     request_fp = _stage_request_fingerprint(input_xyz, {
         "stage": "crest", "charge": charge, "multiplicity": multiplicity,
     })
-    if _recorded_stage(output_path, request_fp) and crest_best.exists():
+    if (
+        _recorded_stage(output_path, request_fp)
+        and crest_best.exists()
+        and crest_terminated_normally(output_path)
+    ):
         logger.info("[recalc] skipping CREST in %s; request unchanged", stage_dir)
         shutil.copyfile(crest_best, final_xyz)
         return output_path, final_xyz
