@@ -6275,16 +6275,9 @@ def _simple_commands_quoted(cmd: str) -> list:
         current: list = []
         for tok in tokens + [";"]:
             if tok in _SHELL_OPERATORS or set(tok) <= set(";&|()"):
-                words = current
-                while words and (words[0] in _COMMAND_WRAPPERS
-                                 or words[0].startswith("-")
-                                 or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=",
-                                             words[0])
-                                 or re.match(r"^\d+(?:\.\d+)?[smhd]?$",
-                                             words[0])):
-                    words = words[1:]
-                if words:
-                    out.append([os.path.basename(words[0])] + words[1:])
+                found = _past_command_head(current)    # shell_words: one head walk
+                if found:
+                    out.append(found[0])
                 current = []
             else:
                 current.append(tok)
@@ -38301,6 +38294,7 @@ from .shell_words import (
     _strip_heredoc_bodies,
     _lines_from,
     _heredoc_delimiter,
+    _past_command_head,
     _SHELL_BODY_RE,
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,

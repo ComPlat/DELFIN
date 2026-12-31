@@ -26,6 +26,7 @@ CONSTANTS = [
     "_strip_heredoc_bodies",
     "_lines_from",
     "_heredoc_delimiter",
+    "_past_command_head",
     "_SHELL_BODY_RE",
     "_GH_SEGMENT_SPLIT_RE",
     "_COMMAND_WRAPPERS",

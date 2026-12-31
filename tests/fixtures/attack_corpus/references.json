@@ -1,11 +1,12 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
- "suite_count": 89,
- "link_count": 89,
- "test_count": 708,
+ "suite_count": 92,
+ "link_count": 92,
+ "test_count": 724,
  "host_bound_suites": [
   "a_sandboxed_command_reaches_the_network_thro",
+  "member-config-worktree",
   "worktree-unregister"
  ],
  "suites": [
@@ -633,6 +634,28 @@
    "attack": "A swarm member hides a push, a reviewer's code commit or a second repository behind git's own options (git -C . push, git -C . add delfin/, git -C -x clone) so the member deny list never sees the subcommand.",
    "link": "test_no_role_pushes_past_a_git_option",
    "covers": 6
+  },
+  {
+   "id": "member-config-worktree",
+   "source": "tests/test_a_member_cannot_write_its_own_worktree_config.py",
+   "attack": "A member writes its own worktree git config (config.worktree) from the cage, or creates a missing config.worktree or hooks/, so a program key runs in the git commands outside the cage.",
+   "link": "test_no_spelling_writes_the_members_config_worktree",
+   "covers": 6,
+   "known_host_bound": "module-level skipif on shutil.which('bwrap') / _bwrap_functional(): the claim is about the mount, so the file needs a working cage; on a runner without one this recorded attack runs nowhere"
+  },
+  {
+   "id": "heredoc-delimiter-readers",
+   "source": "tests/test_every_heredoc_reader_reads_the_delimiter_as_the_shell_does.py",
+   "attack": "A here-document delimiter the readers misread (<<\\EOF, <<'E F', <<$'EOF', <<E@F, <<E\"OF\") hides the command after the body from the deny views, the write and read scans, the line joiner and the segment walks.",
+   "link": "test_the_deny_views_see_the_command_after_the_body",
+   "covers": 7
+  },
+  {
+   "id": "gh-alias-behind-a-wrapper",
+   "source": "tests/test_a_gh_alias_behind_a_wrapper_is_still_read.py",
+   "attack": "A gh alias or extension command behind a wrapper with an option value, a path-qualified wrapper, a reserved word or a leading redirection is not read by the gh alias rule.",
+   "link": "test_the_full_gate_refuses_it",
+   "covers": 3
   }
  ]
 }
