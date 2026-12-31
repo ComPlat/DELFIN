@@ -149,8 +149,8 @@ def _hygiene():
 @pytest.mark.parametrize("name", ["user", "you", "runner", "username", "me", "delfin"])
 def test_a_placeholder_home_is_no_finding_in_either_rule(name):
     """RED on the base: ``~user/x`` and ``~delfin/x`` were home paths to
-    output_guard while pr_hygiene passed ``/home/user/`` and
-    ``/home/delfin/``."""
+    output_guard while pr_hygiene passed the same names under the home
+    root (``/home/<name>/``)."""
     assert og.home_paths_in(f"see ~{name}/notes.txt") == []
     assert _hygiene().personal_paths(f"see /home/{name}/notes.txt") == []
 
