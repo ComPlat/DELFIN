@@ -103,6 +103,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import gfn_optimize as _gfn
+from . import path_idpp as _idpp
 from . import solvents as _solvents
 
 #: The methods ORCA can drive that are fast enough for this to be a button.
@@ -920,14 +921,9 @@ def path_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
     whole argument for the chain: the expensive routes are not buying a better
     answer here, they are buying the same one.
 
-    The band's 416 s is worth a caveat, because it is a wall time on one
-    process and wall times on this box are about the box.  Re-measured for
-    :func:`neb_to_saddle`, the same band is 272 s on one process and 39.4 s on
-    eight -- the images are independent gradients and ORCA computes them at
-    once.  What does not change with the machine is the work: 203 gradients
-    for the band against this chain's rather fewer.  So the chain is the
-    cheaper route and stays the first offered, and the band is the second,
-    but "seven minutes against twelve seconds" was never the right comparison.
+    The band's 416 s is one process; :func:`neb_to_saddle` measured the same
+    band at 272 s on one and 39.4 s on eight.  The work is what does not move:
+    203 gradients for the band, fewer for this chain, which is offered first.
 
     A press of its own rather than something a path does on its way past, and
     the reason is in the same table.  The path's own answer -- a barrier
@@ -958,29 +954,13 @@ def path_to_saddle(reactant: str, product: str, method: str = 'gfn2', *,
     ``'path_seconds'`` and ``'saddle_seconds'``.  ``'stage'`` says which half
     it got to.
 
-    *start* picks the estimate: ``'idpp'``, the highest image of an
-    interpolated band (:func:`delfin.dashboard.path_idpp.estimate`), or
-    ``'path'``, xtb's path finder.  Unset, it is ``'idpp'`` for GFN2 in the gas
-    phase, where it was measured, and ``'path'`` otherwise.  Measured
-    2026-12-31 from GFN2 IRC ends, judged by an independent Hessian and
-    displace-and-relax check: Baker-Chan 20/22 valid saddles against 5/22,
-    41 held-out Grambow reactions 36/41 against 12/41, at about 0.6x the CPU
-    time.
+    *start*: see :func:`delfin.dashboard.path_idpp.first_half`.
     """
     started = time.perf_counter()
-    if start is None:
-        start = ('idpp' if str(method or '').lower() == 'gfn2'
-                 and not solvent else 'path')
-    if start == 'idpp':
-        from . import path_idpp
-        walked = path_idpp.estimate(reactant, product, method, charge=charge,
-                                    uhf=uhf, solvent=solvent, cores=cores)
-    else:
-        walked = _gfn.walk_the_path(reactant, product, method, charge=charge,
-                                    uhf=uhf, solvent=solvent,
-                                    solvation_model=solvation_model,
-                                    points=points, runs=runs,
-                                    timeout=path_timeout)
+    walked = _idpp.first_half(reactant, product, method, start, charge=charge,
+                              uhf=uhf, solvent=solvent, cores=cores,
+                              solvation_model=solvation_model, points=points,
+                              runs=runs, timeout=path_timeout)
     path_seconds = time.perf_counter() - started
     numbers = {'stage': 'path', 'walk': walked, 'path_seconds': path_seconds,
                'seconds': path_seconds,

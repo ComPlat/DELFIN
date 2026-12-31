@@ -103,7 +103,8 @@ def test_the_estimate_is_the_highest_interior_image():
     got = idpp.estimate(_doc(a), _doc(b), images=7, energy_of=energy_of)
     assert got['ok'] and got['calls'] == 9
     assert got['image'] == 4
-    assert got['barrier'] > 0 and got['back'] > 0
+    # No barrier is claimed from an unrelaxed band.
+    assert got['rise_to_image'] > 0 and got['barrier'] is None
 
 
 def test_different_atoms_are_refused():
