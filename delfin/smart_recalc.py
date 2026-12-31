@@ -8,6 +8,21 @@ Uses a SHA-256 fingerprint of:
 
 The fingerprint is persisted as a ``.fprint`` sidecar file next to the input file.
 
+The fingerprint also covers the program that will run the job -- ``program=<name>
+version=<version>`` (e.g. ``orca``/``7.0.0``) -- and each dependency by the
+SHA-256 of its content, not by path, size and mtime.  A program upgrade
+therefore changes every fingerprint and every finished job runs again, while a
+dependency file merely touched (new mtime, same content) does not.
+
+Version rule for sidecars written before the version field existed (a bare
+hex digest, no ``program=`` line): such a sidecar is stale ONLY when the
+version recorded in that output's ``PROVENANCE.json`` differs from the
+version of the program that would run now; when it matches, the sidecar is
+upgraded in place once, on the first recalc that skips the job -- deploying
+this change does not recompute every finished job.  A program whose version
+cannot be reads as ``version=unknown``, and a job is then never skipped
+against a fingerprint written with a known version.
+
 Modes:
  - Smart recalc (default): ``DELFIN_SMART_RECALC=1`` (or unset)
  - Classic recalc: ``DELFIN_SMART_RECALC=0`` (skip by marker only)
@@ -566,10 +581,14 @@ def compute_fingerprint(inp_path, extra_deps: Optional[Iterable] = None) -> str:
     """Return a hex-digest fingerprint for *inp_path* and its dependencies.
 
     The fingerprint covers:
+    - The program that will run the job: ``program=<name> version=<version>``
+      (:func:`program_version_stamp`), resolved once per process and cached,
+      so a program upgrade changes every fingerprint.
     - The input file, without its %pal and %maxcore lines (the cores and
       memory a job gets do not change its result).
-    - For each dependency: ``<path relative to the input>:<size>:<mtime_ns>``
-      (input-referenced dependencies + optional ``extra_deps``).
+    - For each dependency: ``<path relative to the input>`` and the SHA-256
+      of its content (input-referenced dependencies + optional ``extra_deps``)
+      -- a dependency touched with the same content keeps its fingerprint.
 
     Returns an empty string when the input file cannot be read.
     """
@@ -577,27 +596,98 @@ def compute_fingerprint(inp_path, extra_deps: Optional[Iterable] = None) -> str:
     content = _fingerprint_text(inp)
     if content is None:
         return ""
-    h = hashlib.sha256(b"delfin-fprint-2\n")
+    h = hashlib.sha256(b"delfin-fprint-3\n")
+    h.update(program_version_stamp().encode("ascii"))
+    h.update(b"\n")
     h.update(content)
     for dep in sorted(_dependencies(inp, extra_deps), key=lambda d: _dependency_id(d, inp)):
         dep_id = _dependency_id(dep, inp)
         try:
-            # The numbers come from the file the input ASKS FOR, not from this
+            # The bytes come from the file the input ASKS FOR, not from this
             # job's staged copy of it.  A dependency that is a staged tool tree
             # is unpacked anew for every job (Section 7b names the copy after
-            # the job), so its size and mtime are new each time: two jobs with
-            # one unchanged input hashed differently and every finished MLIP
-            # job ran again once.  ``unmap_staged`` names the source tree --
-            # the same normalisation ``_dependency_id`` already applies to the
-            # id -- and is the identity when no map is set, so a path that was
-            # not staged is stat'ed exactly as before.
-            st = Path(unmap_staged(str(dep))).stat()
-            h.update(f"{dep_id}:{st.st_size}:{st.st_mtime_ns}".encode())
+            # the job), so its bytes' hash is new each time: two jobs with
+            # one unchanged input would hash differently and every finished
+            # MLIP job would run again once.  ``unmap_staged`` names the source
+            # tree -- the same normalisation ``_dependency_id`` already applies
+            # to the id -- and is the identity when no map is set.  Content,
+            # not size:mtime: a file merely touched (new mtime, same bytes)
+            # keeps its fingerprint.  Chunked read, reusing the helper
+            # PROVENANCE.json hashes its input files with (imported lazily:
+            # this module sits on every recalc path).
+            from delfin.cluster_bench.provenance import cbatch_sha256_file
+            h.update(f"{dep_id}:{cbatch_sha256_file(unmap_staged(str(dep)))}".encode())
         except Exception:
             # Dependency missing — include a marker so the fingerprint differs
             # from a previous run where it existed.
             h.update(f"{dep_id}:missing".encode())
     return h.hexdigest()
+
+
+#: The program + version stamp of this process, resolved once (None = not
+#: asked yet).  ``orca -v`` costs ~0.1 s and answers the same all run, and a
+#: recalc walks every finished job's fingerprint.
+_PROGRAM_STAMP: Optional[str] = None
+
+#: A program whose version cannot be read is stamped unknown, never guessed.
+_VERSION_UNKNOWN = "unknown"
+
+
+def _ask_version(name: str) -> str:
+    """The version *name*'s program states about itself, or ``unknown``.
+
+    ORCA through :func:`delfin.qm_runtime.orca_version` -- the one place that
+    detects the ORCA version (branch feat/orca-version-one-place), never
+    re-parsed here.  xtb and CREST print their version on ``--version``; the
+    first line is the stamp, the same read ``delfin.gxtb.binary_version``
+    applies.  Anything unreadable is ``unknown``.
+    """
+    if name == "orca":
+        from delfin.qm_runtime import orca_version
+        version = orca_version()
+        return ".".join(str(part) for part in version) if version else _VERSION_UNKNOWN
+    import subprocess
+
+    from delfin.qm_runtime import find_tool_executable
+    binary = find_tool_executable(name)
+    if not binary:
+        return _VERSION_UNKNOWN
+    try:
+        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                              timeout=20.0, stdin=subprocess.DEVNULL,
+                              errors="replace", check=False)
+    except (OSError, subprocess.SubprocessError):
+        return _VERSION_UNKNOWN
+    for line in ((done.stdout or "") + (done.stderr or "")).splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return _VERSION_UNKNOWN
+
+
+def program_version_stamp() -> str:
+    """``program=<name> version=<version>`` of the program that runs the jobs.
+
+    Resolved once per process and cached (``_PROGRAM_STAMP``).  ORCA jobs --
+    the ones ``run_orca`` drives, xtb included through its wrapper -- are
+    stamped ``orca``; the stamp names the program DELFIN will actually run,
+    so a version change of that program is certain to reach every
+    fingerprint.  A version that cannot be read is ``unknown``.
+    """
+    global _PROGRAM_STAMP
+    if _PROGRAM_STAMP is None:
+        _PROGRAM_STAMP = f"program=orca version={_ask_version('orca')}"
+    return _PROGRAM_STAMP
+
+
+def set_program_version_stamp(stamp: Optional[str]) -> None:
+    """Set the process's program+version stamp (None resets it to "ask again").
+
+    The product path leaves the stamp alone; tests and any caller that knows
+    which program runs the jobs use this instead of parsing versions.
+    """
+    global _PROGRAM_STAMP
+    _PROGRAM_STAMP = stamp
 
 
 def _legacy_fingerprint(inp_path, extra_deps: Optional[Iterable] = None) -> str:
@@ -618,12 +708,69 @@ def _legacy_fingerprint(inp_path, extra_deps: Optional[Iterable] = None) -> str:
     return h.hexdigest()
 
 
+def _pre_version_fingerprint(inp_path, extra_deps: Optional[Iterable] = None) -> str:
+    """The fingerprint an earlier DELFIN wrote: no program+version field, dependencies by size:mtime.
+
+    The form before the program-version field existed (salt ``delfin-fprint-2``,
+    ``<dep_id>:<size>:<mtime_ns>`` per dependency).  Reconstructable from the
+    input and the current stat of the dependencies, which is what makes an old
+    sidecar recognisable: a bare hex digest that matches THIS is one the
+    previous DELFIN wrote, and the version rule below applies to it.
+    """
+    inp = Path(inp_path)
+    content = _fingerprint_text(inp)
+    if content is None:
+        return ""
+    h = hashlib.sha256(b"delfin-fprint-2\n")
+    h.update(content)
+    for dep in sorted(_dependencies(inp, extra_deps), key=lambda d: _dependency_id(d, inp)):
+        dep_id = _dependency_id(dep, inp)
+        try:
+            st = Path(unmap_staged(str(dep))).stat()
+            h.update(f"{dep_id}:{st.st_size}:{st.st_mtime_ns}".encode())
+        except Exception:
+            h.update(f"{dep_id}:missing".encode())
+    return h.hexdigest()
+
+
 def _fprint_path(inp_path: Path) -> Path:
     return inp_path.with_suffix(inp_path.suffix + ".fprint")
 
 
-def fingerprint_unchanged(inp_path, extra_deps: Optional[Iterable] = None) -> bool:
-    """Return True when the stored ``.fprint`` sidecar matches the current fingerprint."""
+def _recorded_program_version(inp_path, out_path) -> str:
+    """The program version the output's PROVENANCE.json records, or "".
+
+    "" means no record was readable (no PROVENANCE.json, unexpected schema,
+    no version field): then there is no recorded version to differ from, and
+    the rule -- stale ONLY on a differing recorded version -- keeps the
+    sidecar; nothing is guessed.
+    """
+    import json
+
+    from delfin.provenance_record import PROVENANCE_FILE
+    record_path = Path(out_path).resolve().parent / PROVENANCE_FILE if out_path else None
+    if record_path is None or not record_path.is_file():
+        return ""
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return ""
+    if not isinstance(record, dict):
+        return ""
+    version = record.get("program_version")
+    return str(version) if version else ""
+
+
+def fingerprint_unchanged(inp_path, out_path=None, extra_deps: Optional[Iterable] = None) -> bool:
+    """Return True when the stored ``.fprint`` sidecar matches the current fingerprint.
+
+    *out_path*, when given, is the output beside the input: a sidecar written
+    before the program-version field existed is stale ONLY when the version
+    recorded in that output's PROVENANCE.json differs from the version that
+    would run now (the rule in this module's docstring); without *out_path*
+    there is no record to compare against and the sidecar keeps the legacy
+    treatment.
+    """
     inp = Path(inp_path)
     fp_file = _fprint_path(inp)
     if not fp_file.exists():
@@ -634,6 +781,17 @@ def fingerprint_unchanged(inp_path, extra_deps: Optional[Iterable] = None) -> bo
         return False
     current = compute_fingerprint(inp, extra_deps=extra_deps)
     if current and stored == current:
+        return True
+    # A sidecar of the pre-version form: the program-version rule.  Stale ONLY
+    # when the version recorded in the output's PROVENANCE.json differs from
+    # the version that would run now; when it matches -- or no record says
+    # otherwise -- the sidecar counts and the first recalc that skips upgrades
+    # it in place (no mass recompute after deploying this change).
+    if out_path is not None and stored == _pre_version_fingerprint(inp, extra_deps=extra_deps):
+        recorded = _recorded_program_version(inp, out_path)
+        if recorded:
+            known = program_version_stamp().rsplit("version=", 1)[-1]
+            return recorded == known
         return True
     # a fingerprint an earlier DELFIN wrote still counts, or the first recalc
     # after an update would compute every finished job again
@@ -678,19 +836,22 @@ def should_skip(
         return False
     if not smart_mode_enabled():
         return True
-    if not fingerprint_unchanged(inp_path, extra_deps=extra_deps):
+    if not fingerprint_unchanged(inp_path, out_path, extra_deps=extra_deps):
         return False
-    _upgrade_legacy_fingerprint(Path(inp_path), extra_deps)
+    _upgrade_legacy_fingerprint(Path(inp_path), out_path, extra_deps)
     return True
 
 
-def _upgrade_legacy_fingerprint(inp: Path, extra_deps: Optional[Iterable]) -> None:
+def _upgrade_legacy_fingerprint(inp: Path, out_path, extra_deps: Optional[Iterable]) -> None:
     """Rewrite a matching fingerprint an earlier DELFIN wrote in the current form.
 
     A skipped job keeps its sidecar, and the old form holds absolute paths: a
     job folder that moved after its first recalc would have computed every
-    job again.  Done here, in a running recalc, and not in
-    fingerprint_unchanged(), which the dashboard calls on folders it only shows.
+    job again.  A sidecar of the pre-version form is rewritten for the same
+    reason once the version rule has let it count (the rule in this module's
+    docstring): the upgrade happens once, on the first recalc that skips.
+    Done here, in a running recalc, and not in fingerprint_unchanged(), which
+    the dashboard calls on folders it only shows.
     """
     current = compute_fingerprint(inp, extra_deps=extra_deps)
     try:
@@ -736,6 +897,6 @@ def can_precomplete(
         if not fp_path.exists():
             store_fingerprint(inp, extra_deps=extra_deps)
             return fp_path.exists()
-        return fingerprint_unchanged(inp, extra_deps=extra_deps)
+        return fingerprint_unchanged(inp, out, extra_deps=extra_deps)
 
     return outputs_complete(inp, out, required_outputs=required_outputs)
