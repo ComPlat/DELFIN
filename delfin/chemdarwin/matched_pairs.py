@@ -56,6 +56,14 @@ DEFAULT_MIN_SUPPORT = 2
 #: whole molecule and the context is a handle.
 DEFAULT_MAX_VARIABLE_HEAVY = 13
 
+#: RDKit's fragmenter takes a bound on how many bonds it will consider and
+#: answers NOTHING for a molecule that has more -- its default is 20, which
+#: a C21 chain already exceeds, so a long-chain series mined to zero
+#: transformations while every variable part was one atom. The bound here is
+#: generous and explicit, and a molecule that still exceeds it is counted
+#: rather than dropped in silence.
+MAX_CUT_BONDS = 100
+
 #: Lines longer than this are refused with their number rather than read:
 #: a binary file handed to a SMILES reader otherwise arrives as one
 #: unreadable line per megabyte.
@@ -126,6 +134,26 @@ def _heavy_atoms(smiles: str) -> int:
                and atom.GetSymbol() != "*")
 
 
+def _one_attachment(mol) -> bool:
+    """Exactly one dummy atom, labelled 1, which is what molzip joins on."""
+    dummies = [atom for atom in mol.GetAtoms() if atom.GetAtomicNum() == 0]
+    return len(dummies) == 1 and dummies[0].GetAtomMapNum() == 1
+
+
+def _joined_cleanly(mol) -> bool:
+    """One connected molecule with no attachment point left over.
+
+    molzip does not raise when the labels do not match: it answers the two
+    pieces side by side, dummy atoms and all, and that passed
+    canonicalisation as a "product" -- measured on a hand-built table whose
+    replacement carried no attachment point, where ethanol plus "N" was
+    reported as the product CC[*:1].N.
+    """
+    if any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms()):
+        return False
+    return len(Chem.GetMolFrags(mol)) == 1
+
+
 def _one_cut_pairs(smiles: str) -> list[tuple[str, str]]:
     """Every (context, variable) pair of ONE acyclic cut of *smiles*.
 
@@ -140,6 +168,7 @@ def _one_cut_pairs(smiles: str) -> list[tuple[str, str]]:
         return []
     pairs: list[tuple[str, str]] = []
     for _core, chains in rdMMPA.FragmentMol(mol, maxCuts=1,
+                                            maxCutBonds=MAX_CUT_BONDS,
                                             resultsAsMols=False):
         halves = [half for half in chains.split(".") if half]
         if len(halves) != 2:
@@ -167,14 +196,18 @@ class Transformations:
         max_variable_heavy: the size bound the variable parts were under.
     """
 
-    __slots__ = ("table", "molecules", "contexts", "pairs", "min_support",
-                 "max_variable_heavy")
+    __slots__ = ("table", "molecules", "contexts", "uncut", "pairs",
+                 "min_support", "max_variable_heavy")
 
     def __init__(self, table, *, molecules: int, contexts: int,
-                 min_support: int, max_variable_heavy: int) -> None:
+                 min_support: int, max_variable_heavy: int,
+                 uncut: int = 0) -> None:
         self.table = table
         self.molecules = molecules
         self.contexts = contexts
+        #: Molecules no cut reached: no single acyclic bond, or more cut
+        #: bonds than the fragmenter accepts.
+        self.uncut = uncut
         self.pairs = sum(len(values) for values in table.values())
         self.min_support = min_support
         self.max_variable_heavy = max_variable_heavy
@@ -194,9 +227,17 @@ def mine_transformations(molecules, *, min_support: int = DEFAULT_MIN_SUPPORT,
         raise ValueError("a support floor below one accepts every pair")
     by_context: dict[str, set[str]] = defaultdict(set)
     read = 0
+    uncut = 0
     for smiles in molecules:
         read += 1
-        for context, variable in _one_cut_pairs(smiles):
+        pairs = _one_cut_pairs(smiles)
+        if not pairs:
+            # Either the molecule has no single acyclic bond (benzene) or
+            # it has more cut bonds than the fragmenter accepts. Counted,
+            # because a molecule that contributed nothing to the table is
+            # not the same as a molecule that was never read.
+            uncut += 1
+        for context, variable in pairs:
             if _heavy_atoms(variable) > int(max_variable_heavy):
                 continue
             by_context[context].add(variable)
@@ -219,7 +260,7 @@ def mine_transformations(molecules, *, min_support: int = DEFAULT_MIN_SUPPORT,
         table[left] = tuple(sorted(values, key=lambda item: (-item[1],
                                                             item[0])))
     return Transformations(table, molecules=read, contexts=shared,
-                           min_support=int(min_support),
+                           uncut=uncut, min_support=int(min_support),
                            max_variable_heavy=int(max_variable_heavy))
 
 
@@ -243,22 +284,32 @@ def apply_transformations(smiles: str, transformations: Transformations, *,
         if not replacements:
             continue
         left = Chem.MolFromSmiles(context)
-        if left is None:
+        if left is None or not _one_attachment(left):
             continue
         for replacement, support in replacements:
             attempted += 1
-            if len(products) >= int(max_products):
-                omitted += 1
-                continue
             right = Chem.MolFromSmiles(replacement)
-            if right is None:
+            if right is None or not _one_attachment(right):
                 continue
             try:
                 joined = Chem.molzip(left, right)
             except (ValueError, RuntimeError):
                 continue
+            if not _joined_cleanly(joined):
+                continue
             product = canonical(Chem.MolToSmiles(joined))
             if product is None or product == parent_key or product in seen:
+                continue
+            # Counted AFTER the product is built and found new: the check
+            # used to come first, so a further rule application raised
+            # "omitted" even when it would only have produced a duplicate,
+            # and a cap that stopped nothing claimed a truncated space.
+            if len(products) >= int(max_products):
+                # Remembered as well as counted: two cuts can reach the
+                # same product, and a cap that stopped both of them
+                # stopped ONE molecule, not two.
+                seen.add(product)
+                omitted += 1
                 continue
             seen.add(product)
             products.append(

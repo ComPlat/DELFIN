@@ -1043,6 +1043,16 @@ family does not reach another family, because the contexts it learned do
 not occur there. Nothing about that is a failure of the method; it is what
 a matched pair is.
 
+One bound is worth naming because its default is a trap: RDKit's fragmenter
+takes a limit on how many bonds it will consider and answers NOTHING for a
+molecule that exceeds it — not "the cuts up to the limit", no cuts at all —
+and that limit defaults to 20, which a C21 chain already passes. Measured
+before it was set explicitly: a series of C21/C22 alcohols and amines mined
+to zero transformations while every variable part was a single atom. The
+limit here is 100 and explicit, and a molecule that still reaches no cut is
+counted in the record rather than dropped quietly — contributing nothing is
+not the same as never being read.
+
 **Not built here:** multi-cut pairs (mmpdb indexes two and three cuts,
 which need the context to carry several attachment points), property deltas
 (this package measures the property itself, so a mined delta would be a

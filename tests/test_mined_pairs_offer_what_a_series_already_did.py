@@ -241,3 +241,102 @@ def test_the_source_builds_a_space_and_the_record_names_the_file(tmp_path):
     stats = space.per_source[f"mmp:{path}"]
     assert stats["provenance"]["file"] == str(path)
     assert stats["new"] >= 1
+
+
+# -- the fifteenth review ------------------------------------------------
+
+def test_a_long_chain_molecule_is_not_dropped_by_the_fragmenter_bound():
+    """RDKit answers NOTHING for a molecule over its cut-bond bound.
+
+    The bound defaults to 20, which a C21 chain already exceeds -- and the
+    answer is not "the cuts up to the bound" but no cuts at all. Measured
+    before the bound was set explicitly: a series of C21/C22 alcohols and
+    amines mined to ZERO transformations while every variable part was one
+    atom.
+    """
+    from delfin.chemdarwin.matched_pairs import _one_cut_pairs
+
+    assert len(_one_cut_pairs("C" * 21 + "O")) == 20
+    series = [canonical("C" * n + end) for n in (21, 22) for end in "ON"]
+    mined = mine_transformations(series)
+    assert mined.pairs > 0, "the long-chain series mined nothing"
+    assert mined.uncut == 0
+
+
+def test_a_molecule_no_cut_reaches_is_counted_not_hidden():
+    """Contributed nothing is not the same as never read."""
+    mined = mine_transformations([canonical("c1ccccc1"), canonical("CCO")])
+    assert mined.molecules == 2
+    assert mined.uncut == 1
+
+
+def test_the_cap_counts_only_the_products_it_really_stopped():
+    """A cap that stopped nothing must not claim a truncated space.
+
+    Measured before the fix: the cap was checked before the product was
+    built, so a rule application that would only have repeated a product
+    already found still raised "omitted" -- and a cap of two over a
+    two-product answer reported one omission that never existed.
+    """
+    mined = mine_transformations([canonical(s) for s in SERIES])
+    parent = canonical(SERIES[0])
+    whole, _attempted, no_cap = apply_transformations(parent, mined,
+                                                      max_products=50)
+    exact, _attempted, at_the_edge = apply_transformations(
+        parent, mined, max_products=len(whole))
+    assert len(exact) == len(whole)
+    assert no_cap == 0 and at_the_edge == 0, (
+        "a cap equal to the answer stopped nothing and must say so")
+    tight, _attempted, stopped = apply_transformations(parent, mined,
+                                                       max_products=1)
+    assert len(tight) == 1 and stopped == len(whole) - 1
+
+
+def test_a_cap_of_zero_is_refused_at_construction(tmp_path):
+    """Not answered as "nothing applies", which is a different statement."""
+    path = _series_file(tmp_path)
+    with pytest.raises(ValueError) as exc:
+        MatchedPairSource(path, max_products=0)
+    assert "at least one" in str(exc.value)
+
+
+@pytest.mark.parametrize("replacement", ["N", "N[*:2]", "[*:1]N[*:1]"])
+def test_a_replacement_without_one_attachment_makes_no_product(replacement):
+    """molzip does not raise on a label mismatch -- it hands back both.
+
+    Measured on a hand-built table whose replacement carried no attachment
+    point: ethanol plus "N" was reported as the product ``CC[*:1].N``, a
+    disconnected pair of fragments with the attachment point still in it,
+    which canonicalises cleanly and is not a molecule anybody asked for.
+    """
+    from delfin.chemdarwin.matched_pairs import Transformations
+
+    table = Transformations({"O[*:1]": ((replacement, 2),)}, molecules=2,
+                            contexts=2, min_support=2,
+                            max_variable_heavy=13)
+    products, attempted, _omitted = apply_transformations(
+        "CCO", table, max_products=5)
+    assert attempted == 1 and products == []
+
+
+def test_the_two_attachment_checks_are_each_pinned():
+    """One guards the rule, the other guards the result.
+
+    They overlap on purpose: the first refuses a replacement that cannot
+    be joined, the second refuses a join that did not take. Mutating
+    either alone leaves the other catching the case, so each is asserted
+    here directly -- otherwise a later cleanup could drop one of them and
+    no test would notice until a table built elsewhere met it.
+    """
+    from rdkit import Chem
+
+    from delfin.chemdarwin.matched_pairs import (_joined_cleanly,
+                                                 _one_attachment)
+
+    assert _one_attachment(Chem.MolFromSmiles("[*:1]C#N"))
+    assert not _one_attachment(Chem.MolFromSmiles("N"))
+    assert not _one_attachment(Chem.MolFromSmiles("N[*:2]"))
+    assert not _one_attachment(Chem.MolFromSmiles("[*:1]N[*:1]"))
+    assert _joined_cleanly(Chem.MolFromSmiles("CCN"))
+    assert not _joined_cleanly(Chem.MolFromSmiles("CC[*:1].N"))
+    assert not _joined_cleanly(Chem.MolFromSmiles("CCO.N"))

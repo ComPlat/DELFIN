@@ -1106,6 +1106,13 @@ class MatchedPairSource:
         self.name = (f"{MMP_PREFIX}{path}" if path is not None
                      else MMP_PREFIX.rstrip(":") + ":")
         self.parents_wanted = 1
+        if int(max_products) < 1:
+            # A cap of zero is not a bounded source, it is a source that
+            # proposes nothing while every transformation applies -- and
+            # it answered "none applies", which is a different statement.
+            raise ValueError(
+                "a matched-pair source must be allowed at least one "
+                f"product per proposal (got max_products={max_products})")
         self.max_products = int(max_products)
         self.min_support = (DEFAULT_MIN_SUPPORT if min_support is None
                             else int(min_support))
@@ -1157,8 +1164,11 @@ class MatchedPairSource:
             parent.smiles, self.transformations,
             max_products=self.max_products)
         if not products:
+            # The omission count travels even here: a source that found
+            # nothing because its own cap stopped everything must not read
+            # as a source nothing applied to.
             return SourceOutcome(
-                raw=attempted,
+                raw=attempted, omitted=omitted,
                 reason=(f"{self.name}: none of the "
                         f"{self.transformations.pairs} mined "
                         f"transformation(s) applies to {parent.smiles}"))
