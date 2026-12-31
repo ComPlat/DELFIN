@@ -55,17 +55,44 @@ def _git_dirs(workspace) -> list[str]:
 
 
 def _read(path: Path) -> Optional[bytes]:
+    """The bytes of the regular file ``path``; ``b""`` for anything else
+    there (a link, a FIFO, a directory, a file over ``_MAX_BYTES``); None
+    when nothing is there.
+
+    The type is checked on the descriptor that is read, opened without
+    following a link and without blocking: the file can be a member's to
+    replace, and an entry swapped in after a separate check would be read
+    as found (a FIFO blocks the reader, a link to ``/dev/zero`` never ends).
+    """
+    import stat as _stat
     try:
         st = path.lstat()
     except OSError:
         return None
+    if not _stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
+        return b""
     try:
-        import stat as _stat
-        if not _stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return b""                      # a link (ELOOP) or a device that refused
+    try:
+        if not _stat.S_ISREG(os.fstat(fd).st_mode):
             return b""
-        return path.read_bytes()
+        chunks, size = [], 0
+        while size <= _MAX_BYTES:
+            chunk = os.read(fd, _MAX_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        return b"" if size > _MAX_BYTES else b"".join(chunks)
     except OSError:
         return None
+    finally:
+        os.close(fd)
 
 
 def take(workspace) -> Snapshot:

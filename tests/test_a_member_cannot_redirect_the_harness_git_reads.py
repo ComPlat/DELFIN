@@ -222,3 +222,42 @@ def test_a_dot_git_pointed_elsewhere_does_not_choose_the_git_directory(run, reco
     (fake / "HEAD").write_text(run["real"] + "\n")
     (wt / ".git").write_text(f"gitdir: {fake}\n")
     assert land.git(["rev-parse", "HEAD"], wt).stdout.strip() == head
+
+
+def _read_swapped(path: Path, monkeypatch):
+    """``git_config_watch._read`` of ``path`` as it runs when the member
+    swaps a regular file for ``path``'s entry right after the type check:
+    ``lstat`` still answers "regular file". The answer, or "hung"."""
+    import threading
+    from delfin.agent import git_config_watch as watch
+    regular = Path(__file__).stat()
+    monkeypatch.setattr(Path, "lstat", lambda self: regular)
+    got = []
+    t = threading.Thread(target=lambda: got.append(watch._read(path)), daemon=True)
+    t.start()
+    t.join(10)
+    if t.is_alive():
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))     # let the reader end
+        return "hung"
+    return got[0]
+
+
+def test_a_fifo_swapped_in_after_the_type_check_does_not_hang_the_harness(
+        tmp_path, monkeypatch):
+    """Every harness git read on a member's worktree copies its HEAD
+    (``worktree_config._read_dir``), and the tick reads its git files: a
+    FIFO renamed into place between the type check and the read blocked the
+    reader until someone wrote to it (measured: ``git_env`` in a loop
+    against a member renaming a FIFO and a file over HEAD hung within ten
+    calls)."""
+    fifo = tmp_path / "HEAD"
+    os.mkfifo(fifo)
+    assert _read_swapped(fifo, monkeypatch) == b""
+
+
+def test_a_link_swapped_in_after_the_type_check_is_not_followed(tmp_path, monkeypatch):
+    secret = tmp_path / "secret"
+    secret.write_text("not the member's to read\n")
+    link = tmp_path / "HEAD"
+    link.symlink_to(secret)
+    assert _read_swapped(link, monkeypatch) == b""
