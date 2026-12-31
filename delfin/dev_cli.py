@@ -20,9 +20,11 @@ Subcommand groups:
   duplicate from the record; ``--write`` therefore refuses to raise it (see
   ``tests/test_the_dup_command_is_the_door_beside_the_ratchet.py``).
 - ``sprawl`` -- the worktrees and branches one checkout leaves behind, and
-  a plan of what is safe to remove, delegated to
-  :mod:`delfin.agent.sprawl`. Report only unless a person passes
-  ``--apply`` with a plan.
+  a plan of what is safe to remove, delegated to :mod:`delfin.agent.sprawl`.
+  Report only unless a person passes ``--apply`` with a plan.
+- ``dead-symbols`` -- top-level definitions referenced nowhere outside
+  their own file, tests and docs, classified own_use / test_only /
+  docs_only / referenced, delegated to :mod:`delfin.dev_dead_symbols`.
 """
 from __future__ import annotations
 
@@ -68,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
         help="read-only report of this repository's worktrees and branches, "
         "and a plan of what is safe to remove (see delfin-dev sprawl --help)",
     )
+    sub.add_parser(
+        "dead-symbols", add_help=False,  # `--help` is dev_dead_symbols's own
+        help="top-level definitions with no reference outside their own "
+        "file, tests and docs (see delfin-dev dead-symbols --help)",
+    )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
         from delfin.fixtures_store import main as fixtures_main
@@ -93,6 +100,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent import sprawl
 
         return sprawl.main(rest)
+    if args.group == "dead-symbols":
+        from delfin.dev_dead_symbols import main as dead_symbols_main
+
+        return dead_symbols_main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 
