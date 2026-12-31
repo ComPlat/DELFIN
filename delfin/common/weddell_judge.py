@@ -363,6 +363,8 @@ def compact_record(raw: Dict[str, Any], mode: str, symbols: Sequence[str] = (),
     }
     if "cod_coord_score" in raw:             # only with WEDDELL2_COD_LIKELIHOOD=1 (full_verdict)
         out["cod_coord_score"] = raw["cod_coord_score"]
+    if "cod_fine" in raw:                    # only with WEDDELL2_FINE_ORDER=1 (full_verdict)
+        out["cod_fine"] = raw["cod_fine"]
     if max_findings is not None and len(findings) > max_findings:
         out["findings"] = findings[:max(0, int(max_findings))]
         out["findings_not_shown"] = len(findings) - len(out["findings"])
