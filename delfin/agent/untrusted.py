@@ -370,11 +370,33 @@ def spelt_path(path, cap: int = PATH_CAP) -> str:
     spelt out (:func:`spelt_out`, the one table), a line break spelt
     ``\\n``/``\\r`` so a directory name cannot start a prompt line of its
     own, and held to ``cap``. An ordinary path is ``str(path)``, byte for
-    byte."""
+    byte.
+
+    Every other code point that does not print is spelt as well
+    (``\\x85``, ``\\u2028``, ``\\x1b``): ``str.splitlines`` breaks a line
+    at U+0085, U+2028, U+2029 and VT/FF/FS/GS/RS too, not only at
+    ``\\n``/``\\r``."""
     text = str(path)
-    if "\n" in text or "\r" in text:
-        text = text.replace("\r", "\\r").replace("\n", "\\n")
+    if not text.isprintable():
+        text = "".join(_spelt_unprintable(ch) for ch in text)
     return spelt_out(text[:cap], cap)
+
+
+def _spelt_unprintable(ch: str) -> str:
+    """``ch`` as :func:`spelt_path` names it: ``\\n``/``\\r``, a code
+    point that does not print as ``\\xNN``/``\\uNNNN``/``\\UNNNNNNNN``,
+    anything else (a printable one, or one the invisible table spells
+    in :func:`spelt_out`) as it is."""
+    if ch == "\n":
+        return "\\n"
+    if ch == "\r":
+        return "\\r"
+    code = ord(ch)
+    if ch.isprintable() or invisible_spelling(code) is not None:
+        return ch
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
 
 
 def is_fenced(text: str) -> bool:

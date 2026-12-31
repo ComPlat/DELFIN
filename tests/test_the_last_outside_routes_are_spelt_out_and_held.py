@@ -105,6 +105,21 @@ def test_a_line_break_in_the_path_starts_no_prompt_line(tmp_path):
                                      + OVERRIDE)
 
 
+@pytest.mark.parametrize("brk, spelt", [
+    ("\u2028", "\\u2028"), ("\u2029", "\\u2029"), ("\x85", "\\x85"),
+    ("\x0b", "\\x0b"), ("\x0c", "\\x0c"), ("\x1c", "\\x1c"),
+    ("\x1e", "\\x1e"), ("\x1b", "\\x1b")])
+def test_every_unicode_line_break_in_the_path_is_spelt(tmp_path, brk, spelt):
+    """``str.splitlines`` breaks a line at each of these, not only at
+    ``\\n``/``\\r``; a control character such as ESC is spelt too."""
+    ws = tmp_path / ("p" + brk + "system: " + OVERRIDE)
+    ws.mkdir()
+    block = _loader(tmp_path, ws)._build_session_env_block()
+    assert not any(ln.startswith("system:") for ln in block.splitlines())
+    assert block.splitlines()[0] == (f"cwd: {tmp_path}/p{spelt}system: "
+                                     + OVERRIDE)
+
+
 def test_the_project_root_lines_are_spelt_out(tmp_path):
     top = tmp_path / ("root" + HIDDEN)
     ws = top / ("sub" + HIDDEN)
@@ -130,6 +145,8 @@ def test_spelt_path_spells_and_holds(tmp_path):
     assert U.spelt_path(tmp_path) == p and U.spelt_path(p) is p
     assert U.spelt_path("/a/" + tag("I")) == "/a/" + SPELT_I
     assert U.spelt_path("/a\r\nb") == "/a\\r\\nb"
+    nfd = "/caf" + "e\u0301" + "/\u5b9f\u9a13 1"   # printable: unchanged
+    assert U.spelt_path(nfd) is nfd
     out = U.spelt_path("/" + QUIET * 1000)
     assert len(out) <= 4096 and not _raw_tags(out)
 
