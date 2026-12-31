@@ -1307,6 +1307,17 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
+    # The role deny policy this member carries, installed through the ONE
+    # installer (launch.write_member_settings), so a wave member is bound by
+    # the same role rules as a `swarm start` member. Fail closed: a task
+    # whose role the policy cannot resolve is refused and recorded here, and
+    # never started without one; ``_launch_resume`` calls this same function.
+    from .launch import write_wave_member_policy
+    try:
+        write_wave_member_policy(tid, task, wt)
+    except ValueError as exc:
+        record(run, "start_refused", tid, why=f"role policy: {exc}"[:200])
+        raise WaveError(f"{run}/{tid}: {exc}") from exc
     from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
