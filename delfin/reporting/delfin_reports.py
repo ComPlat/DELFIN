@@ -33,6 +33,32 @@ def _not_a_result(record) -> str:
     return f"  [NOT A RESULT: {problem}]" if problem else ""
 
 
+def _minimum_flag_block(output_dir: Path) -> str:
+    """The run's not-a-verified-minimum notes, one line per flagged stage.
+
+    Reads ``minimum_flags.json``, the record the classic/manual workflow writes
+    per step (delfin/workflows/engine/verified_minimum.py).  The values stay
+    in the report -- this says which structure they stand on, per the
+    2026-12-26 decision (flag, keep).  No record, or a run without classic
+    steps, adds nothing.
+    """
+    from delfin.workflows.engine.verified_minimum import read_record
+
+    lines = []
+    for stage_name, stage in sorted(read_record(Path(output_dir)).items()):
+        if not isinstance(stage, dict):
+            continue
+        if not stage.get("verified") and stage.get("note"):
+            lines.append(f"  ! {stage['note']}")
+        inherited = stage.get("inherited_note")
+        if inherited:
+            lines.append(f"  ! {stage_name} stands downstream of a flagged structure: {inherited}")
+    if not lines:
+        return ""
+    return ("STRUCTURES WITHOUT A VERIFIED MINIMUM (values kept; not skipped):\n"
+            + "\n".join(sorted(set(lines))))
+
+
 def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, E_ox_3,
                                    E_red, E_red_2, E_red_3, E_00_t1, E_00_s1,
                                    metals, metal_basisset, NAME, main_basisset,
@@ -402,6 +428,9 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
                     esd_lines.append(f"  {transition} (mean) = {fmt_rate(record.rate_mean)}{detail}{_not_a_result(record)}")
         if esd_lines:
             sections.append("ESD:\n" + "\n".join(esd_lines))
+    flag_block = _minimum_flag_block(output_dir)
+    if flag_block:
+        sections.append(flag_block)
     middle = "\n\n".join(sections)
 
     # ---- write file ----------------------------------------------------------
