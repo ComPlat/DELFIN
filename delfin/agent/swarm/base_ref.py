@@ -177,9 +177,36 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
         # would take a planted refs/heads/origin/main for the base.
         out["remote"] = remote
         out["before"] = remote_tracking_tip(repo, base, timeout=timeout)
-        r = _operator_git(["fetch", "--quiet", "--no-tags", remote,
-                           f"refs/heads/{branch}:refs/remotes/{base}"], repo,
+        # The fetch writes a private ref of a name nobody can guess, and the
+        # tracking ref is then set with ``--no-deref``. A forced fetch
+        # straight into ``refs/remotes/<base>`` writes THROUGH a symbolic
+        # ref (a file write makes one) over whatever it names -- a sibling
+        # member's branch -- and neither a check before the fetch (a
+        # re-planted ref wins the race; ``symbolic-ref -q`` also answers 128,
+        # not 1, for a target such as ``refs/heads/x/../y`` that the fetch
+        # still follows) nor a delete closes that. ``update-ref --no-deref``
+        # replaces the ref itself, symbolic or not.
+        # The update is unconditional: the tracking ref lives in the shared
+        # ``refs/``, so a member can move it (a fetch from ``.`` or a file
+        # write), and a fast-forward-only refresh would leave the planted
+        # commit standing as "the base". The remote's answer wins.
+        import uuid
+        private = f"refs/delfin-refresh/{uuid.uuid4().hex}"
+        r = _operator_git(["fetch", "--quiet", "--no-tags", "--refmap=",
+                           remote, f"+refs/heads/{branch}:{private}"], repo,
                           timeout=timeout)
+        sha = ""
+        if r.returncode == 0:
+            got = _operator_git(["rev-parse", "--verify", "-q",
+                                 f"{private}^{{commit}}"], repo,
+                                timeout=timeout)
+            sha = (got.stdout or "").strip() if got.returncode == 0 else ""
+            if sha:
+                r = _operator_git(["update-ref", "--no-deref",
+                                   f"refs/remotes/{base}", sha], repo,
+                                  timeout=timeout)
+        _operator_git(["update-ref", "--no-deref", "-d", private], repo,
+                      timeout=timeout)
         if r.returncode != 0:
             said = " ".join(((r.stderr or "") or (r.stdout or "")).split())[:200]
             out["why"] = (f"the base could not be refreshed from {remote}"
@@ -187,8 +214,9 @@ def refresh_base(repo, base: str = "origin/main", *, timeout: int = 120) -> dict
                           + "; it is the ref as of the last fetch")
             out["after"] = out["sha"] = out["before"]
             return out
-        out["after"] = out["sha"] = remote_tracking_tip(repo, base,
-                                                        timeout=timeout)
+        # The commit the remote answered, not a re-read of the shared ref,
+        # which a symbolic ref planted after the update would redirect.
+        out["after"] = out["sha"] = sha
         out["ok"] = bool(out["after"])
         if not out["ok"]:
             out["why"] = f"{remote} answered but {base} still does not resolve"

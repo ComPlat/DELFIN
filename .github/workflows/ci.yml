@@ -378,7 +378,11 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/ci
+          # pr_hygiene reads the placeholder home names from output_guard.
+          sparse-checkout: |
+            /.github/ci/
+            /delfin/agent/output_guard.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
           # The whole history without file contents: the pull request's
           # commits are read below, and their messages are all it needs.
