@@ -255,7 +255,15 @@ def _strain_rcov(el):
 
 def _assign_smiles_h(m, syms, P, mapping):
     """{rdkit idx -> [xyz H idx]}: every xyz H that is not itself a mapped (explicit SMILES) atom goes to the
-    nearest mapped non-metal heavy atom that carries H in the SMILES, if within 1.25 x (r_X + r_H)."""
+    nearest mapped non-metal heavy atom that carries H in the SMILES, if within 1.25 x (r_X + r_H).
+
+    WEDDELL2_MAP_ORDER_FREE (wf-34, default off): the H's are processed in a canonical order (sorted by
+    their frame position, then index) and each goes to its nearest mapped non-metal heavy atom that
+    carries H in the SMILES and still has capacity, the hosts taken in canonical (position-sorted)
+    order -- so the assignment does not depend on the file's atom order.  Off = the historical
+    file-order loop, byte-identical to origin/main."""
+    if os.environ.get("WEDDELL2_MAP_ORDER_FREE", "0").strip() == "1":
+        return _assign_smiles_h_order_free(m, syms, P, mapping)
     used = set(mapping.values())
     hosts = [a.GetIdx() for a in m.GetAtoms() if a.GetSymbol() not in _MET and a.GetAtomicNum() > 1
              and a.GetIdx() in mapping and a.GetTotalNumHs() > 0]
@@ -271,6 +279,40 @@ def _assign_smiles_h(m, syms, P, mapping):
         k = hosts[j]
         if float(d[j]) < 1.25 * (_strain_rcov(m.GetAtomWithIdx(k).GetSymbol()) + 0.31):
             out.setdefault(k, []).append(h)
+    return out
+
+
+def _assign_smiles_h_order_free(m, syms, P, mapping):
+    """Canonical (order-independent) H assignment, WEDDELL2_MAP_ORDER_FREE.  Each frame H that is not a
+    mapped (explicit SMILES) atom goes to its nearest mapped non-metal heavy atom carrying H in the
+    SMILES with remaining capacity, within 1.25 x (r_X + r_H).  The H's are visited in canonical order
+    (frame position, then index) and the hosts are visited in canonical (position-sorted) order, so the
+    result is the same for every permutation of the frame's atom lines."""
+    P = np.asarray(P, float)
+    used = set(mapping.values())
+    hosts = [a.GetIdx() for a in m.GetAtoms() if a.GetSymbol() not in _MET and a.GetAtomicNum() > 1
+             and a.GetIdx() in mapping and a.GetTotalNumHs() > 0]
+    out = {}
+    if not hosts:
+        return out
+    # canonical host order: by frame position (x, y, z), then rdkit idx -- a frame-geometry invariant
+    hosts_sorted = sorted(hosts, key=lambda k: (tuple(np.round(P[mapping[k]], 6)), k))
+    capacity = {k: m.GetAtomWithIdx(k).GetTotalNumHs() for k in hosts_sorted}
+    # canonical H order: the free (unmapped) H's by frame position, then index
+    free_h = sorted((h for h in range(len(syms)) if syms[h] == "H" and h not in used),
+                    key=lambda h: (tuple(np.round(P[h], 6)), h))
+    for h in free_h:
+        best_k, best_d = None, None
+        for k in hosts_sorted:                                  # canonical host order
+            if capacity.get(k, 0) <= 0:
+                continue
+            d = float(np.linalg.norm(P[mapping[k]] - P[h]))
+            if d < 1.25 * (_strain_rcov(m.GetAtomWithIdx(k).GetSymbol()) + 0.31) \
+                    and (best_d is None or d < best_d):
+                best_k, best_d = k, d
+        if best_k is not None:
+            out.setdefault(best_k, []).append(h)
+            capacity[best_k] -= 1
     return out
 
 
