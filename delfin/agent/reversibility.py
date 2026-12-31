@@ -515,7 +515,7 @@ def _unseen_refusal(sub: str, args: list[str], wrappers: tuple) -> str:
     dyn_sub = _is_dynamic_word(sub, glob=True)
     if not dyn_sub and sub not in _READ_SUBCOMMANDS:
         return ""
-    shown = " ".join(["git", sub, *args])[:120]
+    shown = ("git " + " ".join([sub, *args]))[:120]
     if "xargs" in wrappers and not (sub == "checkout" and "--" in args):
         return (f"`xargs {shown}` takes further arguments of a git "
                 "command that writes refs from its input, which the gate "
