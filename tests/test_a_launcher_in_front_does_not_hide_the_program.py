@@ -21,7 +21,11 @@ from delfin.agent.api_client import KitToolPermissions, _DocToolExecutor
 
 HEADS = ["ionice -c3 ", "ionice -c 3 -n 7 ", "ionice -t -c3 ", "chrt -f 1 ",
          "chrt 1 ", "taskset 1 ", "taskset -c 0 ", "setsid ", "setsid -f ",
-         "/usr/bin/setsid ", "nice -n 5 setsid "]
+         "/usr/bin/setsid ", "nice -n 5 setsid ",
+         # taskset's mask or CPU list is a word of its own, no number the
+         # head walk steps over as one (``timeout 10``).
+         "taskset 0x3 ", "taskset ff ", "taskset -c 0-3 ", "taskset -c 0,1 ",
+         "taskset --cpu-list 0-3 ", "taskset -a 0x1 "]
 BODIES = ["gh auth token", "gh extension install o/r",
           "gh alias set t 'auth token'"]
 

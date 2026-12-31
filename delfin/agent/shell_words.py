@@ -103,6 +103,10 @@ _WRAPPER_VALUE_OPTS: dict[str, frozenset] = {
 #: execs the rest of its words.
 _HEAD_WRAPPERS = _COMMAND_WRAPPERS | frozenset(_WRAPPER_VALUE_OPTS) | {"setsid"}
 
+#: Launchers with a word of their own before the command, after their
+#: options: taskset's mask or CPU list (``taskset 0x3``, ``taskset -c 0-3``).
+_HEAD_POSITIONALS = {"taskset": 1}
+
 
 _GH_OPTS_WITH_VALUE = frozenset({"--hostname", "--repo", "-R"})
 
@@ -440,6 +444,7 @@ def _past_command_head(words: list, data: bool = False):
                     break
                 if opt in takes and words:
                     words = words[1:]
+            words = words[_HEAD_POSITIONALS.get(name, 0):]
             continue
         redirect = _REDIRECTION.match(head)
         if redirect:
