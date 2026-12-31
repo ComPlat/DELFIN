@@ -105,21 +105,25 @@ def category_of(rel_path: str) -> str:
 
 
 def iter_files(roots: list[str]):
-    """Yield ``(path, rel_to_root)`` for every scanned file under ``roots``.
+    """Yield ``(path, rel_to_root, root_category)`` for every scanned file.
 
-    ``rel_to_root`` is the path inside the scanned tree, so a fixture
-    package scanned as one root keeps its own product/test/docs layout
-    instead of inheriting the category of the tree it sits in.
+    ``rel_to_root`` is the path inside the scanned tree -- what the
+    definition rows record, so a fixture package scanned as one root keeps
+    its own layout. ``root_category`` is the category of the root itself
+    ("test" for ``tests/``, "docs" for ``docs/``): the paths inside a
+    scanned root carry no ``tests/`` segment, so the root's own name is
+    what tells product references from test and docs references.
     """
     for root in roots:
         if os.path.isfile(root):
-            yield root, root
+            yield root, root, "product"
             continue
+        root_cat = category_of(root.replace("\\", "/"))
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
             for fname in filenames:
                 full = os.path.join(dirpath, fname)
-                yield full, os.path.relpath(full, root)
+                yield full, os.path.relpath(full, root), root_cat
 
 
 def scan(paths: list[str]):
@@ -137,7 +141,7 @@ def scan(paths: list[str]):
     docs_count: dict[str, int] = {}
     exported: set[str] = set()
     skipped: list[str] = []
-    for path, rel in iter_files(paths):
+    for path, rel, root_cat in iter_files(paths):
         if os.path.getsize(path) > MAX_FILE_BYTES:
             skipped.append(path)
             continue
@@ -147,7 +151,15 @@ def scan(paths: list[str]):
         except OSError:
             skipped.append(path)
             continue
+        # per-subdir category first; a bare rel (no directory part) under a
+        # tests/ or docs/ root inherits the root's category -- the relpath
+        # of ``tests/test_x.py`` under root ``tests/`` carries no ``tests/``
+        # segment of its own. A rel WITH a directory part keeps its own
+        # category, so a fixture package nested under tests/ keeps its
+        # internal delfin/ as product.
         cat = category_of(rel.replace("\\", "/"))
+        if cat == "product" and root_cat != "product" and "/" not in rel:
+            cat = root_cat
         if path.endswith(".py"):
             clean = strip_comments(text)
             names_in_file: set[str] = set()
