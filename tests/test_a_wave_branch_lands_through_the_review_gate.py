@@ -915,7 +915,7 @@ def test_the_calibration_file_has_exactly_one_writer():
     """Two copies of one atomic write drift. The model and the pair
     calibration must go through the same function."""
     src = Path(pr_bot.__file__).read_text()
-    assert src.count("tmp.replace(REVIEW_CALIBRATION)") == 1
+    assert src.count("tmp.replace(cal)") == 1
     assert "def _write_calibration" in src
     assert src.count("_write_calibration(cache)") >= 2
 
