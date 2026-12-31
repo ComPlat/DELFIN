@@ -64,6 +64,8 @@ import functools
 import re
 from typing import Iterable, Optional
 
+from .shell_words import _git_call_at, _is_dynamic_word
+
 # -- git ----------------------------------------------------------------------
 
 #: Push options that replace or delete refs on the remote. git accepts any
@@ -484,26 +486,89 @@ def _without_alias(globals_: list[str], sub: str,
     return sub, args
 
 
-def git_history_refusal(command: str) -> str:
-    """The refusal for a git act that removes the way back, or ""."""
-    if "git" not in (command or "").lower():
+#: What a word the shell decides at run time may turn out to be, for the
+#: rules above: a ref named like the base (bare, qualified, as a refspec
+#: destination) and the options and refspecs that replace or delete refs.
+_PROBES = ("origin/main", "refs/heads/origin/main",
+           "HEAD:refs/heads/origin/main", "+HEAD:refs/heads/main",
+           ":refs/heads/main", "--force", "--prune=now", "expire")
+
+_UNSEEN_ALTERNATIVE = (
+    " Write the git command with its program, subcommand and ref names "
+    "spelled out on the command line (`git branch fix/x origin/main`), so "
+    "the gate reads what git will run.")
+
+
+def _unseen_refusal(sub: str, args: list[str], wrappers: tuple) -> str:
+    """For a member: the refusal for a git call whose subcommand or
+    arguments the shell, not the command line, decides -- or "".
+
+    * arguments read from input by ``xargs`` (``echo origin/main | xargs
+      git branch``) with a subcommand a rule here reads: refused, unless
+      every such argument is a path (``xargs git checkout --``);
+    * a subcommand from a parameter or a substitution (``git $y ...``):
+      read as each subcommand a rule here reads;
+    * an argument from a parameter or a substitution (``git branch $b``):
+      read as each of :data:`_PROBES`.
+
+    An expansion that splits into several words is read as one word."""
+    dyn_sub = _is_dynamic_word(sub, glob=True)
+    if not dyn_sub and sub not in _READ_SUBCOMMANDS:
         return ""
+    shown = " ".join(["git", sub, *args])[:120]
+    if "xargs" in wrappers and not (sub == "checkout" and "--" in args):
+        return (f"`xargs {shown}` takes further arguments of a git "
+                "command that writes refs from its input, which the gate "
+                "does not see." + _UNSEEN_ALTERNATIVE)
+    subs = sorted(_READ_SUBCOMMANDS) if dyn_sub else [sub]
+    dynamic = [a for a in args if _is_dynamic_word(a)]
+    for s in subs:
+        for probe in (_PROBES if dynamic else ("",)):
+            probed = [probe if _is_dynamic_word(a) else a for a in args]
+            why = _subcommand_refusal(s, probed)
+            if why:
+                word = sub if dyn_sub else dynamic[0]
+                return (f"`{shown}`: the shell decides `{word}` when the "
+                        f"command runs, and as `{probe or s}` it would be "
+                        f"refused: {why}")
+    return ""
+
+
+def git_history_refusal(command: str) -> str:
+    """The refusal for a git act that removes the way back, or "".
+
+    Every simple command is read, not only those whose text says ``git``:
+    ``g\\it`` and ``$x`` run git too. In a member, a program the shell
+    decides (``$x``, a substitution, a quoted or globbed name) followed by a
+    subcommand a rule here reads is read as git, and what the shell decides
+    inside a git call is read by :func:`_unseen_refusal`."""
     m = _ENV_CONFIG_RE.search(command or "")
     if m:
         return (f"the command sets `{m.group(1)}` through the environment "
                 "(GIT_CONFIG_*), where it can switch the reflog off or "
                 "shorten it." + _REFLOG_ALTERNATIVE)
+    member = bool(_this_members_branch())
     m = _ENV_ALIAS_RE.search(command or "")
-    if m and _this_members_branch():
+    if m and member:
         return (f"the command defines a git alias through the environment "
                 f"(`{m.group(0)[:60]}`): the gate reads a git command by its "
                 "subcommand, and an alias hides it. Run the git command it "
                 "names instead.")
-    from .api_client import _command_words
-    for words in _command_words(command):
-        if not words or words[0] != "git":
+    from .shell_words import _command_words_wrapped
+    for words, wrappers in _command_words_wrapped(command or ""):
+        if not words:
+            continue
+        program = words[0]
+        # A here-document body no shell runs is data: only a literal git
+        # command in it is read (as before), never a word it leaves open.
+        shell_decides = member and "<<" not in wrappers
+        if program != "git" and not (
+                shell_decides and _is_dynamic_word(program, glob=True)):
             continue
         rest = words[1:]
+        if (program != "git"
+                and _git_call_at(rest)[1] not in _READ_SUBCOMMANDS):
+            continue                    # `$EDITOR file`, `$PY -m pytest`
         why, at = _global_config(rest)
         if why:
             return why
@@ -513,6 +578,10 @@ def git_history_refusal(command: str) -> str:
         why = _subcommand_refusal(sub, args)
         if why:
             return why
+        if shell_decides:
+            why = _unseen_refusal(sub, args, wrappers)
+            if why:
+                return why
     return ""
 
 
