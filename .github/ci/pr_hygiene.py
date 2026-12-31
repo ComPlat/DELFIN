@@ -38,16 +38,36 @@ CI does not hold the values, and must not.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 AGENT_TRAILER = re.compile(r"^Agent:[ \t]", re.MULTILINE)
 
-#: A home directory with a name that is not a placeholder.
-_PLACEHOLDERS = ("<", "user/", "you/", "runner/", "username/", "me/", "$",
-                 "delfin/")  # the Pi's service account, not a person
+
+def _home_placeholders() -> tuple:
+    """The home names that name nobody: ``output_guard.HOME_PLACEHOLDERS``,
+    the one list (the agent's ``~<name>/`` rule reads it too). Loaded from
+    the file, not imported: this job checks out that file and ``.github/ci``
+    only, and has no package installed. Its module level needs nothing
+    beyond the standard library."""
+    path = Path(__file__).resolve().parents[2] / "delfin" / "agent" / "output_guard.py"
+    spec = importlib.util.spec_from_file_location("_home_placeholders", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod       # its dataclasses look themselves up
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return tuple(mod.HOME_PLACEHOLDERS)
+
+
+#: A home directory with a name that is not a placeholder (``/home/<user>/``
+#: and ``$HOME``-style spellings are syntax, not names).
+_PLACEHOLDERS = ("<", "$") + tuple(f"{n}/" for n in _home_placeholders())
 HOME_PATH = re.compile(r"/(?:home|Users)/([^/\s`'\"]+)/")
 #: Built from parts so this file names no scratch path itself.
 SCRATCH_PATH = re.compile("/tmp/" + "claude" + r"-\d+")

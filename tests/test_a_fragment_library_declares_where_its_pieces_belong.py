@@ -184,6 +184,7 @@ def test_the_shipped_libraries_declare_a_context_and_hold_distinct_pieces():
                                              load_fragment_file)
 
     for name in ("nlo_acceptors.txt", "nlo_donors.txt", "nlo_bridges.txt",
+                 "nlo_ring_systems.txt",
                  "tadf_donors.txt", "tadf_acceptors.txt"):
         path = _shipped(name)
         pattern = load_attachment_pattern(path)

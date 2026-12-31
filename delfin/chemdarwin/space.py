@@ -56,6 +56,22 @@ from .registry import OPERATORS, get_operator
 from .types import Candidate, OperatorOutcome
 
 __all__ = [
+    "MAX_STEREO_PRODUCTS",
+    "STEREO_KINDS",
+    "STEREO_PREFIX",
+    "StereoSource",
+    "configurations",
+    "set_double_bond",
+    "unspecified_double_bonds",
+    "BRICS_KINDS",
+    "BRICS_PREFIX",
+    "BricsSource",
+    "MAX_BRICS_ISOMERS",
+    "MAX_BRICS_PRODUCTS",
+    "CROSSOVER_KINDS",
+    "CROSSOVER_PREFIX",
+    "CrossoverSource",
+    "MAX_CROSSOVER_PAIRS",
     "Gate",
     "MODEL_KINDS",
     "MODEL_PREFIX",
@@ -141,6 +157,18 @@ class SourceOutcome:
     found: tuple[tuple[str, ...], ...] = ()
     reason: str = ""
     raw: int = 0
+    #: How many proposals the source did NOT make because a bound of its
+    #: own bit -- a cap on how many combinations it grafts, say. A space
+    #: whose source omitted reachable products is not a complete space, so
+    #: the number is counted per source and the build stops as "sampled";
+    #: a cap that truncated in silence let an exhaustive build claim
+    #: "depth_reached" over 200 of 1060 eligible recombinations.
+    omitted: int = 0
+    #: Whether a bound of the source's own stopped it WITHOUT a count: an
+    #: assembly reads a generator and knows it stopped early, not by how
+    #: much. It marks the space incomplete exactly as the omission count
+    #: does; what it does not do is claim a number no run produced.
+    bounded: bool = False
 
 
 class Gate:
@@ -163,8 +191,12 @@ class Gate:
     product came from, counted, not merely present. A forbidden pattern the
     parent already carries is therefore not a reason to refuse the child,
     and a protected pattern the parent does not carry cannot be lost. For a
-    source that works from several parents the first one is the reference,
-    which is the parent the proposal was grown from.
+    source that works from several parents the reference is the first
+    parent THAT SOURCE named for the product (a proposal may name them per
+    product), and only otherwise the first parent the proposal was made
+    from -- a recombination answers products grown from either side of a
+    pair in one proposal, and the side a product came from is the only
+    reference under which "lost" and "formed" mean anything.
 
     The patterns come from the same loader as a rule file's own
     (:func:``delfin.chemdarwin.rules.load_pattern_file``): a SMARTS RDKit
@@ -371,13 +403,19 @@ class SourceOperator:
             if canon in seen:
                 continue
             if self._gate is not None and not self._gate.empty:
-                # The gate asks the molecule this operator was applied to --
-                # parents[0] by the operator contract -- never the first
-                # participant the source reports: with a two-parent rule the
-                # engine names the partner, and a product that consumed the
-                # primary parent's protected group would then be checked
-                # against the partner that never carried it.
-                refusal = self._gate.refusal(used[0].smiles, canon)
+                # The gate asks the parent THIS product was grown from:
+                # the first participant the source names for it, and
+                # parents[0] when it names none. A source that reports the
+                # partner alone was the reason this used parents[0] --
+                # since the rule-set source names the applied-to molecule
+                # first, the two readings agree there, and they differ for
+                # a recombination, which answers products from both sides
+                # of a pair in one proposal. Measured on the stilbene pair
+                # with the nitro group protected: gating every product
+                # against parents[0] admitted into a BREEDING run the three
+                # children the space build refused.
+                reference = took_part[0] if took_part else used[0].smiles
+                refusal = self._gate.refusal(reference, canon)
                 if refusal:
                     filtered.append(refusal)
                     continue
@@ -1016,6 +1054,584 @@ class FragmentSource:
         return SourceOutcome(found=tuple(found), raw=attempts)
 
 
+#: How many assembled molecules one BRICS proposal returns at most. The
+#: assembly is combinatorial in the fragment pool -- two chromophores give a
+#: pool of six pieces and an unbounded enumeration keeps extending biphenyl
+#: chains -- so the source stops at a bound it names in the record.
+MAX_BRICS_PRODUCTS = 100
+
+#: How many configurations of ONE flat product are entered at most. BRICS
+#: rebuilds a double bond without a configuration; 4 covers the two
+#: configurations of two such bonds, which is what a push-pull chromophore
+#: with an extended bridge has.
+MAX_BRICS_ISOMERS = 4
+
+#: The BRICS operations this package offers, and what each does.
+BRICS_KINDS = {
+    "build": "reassemble the pieces of both parents under the BRICS rules",
+}
+
+#: The name prefix of the BRICS family: ``brics:<kind>``.
+BRICS_PREFIX = "brics:"
+
+
+def unspecified_double_bonds(mol) -> list[int]:
+    """The double bonds with two distinguishable sides and no configuration.
+
+    One implementation for every source that has to answer the question: an
+    assembly rebuilds a bridge flat, an archive entry arrives flat, and both
+    need the same list before either can say what the molecule IS.
+    """
+    from rdkit import Chem
+
+    return [element.centeredOn
+            for element in Chem.FindPotentialStereo(mol)
+            if element.type == Chem.StereoType.Bond_Double
+            and element.specified != Chem.StereoSpecified.Specified]
+
+
+def set_double_bond(mol, index: int, stereo) -> bool:
+    """Write one configuration onto one double bond; False if it has no sides.
+
+    The reference atoms are set here and not left to RDKit: a bond carrying a
+    configuration without them is written back to SMILES WITHOUT it, which is
+    how a configured product can still read as flat.
+    """
+    bond = mol.GetBondWithIdx(index)
+    if len(bond.GetStereoAtoms()) == 2:
+        # The bond already names the two atoms its configuration is read
+        # against: keep them. Choosing new reference atoms while inverting
+        # the label cancels the inversion -- measured on C/C=C(\C)F, where
+        # the first neighbour in atom order is the OTHER substituent, so the
+        # "flip" answered the parent again and the source then refused a
+        # molecule that does have a configured bond.
+        bond.SetStereo(stereo)
+        return True
+    begin, end = bond.GetBeginAtom(), bond.GetEndAtom()
+    left = next((neighbour.GetIdx() for neighbour in begin.GetNeighbors()
+                 if neighbour.GetIdx() != end.GetIdx()), None)
+    right = next((neighbour.GetIdx() for neighbour in end.GetNeighbors()
+                 if neighbour.GetIdx() != begin.GetIdx()), None)
+    if left is None or right is None:
+        return False
+    bond.SetStereoAtoms(left, right)
+    bond.SetStereo(stereo)
+    return True
+
+
+def configurations(mol, max_isomers: int) -> tuple[list[str], bool, int]:
+    """The configurations, whether it was bounded, and how many bonds it set.
+
+    Only DOUBLE BONDS are enumerated, not unspecified stereocentres: what this
+    answers is the flat bridge a reassembly or an archive entry carries, and
+    enumerating every centre of a large molecule would return a combinatorial
+    list nobody asked for.
+    """
+    import itertools
+
+    from rdkit import Chem
+
+    flat = unspecified_double_bonds(mol)
+    if not flat:
+        return [Chem.MolToSmiles(mol)], False, 0
+    ceiling = max(1, int(max_isomers))
+    width = 1
+    while width < len(flat) and 2 ** (width + 1) <= ceiling:
+        width += 1
+    # More flat bonds than the bound can configure: the ones left keep
+    # whatever RDKit wrote, and the caller is told it stopped early.
+    bounded = width < len(flat)
+    out: list[str] = []
+    for choice in itertools.product(
+            (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ), repeat=width):
+        if len(out) >= ceiling:
+            # A ceiling below the configurations of even one bond still
+            # bounds the answer: returning two under a stated maximum of one
+            # is a record that claims a number no run honoured.
+            bounded = True
+            break
+        copy = Chem.Mol(mol)
+        for index, stereo in zip(flat[:width], choice):
+            set_double_bond(copy, index, stereo)
+        smiles = Chem.MolToSmiles(copy)
+        if smiles not in out:
+            out.append(smiles)
+    return out, bounded, width
+
+
+#: How many configurations one stereo proposal returns at most.
+MAX_STEREO_PRODUCTS = 16
+
+#: The two stereochemical operations, and what each does.
+STEREO_KINDS = {
+    "enumerate": "give every configuration to a double bond left unspecified",
+    "flip": "invert one specified double-bond configuration at a time",
+}
+
+#: The name prefix of the stereochemical family: ``stereo:<kind>``.
+STEREO_PREFIX = "stereo:"
+
+
+class StereoSource:
+    """Configuration as a mutation: ``stereo:enumerate`` and ``stereo:flip``.
+
+    The cheapest change this package can make to a molecule, and one the
+    other sources cannot make at all: the connectivity stays exactly as it is
+    and only the geometry about a double bond changes. It matters because the
+    properties this package searches for do not survive it -- measured on the
+    stilbene seed with the response chain of this package, the Z isomer of
+    the bridge answers beta_HRS 113.05 against the E isomer's 230.90.
+
+    ``enumerate`` is the archive case: an entry that arrives as a flat SMILES
+    is not one molecule but two, and this source says which two. ``flip``
+    is the search case: it offers the other configuration of a bond that has
+    one, so a loop can ask whether the isomer it was handed is the better of
+    the pair instead of assuming it.
+    """
+
+    #: What a space record adds for this source: the operation and its bound.
+    record_provenance: dict
+
+    def __init__(self, kind: str = "enumerate", *,
+                 max_products: int | None = None) -> None:
+        if kind not in STEREO_KINDS:
+            raise KeyError(f"no ChemDarwin stereo operation {kind!r}; "
+                           f"available: {sorted(STEREO_KINDS)}")
+        self.kind = kind
+        self.name = f"{STEREO_PREFIX}{kind}"
+        self.parents_wanted = 1
+        self.needs_data = None
+        self.max_products = (MAX_STEREO_PRODUCTS if max_products is None
+                             else int(max_products))
+        self.record_provenance = {"kind": self.kind,
+                                  "max_products": self.max_products}
+
+    def _flips(self, mol) -> list[tuple[str, str]]:
+        """Each specified double bond inverted once, with what was done."""
+        from rdkit import Chem
+
+        opposite = {Chem.BondStereo.STEREOE: Chem.BondStereo.STEREOZ,
+                    Chem.BondStereo.STEREOZ: Chem.BondStereo.STEREOE,
+                    Chem.BondStereo.STEREOTRANS: Chem.BondStereo.STEREOCIS,
+                    Chem.BondStereo.STEREOCIS: Chem.BondStereo.STEREOTRANS}
+        label = {Chem.BondStereo.STEREOE: "E", Chem.BondStereo.STEREOZ: "Z",
+                 Chem.BondStereo.STEREOTRANS: "trans",
+                 Chem.BondStereo.STEREOCIS: "cis"}
+        out: list[tuple[str, str]] = []
+        for bond in mol.GetBonds():
+            stereo = bond.GetStereo()
+            if stereo not in opposite:
+                continue
+            copy = Chem.Mol(mol)
+            if not set_double_bond(copy, bond.GetIdx(), opposite[stereo]):
+                continue
+            begin = bond.GetBeginAtomIdx() + 1
+            end = bond.GetEndAtomIdx() + 1
+            out.append((Chem.MolToSmiles(copy),
+                        f"{self.name}: {label[stereo]} to "
+                        f"{label[opposite[stereo]]} at the double bond "
+                        f"between atoms {begin} and {end}"))
+        return out
+
+    def propose(self, parents: Sequence[Candidate],
+                rng: random.Random) -> SourceOutcome:
+        from rdkit import Chem
+
+        if not parents:
+            return SourceOutcome(reason=f"{self.name}: no parent")
+        parent = parents[0].smiles
+        mol = Chem.MolFromSmiles(parent)
+        if mol is None:
+            return SourceOutcome(
+                reason=f"{self.name}: RDKit cannot read {parent!r}")
+        bounded = False
+        if self.kind == "enumerate":
+            flat = unspecified_double_bonds(mol)
+            products, bounded, configured = configurations(mol,
+                                                           self.max_products)
+            # What the rule says is what was DONE: under a bound only the
+            # first bonds are configured, and a rule that named every
+            # unspecified bond described work the product does not carry.
+            if configured >= len(flat):
+                did = (f"{len(flat)} unspecified double bond(s) given a "
+                       f"configuration")
+            else:
+                did = (f"{configured} of {len(flat)} unspecified double "
+                       f"bond(s) given a configuration, the rest left as "
+                       f"they were")
+            made = [(smiles, f"{self.name}: {did}") for smiles in products]
+        else:
+            made = self._flips(mol)
+            if len(made) > self.max_products:
+                made = made[:self.max_products]
+                bounded = True
+        canon_parent = canonical(parent) or parent
+        found: list[tuple[str, ...]] = []
+        seen: set[str] = set()
+        for smiles, rule in made:
+            canon = canonical(smiles)
+            if canon is None or canon == canon_parent or canon in seen:
+                continue
+            seen.add(canon)
+            found.append((canon, rule))
+        if not found:
+            if self.kind == "enumerate":
+                why = ("every double bond of it already carries a "
+                       "configuration")
+            else:
+                why = "it has no configured double bond to invert"
+            return SourceOutcome(
+                raw=len(made), bounded=bounded,
+                reason=f"{self.name}: {parent} is unchanged -- {why}")
+        return SourceOutcome(found=tuple(found), raw=len(made),
+                             bounded=bounded)
+
+class BricsSource:
+    """Both parents cut into BRICS pieces and reassembled: ``brics:build``.
+
+    The third published way this package offers to leave a seed: not a
+    curated rule, not one library piece grafted into one cut, but the parents
+    taken apart at the bonds medicinal chemistry breaks and built back up
+    from the pool. The rules are the published ones (Degen, Wagner, Lessel,
+    Rarey, *ChemMedChem* 3, 1503 (2008)) and the implementation is RDKit's
+    own ``rdkit.Chem.BRICS``: no second rule set appears here, and no
+    dependency is added.
+
+    What it reaches that the fragment source cannot: a product that keeps
+    NEITHER parent whole. Measured on the stilbene seed with its
+    dicyanovinyl mutant (2026-12-31): the pool is six pieces and the assembly
+    answers the donor directly on the dicyanovinyl acceptor, the biphenyl
+    homologues of both parents, and the seed itself.
+
+    CONFIGURATION is the catch, and the reason this source does more than
+    call RDKit. BRICS cuts the stilbene bridge into two alkene halves and
+    builds them back as ``C=C`` with no configuration at all, so the E and
+    the Z molecule would share one entry that no later reader could tell
+    apart -- and the two differ in exactly the properties this package
+    searches for. A product whose double bond came back unspecified is
+    therefore entered as its CONFIGURATIONS, each a molecule of its own, up
+    to :data:`MAX_BRICS_ISOMERS`; beyond that the proposal says it was
+    bounded.
+
+    The gate reference for an assembly is the first parent. A product built
+    from a shared pool descends from both, and "lost a protected group" has
+    no meaning against a pool; the first parent is the reading this source
+    declares, and a caller who needs more asks the forbidden half, which is
+    about what a product FORMS rather than what it kept.
+    """
+
+    #: What a space record adds for this source: the bounds it ran under.
+    record_provenance: dict
+
+    def __init__(self, kind: str = "build", *,
+                 max_products: int | None = None,
+                 max_isomers: int | None = None) -> None:
+        if kind not in BRICS_KINDS:
+            raise KeyError(f"no ChemDarwin BRICS operation {kind!r}; "
+                           f"available: {sorted(BRICS_KINDS)}")
+        self.kind = kind
+        self.name = f"{BRICS_PREFIX}{kind}"
+        self.parents_wanted = 2
+        self.needs_data = None
+        self.max_products = (MAX_BRICS_PRODUCTS if max_products is None
+                             else int(max_products))
+        self.max_isomers = (MAX_BRICS_ISOMERS if max_isomers is None
+                            else int(max_isomers))
+        self.record_provenance = {"kind": self.kind,
+                                  "max_products": self.max_products,
+                                  "max_isomers": self.max_isomers}
+
+    def propose(self, parents: Sequence[Candidate],
+                rng: random.Random) -> SourceOutcome:
+        from rdkit import Chem
+        from rdkit.Chem import BRICS
+
+        if len(parents) < 2:
+            return SourceOutcome(
+                reason=(f"{self.name}: an assembly needs two parents, got "
+                        f"{len(parents)}"))
+        first, second = parents[0].smiles, parents[1].smiles
+        pool: set[str] = set()
+        for smiles in (first, second):
+            mol = Chem.MolFromSmiles(smiles)
+            if mol is None:
+                return SourceOutcome(
+                    reason=f"{self.name}: RDKit cannot read {smiles!r}")
+            pool |= set(BRICS.BRICSDecompose(mol))
+        pieces = [Chem.MolFromSmiles(piece) for piece in sorted(pool)]
+        pieces = [piece for piece in pieces if piece is not None]
+        if len(pieces) < 2:
+            return SourceOutcome(
+                reason=(f"{self.name}: BRICS finds no bond it may cut in "
+                        f"{first} or {second}, so there is nothing to "
+                        f"reassemble"))
+        found: list[tuple[str, ...]] = []
+        seen: set[str] = set()
+        raw = 0
+        bounded = False
+        # scrambleReagents=False: the enumeration order is the pool order,
+        # which is sorted here, so the same two parents answer the same
+        # products in the same order on every machine.
+        for assembled in BRICS.BRICSBuild(pieces, scrambleReagents=False):
+            if len(found) >= self.max_products:
+                bounded = True
+                break
+            raw += 1
+            try:
+                assembled.UpdatePropertyCache(strict=False)
+                Chem.SanitizeMol(assembled)
+            except Exception:  # RDKit raises its own exception types
+                continue
+            # Read back through SMILES before anything is said about the
+            # product's stereochemistry: on the molecule the builder hands
+            # over, FindPotentialStereo answered nothing for the very bridge
+            # it had just rebuilt flat (measured 2026-12-31), and three
+            # products went into the space without a configuration.
+            assembled = Chem.MolFromSmiles(Chem.MolToSmiles(assembled))
+            if assembled is None:
+                continue
+            products, cut_short, _set = configurations(assembled,
+                                                       self.max_isomers)
+            bounded = bounded or cut_short
+            for product in products:
+                if len(found) >= self.max_products:
+                    # One assembly can answer several configurations, and the
+                    # outer check runs only between assemblies: without this,
+                    # a cap of 13 returned 14 products.
+                    bounded = True
+                    break
+                if product in (first, second) or product in seen:
+                    continue
+                seen.add(product)
+                rebuilt = Chem.MolFromSmiles(product)
+                if rebuilt is None:
+                    continue
+                # The pieces the product is made of, in the same BRICS
+                # vocabulary the pool is written in: what a chemist checks
+                # the assembly against.
+                rule = ("brics: "
+                        + " + ".join(sorted(BRICS.BRICSDecompose(rebuilt))))
+                found.append((product, rule, (first, second)))
+        if not found:
+            return SourceOutcome(
+                raw=raw, bounded=bounded,
+                reason=(f"{self.name}: {raw} assembly/assemblies of "
+                        f"{len(pieces)} piece(s) from {first} and {second} "
+                        f"made nothing new"))
+        return SourceOutcome(found=tuple(found), raw=raw, bounded=bounded)
+
+
+#: How many cut pairs one crossover proposal grafts at most. Both parents
+#: are offered every cut matched-pair analysis finds, so the pairs are the
+#: product of two cut lists -- 8 by 1 on the measured stilbene pair, but a
+#: large pair of parents reaches hundreds, and every pair costs a graft.
+#: Above this bound the pairs are DRAWN from the run's RNG rather than taken
+#: in iteration order, so a bounded proposal stays reproducible by seed.
+MAX_CROSSOVER_PAIRS = 200
+
+#: The crossover operations this package offers, and what each does. One
+#: for now; a swap of whole RING SYSTEMS belongs beside it under the same
+#: prefix and needs a cutter this one does not have (see the class).
+CROSSOVER_KINDS = {
+    "graph": "recombine two parents at one acyclic bond of each",
+}
+
+#: The name prefix of the crossover family: ``crossover:<kind>``.
+CROSSOVER_PREFIX = "crossover:"
+
+
+class CrossoverSource:
+    """Two parents recombined at their own bonds: ``crossover:graph``.
+
+    Every other source in this module proposes from ONE molecule. A loop
+    with only those walks away from its seed one group at a time and can
+    never put what two parents learned into one child, which is the half of
+    a genetic algorithm the benchmark literature measures every later
+    method against: the graph-based GA of Jensen, *Chem. Sci.* **10**, 3567
+    (2019) cuts two parents and recombines the halves, and on the usual
+    objectives it matches or beats the generative models of its time.
+
+    It writes no chemistry of its own and no second engine. The cut is
+    RDKit's matched-pair cutter and the graft is RDKit's ``molzip``, the
+    same two steps :class:`FragmentSource` takes --  what differs is where
+    the incoming piece comes from: not a curated library file but the OTHER
+    PARENT's own cut. The matched-pair size constraint therefore holds here
+    too (the piece that stays is larger than the piece replaced), which is
+    what keeps a child a recombination of its parents rather than a new
+    molecule that kept neither.
+
+    BOTH directions are proposed, which is the paper's two children: the
+    first parent keeping and the second donating, and the other way round.
+    Measured on 4-dimethylamino-4'-nitrostilbene with 1,4-dicyanobenzene
+    (2026-12-31): 6 products, 3 per direction, among them the seed with the
+    partner's nitrile in place of its nitro group (the published
+    acceptor-swap move) and 4-dimethylaminobenzonitrile, the partner
+    carrying the seed's donor.
+
+    Measured again on two parents the libraries had already improved -- the
+    seed with a dicyanovinyl acceptor (beta_HRS 373.07 in 1e-30 esu) and the
+    seed with a pyrrolidino donor (255.01): 24 children from the one pair, 4
+    of them above BOTH parents, the best at 705.73 -- parent one's vinylic
+    acceptor carrying parent two's nitro group, 1.9 times the better parent
+    and 3.1 times the seed. Against a weak partner (1,4-dicyanobenzene,
+    beta 0.00) the same source answered 6 children and none above the seed:
+    recombination earns its oracle calls between parents that are already
+    good, which is the selector's business and not this source's.
+
+    WHERE a piece may land can be declared, for the same measured reason the
+    fragment libraries declare it: 1 of those 6 products is the N-cyanamide
+    of the seed's dimethylamino donor, a molecule RDKit accepts and nobody
+    would make. The context is a SMARTS the kept parent's exposed atom must
+    match (``--source-data crossover:graph="[c]"`` for the ring positions
+    alone), and a SMARTS RDKit cannot read is refused at selection with the
+    text it was given.
+
+    NOT here: the ring crossover of the same paper, which cuts two bonds
+    INSIDE a ring and recombines the halves into a new ring. The cutter
+    this source reuses cuts acyclic bonds only, so a ring system is moved
+    whole or not at all; the ring-level operation is its own source with
+    its own guarantees, not a flag on this one.
+
+    The record names both parents of every product (the one that kept and
+    the one that donated), and the rule is the transformation itself --
+    what came out, what went in -- so a reader repeats the step by hand.
+    """
+
+    #: What a space record adds for this source: the filter it ran under.
+    record_provenance: dict
+
+    def __init__(self, kind: str = "graph", attach: str | None = None, *,
+                 max_cuts: int | None = None, min_kept: int | None = None,
+                 max_removed_fraction: float | None = None,
+                 max_pairs: int | None = None) -> None:
+        from .fragments import (MAX_CUTS, MAX_REMOVED_FRACTION,
+                                MIN_KEPT_HEAVY_ATOMS)
+        if kind not in CROSSOVER_KINDS:
+            raise KeyError(f"no ChemDarwin crossover {kind!r}; available: "
+                           f"{sorted(CROSSOVER_KINDS)}")
+        self.kind = kind
+        self.name = f"{CROSSOVER_PREFIX}{kind}"
+        self.parents_wanted = 2
+        self.needs_data = None
+        self.max_cuts = MAX_CUTS if max_cuts is None else int(max_cuts)
+        self.min_kept = (MIN_KEPT_HEAVY_ATOMS if min_kept is None
+                         else int(min_kept))
+        self.max_removed_fraction = (
+            MAX_REMOVED_FRACTION if max_removed_fraction is None
+            else float(max_removed_fraction))
+        self.max_pairs = (MAX_CROSSOVER_PAIRS if max_pairs is None
+                          else int(max_pairs))
+        self.attach_smarts = attach or None
+        self._attach = None
+        if self.attach_smarts is not None:
+            from rdkit import Chem
+            # Compiled HERE, at selection: a misspelt context must fail
+            # with the text the caller gave, before a build spends a cut on
+            # it, and compiling it per cut was measured to cost more than
+            # the chemistry on the fragment source.
+            self._attach = Chem.MolFromSmarts(self.attach_smarts)
+            if self._attach is None:
+                raise ValueError(
+                    f"{self.name}: RDKit cannot read the attachment context "
+                    f"{self.attach_smarts!r}")
+        self.record_provenance = {
+            "kind": self.kind,
+            "max_cuts": self.max_cuts,
+            "min_kept_heavy_atoms": self.min_kept,
+            "max_removed_fraction": self.max_removed_fraction,
+            "max_pairs": self.max_pairs,
+            "attach": self.attach_smarts,
+        }
+
+    def _piece(self, cut):
+        """The other parent's removed half, as a graftable fragment."""
+        from rdkit import Chem
+
+        from .fragments import Fragment, attachment_labels
+        mol = Chem.MolFromSmiles(cut.removed)
+        if mol is None:
+            return None
+        return Fragment(smiles=cut.removed, comment="", line_number=0,
+                        attachments=attachment_labels(mol))
+
+    def propose(self, parents: Sequence[Candidate],
+                rng: random.Random) -> SourceOutcome:
+        from .fragments import cut_attaches_to, cuts_of, graft
+
+        if len(parents) < 2:
+            return SourceOutcome(
+                reason=(f"{self.name}: crossover needs two parents, got "
+                        f"{len(parents)}"))
+        first, second = parents[0].smiles, parents[1].smiles
+        if first == second:
+            return SourceOutcome(
+                reason=(f"{self.name}: both parents are {first}; crossover "
+                        f"recombines two different molecules"))
+        cuts = {smiles: cuts_of(smiles, max_cuts=self.max_cuts,
+                                min_kept=self.min_kept,
+                                max_removed_fraction=self.max_removed_fraction)
+                for smiles in (first, second)}
+        if not cuts[first] and not cuts[second]:
+            return SourceOutcome(
+                reason=(f"{self.name}: no cut of {first} or {second} leaves "
+                        f"more than it removes"))
+        pairs: list[tuple[str, str, object, object]] = []
+        for keeper, donor in ((first, second), (second, first)):
+            keeps = cuts[keeper]
+            if self._attach is not None:
+                keeps = [cut for cut in keeps
+                         if cut_attaches_to(cut, self._attach)]
+            for cut in keeps:
+                for other in cuts[donor]:
+                    if other.arity == cut.arity:
+                        pairs.append((keeper, donor, cut, other))
+        if not pairs:
+            if self._attach is not None:
+                return SourceOutcome(
+                    reason=(f"{self.name}: no cut of {first} or {second} "
+                            f"exposes an atom this context attaches to "
+                            f"({self.attach_smarts})"))
+            return SourceOutcome(
+                reason=(f"{self.name}: the cuts of {first} and {second} "
+                        f"leave no two halves of the same arity"))
+        omitted = max(0, len(pairs) - self.max_pairs)
+        if omitted:
+            # Drawn, not truncated: taking the first N would make the
+            # products depend on the cutter's iteration order, which is
+            # neither the caller's choice nor reproducible as a sample.
+            # The number left out travels with the answer -- measured on a
+            # pair of substituted hexyl phenols, 1060 eligible pairs and
+            # 200 grafted, which a silent cap let a depth-one build report
+            # as a complete sweep.
+            pairs = rng.sample(pairs, self.max_pairs)
+        found: list[tuple[str, ...]] = []
+        seen: set[str] = set()
+        for keeper, donor, cut, other in pairs:
+            piece = self._piece(other)
+            if piece is None:
+                continue
+            product, _reason = graft(cut, piece)
+            if product is None or product in (first, second):
+                # A graft that is not a molecule, and a recombination that
+                # reproduced a parent, are both nothing new; ``raw`` counts
+                # them.
+                continue
+            if product in seen:
+                continue
+            seen.add(product)
+            # What came out and what went in, with the parent the piece
+            # came from: the step a chemist repeats by hand.
+            rule = f"{cut.removed} >> {other.removed}  # from {donor}"
+            found.append((product, rule, (keeper, donor)))
+        if not found:
+            return SourceOutcome(
+                raw=len(pairs), omitted=omitted,
+                reason=(f"{self.name}: {len(pairs)} recombination(s) of "
+                        f"{first} and {second} made nothing new"))
+        return SourceOutcome(found=tuple(found), raw=len(pairs),
+                             omitted=omitted)
+
+
 #: The string-level operations this package offers, and what each does.
 #: One for now; the family is a dict because the published method has a
 #: second half (the chemical PATH between two molecules by token
@@ -1333,6 +1949,9 @@ def source_names() -> list[str]:
     _ensure_operators_registered()
     return sorted([f"operator:{name}" for name in OPERATORS]
                   + [f"crem:{kind}" for kind in CREM_KINDS]
+                  + [f"brics:{kind}" for kind in BRICS_KINDS]
+                  + [f"stereo:{kind}" for kind in STEREO_KINDS]
+                  + [f"crossover:{kind}" for kind in CROSSOVER_KINDS]
                   + [f"selfies:{kind}" for kind in SELFIES_KINDS]
                   + [f"model:{kind}" for kind in MODEL_KINDS]
                   + [RULESET_PREFIX.rstrip(":") + ":<path>",
@@ -1387,6 +2006,21 @@ def get_source(name: str, data: dict[str, str] | None = None) -> Source:
                 if error:
                     raise ValueError(error)
             return source
+    if name.startswith(STEREO_PREFIX):
+        kind = name.split(":", 1)[1]
+        if kind in STEREO_KINDS:
+            return StereoSource(kind)
+    if name.startswith(BRICS_PREFIX):
+        kind = name.split(":", 1)[1]
+        if kind in BRICS_KINDS:
+            return BricsSource(kind)
+    if name.startswith(CROSSOVER_PREFIX):
+        kind = name.split(":", 1)[1]
+        if kind in CROSSOVER_KINDS:
+            # The data value of this family is a SMARTS, not a path: the
+            # context the kept parent's exposed atom must match. An
+            # unreadable one raises here, at selection, with its text.
+            return CrossoverSource(kind, (data or {}).get(name))
     if name.startswith(SELFIES_PREFIX):
         kind = name.split(":", 1)[1]
         if kind in SELFIES_KINDS:
@@ -1620,6 +2254,12 @@ def _absorb(space: Space, row: dict, source: Source,
     stops on it, so a capped space never half-fills another round.
     """
     stats = space.per_source[source.name]
+    # What the source itself left out, before anything is said about what
+    # it found: a bounded source answers products AND an omission, and the
+    # omission is what keeps the record from reading as a complete sweep.
+    stats["omitted"] += int(getattr(outcome, "omitted", 0) or 0)
+    if getattr(outcome, "bounded", False):
+        stats["bounded"] = True
     if not outcome.found:
         _note_refusal(stats, outcome.reason)
         row["refused"] += 1
@@ -1643,7 +2283,20 @@ def _absorb(space: Space, row: dict, source: Source,
             # product is NOT counted as proposed: it never became a
             # candidate the space considered, the same reading the
             # unreadable-SMILES refusal above has.
-            blocked = gate.refusal(parents[0].smiles, canon)
+            #
+            # The reference is the parent THIS product was grown from, as
+            # the source named it, not the molecule whose expansion the
+            # proposal belongs to. A source that recombines two parents
+            # proposes products on both sides of the pair in one answer:
+            # with the frontier molecule as the fixed reference, every
+            # product grown from the partner was measured against a
+            # molecule it does not descend from, and a protected group the
+            # partner never carried could not be lost. Measured on the
+            # stilbene/dicyanobenzene pair (2026-12-31): with the nitro
+            # group protected, 3 of the 6 recombinations were refused from
+            # one side of the pair and entered the space from the other.
+            blocked = gate.refusal(contributors[0] if contributors
+                                   else parents[0].smiles, canon)
             if blocked is not None:
                 stats["blocked"] += 1
                 _note_refusal(stats, blocked)
@@ -1776,6 +2429,7 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         rounds=[],
         per_source={s.name: {"proposed": 0, "new": 0, "rediscovered": 0,
                              "refused": 0, "blocked": 0, "over_cap": 0,
+                             "omitted": 0, "bounded": False,
                              "examples": [],
                              "provenance": dict(
                                  getattr(s, "record_provenance", None) or {})}
@@ -1837,6 +2491,12 @@ def build_space(seeds: Sequence[str], sources: Sequence[Source],
         space.rounds.append(row)
         if space.stopped:
             break
+    if any(stats.get("omitted") or stats.get("bounded")
+           for stats in space.per_source.values()):
+        # A SOURCE that left combinations out makes the build incomplete
+        # exactly as a sampling strategy does: the shells were whole, the
+        # proposals inside them were not.
+        sampled = True
     if not space.stopped:
         # "sampled" outranks "depth_reached": a space that drew fewer
         # molecules than its shells held stopped incomplete even though
