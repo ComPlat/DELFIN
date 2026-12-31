@@ -10,9 +10,10 @@ Checks (each individually fault-isolated — a crashing check never breaks
 the answer):
 
 1. SECRET REDACTION (mutating).  High-precision patterns for credential
-   material — AWS access keys, PEM private-key blocks, GitHub / Slack
-   tokens, ``Bearer`` header tokens, and generic ``api_key/token/password``
-   assignments whose value looks high-entropy.  The sensitive substring is
+   material — AWS access keys, PEM private-key blocks, GitHub / GitLab /
+   Slack tokens, ``Bearer`` header tokens, bare JSON Web Tokens, generic
+   ``api_key/token/password`` assignments whose value looks high-entropy,
+   and short ``password=/passwd:/pwd=`` values a person chose.  The sensitive substring is
    replaced by ``[redacted:<kind>]`` and a finding is recorded.  Precision
    over recall: ordinary hex content hashes (git SHAs, sha256 sums), DOIs
    and chemical formula strings (SMILES) must NEVER be touched — they carry
@@ -69,6 +70,23 @@ _GITHUB_TOKEN = re.compile(
 
 _SLACK_TOKEN = re.compile(r"\bxox[bpars]-[A-Za-z0-9\-]{10,}\b")
 
+# GitLab tokens carry a type prefix: personal / project / group access
+# (glpat-), deploy (gldt-), runner (glrt-), pipeline trigger (glptt-), SCIM
+# (glsoat-), feed (glft-). The prefix is specific enough to need no entropy
+# check, like the GitHub one above.
+_GITLAB_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_\-])gl(?:pat|dt|rt|ptt|soat|ft|cbt|imt)-[A-Za-z0-9_\-]{20,}")
+
+# A JSON Web Token: three base64url parts, the first two JSON objects, so
+# both start with ``eyJ`` (``{"``). A bare one (a log line, a pasted cookie,
+# ``Authorization`` without ``Bearer``) carried no key name or prefix any
+# rule above anchors on. The third part may be empty (``alg: none``).
+# Both parts are required: a lone ``eyJ...`` header names no token. The
+# lookbehind (not ``\b``) starts a match only where a base64url run starts,
+# so ``eyJ-eyJ-...`` is one pass, not one rescan per ``-`` (linear time).
+_JWT = re.compile(
+    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*")
+
 # Provider API keys in their own vendor-prefixed shape. The assignment
 # rule below only fires when a KEY NAME precedes the value, so a key that
 # simply appears in a traceback, a curl echo or an error body -- which is
@@ -111,8 +129,28 @@ _ASSIGNMENT = re.compile(
 # A password inside a URL (``scheme://user:password@host``) and a .netrc
 # line (``machine h login u password p``). Neither has a key name the
 # assignment rule anchors on; both were missed (security review 2026-09-16).
-_URL_PASSWORD = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@")
+# The scheme is read once per run of scheme characters, from where the run
+# starts: ``\b[a-z][a-z0-9+.\-]*://`` tried every word start inside a run
+# like ``a.a.a.`` and rescanned the rest of it (40 s for 100 KB of tool
+# output). Every start inside one run reaches the same ``://``, so the
+# password is the same; the lookahead only asks that the run holds a start
+# the old spelling took (a letter at a word boundary), and being a
+# lookahead it is not retried. The scheme has no length bound: a bound
+# missed the password behind a long run with no separator in it.
+_URL_PASSWORD = re.compile(
+    r"(?i)(?<![a-z0-9+.\-])(?=\b[a-z]|[a-z0-9+.\-]*?[+.\-][a-z])"
+    r"[a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@")
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
+
+# A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.
+# The assignment rule above wants 16 characters, which a human-chosen
+# password rarely has (``password=hunter2x`` passed). Precision comes from
+# the value, :func:`_plausible_password`: a path (``PWD=/work``), a shell or
+# template expansion (``$X``, ``${X}``, ``<pw>``), a call, an attribute
+# (``args.password``) or a placeholder (``****``) is not one.
+_SHORT_PASSWORD = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:password|passwd|passwort|pwd)\b[\"']?\s*[:=]\s*[\"']?"
+    r"([^\s\"'`,;|<>(){}\[\]\\]{6,128})")
 
 # Pure-hex strings of standard digest lengths are content hashes
 # (md5 / git sha1 / sha256), not credentials.
@@ -141,6 +179,37 @@ def _plausible_secret(value: str) -> bool:
     return True
 
 
+_NOT_A_PASSWORD = re.compile(
+    r"[/~.$%\\]|\[redacted:|(.)\1{3}"       # path, expansion, placeholder
+    r"|.*\.[A-Za-z_]\w*$"                   # attribute: args.password
+    r"|(?i:none|null|true|false|required|optional|example|changeme|"
+    r"secret|password\w*|xxx+|\*+|str|string|bytes|getpass\w*)\??$")
+
+
+def _plausible_password(value: str) -> bool:
+    """True when ``value`` reads as a password a person chose: two of the
+    four character classes, and none of the shapes that name one instead
+    (a path, an expansion, an attribute, a type, a placeholder). The
+    underscore is no class of its own: ``requires_password`` and
+    ``OTHER_SECRET`` are identifiers in code, not passwords."""
+    if _NOT_A_PASSWORD.match(value):
+        return False
+    # Letters only is a name in code, not a chosen password: an identifier
+    # (``newPassword``, ``hashedPw``), a type (``SecretStr``, ``Unicode``)
+    # or a lowercase YAML tag (``!vault``). Measured on pydantic,
+    # SQLAlchemy, jupyter_server and a notebook bundle (1,084 files): 16 of
+    # the rule's 17 hits there (the last, a dotted module path). The cost:
+    # a password of letters only (``IAmSensitive``) is no longer caught.
+    if value.isalpha() or (value[:1] == "!" and value[1:].isalpha()
+                           and value[1:].islower()):
+        return False
+    classes = sum((any(c.islower() for c in value),
+                   any(c.isupper() for c in value),
+                   any(c.isdigit() for c in value),
+                   any(not c.isalnum() and c != "_" for c in value)))
+    return classes >= 2
+
+
 def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
             *, group: int = 0, validate: bool = False) -> str:
     """Replace each match (or match ``group``) with ``[redacted:<kind>]``,
@@ -152,7 +221,10 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
             findings.append({"check": "secret_redaction", "detail": kind})
             return f"[redacted:{kind}]"
         candidate = m.group(group)
-        if validate and not _plausible_secret(candidate):
+        if validate == "password":
+            if not _plausible_password(candidate):
+                return whole
+        elif validate and not _plausible_secret(candidate):
             return whole
         findings.append({"check": "secret_redaction", "detail": kind})
         s, e = m.span(group)
@@ -177,6 +249,12 @@ _SECRET_CHECKS: list[tuple[re.Pattern, str, int, bool]] = [
     (_ASSIGNMENT, "credential-assignment", 2, True),
     (_URL_PASSWORD, "url-password", 1, False),
     (_NETRC_PASSWORD, "netrc-password", 1, False),
+    # After the rules whose kinds the tests and the findings already name
+    # (a ``Bearer eyJ...`` stays a bearer-token, ``token=eyJ...`` an
+    # assignment): these catch what none of them anchors on.
+    (_GITLAB_TOKEN, "gitlab-token", 0, False),
+    (_JWT, "jwt", 0, False),
+    (_SHORT_PASSWORD, "password", 1, "password"),
 ]
 
 
@@ -580,11 +658,27 @@ def run_output_guards(text: str, *, config: dict | None = None) -> GuardResult:
                        changed=guarded != text)
 
 
+#: Home directory names that name nobody: the placeholders a document
+#: uses on purpose (``user``, ``you``, ``username``, ``me``), the CI runner's
+#: account (``runner``) and the Pi's service account (``delfin``). The one
+#: list: ``.github/ci/pr_hygiene.py`` reads it from this file, and the
+#: ``~<name>/`` rule below skips it.
+HOME_PLACEHOLDERS = ("user", "you", "runner", "username", "me", "delfin")
+
 #: A path that points inside somebody's home directory. Three layouts:
 #: Linux, macOS, and the parallel filesystems that put a site prefix in
 #: front of it (``/pfs/<store>/home/<group>/<account>``).
 _HOME_PATH_RE = re.compile(
     r"(?:/home/|/Users/|/pfs/[\w.\-]+/home/)[\w.\-]+(?:/[\w.\-]+)*"
+    # Windows (``C:\Users\<name>``, also JSON-escaped ``\\``), the shell's
+    # ``~<name>/`` home of a named account (a bare ``~/`` names nobody),
+    # and the same home paths percent-encoded in a URL (``%2Fhome%2F``).
+    # The name starts with a word character (``C:\Users\...`` is a
+    # placeholder), and ``~chars/4`` -- prose for "about" -- is not a home.
+    r"|\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)\w[\w.\-]*(?:(?:\\{1,2}|/)[\w.\-]+)*"
+    r"|(?<![\w~/.\-])~(?!(?:" + "|".join(HOME_PLACEHOLDERS) + r")/)"
+    r"[A-Za-z_][\w.\-]*(?=/(?!\d+\b))(?:/[\w.\-]+)*"
+    r"|(?i:%2F(?:home|Users)%2F)\w[\w.\-]*(?:(?i:%2F)[\w.\-]+)*"
 )
 
 #: Below this, a name is not distinctive enough to be worth refusing over.

@@ -284,20 +284,19 @@ def _option_value(args: list[str], name: str) -> Optional[str]:
 def _this_members_branch() -> str:
     """The branch ref of the member this process runs in, or "".
 
-    ``DELFIN_AGENT_LABEL`` is ``"<run>/<member>"`` (attribution.py:90) and
-    ``wave._launch`` starts every member's worktree on ``wave/<run>/<tid>``
-    (wave.py:898). Outside a member both are absent and this returns ""."""
+    ``DELFIN_AGENT_LABEL`` is ``"<run>/<member>"`` (attribution.py:90);
+    ``wave._launch`` also sets the member's own ref (``member_refs.ENV``):
+    ``wave/<run>/<tid>/head`` for a run on the per-member layout, else the
+    old ``wave/<run>/<tid>`` (``swarm.member_refs``). Outside a member both
+    are absent and this returns ""."""
     import os
 
     try:
         from .attribution import ENV_LABEL
     except Exception:                       # pragma: no cover - import cycle
         ENV_LABEL = "DELFIN_AGENT_LABEL"
-    label = str(os.environ.get(ENV_LABEL) or "").strip()
-    run, _, member = label.partition("/")
-    if not run or not member:
-        return ""
-    return f"refs/heads/wave/{run}/{member}"
+    from .swarm.member_refs import own_ref_from_env
+    return own_ref_from_env(str(os.environ.get(ENV_LABEL) or "").strip())
 
 
 def _another_members_branch_refusal(ref: str) -> str:

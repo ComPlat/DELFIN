@@ -9355,12 +9355,10 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
        a shell-executing MCP tool runs REMOTELY and would otherwise
        bypass the native gate entirely;
     3. the registry call, with the agent session id riding in the
-       request rather than the spawn, and the result wrapped as
-       UNTRUSTED. That wrap stays for DELFIN's own servers too: a tool
-       DESCRIPTION is this repository's text (see
-       ``mcp_client.advertised_description``), and a RESULT is data
-       about the world -- a calculation's output, a file, a search
-       answer -- whoever served it;
+       request rather than the spawn, and the result -- or the error it
+       raised, which may quote the server -- wrapped as UNTRUSTED, for
+       DELFIN's own servers too: a RESULT is data about the world (a
+       calculation's output, a file, a search answer), whoever served it;
     4. the post-tool hooks, audit included, on the base name.
     """
     base = (name.rsplit("__", 1)[-1]
@@ -9399,7 +9397,9 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                     payload = _reg.call(name, arguments, agent_session_id=sid)
                 result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
-            result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
+            from . import untrusted
+            result = json.dumps({"error": "MCP dispatch failed: "
+                                 + untrusted.quoted("MCP dispatch", exc)})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
 
@@ -31044,11 +31044,11 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     """Binds narrowing the shared git directory for a SWARM MEMBER: `git
     worktree prune` in any spelling unregistered the hidden worktrees
     (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
-    its branch's ``refs/heads/wave/<run>/`` and reflogs (git renames a lock
-    beside the ref). Each sibling ref and reflog there is held read-only over
-    itself (RT-36; renaming onto a mount point is EBUSY), a packed-only one
-    unpacked first. Own branch: the harness's label, not HEAD. Fails closed
-    to the read-only common directory; never raises."""
+    its own ref's directory (``member_refs``) + reflogs (git renames a lock
+    beside the ref). Held read-only over itself: each sibling ref and reflog
+    there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
+    first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own
+    branch: the harness's label, not HEAD. Fails closed (common dir ro)."""
     if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
@@ -31056,7 +31056,7 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
         return []
     args = ["--ro-bind", common, common]
     try:
-        writable, held = [str(Path(common) / "objects"), git_dir], []
+        writable, held = [str(Path(common) / "objects"), git_dir], [f"{git_dir}/locked"]
         from .reversibility import _this_members_branch
         ref = _this_members_branch()
         if not ref:
@@ -31086,8 +31086,8 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
         # The worktree's .git file names its git directory for git outside
         # the cage too: held, so no copy of the member's own is named there.
         top = Path(workspace).resolve()
-        dot = next((d / ".git" for d in (top, *top.parents) if (d / ".git").exists()), None)
-        held += [str(dot)] if dot and dot.is_file() else []
+        tip = next((d for d in (top, *top.parents) if safe_git.is_checkout(d)), None)
+        held += [str(tip / ".git")] if tip and (tip / ".git").is_file() else []
         for w in writable:
             args += ["--bind-try", w, w]
         for h in held:
@@ -35317,7 +35317,7 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
-                _silent = _SilentRoundProgress(_round_t0)
+                _silent, _uhw = _SilentRoundProgress(_round_t0), _usage.StreamUsage()
                 try:
                     for chunk in _chunks_with_ticks(stream, _tick_s):
                         _say = _silent.due(time.monotonic(), _round_out)
@@ -35327,13 +35327,13 @@ class OpenAIClient(_BaseClient):
                             continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
-                        if chunk.usage:
-                            _total_in += chunk.usage.prompt_tokens or 0
-                            _round_in += chunk.usage.prompt_tokens or 0
-                            _total_out += chunk.usage.completion_tokens or 0
-                            _total_cached += _cached_tokens_of(chunk.usage)
-                            _round_out += chunk.usage.completion_tokens or 0
-                            _round_cached += _cached_tokens_of(chunk.usage)
+                        _di, _do, _dc = _uhw.step(chunk.usage, _cached_tokens_of)
+                        _total_in += _di
+                        _round_in += _di
+                        _total_out += _do
+                        _total_cached += _dc
+                        _round_out += _do
+                        _round_cached += _dc
 
                         if not chunk.choices:
                             continue
@@ -36411,7 +36411,6 @@ class OpenAIClient(_BaseClient):
                                           _redacted, cap=_cap_here, label="tool_result"))
                     # The cut is judged on the result itself, before the
                     # fence adds its lines.
-                    _cut_len = len(context_result)
                     _seen_text = context_result
                     if _fence_this:
                         context_result = _result_fence.fence(
@@ -36449,8 +36448,8 @@ class OpenAIClient(_BaseClient):
                         # is why nobody would notice, and written verbatim
                         # to a group-readable file that gets shipped.
                         tool_output=_ui_preview,
-                        output_truncated=(_cut_len != len(_redacted)
-                                          or _tool_cut),
+                        output_truncated=_tool_cut or _result_fence.was_cut(
+                            _seen_text, _redacted, _cap_here if _fence_this else None),
                         output_chars=len(_redacted),
                         output_notes=_result_notes,
                         seen_text=_seen_text,

@@ -25,8 +25,9 @@ from pathlib import Path
 
 import pytest
 import test_a_member_cannot_write_its_own_worktree_config as _base
-from conftest import requires_a_working_sandbox
+from conftest import requires_a_cage_layer, requires_a_working_sandbox
 
+from delfin.agent.shell_sandbox import _landlock_functional
 from delfin.agent.swarm import wave
 
 #: The throwaway repository with a member's worktree, and its cage.
@@ -412,9 +413,7 @@ def _record_beside_the_worktree(world, monkeypatch):
     return world["own"].parent / f".{tid}.git_made.json"
 
 
-@requires_a_working_sandbox
-@pytest.mark.parametrize("cage", ["bwrap", "landlock"])
-def test_no_cage_writes_the_record(world, monkeypatch, cage):
+def _no_cage_writes_the_record(world, monkeypatch, cage):
     """bubblewrap and Landlock give a member its worktree, not the run
     directory that holds it and the record (Seatbelt has the same write
     roots: ``api_client._seatbelt_argv``)."""
@@ -422,8 +421,6 @@ def test_no_cage_writes_the_record(world, monkeypatch, cage):
     from delfin.agent import shell_sandbox
     path = _record_beside_the_worktree(world, monkeypatch)
     before = path.read_bytes()
-    if cage == "landlock" and not shell_sandbox._landlock_functional():
-        pytest.skip("no Landlock on this host")
     n = f"../{path.name}"
     cmd = (f"printf y > inside; printf x > {n}; printf x > {n}.new; "
            f"mv -f {n}.new {n}; rm -f {n}; ln -sf /etc/passwd {n}; "
@@ -439,6 +436,19 @@ def test_no_cage_writes_the_record(world, monkeypatch, cage):
     assert (world["own"] / "inside").exists(), run.stderr   # the cage ran it
     assert path.read_bytes() == before and not path.is_symlink()
     assert path.stat().st_nlink == 1        # no second name to write it through
+
+
+@requires_a_working_sandbox
+def test_no_bwrap_cage_writes_the_record(world, monkeypatch):
+    _no_cage_writes_the_record(world, monkeypatch, "bwrap")
+
+
+# Landlock through the census decorator: where a cage is promised (CI) a
+# host without Landlock fails here instead of skipping.
+@requires_a_working_sandbox
+@requires_a_cage_layer(_landlock_functional(), "Landlock")
+def test_no_landlock_cage_writes_the_record(world, monkeypatch):
+    _no_cage_writes_the_record(world, monkeypatch, "landlock")
 
 
 def test_a_record_of_another_worktree_is_not_used(world, tmp_path, monkeypatch):

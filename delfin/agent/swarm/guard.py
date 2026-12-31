@@ -68,7 +68,8 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               host_headroom, stall_reader, startable, wave, worktree_config)
+               host_headroom, ref_guard, stall_reader, startable, wave,
+               worktree_config)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1247,7 +1248,16 @@ def _tick(start_tasks: bool) -> dict:
                 rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
-        # What a Landlock cage cannot hold: a live member's config.worktree.
+        # What the Landlock cage cannot hold, checked outside it (ref_guard):
+        # before the stage, so a held member is neither resumed nor final.
+        try:
+            rd["ref_holds"] = ref_guard.check_run(     # state re-read: a start just ran
+                run, live={m["id"] for m in everyone if m["run"] == run})
+        except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
+            rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        # ... and a live member's config.worktree and git files (worktree_config),
+        # after ref_guard: a repointed registration is held by ref_guard first,
+        # then its recorded bytes are put back here.
         try:
             rd["config_planted"] = worktree_config.check_run(
                 run, state.get("agents") or {}, {m["id"] for m in everyone if m["run"] == run},
@@ -1809,6 +1819,8 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> 
                             "why": str(did.get("held") or "")[:300],
                             "hold_store": str(did.get("hold_store") or "")[:300],
                             "stopped": bool(did.get("stopped")),
+                            # A ROT pause holds places without a hold (2026-12-30).
+                            "host": host_headroom.tick_note(did.get("host_headroom")),
                             "stalls": did.get("stalls") or 0,
                             "friction": (did.get("friction") or {}).get("appended", 0)}))
         except Exception as exc:

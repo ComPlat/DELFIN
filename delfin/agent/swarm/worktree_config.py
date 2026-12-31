@@ -47,6 +47,7 @@ import os
 import time
 from pathlib import Path
 
+from .. import state_file
 from . import wave
 
 #: What a ``.git`` that names no git directory the harness made is set to:
@@ -115,10 +116,10 @@ def record(run: str, tid: str, wt, admin: Path | None = None,
     if admin is None:
         return None
     rec = _snapshot(wt, admin, want)
-    path = _record_file(run, tid)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(rec, indent=1))
-    os.replace(tmp, path)
+    # One regular file with one link (``_recorded`` reads no other), never
+    # seen half-written: the package's one atomic JSON write.
+    state_file.write_json_atomic(_record_file(run, tid), rec, indent=1,
+                                 ensure_ascii=True)
     return rec
 
 

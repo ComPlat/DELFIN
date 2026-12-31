@@ -156,7 +156,7 @@ QM_OUTPUT_SIGNATURES = (
     r"^\s*\* O\s+R\s+C\s+A\s+\*$",
     r"ORCA\s+TERMINATED\s+NORMALLY",
     r"^\s*ORCA\s+terminated\s+normally",
-    r"Program\s+Version\s+6\.\d+\.\d+\s+-\s+RELEASE",
+    r"Program\s+Version\s+\d+\.\d+\.\d+\s+-\s+RELEASE",  # any major
     r"^\s*\* Host name:",
     r"^\s*\* Working dir\.:",
     r"^\|\s*\d+>",
