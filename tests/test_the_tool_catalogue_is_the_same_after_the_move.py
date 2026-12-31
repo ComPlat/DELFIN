@@ -91,12 +91,19 @@ PINNED_NAMES_SHA256 = (
 # reads PDFs; both descriptions were shortened so that the catalogue stays
 # within the budgets of tests/test_tool_schema_budget.py. Measured: estimate
 # 12,168 -> 12,170, report total 12,078 -> 12,080; count and names unmoved.
+# Re-taken 2026-12-31. THE DELIBERATE CAUSE: the catalog-level `reason` field.
+# Every ACTING tool's schema (55 of 98) gains one `reason` string property at
+# the catalogue tail (delfin/agent/reason_field.py), and the three hand-made
+# copies were removed, so the review/approval path shows a call's purpose for
+# every acting tool. Measured on the built tree: estimate 12,170 -> 12,543,
+# report total 12,080 -> 12,459; the tool COUNT (98) and the name order are
+# unmoved, so PINNED_NAMES_SHA256 is untouched.
 PINNED_BLOB_SHA256 = (
-    "5d779e67c07371f229d40c5d1251c71441c1ee83bdcc8fc88c2c0ee063fda3fe")
-PINNED_ESTIMATE = 12170
+    "e428a6f8231b94acee4547cf12ebd0aba73f6415527e81a784df861533c280a2")
+PINNED_ESTIMATE = 12543
 PINNED_REPORT_SHA256 = (
-    "3ca7420a15b423975598beb9f3e6076899c1ec21af5541052bb907416d531357")
-PINNED_REPORT_TOTAL_TOKENS = 12080
+    "f85ed9411f636203a0a792d41a38d13e4ab70e9eb22cea689da416354d58e2b4")
+PINNED_REPORT_TOTAL_TOKENS = 12459
 
 
 def _names_sha256() -> str:
