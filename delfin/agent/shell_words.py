@@ -178,7 +178,7 @@ def _heredoc_delimiter(text: str, i: int):
 
 def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
                      body: bool = False,
-                     depth: int = 0) -> tuple[str, list, list, int]:
+                     nesting: int = 0) -> tuple[str, list, list, int]:
     """``(outer, runs, docs, end)`` for *text* read from *i*.
 
     ``outer`` is the text with every command substitution the shell runs
@@ -199,7 +199,7 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
     then splits the outer text into commands. A ``$(`` that never closes
     takes the rest of the text as its body (fail closed). Nesting deeper
     than :data:`_MAX_NESTING` raises :class:`_Unread`."""
-    if depth > _MAX_NESTING:
+    if nesting > _MAX_NESTING:
         raise _Unread("command substitutions nest too deep")
     out: list[str] = []
     runs: list[str] = []
@@ -221,7 +221,7 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             continue
         if text.startswith("$(", i):
             end = _scan_expansions(text, i + 2, closing=True,
-                                   depth=depth + 1)[3]
+                                   nesting=nesting + 1)[3]
             closed = text[end - 1:end] == ")" and end > i + 2
             runs.append(text[i + 2:end - 1] if closed else text[i + 2:])
             out.append(SUBSTITUTED)
@@ -284,7 +284,7 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
                 docs.append((doc, quoted))
                 if not quoted:
                     runs.extend(_scan_expansions(doc, body=True,
-                                                 depth=depth)[1])
+                                                 nesting=nesting)[1])
                 i = stop
             pending = []
             continue

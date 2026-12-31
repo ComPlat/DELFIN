@@ -94,6 +94,7 @@ HIDDEN = [
     ">/dev/null git branch origin/main",
     "if true; then git branch origin/main; fi",
     "cat <<EOF | bash\n`echo git` branch origin/main\nEOF",
+    "> /dev/null git branch origin/main",
 ]
 
 
@@ -129,6 +130,8 @@ CONTROLS = [
     "of the work (see `ref_shadow`).\nEOF\ngit status --porcelain",
     "x=\"$(cat <<'EOF'\nit's (a) \"quoted\" `word` push\nEOF\n)\"; echo \"$x\"",
     "$EDITOR a.txt",
+    "$PYTHON -c 'print(1)'",
+    "cat > note.md <<'EOF'\n`x` branch origin/main\nEOF",
 ]
 
 
@@ -290,3 +293,49 @@ def test_a_long_line_is_read_in_bounded_time(member_repo):
         words = _command_words(line)
         assert time.monotonic() - t0 < 5, len(line)
         assert ["gh", "auth", "token"] in words
+
+
+#: Arguments the shell decides that name a ref-writing act only as one of
+#: the probes (``_PROBES``) beyond the base's own name.
+PROBED = [
+    "f=--force; git push origin $f",
+    "s=+HEAD:refs/heads/main; git push origin $s",
+    "a=expire; git reflog $a --all",
+    "gi? branch origin/main",          # a glob the shell may expand to git
+    "git bra?ch origin/main",
+]
+
+
+@pytest.mark.parametrize("cmd", PROBED)
+def test_a_dynamic_argument_is_read_as_every_probe(member_repo, cmd):
+    assert R.git_history_refusal(cmd), cmd
+
+
+def _walk(cmd):
+    return W._quote_aware_commands(cmd)
+
+
+def test_the_walk_reads_quotes_comments_and_bodies_as_the_shell_does():
+    """The walk's own reading, without the line split's commands: what it
+    takes for a command and what it leaves as text."""
+    gh = ["gh", "auth", "token"]
+    # A backslash is literal inside '...': the substitution after it runs.
+    assert (["echo", "\\", "`...`"], ()) in _walk("echo '\\' $(gh auth token)")
+    # A $( that never closes takes the rest as its body, whole.
+    assert (gh, ()) in _walk("echo $(gh auth token")
+    # An escaped backtick does not close a backtick substitution.
+    assert (["printf", "`"], ()) in _walk("echo `printf \\``; gh auth token")
+    # Nothing in a comment runs, and no quote or backtick opens in one.
+    assert (gh, ()) in _walk("echo hi # `it's\ngh auth token")
+    # A backslash quotes the delimiter: the body is data and runs nothing.
+    assert (gh, ()) not in _walk("cat <<\\EOF\n$(gh auth token)\nEOF")
+    assert (gh, ()) in _walk("cat <<EOF\n$(gh auth token)\nEOF")
+
+
+def test_nesting_past_the_cap_is_given_up_not_recursed():
+    # The padding keeps the line inside the work budget: the cap decides.
+    deep = "$(" * (W._MAX_NESTING + 2) + ")" * (W._MAX_NESTING + 2)
+    with pytest.raises(W._Unread):
+        _walk("echo " + "x" * 20_000 + " " + deep)
+    ok = "$(" * W._MAX_NESTING + "gh auth token" + ")" * W._MAX_NESTING
+    assert (["gh", "auth", "token"], ()) in _walk("echo " + "x" * 20_000 + ok)
