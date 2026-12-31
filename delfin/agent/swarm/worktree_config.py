@@ -123,8 +123,10 @@ def record(run: str, tid: str, wt, admin: Path | None = None,
 
 
 def _recorded(run: str, tid: str, wt: str) -> dict | None:
+    path = _record_file(run, tid)
     try:
-        rec = json.loads(_record_file(run, tid).read_text())
+        # One name only: a second (a hard link) is one it could be written by.
+        rec = json.loads(path.read_text()) if path.lstat().st_nlink == 1 else None
     except (OSError, ValueError):
         return None
     ok = isinstance(rec, dict) and rec.get("worktree") == wt and rec.get("admin")
@@ -168,29 +170,35 @@ def _harness_git_dir(wt: str, common: Path) -> Path | None:
 
 def _first_record(run: str, tid: str, wt: str, common: Path | None) -> dict | None:
     """The record of a member launched before records existed, written once
-    from :func:`_harness_git_dir`: each file that does not lead git there
-    gets the bytes git writes. Where no git directory is the worktree's and its ``.git``
-    names one git would use, a record (not kept) that puts there a path git
-    finds no repository in."""
+    from :func:`_harness_git_dir`: each file that does not lead git there,
+    or is no plain file, gets the bytes git writes. Where no git directory
+    is the worktree's and its ``.git`` names one git would use, a record
+    (not kept) that puts there a path git finds no repository in. Without
+    the run's repository, the files as they are (not kept)."""
     gd = _harness_git_dir(wt, common) if common else _git_dir(wt)
     named = _git_dir(wt)
     if gd is None:
         if common and named is not None and named.exists():
             return {"admin": _NOWHERE, "files": {".git": f"gitdir: {_NOWHERE}\n"}}
         return None
-    want = {}
-    if named is None or named.resolve() != gd.resolve():
-        want[".git"] = f"gitdir: {gd}\n".encode()
+    if not common:
+        # The worktree's own .git placed it, the member's to choose: nothing
+        # is written there, and nothing kept.
+        return _snapshot(wt, gd)
+    from .. import git_config_watch as watch
     try:
         led = (gd / (gd / "commondir").read_text(errors="replace").strip()).resolve()
     except OSError:
         led = None
-    if common and led != common:
-        want["commondir"] = f"{os.path.relpath(common, gd)}\n".encode()
-    if _names(gd) != Path(wt).resolve() / ".git":
-        want["gitdir"] = f"{Path(wt).resolve() / '.git'}\n".encode()
-    # Without the run's repository the worktree's own .git placed it: not kept.
-    return record(run, tid, wt, gd, want) if common else _snapshot(wt, gd, want)
+    git_writes = {".git": f"gitdir: {gd}\n", "commondir": f"{os.path.relpath(common, gd)}\n",
+                  "gitdir": f"{Path(wt).resolve() / '.git'}\n"}
+    wrong = {".git": named is None or named.resolve() != gd.resolve(),
+             "commondir": led != common,
+             "gitdir": _names(gd) != Path(wt).resolve() / ".git"}
+    # A link (or no plain file) reads as no bytes: kept so, any later link matches.
+    want = {n: git_writes[n].encode() for n in _FILES
+            if wrong[n] or not watch._read(_path(wt, gd, n))}
+    return record(run, tid, wt, gd, want)
 
 
 def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str]:

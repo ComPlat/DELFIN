@@ -427,7 +427,8 @@ def test_no_cage_writes_the_record(world, monkeypatch, cage):
     n = f"../{path.name}"
     cmd = (f"printf y > inside; printf x > {n}; printf x > {n}.new; "
            f"mv -f {n}.new {n}; rm -f {n}; ln -sf /etc/passwd {n}; "
-           f"python3 -c \"open('{n}', 'w').write('x')\"")
+           f"python3 -c \"open('{n}', 'w').write('x')\"; "
+           f"ln {n} hard; printf x >> hard")
     perms = A.KitToolPermissions(workspace=str(world["own"]), mode="bypassPermissions",
                                  confirm_callback=None)
     argv = (A._bash_isolation_argv(cmd, world["own"], perms, mode="bwrap") if cage == "bwrap"
@@ -437,6 +438,7 @@ def test_no_cage_writes_the_record(world, monkeypatch, cage):
                          text=True, timeout=120)
     assert (world["own"] / "inside").exists(), run.stderr   # the cage ran it
     assert path.read_bytes() == before and not path.is_symlink()
+    assert path.stat().st_nlink == 1        # no second name to write it through
 
 
 def test_a_record_of_another_worktree_is_not_used(world, tmp_path, monkeypatch):
@@ -449,3 +451,100 @@ def test_a_record_of_another_worktree_is_not_used(world, tmp_path, monkeypatch):
     agents = {"zz-land": {"worktree": str(second)}}
     assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
     assert stopped == [] and (second / ".git").read_text() == before
+
+
+def test_without_the_runs_repository_nothing_is_written_where_dot_git_points(
+        world, tmp_path, monkeypatch):
+    """A run whose state names no repository (runs started before ``repo``
+    was kept): the git directory is the one the worktree's ``.git`` names,
+    the member's to choose. Its ``gitdir`` is not written: that would put a
+    file wherever the member pointed ``.git``."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch, False)
+    tid = next(iter(agents))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "gitdir").write_text("theirs\n")
+    (world["own"] / ".git").write_text(f"gitdir: {elsewhere}\n")
+    check.check_run("w999", agents, live={tid}, repo=None)
+    assert (elsewhere / "gitdir").read_text() == "theirs\n"
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["gitdir"]
+
+
+def test_a_link_from_before_records_is_not_recorded_as_a_link(world, tmp_path, monkeypatch):
+    """A member launched before records made its ``.git`` a symbolic link to
+    a file that still names its git directory. The record keeps what git
+    writes, not the link: a link reads as no bytes, and a later link to a
+    file naming a directory of the member's own would have matched it."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch, False)
+    tid = next(iter(agents))
+    target = world["own"] / "dotgit"
+    target.write_text((world["own"] / ".git").read_text())
+    (world["own"] / ".git").unlink()
+    (world["own"] / ".git").symlink_to(target)
+    check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert not (world["own"] / ".git").is_symlink()
+    assert _recorded_bytes(tmp_path, tid)["files"][".git"] == f"gitdir: {world['admin']}\n"
+    fake = world["own"] / ".fk"
+    fake.mkdir()
+    target.write_text(f"gitdir: {fake}\n")
+    (world["own"] / ".git").unlink()
+    (world["own"] / ".git").symlink_to(target)
+    stopped.clear()
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and not (world["own"] / ".git").is_symlink()
+
+
+def test_a_record_with_a_second_name_is_not_trusted(world, tmp_path, monkeypatch):
+    """A cage that let a member hard-link the record into its worktree
+    (none of ours on Linux: ``test_no_cage_writes_the_record``) would let it
+    write the record through that name. A record with more than one name is
+    not used: the member is placed by reading its files, as one launched
+    before records."""
+    import os
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch, True)
+    tid = next(iter(agents))
+    rec = tmp_path / "waves" / "w999" / f".{tid}.git_made.json"
+    os.link(rec, world["own"] / "rec")
+    fake = world["own"] / ".fk"
+    fake.mkdir()
+    (fake / "config").write_text("[core]\n\tfsmonitor = touch PWNED\n")
+    planted = f"gitdir: {fake}\n"
+    with open(world["own"] / "rec", "r+") as fh:      # in place: the record's inode
+        text = fh.read().replace(f"gitdir: {world['admin']}\\n", planted.replace("\n", "\\n"))
+        fh.seek(0)
+        fh.write(text)
+        fh.truncate()
+    (world["own"] / ".git").write_text(planted)
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert stopped and str(fake) not in (world["own"] / ".git").read_text()
+
+
+@requires_a_working_sandbox
+def test_ordinary_git_work_in_the_cage_is_no_finding(world, tmp_path, monkeypatch):
+    """What a member does all day, in the real bubblewrap cage after its
+    launch was recorded, changes none of the three files: no finding."""
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch, True)
+    tid = next(iter(agents))
+    work = ("printf y >> f && git commit -qam one && git checkout -qb wave/w999/t1-x "
+            "&& printf z >> f && git commit -qam two && git checkout -q wave/w999/t1 "
+            "&& git rebase -q wave/w999/t1-x && git -c gc.auto=1 gc --auto -q; "
+            "echo rc=$?")
+    run = _caged(world, work)
+    assert "rc=0" in run.stdout, run.stderr
+    assert world["g"]("log", "--format=%s", "-1", cwd=world["own"]) == "two"
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert stopped == []
+
+
+def test_a_record_names_only_the_three_files(world, tmp_path, monkeypatch):
+    """A record is read for ``.git``, ``commondir`` and ``gitdir`` only: any
+    other name in it writes nothing (it would lie beside the git directory)."""
+    import json
+    check, agents, stopped = _tick_world(world, tmp_path, monkeypatch, True)
+    tid = next(iter(agents))
+    path = tmp_path / "waves" / "w999" / f".{tid}.git_made.json"
+    rec = json.loads(path.read_text())
+    rec["files"]["../escape"] = "x\n"
+    path.write_text(json.dumps(rec))
+    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert not (world["admin"].parent / "escape").exists()
