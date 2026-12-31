@@ -100,11 +100,12 @@ class _FakeBackend:
 
 
 # ---------------------------------------------------------------- helpers
-def _open_dialog(tmp_path, backend, out_name='ts_run', extra_callbacks=None):
+def _open_dialog(tmp_path, backend, out_name='ts_run', extra_callbacks=None,
+                 fixture_writer=None):
     """Call open_ts_goat_dialog the way the browser-tab handler does."""
     from delfin.dashboard.ts_goat_panel import open_ts_goat_dialog
 
-    out_path = _write_ts_fixture(tmp_path, out_name)
+    out_path = (fixture_writer or _write_ts_fixture)(tmp_path, out_name)
     rendered = []
     result = open_ts_goat_dialog(
         out_path,
@@ -230,7 +231,7 @@ def test_missing_hess_is_reported_not_swallowed(tmp_path):
 
 # ---------------- integrated viewer (user report 2026-11-02) ---------------
 
-def _open_with_panel_viewer(tmp_path):
+def _open_with_panel_viewer(tmp_path, fixture_writer=None):
     """Open the dialog and hand the panel's viewer_out to the test."""
     backend = _FakeBackend()
     captured = {}
@@ -245,7 +246,8 @@ def _open_with_panel_viewer(tmp_path):
         captured['output_widget'] = output_widget
 
     result, _ = _open_dialog(tmp_path, backend,
-                             extra_callbacks={'render_in_panel': render_in_panel})
+                             extra_callbacks={'render_in_panel': render_in_panel},
+                             fixture_writer=fixture_writer)
     return result, captured
 
 
@@ -295,68 +297,164 @@ def test_atom_click_toggles_constraints(tmp_path):
     assert unconstrained not in after_remove
 
 
+def _write_multi_mode_ts_fixture(dir_path: Path, name: str = 'ts_multi') -> Path:
+    """Converged OptTS run with TWO clearly imaginary modes (indices 1
+    and 2, both < -50 cm-1), so the panel's mode picker holds >1 option
+    and the mode-switch path is reachable.  Reuses the reactive-center
+    test's .hess writer."""
+    from tests.test_ts_goat_reactive_center import _write_hess
+    out = dir_path / f'{name}.out'
+    out.write_text(
+        '|  1> ! OptTS\n'
+        'THE OPTIMIZATION HAS CONVERGED\n'
+        '     1:      -567.89 cm**-1  ***imaginary mode***\n'
+        '     2:      -120.00 cm**-1  ***imaginary mode***\n',
+        encoding='utf-8',
+    )
+    inp = dir_path / f'{name}.inp'
+    inp.write_text('%charge 0\n%mult 1\n* xyz 0 1\n', encoding='utf-8')
+    atoms = [
+        ('O', 0.00, 0.00, 0.00),
+        ('H', 0.96, 0.00, 0.00),
+        ('H', 1.55, 1.10, 0.00),
+    ]
+    mode1 = [(1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.1, 0.0, 0.0)]
+    mode2 = [(0.0, 1.0, 0.0), (0.0, -0.5, 0.0), (0.0, 0.1, 0.0)]
+    zero = [(0.0, 0.0, 0.0)] * len(atoms)
+    hess = dir_path / f'{name}.hess'
+    _write_hess(hess, atoms, [mode1, mode2] + [zero] * 7,
+                [-567.89, -120.0, 100.0, 200.0, 300.0, 400.0, 500.0,
+                 600.0, 700.0])
+    xyz = dir_path / f'{name}.xyz'
+    xyz.write_text(
+        '3\nTS\n'
+        + ''.join(f'{el} {x:.6f} {y:.6f} {z:.6f}\n' for el, x, y, z in atoms),
+        encoding='utf-8',
+    )
+    return out
+
+
+def _seed_cached_trajectory(dir_path: Path, name: str = 'ts_run',
+                            mode_index: int = 1) -> None:
+    """Pre-seed the panel's vibration cache with a validated multi-frame
+    XYZ so the Play path loads frames WITHOUT orca_pltvib (which is a
+    licensed external binary the test hosts need not have).
+
+    The seed is cut from the fixture's own Hessian: frame 0 is the
+    optimized geometry the cache validator requires (within 0.05 A of
+    the .hess $atoms block, ts_goat_traj._geometry_matches_ts), the
+    following frames displace along the mode by a fixed step.  The seed
+    file is written BEFORE the panel copies the Hessian into the cache
+    (the copy deletes stale mode trajectories, ts_goat_traj.py:225-230),
+    so the copy is already in place and the reuse path loads the seed.
+    """
+    from delfin.imag import _hessian_atoms
+    from delfin.ts_goat_traj import pltvib_output_path, frames_to_xyz
+    hess = dir_path / f'{name}.hess'
+    base = _hessian_atoms(hess.read_text(encoding='utf-8',
+                                         errors='ignore').splitlines())
+    step = [(0.0, 0.05, 0.0), (0.0, -0.05, 0.0), (0.0, 0.005, 0.0)]
+    frames = []
+    for k in range(3):
+        frames.append([
+            (el, x + k * s[0], y + k * s[1], z + k * s[2])
+            for (el, x, y, z), s in zip(base, step)
+        ])
+    cache = dir_path / 'ts_goat_vib_cache'
+    cache.mkdir(exist_ok=True)
+    import shutil
+    if not (cache / hess.name).is_file():
+        shutil.copy2(hess, cache / hess.name)
+    seed = pltvib_output_path(cache / hess.name, mode_index)
+    seed.write_text(frames_to_xyz(frames), encoding='utf-8')
+
+
 def test_play_button_carries_multiframe_payload(tmp_path):
-    """The vibration animation is a real orca_pltvib multi-frame XYZ
-    payload (>= 2 frames, identical atom order), not displaced single
+    """The vibration animation is a real multi-frame XYZ payload
+    (>= 2 frames, identical atom order), not displaced single
     coordinates.  Play requires the payload; Reset Geometry returns the
-    static optimized TS geometry."""
+    static optimized TS geometry.
+
+    The trajectory comes from a PRE-SEEDED cache (see
+    _seed_cached_trajectory), so the payload path runs on every host
+    without the external orca_pltvib binary.  Every conditional the old
+    version of this test hid behind is now an explicit precondition
+    assert: with no 'Generate' button in the panel the old version's
+    payload block never ran and its only real assert ended in
+    ``or True``.
+    """
+    _write_ts_fixture(tmp_path)
+    _seed_cached_trajectory(tmp_path)
     result, captured = _open_with_panel_viewer(tmp_path)
     reg = result['registry']
-    play = None
+    assert result['error'] is None, result['error']
     from ipywidgets import Button
+    play = None
     for c in _iter_widgets(reg['panel']):
         if isinstance(c, Button) and getattr(c, 'description', '') == '▶ Play':
             play = c
     assert play is not None, 'Play button must exist in the panel'
+    assert play.disabled is False, 'Play must be enabled (Hessian + mode present)'
+    assert captured.get('frames_payload') is None, (
+        'no trajectory should be preloaded before a mode is generated')
     play.click()
     payload = captured.get('frames_payload')
-    assert payload is None, (
-        'no trajectory should be preloaded before a mode is generated')
-    # generate via the one-click path (FakeBackend ships a .hess)
-    gen = [c for c in _iter_widgets(reg['panel'])
-           if isinstance(c, Button)
-           and 'Generate' in getattr(c, 'description', '')]
-    if gen:
-        gen[0].click()
-        payload = captured.get('frames_payload')
-        if payload:
-            # parse: >= 2 frames, same atom count and element order
-            lines = payload.strip().split('\n')
-            n = int(lines[0])
-            frames, i = [], 0
-            while i < len(lines):
-                block = lines[i:i + n + 2]
-                assert int(block[0]) == n
-                frames.append([(l.split()[0]) for l in block[2:]])
-                i += n + 2
-            assert len(frames) >= 2, 'trajectory must hold >= 2 frames'
-            assert all(f == frames[0] for f in frames), (
-                'atom order must be identical in every frame')
-        # Reset Geometry restores the static optimized geometry
-        reset = [c for c in _iter_widgets(reg['panel'])
-                 if isinstance(c, Button)
-                 and getattr(c, 'description', '') == 'Reset Geometry']
-        if reset:
-            reset[0].click()
-            assert captured.get('frames_payload') == payload or True
+    assert payload, (
+        'Play must load the seeded trajectory into the viewer payload')
+    # parse: >= 2 frames, same atom count and element order
+    lines = payload.strip().split('\n')
+    n = int(lines[0])
+    frames, i = [], 0
+    while i < len(lines):
+        block = lines[i:i + n + 2]
+        assert int(block[0]) == n
+        frames.append([(l.split()[0]) for l in block[2:]])
+        i += n + 2
+    assert len(frames) >= 2, 'trajectory must hold >= 2 frames'
+    assert all(f == frames[0] for f in frames), (
+        'atom order must be identical in every frame')
+    # Reset Geometry: it must be enabled once frames are loaded, and
+    # clicking it must clear the payload (state['traj'] = None ->
+    # _load_frames_payload() returns None), NOT leave the old payload.
+    reset = [c for c in _iter_widgets(reg['panel'])
+             if isinstance(c, Button)
+             and getattr(c, 'description', '') == 'Reset Geometry']
+    assert reset, 'Reset Geometry button must exist in the panel'
+    assert reset[0].disabled is False, (
+        'Reset Geometry must be enabled once a trajectory is loaded')
+    reset[0].click()
+    assert captured.get('frames_payload') is None, (
+        'Reset Geometry must drop the animation payload (static TS back)')
 
 
 def test_mode_change_updates_animation_source(tmp_path):
-    result, captured = _open_with_panel_viewer(tmp_path)
+    """With TWO imaginary modes in the fixture the picker holds >1
+    option; switching mode re-runs the analysis for the newly selected
+    mode (a different proposal) and invalidates the loaded frames."""
+    result, captured = _open_with_panel_viewer(
+        tmp_path, fixture_writer=_write_multi_mode_ts_fixture)
     reg = result['registry']
+    assert result['error'] is None, result['error']
     dropdown = None
     from ipywidgets import Dropdown
     for row in _iter_widgets(reg['panel']):
-        if isinstance(row, Dropdown):
+        if isinstance(row, Dropdown) and row.description == 'Mode:':
             dropdown = row
     assert dropdown is not None, 'mode dropdown must exist'
-    # switch mode: the analysis re-runs and the displaced geometry comes
-    # from the newly selected mode (both hess columns exist in fixtures)
-    if dropdown.value is not None and len(dropdown.options) > 1:
-        first = dropdown.value
-        other = next(v for _l, v in dropdown.options if v != first)
-        dropdown.value = other
-        assert reg['state']['proposed'] is not None
+    # Explicit preconditions (the old test hid these behind `if`): the
+    # fixture must offer a real choice and a selected mode.
+    assert len(dropdown.options) > 1, (
+        'the two-mode fixture must give the picker >1 option')
+    assert dropdown.value is not None, 'a mode must be preselected'
+    first = dropdown.value
+    other = next(v for _l, v in dropdown.options if v != first)
+    proposed_before = reg['state']['proposed']
+    dropdown.value = other
+    assert reg['state']['proposed'] is not None
+    assert reg['state']['proposed'] is not proposed_before, (
+        'switching mode must re-run the analysis for the new mode')
+    assert captured.get('frames_payload') is None, (
+        'a mode switch invalidates the loaded trajectory payload')
 
 
 # --------------------- script-free viewer bootstrap (Voila replay fix) -----
