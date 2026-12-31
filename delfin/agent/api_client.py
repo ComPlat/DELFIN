@@ -35346,7 +35346,7 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
-                _silent = _SilentRoundProgress(_round_t0)
+                _silent, _uhw = _SilentRoundProgress(_round_t0), _usage.StreamUsage()
                 try:
                     for chunk in _chunks_with_ticks(stream, _tick_s):
                         _say = _silent.due(time.monotonic(), _round_out)
@@ -35356,13 +35356,13 @@ class OpenAIClient(_BaseClient):
                             continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
-                        if chunk.usage:
-                            _total_in += chunk.usage.prompt_tokens or 0
-                            _round_in += chunk.usage.prompt_tokens or 0
-                            _total_out += chunk.usage.completion_tokens or 0
-                            _total_cached += _cached_tokens_of(chunk.usage)
-                            _round_out += chunk.usage.completion_tokens or 0
-                            _round_cached += _cached_tokens_of(chunk.usage)
+                        _di, _do, _dc = _uhw.step(chunk.usage, _cached_tokens_of)
+                        _total_in += _di
+                        _round_in += _di
+                        _total_out += _do
+                        _total_cached += _dc
+                        _round_out += _do
+                        _round_cached += _dc
 
                         if not chunk.choices:
                             continue
