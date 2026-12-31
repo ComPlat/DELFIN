@@ -624,7 +624,10 @@ def load_block(*, task_text: str, workspace: Path | str | None = None,
     _record_usage(shown, usage_path)
     from .project_memory import _fence_nonce
     from .untrusted import wrap
-    return wrap("knowledge: shared lessons", body, nonce=_fence_nonce(body))
+    # The budget is charged on the spelt-out body (``untrusted.spelt_out``):
+    # a lesson of invisible characters spelt out is up to ten times longer.
+    return wrap("knowledge: shared lessons", body, nonce=_fence_nonce(body),
+                cap=budget)
 
 
 #: Default ceiling for the catalogue block, in characters. Measured on the
