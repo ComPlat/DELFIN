@@ -13,7 +13,7 @@ A run lives in ``<root>/<run>/``:
   ``tasks.json``         the task list as started (see :func:`validate_tasks`)
   ``state.json``         one entry per started task: pid, worktree, branch,
                          log, start time, the task, how often resumed
-  ``<tid>/``             the task's worktree, on branch ``wave/<run>/<tid>``
+  ``<tid>/``             the task's worktree, on branch ``wave/<run>/<tid>/head`` (``member_refs``)
   ``<tid>.log``          the session's stream-json log
   ``events.jsonl``       what happened, one line each (:func:`observe`)
   ``<tid>.final`` etc.   the stage markers (``swarm/stages.py``)
@@ -55,9 +55,10 @@ from typing import Any, Iterable
 
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs, host_headroom, landline, member_tmp   # host_room: lazy, it imports guard
+from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
@@ -120,7 +121,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice properties, headroom, temp
+    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice, headroom, temp, run order
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
@@ -676,7 +677,7 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
 HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
-                "undelivered", "proof_held", "held")
+                "undelivered", "proof_held", "held", ref_guard.MARKER)
 
 
 def _resume_queue_path() -> Path:
@@ -1281,7 +1282,10 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
     ``landcheck.drop_worktree`` makes for exactly this leftover), then attach
     the member's existing branch when it has one -- its commits are its work
     and are not thrown away by starting the branch afresh -- else create it.
+    A LOCKED registration survives ``prune`` even with its directory missing,
+    so the harness lock is lifted first -- see ``wtlock``.
     """
+    unlock_member_worktree(repo, wt, _git)
     try:
         _git(repo, "worktree", "prune")
     except (subprocess.CalledProcessError, OSError):
@@ -1299,10 +1303,15 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     tid = task["id"]
     d = run_dir(run)
     wt = d / tid
-    branch = f"wave/{run}/{tid}"
+    branch = member_refs.branch_for(run, tid, repo)   # wave/<run>/<tid>/head on a new run
     base = str(task.get("base") or "origin/main")
     if not wt.exists():
         _worktree_back(repo, wt, branch, base)
+    # Lock the worktree the harness made, so no git command can delete its
+    # registration while a member works in it, and check the run's refs and
+    # locks (``ref_guard``: what Landlock cannot hold). The cage
+    # (api_client._member_git_binds) is the control, this is the belt.
+    ref_guard.at_launch(repo, wt, run, tid, branch, _git)
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
@@ -1317,7 +1326,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         orun, _, otid = ref.partition("/")
         _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
     log = d / f"{tid}.log"
-    env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",
+    env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1", DELFIN_MEMBER_REF=f"refs/heads/{branch}",
                DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
                DELFIN_CAGE_HIDE=os.pathsep.join(
                    list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
@@ -1531,11 +1540,12 @@ def _write_task_list(d: Path, tasks: list[dict]) -> None:
 
 
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
-          wait: bool = True, poll_s: float = 30.0) -> dict:
+          wait: bool = True, poll_s: float = 30.0, share: bool = False) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
     time and within each provider's cap; with ``wait`` until every task has
     started. A task already in the state is not started twice, so a start
-    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
+    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``.
+    ``share`` (the tick's minimum share, ``run_order``): one launch, ahead of queued resumes."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
     refuse_launch(run)                       # the one start path, every caller
@@ -1614,7 +1624,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         # the head when the place is there; a start loop in a process
         # without the tick lock waits instead of racing it.
         queued_for = _queue_providers()
-        if queued_for:
+        if queued_for and not share:
             queue = [t for t in queue
                      if str(t.get("provider") or "") not in queued_for]
         if (len(running) < parallel and (not max_live or len(everyone) < max_live)
@@ -1698,7 +1708,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                 host_room.note_room(run, room_ok, room_why, launched,
                                     any(ready(t) for t in queue))
                 break
-            continue
+            if share:        # one launch; else on to the next (deadline unused)
+                break
         if not launched:
             left = wait_deadline - time.monotonic()
             if left <= 0.0:

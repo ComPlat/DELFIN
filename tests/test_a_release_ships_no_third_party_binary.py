@@ -280,7 +280,10 @@ def test_the_packaging_workflow_builds_and_runs_the_checker():
     assert "python -m build" in text
     assert "scripts/check_distribution.py" in text
     # GitHub-owned actions only, the repository's own allow-list setting.
-    for owner in re.findall(r"uses:\s*([\w.-]+)/", text):
+    # Only the `uses:` keys, never a comment that names one.
+    owners = re.findall(r"^\s*(?:-\s+)?uses:\s*([\w.-]+)/", text, re.M)
+    assert owners, "packaging.yml takes no action"
+    for owner in owners:
         assert owner == "actions", owner
     # The build tools are pinned, so the same commit builds the same set:
     # installed by hash from the file release.yml builds with, which names

@@ -433,13 +433,18 @@ def _digest_line(msg: dict) -> str:
     except Exception:
         pass
     head = " ".join(content.split())[:_DIGEST_CHARS]
+    # Every result is checked, fenced or not: an error envelope or a
+    # harness result also quotes what a tool met, and the digest row is
+    # outside any fence. ``shape_note`` also reads Tag letters; the head
+    # is spelt out within the same budget, so nothing invisible reaches it.
+    try:
+        from .untrusted import flags, shape_note, spelt_out
+        if flags(head) or shape_note(head):
+            head = "(not quoted: the output carries instruction-shaped text)"
+        head = spelt_out(head, _DIGEST_CHARS)
+    except Exception:
+        head = "(not quoted)"
     if fenced:
-        try:
-            from .untrusted import flags, instruction_shapes
-            if flags(head) or instruction_shapes(head):
-                head = "(not quoted: the output carries instruction-shaped text)"
-        except Exception:
-            head = "(not quoted)"
         head = "[data] " + head
     return f"  round result {msg.get('tool_call_id', '?')}: {head}"
 
