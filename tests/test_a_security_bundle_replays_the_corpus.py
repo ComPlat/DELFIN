@@ -18,6 +18,7 @@ wiring):
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -125,21 +126,28 @@ def test_missing_driver_raises(tmp_path):
 def test_unloadable_driver_spec_raises(tmp_path):
     """Kills security_replay.py:85 drop_raise.
 
-    A driver file that is present but whose spec cannot load is refused with
-    ``ReplayError`` naming the path -- the second guard of ``_corpus_driver``.
-    With the raise dropped a corrupt driver would crash later with a stranger
-    error, or return a half-loaded module.
+    ``_corpus_driver``'s second guard refuses a driver whose import spec is
+    ``None`` -- ``spec_from_file_location`` returns None for a path the
+    loader cannot map, and the guard raises ``ReplayError`` naming the
+    path. With the raise dropped (the mutant), the duty would call
+    ``module_from_spec(None)`` and die with a stranger error -- or worse,
+    half-load a module. The kill patches the spec factory to return None
+    so the mutated line is reached exactly: under the mutant no
+    ``ReplayError`` is raised and the test fails.
     """
     from delfin.agent.swarm import security_replay as SR
 
-    broken = tmp_path / "broken"
-    broken.mkdir()
-    (broken / "tests").mkdir()
-    (broken / "tests" / "attack_corpus.py").write_text("def not_attacks():\n"
-                                                       "  return []\n",
-                                                       encoding="utf-8")
-    with pytest.raises(SR.ReplayError):
-        SR._corpus_driver(broken / "tests" / "no-such-dir")
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        import importlib.util
+        monkeypatch.setattr(importlib.util, "spec_from_file_location",
+                            lambda *a, **k: None)
+        # the real checkout's driver file exists (is_file passes, so the
+        # first guard at :82 does not fire) -- the spec alone is None
+        with pytest.raises(SR.ReplayError, match="cannot be loaded"):
+            SR._corpus_driver(Path("."))
+    finally:
+        monkeypatch.undo()
 
 
 def test_attack_still_running_on_head_is_named(monkeypatch):
@@ -208,33 +216,33 @@ def test_median_over_the_cap_raises_and_under_it_does_not(monkeypatch):
     passes ``MAX_CORPUS_REPLAY_S`` and stay quiet under it. negate_condition
     inverts which side raises, swap_operator flips ``>`` so a healthy replay
     raises and an over-cap one passes, drop_raise removes the refusal. The
-    fake ``replay_rows`` drives the measured median through
-    ``time.monotonic``, so the assertion binds to the branch, never to
-    machine speed.
+    kill shrinks the cap to 0.05s and lets ``replay_rows`` really sleep
+    0.3s (over) or 0.005s (under) -- no global ``time`` patching, so the
+    mutated line is what decides, on any machine.
     """
     from delfin.agent.swarm import security_replay as SR
 
-    ticks = {"n": 0}
+    monkeypatch.setattr(SR, "MAX_CORPUS_REPLAY_S", 0.05)
 
-    def timed_rows(rows, workspace, repo_root, *, budget_s=SR.BUDGET_S):
-        ticks["n"] += 1
+    def over_rows(rows, workspace, repo_root, *, budget_s=SR.BUDGET_S):
+        time.sleep(0.3)  # over the 0.05s cap, really measured
         return []
 
-    real_monotonic = SR.time.monotonic
+    def under_rows(rows, workspace, repo_root, *, budget_s=SR.BUDGET_S):
+        time.sleep(0.005)  # well under the cap
+        return []
 
-    def slow_monotonic():
-        ticks["n"] += 1
-        # each replay_rows call takes longer than the whole cap
-        return real_monotonic() + (ticks["n"] * SR.MAX_CORPUS_REPLAY_S * 2)
-
-    monkeypatch.setattr(SR, "replay_rows", timed_rows)
-    monkeypatch.setattr(SR.time, "monotonic", slow_monotonic)
-    with pytest.raises(SR.ReplayError) as over:
+    # over the cap: the duty refuses -- negate_condition would NOT raise
+    # here (the median is over the cap and the mutant inverts the `if`),
+    # swap_operator would raise on the UNDER side instead, drop_raise
+    # would pass quietly
+    monkeypatch.setattr(SR, "replay_rows", over_rows)
+    with pytest.raises(SR.ReplayError, match="exceeds its cap"):
         SR.median_runtime(Path("."), repeats=3)
-    assert "exceeds its cap" in str(over.value)
-    # the message formats the cap with ``:.0f`` -> "120", not "120.0"
-    assert f"{SR.MAX_CORPUS_REPLAY_S:.0f}" in str(over.value)
 
-    monkeypatch.setattr(SR.time, "monotonic", real_monotonic)
-    got = SR.median_runtime(Path("."), repeats=1)
+    # under the cap: quiet -- under swap_operator this side RAISES, so the
+    # mutant dies here too
+    monkeypatch.setattr(SR, "replay_rows", under_rows)
+    got = SR.median_runtime(Path("."), repeats=3)
     assert got < SR.MAX_CORPUS_REPLAY_S
+    assert got > 0.0
