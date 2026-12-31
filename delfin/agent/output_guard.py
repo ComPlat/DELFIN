@@ -112,15 +112,21 @@ _JWT = re.compile(
 # are specific enough to need no entropy check: nothing else looks like
 # them. Anthropic is first because it is the one this project ships with.
 # Glued keys (``tool_sk-...``, ``x_hf_...``, ``..._x``) as for the shapes
-# above, with one limit: ``sk-``, ``AIza`` and ``hf_`` may follow anything
-# but a letter (of any script). English ends a great many words in ``sk``
-# (``task-``, ``disk-``, ``risk-``, ``desk-``) and kebab-case runs of 20
-# characters behind them are common prose and file names.
+# above, with one limit: the bare ``sk-``, ``AIza`` and ``hf_`` may follow
+# anything but a letter (of any script). English ends a great many words in
+# ``sk`` (``task-``, ``disk-``, ``risk-``, ``desk-``) and kebab-case runs of
+# 20 characters behind them are common prose and file names. ``sk-ant-`` and
+# ``sk-proj-`` are matched behind a letter too: no file of the repository and
+# no member log has either behind a letter, and ``mykeysk-ant-...`` is the
+# key this project ships with.
+#: The not-after-a-letter anchor, named so the branch gate's DECODED search
+#: (``land._decoded_shape_patterns``) can drop it as it drops a leading ``\b``.
+_NOT_AFTER_A_LETTER = r"(?<![^\W\d_])"
 _PROVIDER_API_KEY = re.compile(
-    r"(?<![^\W\d_])(?:"
     r"sk-ant-[A-Za-z0-9\-_]{16,}"        # Anthropic
     r"|sk-proj-[A-Za-z0-9\-_]{16,}"      # OpenAI project
-    r"|sk-[A-Za-z0-9]{32,}"              # OpenAI classic / compatible
+    r"|" + _NOT_AFTER_A_LETTER + r"(?:"
+    r"sk-[A-Za-z0-9]{32,}"               # OpenAI classic / compatible
     # LiteLLM virtual keys (KIT toolbox), read to the end of the run: an
     # upper bound let a match from an earlier, glued ``sk-`` stop inside
     # the key a later one would have taken whole.

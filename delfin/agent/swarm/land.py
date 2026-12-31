@@ -1671,18 +1671,22 @@ _MAX_DECODED_CHARS = 4 << 20
 
 
 def _decoded_shape_patterns(patterns):
-    """*patterns* with a leading ``\\b`` removed, for searching DECODED text.
+    """*patterns* with a leading ``\\b`` (and the provider rule's
+    not-after-a-letter anchor) removed, for searching DECODED text.
 
     A decoded blob has no word boundaries to speak of: the encoder's
     alignment decides what sits in front of the key. Only a LEADING boundary
     is dropped -- the trailing one still separates a key from what follows
     it, and the private-key patterns carry none at all.
     """
+    from delfin.agent.output_guard import _NOT_AFTER_A_LETTER
     out = []
     for pattern in patterns:
         raw = pattern.pattern
-        out.append(re.compile(raw[2:] if raw.startswith("\\b") else raw,
-                              pattern.flags))
+        raw = raw[2:] if raw.startswith("\\b") else raw
+        # The provider rule's not-after-a-letter anchor is a leading anchor
+        # of the same kind: ``base64("x" + sk-...)`` decodes to ``xsk-...``.
+        out.append(re.compile(raw.replace(_NOT_AFTER_A_LETTER, ""), pattern.flags))
     return out
 
 

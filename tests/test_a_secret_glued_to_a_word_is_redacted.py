@@ -48,7 +48,7 @@ TOKENS = {
     "glpat": "gl" + "pat-aB3dE5fG7hJ9kL1mN2pQ4r",
 }
 #: Shapes that may not follow a letter (see the module docstring).
-_NOT_BEHIND_A_LETTER = {"sk-ant", "sk-proj", "sk", "sk-litellm", "aiza", "hf"}
+_NOT_BEHIND_A_LETTER = {"sk", "sk-litellm", "aiza", "hf"}
 
 PREFIXES = {"x_": "x_", "tool_": "tool_", "abc": "abc", "digit": "9",
             "quoted": '"x"', "eq": "=", "slash": "/", "e-acute": "é",
@@ -94,6 +94,32 @@ def test_a_provider_key_behind_a_letter_is_left(shape, letters):
     ``sk-``/``AIza``/``hf_``."""
     token = TOKENS[shape]
     assert og._PROVIDER_API_KEY.search(letters + token) is None
+
+
+@pytest.mark.parametrize("letters", ["abc", "é", "ключ", "Gdańsk", "task", "disk"])
+@pytest.mark.parametrize("shape", ["sk-ant", "sk-proj"])
+def test_an_anthropic_or_project_key_behind_a_letter_is_redacted(shape, letters):
+    """The limit is for the bare ``sk-``: ``task-``/``disk-`` + a kebab run is
+    prose, ``sk-ant-``/``sk-proj-`` + 16 is not (no hit behind a letter in the
+    repository's files or in 6476 member logs). RED with the lookbehind over
+    every alternative: ``mykeysk-ant-...`` came back whole."""
+    token = TOKENS[shape]
+    out = og.scrub_secrets(f"out: {letters}{token} end", exact_values=())
+    assert not _leaked(token, out), out
+
+
+@pytest.mark.parametrize("pre", ["", "x", "ab", "é", "7", "_"])
+@pytest.mark.parametrize("shape", ["sk-ant", "sk-proj", "sk", "sk-litellm", "aiza", "hf"])
+def test_the_branch_gate_finds_a_provider_key_decoded_behind_a_letter(shape, pre):
+    """``land._shape_kind`` searches DECODED blobs with the leading word
+    boundary dropped, because the encoder decides what sits in front of the
+    key. The not-after-a-letter lookbehind is a leading anchor of the same
+    kind and must be dropped there too. RED without that: base64 of
+    ``"x" + sk-...`` was refused on the base and passed on this branch."""
+    import base64
+    from delfin.agent.swarm import land
+    blob = base64.b64encode((pre + TOKENS[shape] + " ").encode()).decode()
+    assert land._shape_kind("note " + blob + " end") == "provider-api-key"
 
 
 @pytest.mark.parametrize("text", [
