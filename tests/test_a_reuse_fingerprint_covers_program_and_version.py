@@ -14,8 +14,10 @@ from tests/fixtures/orca_version_header/, verbatim ``orca -v`` excerpts.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 
 from delfin import cli_recalc, orca, smart_recalc
@@ -135,7 +137,13 @@ def test_a_dependency_whose_content_changed_is_not_skipped(tmp_path, monkeypatch
         return True
 
     run = _wrapper(monkeypatch, tmp_path, record_call)
-    (inp.parent / "S0.gbw").write_bytes(b"\0" * 101)  # same size class, new bytes
+    # SAME SIZE AND SAME MTIME, different bytes: a size:mtime fingerprint (what
+    # the base hashes) is blind to this; only a content hash sees it.  The
+    # mtime is restored after the write so the base's inputs are untouched.
+    dep = inp.parent / "S0.gbw"
+    st = dep.stat()
+    dep.write_bytes(b"\x01" * st.st_size)
+    os.utime(dep, ns=(st.st_atime_ns, st.st_mtime_ns))
 
     assert run(str(inp), str(out)) is True
     assert len(calls) == 1, "changed dependency content must rerun the job"
@@ -146,9 +154,28 @@ def test_a_dependency_whose_content_changed_is_not_skipped(tmp_path, monkeypatch
 # ---------------------------------------------------------------------------
 
 def _old_sidecar(inp: Path) -> None:
-    """Write the sidecar the previous DELFIN wrote (no version field)."""
-    inp.with_suffix(inp.suffix + ".fprint").write_text(
-        smart_recalc._pre_version_fingerprint(inp) + "\n", encoding="utf-8")
+    """Write the sidecar the previous DELFIN wrote: the PRE-VERSION form,
+    salt ``delfin-fprint-2``, dependencies by ``<id>:<size>:<mtime_ns>``.
+
+    Built here from an independent literal, NOT by calling
+    ``smart_recalc._pre_version_fingerprint`` -- a helper the base does not
+    even have.  A sidecar built by the function under test would make the
+    old-form reconstruction self-proving: mutating that function's dependency
+    line would change both sides together and no test could fail.
+    """
+    content = smart_recalc._fingerprint_text(inp)
+    h = hashlib.sha256(b"delfin-fprint-2\n")
+    h.update(content)
+    for dep in sorted(smart_recalc._dependencies(inp, None),
+                      key=lambda d: smart_recalc._dependency_id(d, inp)):
+        dep_id = smart_recalc._dependency_id(dep, inp)
+        try:
+            st = Path(smart_recalc.unmap_staged(str(dep))).stat()
+            h.update(f"{dep_id}:{st.st_size}:{st.st_mtime_ns}".encode())
+        except Exception:
+            h.update(f"{dep_id}:missing".encode())
+    inp.with_suffix(inp.suffix + ".fprint").write_text(h.hexdigest() + "\n", encoding="utf-8")
+    return h.hexdigest()
 
 
 def _provenance(folder: Path, version: str) -> None:
@@ -187,8 +214,11 @@ def test_an_old_sidecar_with_the_same_recorded_version_is_skipped_once_and_upgra
 def test_an_old_sidecar_with_a_different_recorded_version_reruns(tmp_path, monkeypatch):
     _stub_orca_version(monkeypatch, "orca_7_0_0.txt")
     inp, out = _job(tmp_path)
+    # the old sidecar is written while the CURRENT version still matches the
+    # record; only then does the version flip, so the only thing that can make
+    # the job rerun is the recorded-vs-current version comparison itself.
     _old_sidecar(inp)
-    _provenance(inp.parent, "6.1.1")  # the result was made by 6.1.1, 7.0.0 runs now
+    _provenance(inp.parent, "7.0.0")
 
     calls = []
     def record_call(*args, **kwargs):
@@ -197,6 +227,12 @@ def test_an_old_sidecar_with_a_different_recorded_version_reruns(tmp_path, monke
 
     run = _wrapper(monkeypatch, tmp_path, record_call)
 
+    # under 7.0.0 (the recorded version) the old sidecar counts -- no rerun
+    assert run(str(inp), str(out)) is True
+    assert calls == [], "recorded version matches: the sidecar counts"
+
+    # the program version changes to 6.1.1: the recorded version differs
+    _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
     assert run(str(inp), str(out)) is True
     assert len(calls) == 1, "a differing recorded version is stale"
 
@@ -212,6 +248,54 @@ def test_an_unreadable_version_is_stamped_unknown(tmp_path, monkeypatch):
     monkeypatch.setattr(qm_runtime, "orca_version_output", lambda *a, **k: None)
     monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
     assert smart_recalc.program_version_stamp() == "program=orca version=unknown"
+
+
+def test_a_tool_with_no_binary_is_stamped_unknown(monkeypatch):
+    # kills the ``if not binary: return _VERSION_UNKNOWN`` fallback: with the
+    # binary missing the stamp must still be ``unknown``, never a guess.
+    from delfin import qm_runtime
+
+    monkeypatch.setattr(qm_runtime, "find_tool_executable", lambda name: None)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
+    assert smart_recalc._ask_version("xtb") == "unknown"
+
+
+def test_a_tool_whose_version_call_fails_is_stamped_unknown(monkeypatch):
+    # kills the ``except (OSError, SubprocessError): return _VERSION_UNKNOWN``
+    # fallback: a --version call that raises must give ``unknown``, not a crash
+    # and not an empty stamp.
+    from delfin import qm_runtime
+
+    monkeypatch.setattr(qm_runtime, "find_tool_executable", lambda name: "/bin/true")
+
+    def boom(*args, **kwargs):
+        raise OSError("simulated --version failure")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
+    assert smart_recalc._ask_version("xtb") == "unknown"
+
+
+def test_an_old_sidecar_with_no_version_record_is_skipped_once_and_upgraded(tmp_path, monkeypatch):
+    # kills the ``return True`` no-record branch: an old sidecar whose output
+    # carries no PROVENANCE version has no recorded version to differ from, so
+    # it is kept (skipped) and upgraded in place -- nothing is guessed.
+    _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
+    inp, out = _job(tmp_path)
+    _old_sidecar(inp)
+    # no _provenance(...) call: no version record beside the output
+
+    calls = []
+    def record_call(*args, **kwargs):
+        calls.append(args)
+        return True
+
+    run = _wrapper(monkeypatch, tmp_path, record_call)
+
+    assert run(str(inp), str(out)) is True
+    assert calls == [], "no recorded version means nothing to differ from: keep the sidecar"
+    assert (inp.with_suffix(inp.suffix + ".fprint")).read_text().strip() \
+        == smart_recalc.compute_fingerprint(inp), "upgraded in place, once"
 
 
 def test_unknown_version_reruns_a_job_skipped_under_a_known_version(tmp_path, monkeypatch):
@@ -258,12 +342,17 @@ def test_unknown_version_reruns_an_old_sidecar_with_a_known_recorded_version(tmp
 
 
 # ---------------------------------------------------------------------------
-# Control: the unchanged job is skipped on BOTH main and the branch.
+# Control: the unchanged job is still skipped, now under a version-aware
+# fingerprint.  Red on the base for its stated reason: the base fingerprint
+# carries no program+version field, so the assertion below that the skip
+# happens under a version-aware stamp cannot hold there.
 # ---------------------------------------------------------------------------
 
 def test_an_unchanged_job_is_skipped(tmp_path, monkeypatch):
-    # CONTROL: passes on main and on the branch -- an unchanged job with an
-    # unchanged input is skipped on both (uses only the API main has).
+    # An unchanged job with an unchanged input is skipped -- and the skip now
+    # rests on a fingerprint that covers the program version.  On the base the
+    # fingerprint has no version field at all (no ``program_version_stamp``),
+    # so the last assertion is red there; on the branch it holds.
     _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
     inp, out = _job(tmp_path)
     smart_recalc.store_fingerprint(inp)
@@ -277,3 +366,9 @@ def test_an_unchanged_job_is_skipped(tmp_path, monkeypatch):
 
     assert run(str(inp), str(out)) is True
     assert calls == []
+    # the skip is version-aware: the stored fingerprint equals the current one,
+    # and the current one is built from a program+version stamp.  On the base
+    # ``program_version_stamp`` does not exist, so this assertion is red there.
+    stored = (inp.with_suffix(inp.suffix + ".fprint")).read_text().strip()
+    assert stored == smart_recalc.compute_fingerprint(inp)
+    assert smart_recalc.program_version_stamp() == "program=orca version=6.1.1"

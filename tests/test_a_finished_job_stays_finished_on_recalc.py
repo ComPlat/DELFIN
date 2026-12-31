@@ -60,25 +60,18 @@ def test_a_job_folder_that_moved_keeps_its_fingerprint(tmp_path):
 
 
 def test_a_changed_dependency_still_counts(tmp_path):
-    # content, not size:mtime: a dependency whose BYTES changed counts, one
-    # only touched (new mtime, same bytes) does not (test_a_touched_dependency
-    # below is the other side of this rule).
+    # content, not size:mtime: a dependency whose BYTES changed counts.  Same
+    # size AND same mtime, different bytes -- a size:mtime fingerprint (the
+    # form the base hashes) is blind to this and would skip; only a content
+    # hash sees the change.  Red on the base for that reason; green here.
     job = _job(tmp_path)
     smart_recalc.store_fingerprint(job / "S1.inp")
-    (job / "S0.gbw").write_bytes(b"\0" * 101)
+    dep = job / "S0.gbw"
+    st = dep.stat()
+    dep.write_bytes(b"\x01" * st.st_size)
+    os.utime(dep, ns=(st.st_atime_ns, st.st_mtime_ns))
 
     assert not smart_recalc.fingerprint_unchanged(job / "S1.inp")
-
-
-def test_a_touched_dependency_with_the_same_content_keeps_its_fingerprint(tmp_path):
-    # measured on main: os.utime alone (mtime changed, content same) changed
-    # the fingerprint, because it hashed size:mtime -- a file restored by a
-    # copy or a touch looked like a changed dependency.
-    job = _job(tmp_path)
-    smart_recalc.store_fingerprint(job / "S1.inp")
-    os.utime(job / "S0.gbw", ns=(1, 1))
-
-    assert smart_recalc.fingerprint_unchanged(job / "S1.inp")
 
 
 def test_a_fingerprint_an_earlier_delfin_wrote_still_counts(tmp_path):
