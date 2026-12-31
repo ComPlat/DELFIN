@@ -62,11 +62,32 @@ def _trust_tmp(monkeypatch) -> None:
                         lambda: ())
 
 
+#: What a stand-in ``orca`` answers to ``orca -v`` before its body runs: the
+#: header the real ORCA prints, and no calculation. The ORCA input check asks
+#: the installed ORCA for its version (``qm_runtime.orca_version_output``
+#: runs ``orca -v`` in the caller's working directory, outside the re-run's
+#: scratch); a stand-in that ran its body there wrote ``output.out`` into
+#: the checkout pytest runs in, and touched what the cage test asserts the
+#: caged re-run cannot.
+_ORCA_VERSION_ANSWER = (
+    'case "${1:-}" in -v|--version) echo "Program Version 6.1.1"; exit 0 ;; esac\n'
+)
+
+
 def _fake_program(tmp_path: Path, name: str, body: str, monkeypatch) -> Path:
-    """Put a stand-in ``name`` running ``body`` first on PATH."""
+    """Put a stand-in ``name`` running ``body`` first on PATH. A stand-in
+    ``orca`` answers ``-v`` as the real one does (see above)."""
     bindir = tmp_path / "fakebin"
     bindir.mkdir(exist_ok=True)
     fake = bindir / name
+    if name == "orca":
+        body = _ORCA_VERSION_ANSWER + body
+        # The installed version is asked once per process: asked afresh
+        # while this stand-in is on PATH, and the earlier answer restored
+        # after the test, so no stand-in's version outlives its test.
+        from delfin import orca_knowledge
+        monkeypatch.setattr(orca_knowledge, "_ORCA_VERSION",
+                            orca_knowledge._NOT_ASKED)
     fake.write_text("#!/bin/bash\n" + body)
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
@@ -1196,3 +1217,24 @@ def test_the_rerun_writes_only_into_its_scratch_where_the_cage_exists(
                   + _FAKE_ORCA.split("\n", 1)[1] % "-76.41356789", monkeypatch)
     run_bundle(bundle, work_dir=tmp_path / "wd")
     assert outside.exists() is (repro_command.cage_kind() != "landlock")
+
+
+def test_a_rerun_writes_nothing_into_the_directory_it_was_started_from(
+        tmp_path, monkeypatch):
+    """`delfin repro run` started from some directory (pytest's: the
+    checkout) leaves that directory as it was: the only program run is the
+    one in the scratch copy, and the ORCA version probe the input check
+    makes writes nothing. RED before the stand-in answered ``-v``: the
+    stand-in ran its whole body for ``orca -v`` in the caller's directory
+    and ``output.out`` appeared there."""
+    from delfin.cli import main as delfin_main
+
+    bundle = _exported(tmp_path)
+    _fake_orca(tmp_path, "-76.41356789", monkeypatch)
+    here = tmp_path / "started_here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    assert delfin_main(["repro", "run", str(bundle), "--work-dir",
+                        str(tmp_path / "wd"), "--uncaged"]) == 0
+    assert sorted(p.name for p in here.iterdir()) == []
+    assert (tmp_path / "wd" / "output.out").is_file()
