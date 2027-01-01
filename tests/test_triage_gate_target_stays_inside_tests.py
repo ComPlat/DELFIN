@@ -87,3 +87,21 @@ def test_the_classifier_returns_escalate_for_the_escaping_target(tmp_path):
     wt = _worktree(tmp_path)
     verdict = triage.classify(_item("gate tests/../outside/evil.py", wt))
     assert verdict["action"] == "escalate", verdict
+
+
+def test_an_edit_through_a_link_loop_escalates_on_every_python(tmp_path):
+    """A loop cannot be shown to stay inside: escalate, never crash.
+
+    Python 3.10-3.12 ``Path.resolve()`` raised ``RuntimeError`` on a loop
+    out of the edit/write branch (it caught only ``ValueError``/``OSError``);
+    3.13+ returned the loop lexically and auto-answered it as inside.
+    """
+    import os
+    wt = _worktree(tmp_path)
+    loop = tmp_path / "core-builder" / "loop"
+    os.symlink(str(loop), str(loop))
+    for target in ("loop", "loop/x.py"):
+        verdict = triage.classify(_item(f"edit_file {target}", wt))
+        assert verdict["action"] == "escalate", (target, verdict)
+        assert verdict["reason"] == \
+            "target escapes the member's own worktree", verdict

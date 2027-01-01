@@ -70,10 +70,18 @@ def _seq(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 #                `- -3 : [6]
 
 
+def advertised_run_root() -> Optional[str]:
+    """The OCCUPIER run root the managed pipeline advertises (DELFIN_OCC_ROOT), or None.
+
+    Read here for the modules that need it besides occupier_sequences;
+    callers add their own fallbacks (this folder, the one above)."""
+    return os.environ.get("DELFIN_OCC_ROOT") or None
+
+
 def _resolve_root(base_dir: Optional[Path] = None) -> Path:
     if base_dir is not None:
         return Path(base_dir)
-    env_root = os.environ.get("DELFIN_OCC_ROOT")
+    env_root = advertised_run_root()
     if env_root:
         return Path(env_root)
     cwd = Path.cwd()

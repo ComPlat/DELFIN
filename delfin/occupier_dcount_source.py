@@ -764,7 +764,8 @@ def load_parent(config: Dict[str, Any], delta: Optional[int] = None) -> Tuple[Op
         why = _record_mismatch(info, config, delta)
         return (None, why) if why else (info, "")
     places: List[Path] = [Path.cwd(), Path.cwd().parent]
-    root = os.environ.get("DELFIN_OCC_ROOT")
+    from delfin.occupier_auto import advertised_run_root
+    root = advertised_run_root()
     if root:
         places.insert(0, Path(root))
     first_why = ""
@@ -1014,7 +1015,8 @@ def _run_key(config: Dict[str, Any]) -> str:
     info = config.get(_CONFIG_KEY)
     if isinstance(info, dict) and info.get("root"):
         return str(info["root"])
-    return os.environ.get("DELFIN_OCC_ROOT") or str(Path.cwd())
+    from delfin.occupier_auto import advertised_run_root
+    return advertised_run_root() or str(Path.cwd())
 
 
 def dcount_bundle(config: Dict[str, Any], delta: int, fixed_bundle: Dict[str, Any],

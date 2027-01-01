@@ -606,9 +606,8 @@ BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("MetalloGen", "METALLOGEN", "metallogen_button", "METALLOGEN"),
     ("MeCoBi", "MECOBI", "mecobi_button", "MECOBI"),
     # Metal-free organic SMILES as a conformer ensemble, built here in this
-    # interpreter; CONTROL's smiles_converter has no such mode, so a job
-    # builds with its own line (as for UFF).
-    ("ETKDG - organic conformer ensemble", "ETKDG", "etkdg_button", None),
+    # interpreter; smiles_converter=ETKDG builds the same ensemble in a job.
+    ("ETKDG - organic conformer ensemble", "ETKDG", "etkdg_button", "ETKDG"),
 )
 
 #: The tool the constructor preview line knows a method by, where it is not
@@ -617,12 +616,13 @@ _PREVIEW_TOOLS = {"ETKDG": "etkdg"}
 
 #: Methods worth handing to the cluster when the dashboard runs on a login
 #: node: the metal-complex constructors -- every converter of the one list
-#: but the two plain builders -- plus the two routes, which build the
+#: but the two plain builders and ETKDG, which builds in this interpreter as
+#: it did before it had a converter -- plus the two routes, which build the
 #: heaviest ensembles of all (AUTO picks the builder pair, BEST the best
 #: MANTA).  A route is not a constructor, so it is unioned in from
 #: SMILES_CONVERTER_ROUTES rather than listed here twice.
 _HEAVY_METHODS = frozenset(mode for mode in SMILES_CONVERTER_MODES
-                           if mode not in ("QUICK", "NORMAL")) | set(SMILES_CONVERTER_ROUTES)
+                           if mode not in ("QUICK", "NORMAL") and mode != "ETKDG") | set(SMILES_CONVERTER_ROUTES)
 
 
 def build_methods() -> Tuple[Tuple[str, str, str, Optional[str]], ...]:
