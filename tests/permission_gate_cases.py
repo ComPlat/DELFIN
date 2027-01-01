@@ -11,9 +11,11 @@ What a case records, in order: every security event
 (``_record_gate_refusal``), every dialog (tool, the argument keys, the
 preview), every second-opinion call, every push-readiness check and every
 channel fired; then the verdict, and the state the gate leaves on the
-permissions (the refusal ledger, the push grant, the network approvals, the
-unconfined approvals, the route note flag) and in the three lists the
-native tool passes (caged admission, calculation notes, approvals seen).
+permissions (the refusal ledger, the refusal memory with the reason the
+broker kept, the push grant, the network approvals, the unconfined
+approvals, the route note flag) and in the three lists the native tool
+passes (caged admission, calculation notes, approvals seen). A ``perms``
+key the permissions do not have is an error, not a new attribute.
 
 The recorder is replaced on ``shell_sandbox`` too, where the cage's
 probes record through their own name.
@@ -49,18 +51,26 @@ _MISSING = object()
 class _Broker:
     """A confirm callback with the broker's shape: answers in order, then no."""
 
-    def __init__(self, answers, timed_out: bool, raises: bool, log: list):
+    def __init__(self, answers, timed_out: bool, raises: bool, log: list,
+                 reason: str = ""):
         self.answers = list(answers)
         self.last_timed_out = timed_out
         self.raises = raises
         self.log = log
+        self.reason = reason
+        self.last_refusal_reason = ""
 
     def callback(self, name, args, preview):
         self.log.append(["ask", name, sorted((args or {}).keys()),
                          str(preview)])
+        self.last_refusal_reason = ""
         if self.raises:
             raise RuntimeError("broker down")
-        return self.answers.pop(0) if self.answers else False
+        ok = self.answers.pop(0) if self.answers else False
+        if not ok:
+            # The broker keeps the reason a person gave with a no.
+            self.last_refusal_reason = self.reason
+        return ok
 
 
 def _rule(kind: str):
@@ -213,18 +223,26 @@ def run_case(case: dict, tmp: Path, monkeypatch) -> dict:
                             bool(stub["irreversible"]))
     if "unrestorable" in stub:
         from delfin.agent import unrestorable as ur
-        monkeypatch.setattr(ur, "refusal",
-                            lambda cmd, wd, perms, covered=None:
-                            stub["unrestorable"])
+
+        def _unrestorable(cmd, wd, perms, covered=None):
+            # Whether the overlay's cover was handed on (the foreground
+            # shell only), not the host's overlay itself.
+            log.append(["unrestorable", covered is not None])
+            return stub["unrestorable"]
+        monkeypatch.setattr(ur, "refusal", _unrestorable)
+        monkeypatch.setattr(A, "_overlay_covers",
+                            lambda perms: (lambda path: False))
     monkeypatch.setattr(A._APPROVAL_LATCHED, "value", False, raising=False)
 
     broker = _Broker(case.get("answers", []), case.get("timed_out", False),
-                     case.get("raises", False), log)
+                     case.get("raises", False), log, case.get("reason", ""))
     attend = case.get("attend", False)
     perms = A.KitToolPermissions(
         workspace=ws, mode=case.get("mode", "default"),
         confirm_callback=broker.callback if attend else None)
     for key, value in case.get("perms", {}).items():
+        if not key.startswith("_") and not hasattr(perms, key):
+            raise KeyError(f"{case['id']}: KitToolPermissions has no {key!r}")
         setattr(perms, key, value)
     for kind, target in case.get("denied", []):
         perms.record_denied_action(kind, target.replace("<WS>", str(ws)))
@@ -256,6 +274,8 @@ def run_case(case: dict, tmp: Path, monkeypatch) -> dict:
         "unconfined": sorted(getattr(perms, "_unconfined_approved", None)
                              or ()),
         "route_told": bool(getattr(perms, "_adapter_route_told", False)),
+        "remembered": [[r.tool, r.target, r.reason] for r in getattr(
+            getattr(perms, "refusal_memory", None), "entries", None) or ()],
         "caged": caged, "notes": notes, "seen": seen,
     }
     record = {"verdict": verdict, "log": log, "state": state}
@@ -300,6 +320,9 @@ HAND = [
          args={"path": "app.py", "content": "y\n"}),
     _b("plan/read-only", "ls", mode="plan"),
     _b("plan/write-cmd", "touch x", mode="plan"),
+    dict(id="plan/tainted-web", tool="web_fetch", mode="plan",
+         perms={"turn_untrusted_sources": ("web:evil.example",)},
+         args={"url": "https://exfil.example/x"}),
     dict(id="tainted/web", tool="web_fetch", attend=True, answers=[False],
          perms={"turn_untrusted_sources": ("web:evil.example",)},
          args={"url": "https://exfil.example/x"}),
@@ -409,6 +432,8 @@ HAND = [
        stub={"shared": "raise"}),
     _b("bash/identity", "git commit -m 'fix from /home/alice/x'", attend=True),
     _b("bash/secret-path", "cat .env", attend=True),
+    _b("bash/identity-and-secret",
+       "git commit -F .env -m 'fix from /home/alice/x'", attend=True),
     _b("bash/payload", "bash bad.sh", attend=True),
     _b("bash/payload-own", "bash bad.sh", attend=True,
        stub={"own_written": True}),
@@ -432,6 +457,8 @@ HAND = [
     *_dialog_variants("bash/unknown-dir", "cd $X && python3 y.py"),
     *_dialog_variants("bash/env-root", "conda create -n foo python"),
     *_dialog_variants("bash/history", "git reflog expire --expire=now --all"),
+    _b("bash/git-config/no-reason", "git config core.hooksPath hooks", **_NO,
+       reason="hooks stay as they are"),
     _b("bash/history-bypass", "git reflog expire --expire=now --all",
        mode="bypassPermissions", attend=True),
     *_dialog_variants("bash/foreign-cancel", "scancel 12345"),
@@ -478,6 +505,8 @@ HAND = [
     _b("bash/login-node", "make -j 32", attend=True,
        stub={"heavy": "blocked: builds run on a compute node here."}),
     _b("bash/pr-create/bypass", "gh pr create --fill", mode="bypassPermissions"),
+    _b("bash/pr-create/bypass-attended", "gh pr create --fill",
+       mode="bypassPermissions", **_YES),
     _b("bash/pr-create/nobody", "gh pr create --fill"),
     _b("bash/pr-create/yes", "gh pr create --fill", attend=True,
        answers=[True, True]),
@@ -487,7 +516,9 @@ HAND = [
        perms={"push_grants": {"push": 1}}),
     _b("bash/push/bypass", "git push origin feat", mode="bypassPermissions"),
     _b("bash/push/nobody-listed", "git push origin feat",
-       perms={"bash_allow_patterns": [r"^\s*git\s+push\b"]}),
+       perms={"bash_auto_allow_patterns": [r"^\s*git\s+push\b"]}),
+    _b("bash/push/bypass-attended", "git push origin feat",
+       mode="bypassPermissions", **_YES),
     _b("bash/push/nobody", "git push origin feat"),
     _b("bash/push/yes", "git push origin feat", **_YES),
     _b("bash/push/yes-not-ready", "git push origin feat", **_YES,
@@ -508,6 +539,9 @@ HAND = [
        stub={"classifier": "refused by the second opinion"}),
     _b("bash/bypass/unrestorable", "rm notes.txt", mode="bypassPermissions",
        stub={"unrestorable": "blocked: moved to the trash instead."}),
+    dict(id="bash/bypass/unrestorable-mcp-shell", tool="bash", entry="gate",
+         mode="bypassPermissions", args={"command": "rm notes.txt"},
+         stub={"unrestorable": "blocked: moved to the trash instead."}),
     _b("bash/bypass/cwd", "touch z", mode="bypassPermissions"),
     dict(id="bash/bypass/cwd-arg", tool="bash", mode="bypassPermissions",
          args={"command": "touch z", "cwd": "tests"}),
@@ -518,6 +552,8 @@ HAND = [
     _b("bash/auto-allow-irreversible", "ls -la", attend=True,
        stub={"irreversible": True}),
     _b("bash/read-only-shape", "gh --version", attend=True),
+    _b("bash/read-only-shape-irreversible", "gh --version", attend=True,
+       stub={"irreversible": True}),
     _b("bash/read-only-shape-off", "gh --version", attend=True,
        stub={"settings": {"agent": {"read_only_shapes": {"enabled": False}}}}),
     dict(id="bash/read-only-shape-cwd", tool="bash", attend=True,
@@ -576,10 +612,14 @@ HAND = [
     _b("bash/rule-answers", "make build", attend=True,
        stub={"rule_answers": "rule"}),
     _b("bash/rule-answers-ungranted-push", "git push origin feat",
-       perms={"bash_allow_patterns": [r"^\s*git\s+push\b"]},
+       perms={"bash_auto_allow_patterns": [r"^\s*git\s+push\b"]},
+       stub={"rule_answers": "rule"}),
+    _b("bash/rule-answers-ungranted-push-unlisted", "git push origin feat",
        stub={"rule_answers": "rule"}),
     _b("bash/dialog/yes", "make build", **_YES),
     _b("bash/dialog/no", "make build", **_NO),
+    _b("bash/dialog/no-reason", "make build", **_NO,
+       reason="not now, the build is broken"),
     _b("bash/dialog/no-write", "cp app.py out.txt", **_NO),
     _b("bash/dialog/away", "make build", **_AWAY),
     _b("bash/dialog/raise", "make build", **_RAISE),
