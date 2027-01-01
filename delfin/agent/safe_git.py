@@ -166,8 +166,12 @@ def member_object_env(cwd) -> dict:
     priv = os.environ.get(MEMBER_OBJECTS_ENV) or ""
     shared = os.environ.get(MEMBER_SHARED_ENV) or ""
     wt = os.environ.get(MEMBER_WORKTREE_ENV) or ""
+    if not (priv and shared and wt):
+        return {}
+    # Imported here: only a member's process names a store, and the prior-art
+    # step imports this module with ``delfin`` as a bare namespace package.
     from delfin.agent.bypass_scope import _swarm_member   # the one reader of the run flag
-    if not (priv and shared and wt and _swarm_member()):
+    if not _swarm_member():
         return {}
     try:
         from delfin.common.paths import is_within
