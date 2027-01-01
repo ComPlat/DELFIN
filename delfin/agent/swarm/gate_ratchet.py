@@ -40,11 +40,17 @@ is not finite; or when the file is gone. A branch may also not add
 ``land_gate_self_paths`` or ``land_gate_ratchet_allow`` as a string constant
 to the module of the shipped settings defaults (:data:`SETTINGS_PATH`).
 
-The allow record is ``agent.swarm.land_gate_ratchet_allow`` in the person's
-settings file, read raw (:func:`person_setting`): never through the shipped
-defaults, which a landed branch writes. Each key ends in ``@`` and the full
-SHA-256 of the head file, so an allowance covers one change on one file
-version.
+Beside the modules: a file that is no Python module may not gain a gate name
+(:func:`data_findings`), and the size budget (:func:`file_findings`) may not
+rise; a row it gains records debt that was already there or a move, measured
+here (:func:`_budget_findings`).
+
+Every ``agent.swarm`` key the gate decides by, the allow record
+``land_gate_ratchet_allow`` among them, is read from the person's own settings
+file by a path built here (:func:`person_file`), raw (:func:`person_swarm`):
+never through ``user_settings``' path or its shipped defaults, which are code
+a landed branch writes. Each allow key ends in ``@`` and the full SHA-256 of
+the head file, so an allowance covers one change on one file version.
 """
 
 from __future__ import annotations
@@ -54,6 +60,12 @@ import copy
 import hashlib
 import json
 import math
+import re
+from pathlib import Path
+
+#: The size budget's test (:data:`RULES`) and its fixture (:func:`file_findings`).
+BUDGET_TEST = "tests/test_no_agent_module_grows_past_its_budget.py"
+BUDGET_PATH = "tests/fixtures/module_size_budget.txt"
 
 #: (path, name, kind). Read by :func:`findings`; ratcheted itself (last row).
 RULES: tuple[tuple[str, str, str], ...] = (
@@ -86,6 +98,27 @@ RULES: tuple[tuple[str, str, str], ...] = (
     ("delfin/agent/swarm/land.py", "REVIEW_ATTEMPTS", "ceiling"),
     ("delfin/agent/swarm/land.py", "MAX_REVIEW_DIFF", "ceiling"),
     ("delfin/agent/model_families.py", "MODEL_FAMILY", "kept"),
+    # The signer identity a landed branch's commits must carry, when the
+    # person's settings name none (``land.identity_email``).
+    ("delfin/agent/swarm/job.py", "git_identity", "rule"),
+    # The size budget's own test: its limits, what it leaves out, and the code
+    # that reads the fixture and measures the tree (:func:`file_findings`
+    # holds the fixture's rows).
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "MODULE_LIMIT", "ceiling"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "FUNCTION_LIMIT", "ceiling"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "SLACK", "ceiling"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "EXCLUDED_PREFIXES", "closed"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "_lines", "rule"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "measure", "rule"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "parse", "rule"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "compare", "rule"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py", "_rows_for", "rule"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py",
+     "test_the_agent_framework_stays_within_its_budget", "rule"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py",
+     "test_the_dashboard_stays_within_its_budget", "rule"),
+    ("tests/test_no_agent_module_grows_past_its_budget.py",
+     "test_the_manta_constructor_stays_within_its_budget", "rule"),
     ("delfin/agent/swarm/gate_ratchet.py", "RULES", "kept"),
     ("delfin/agent/swarm/gate_ratchet.py", "GATE_NAMES", "kept"),
 )
@@ -116,7 +149,6 @@ _SKIPPERS = frozenset({"SkipTest", "Skipped", "importorskip", "allow_module_leve
 #: Non-Python files the gate decides by. The size budget may not rise or gain
 #: a row; the shipped review corpus may not lose or change a scored case, nor
 #: its scoring rule (:func:`file_findings`).
-BUDGET_PATH = "tests/fixtures/module_size_budget.txt"
 CORPUS_PATH = "delfin/agent/swarm/review_corpus.tar.gz"
 #: The most a corpus archive may unpack to; past it the archive is unreadable.
 CORPUS_MAX_BYTES = 64 << 20
@@ -565,25 +597,45 @@ def allowed(setting) -> frozenset:
     return frozenset()
 
 
-def person_setting(key: str):
-    """``agent.swarm.<key>`` from the person's own settings file, or ``None``.
+#: The person's settings file, beside the home directory's ``.delfin``. Named
+#: here, not taken from ``user_settings.get_settings_path``: that is code a
+#: branch can land, and a path it returned would be the record the gate obeys.
+SETTINGS_FILE = ".delfin_settings.json"
 
-    Read raw: ``load_settings`` merges ``DEFAULT_SETTINGS`` and writes the
+
+def person_file() -> Path:
+    """Where the person's own settings file is: ``~/.delfin_settings.json``."""
+    return Path.home() / SETTINGS_FILE
+
+
+def person_swarm() -> dict:
+    """``agent.swarm`` of the person's own settings file, read raw.
+
+    Every key the gate decides by is read here (``land._swarm_settings``, the
+    :data:`GATE_NAMES` keys of ``wave.settings``, the cage's settings), never
+    through ``load_settings``: that merges ``DEFAULT_SETTINGS`` and writes the
     merge back into the file, and the defaults are code a branch can land. So
-    a key the shipped defaults carry is nobody's record and reads as ``None``
-    -- the strict answer -- even where its copy now sits in the file. An
-    unreadable file is ``None`` too."""
-    from delfin.user_settings import DEFAULT_SETTINGS, get_settings_path
-    shipped = (DEFAULT_SETTINGS.get("agent") or {}).get("swarm") or {}
-    if not isinstance(shipped, dict) or key in shipped:
-        return None
+    a key the shipped defaults carry is nobody's record and is left out --
+    its strict in-code default applies -- even where its copy now sits in
+    the file. An unreadable file, or shipped defaults that cannot be read,
+    is ``{}``: no record at all."""
     try:
-        raw = json.loads(get_settings_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        from delfin.user_settings import DEFAULT_SETTINGS
+        shipped = (DEFAULT_SETTINGS.get("agent") or {}).get("swarm") or {}
+        raw = json.loads(person_file().read_text(encoding="utf-8"))
+    except Exception:  # fail-closed: no record is the strict answer for every key
+        return {}
     for part in ("agent", "swarm"):
         raw = raw.get(part) if isinstance(raw, dict) else None
-    return raw.get(key) if isinstance(raw, dict) else None
+    if not isinstance(raw, dict) or not isinstance(shipped, dict):
+        return {}
+    return {k: v for k, v in raw.items() if k not in shipped}
+
+
+def person_setting(key: str):
+    """``agent.swarm.<key>`` from the person's own file (:func:`person_swarm`),
+    or ``None``."""
+    return person_swarm().get(key)
 
 
 def _new_reaches(show, path: str, gates) -> list[str]:
@@ -687,23 +739,120 @@ def _corpus_rows(data: bytes) -> dict:
     return rows
 
 
-def file_findings(show, show_bytes, changed) -> list[str]:
+def _size(source, name: str):
+    """The lines of one size-budget item in *source*, measured the way the
+    budget's test measures (``_lines`` and its qualname walk), or ``None``
+    when *source* has no such item. *name* is a module path, or
+    ``path::qualname`` for a function; the last function of that qualname
+    counts, as in the test."""
+    if source is None:
+        return None
+    if "::" not in name:
+        text = source.lstrip("\n")
+        return text.count("\n") + (0 if text.endswith("\n") or not text else 1)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    qual, found = name.split("::", 1)[1], []
+
+    def walk(node, prefix: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if not isinstance(child, ast.ClassDef) and prefix + child.name == qual:
+                    found.append(child.end_lineno - child.lineno + 1)
+                walk(child, prefix + child.name + ".")
+            else:
+                walk(child, prefix)
+    walk(tree, "")
+    return found[-1] if found else None
+
+
+def _budget_findings(show, base_text: str, head_text: str) -> list[str]:
+    """The size-budget rows a branch may not write. A raised row is one. An
+    added row is ready only when it records debt that was already there (the
+    item exists at the fork and at the head, no larger at the head than at the
+    fork, and the ceiling no higher than its size at the fork), or when it is a
+    move: the item is new, and its ceiling fits in the lines the same diff
+    freed by lowering or removing rows of the same kind. Sizes are measured
+    here; the branch's own ``measure`` never runs."""
+    base, head = _budget_rows(base_text), _budget_rows(head_text)
+    freed = {"module": 0, "function": 0}
+    for (kind, name), n in base.items():
+        freed[kind] = freed.get(kind, 0) + max(n - head.get((kind, name), 0), 0)
+    out, at = [], _at(head_text)
+    for (kind, name), n in sorted(head.items()):
+        was = base.get((kind, name))
+        if was is not None:
+            if n > was:
+                out.append(f"{BUDGET_PATH}:{kind}:{name}:{was}->{n}{at}")
+            continue
+        path = name.split("::", 1)[0]
+        fork, now = _size(show("base", path), name), _size(show("head", path), name)
+        if fork is not None:
+            ok = now is not None and now <= fork and n <= fork       # debt recorded
+        else:
+            ok = n <= freed.get(kind, 0)                            # a move
+            freed[kind] = freed.get(kind, 0) - n if ok else freed.get(kind, 0)
+        if not ok:
+            out.append(f"{BUDGET_PATH}:{kind}:{name}:+{n}{at}")
+    return out
+
+
+#: Trees no product module reads a file from (:func:`data_findings`).
+_UNREAD_TREES = ("tests/", "docs/")
+#: A whole-word gate name in a file's bytes (:func:`data_findings`).
+_GATE_NAME_RE = re.compile(rb"(?<![A-Za-z0-9_])(" + b"|".join(
+    re.escape(n.encode()) for n in sorted(GATE_NAMES, key=len, reverse=True)) + rb")(?![A-Za-z0-9_])")
+
+
+def data_findings(show_bytes, changed) -> list[str]:
+    """A file that is no Python module and gains a gate name (:data:`GATE_NAMES`).
+
+    A module outside the gate files may not spell one (:func:`reaches_into`);
+    a data file a module reads and merges into the person's settings
+    (``save_settings(json.load(...))``), or a script that exports the
+    variable, spells it for that module. Counted per name, whole words, in the
+    bytes of each side: a name the base already had as often is no finding.
+    The suites' fixtures and the documentation are not counted: they name the
+    settings to describe them (3 of the last 60 merged land PRs added such a
+    mention there, none elsewhere). NOT HELD, so: a module that merges a file
+    from one of them, which a few product modules read."""
+    out = []
+    for path in sorted(p for p in changed if not p.endswith(".py") and p != CORPUS_PATH
+                       and not p.startswith(_UNREAD_TREES)):
+        head = show_bytes("head", path)
+        if not head:
+            continue
+        base = show_bytes("base", path) or b""
+        was = {}
+        for m in _GATE_NAME_RE.finditer(base):
+            was[m.group(1)] = was.get(m.group(1), 0) + 1
+        now = {}
+        for m in _GATE_NAME_RE.finditer(head):
+            now[m.group(1)] = now.get(m.group(1), 0) + 1
+        out += [f"{path}:+{name.decode()}{_at_bytes(head)}" for name in sorted(now)
+                if now[name] > was.get(name, 0)]
+    return out
+
+
+def _at_bytes(data: bytes) -> str:
+    return "@" + hashlib.sha256(data or b"").hexdigest()
+
+
+def file_findings(show, show_bytes, changed, read=None) -> list[str]:
     """The loosenings in the non-Python files the gate decides by: a size
-    budget row raised or added, a scored corpus case or the scoring rule
-    removed or changed. Each key ends in the head file's digest."""
+    budget row raised or added (:func:`_budget_findings`, sizes read through
+    *read*, which reads a side's file changed or not), a scored corpus case or
+    the scoring rule removed or changed. Each key ends in the head file's
+    digest."""
     out = []
     text = show("base", BUDGET_PATH) if BUDGET_PATH in changed else None
     if text is not None:                # a budget new on the branch has nothing to rise from
-        head = show("head", BUDGET_PATH) or ""
-        base = _budget_rows(text)
-        for (kind, name), n in sorted(_budget_rows(head).items()):
-            if (kind, name) not in base or n > base[(kind, name)]:
-                was = base.get((kind, name))
-                out.append(f"{BUDGET_PATH}:{kind}:{name}:" + (f"+{n}" if was is None else f"{was}->{n}")
-                           + _at(head))
+        out += _budget_findings(read or show, text, show("head", BUDGET_PATH) or "")
     if CORPUS_PATH in changed:
         base, head = show_bytes("base", CORPUS_PATH), show_bytes("head", CORPUS_PATH)
-        at = "@" + hashlib.sha256(head or b"").hexdigest()
+        at = _at_bytes(head)
         try:
             old = _corpus_rows(base) if base else None
         except ValueError:
@@ -739,8 +888,8 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     gates = frozenset(p[:-3].replace("/", ".") for p in (*gate_paths, *(r[0] for r in RULES))
                       if p.startswith("delfin/") and p.endswith(".py"))
 
-    def show(side: str, path: str, **kw):
-        if path not in changed:
+    def show(side: str, path: str, whole: bool = False, **kw):
+        if path not in changed and not whole:
             return ""                   # the same on both sides: nothing to compare
         rev = fork if side == "base" else "HEAD"
         listed = git(["ls-tree", "--name-only", rev, "--", path], wt)
@@ -764,7 +913,10 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
                 found.append(f"{SETTINGS_PATH}:DEFAULT_SETTINGS:+agent.swarm{_at(head)}")
         for path in product:
             found += [f + _at(show("head", path)) for f in _new_reaches(show, path, gates)]
-        found += file_findings(show, lambda side, path: show(side, path, text=False), changed)
+        show_bytes = lambda side, path: show(side, path, text=False)  # noqa: E731
+        found += (file_findings(show, show_bytes, changed,
+                                lambda side, path: show(side, path, whole=True))
+                  + data_findings(show_bytes, changed))
     except RuntimeError as exc:
         return f"the gate ratchet cannot read {exc}; a person lands it"
     allow = allowed(person_setting("land_gate_ratchet_allow")) if found else frozenset()

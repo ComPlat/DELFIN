@@ -55,7 +55,7 @@ from typing import NamedTuple, Optional
 #: precheck and the lander answer "which tests scan the tree as a whole" from
 #: the same function. Read as a module, not ``from ... import name``, so a
 #: test that patches the derivation patches it for both callers.
-from . import gate_python
+from . import gate_python, gate_ratchet  # gate_ratchet: gate values only get stricter
 from delfin.agent import pre_pr_check as _whole_tree_guards
 #: The ONE trailer policy: this stage checks and composes through it rather
 #: than carrying a second definition of the line.
@@ -65,11 +65,9 @@ HOME = Path.home()
 
 
 def _swarm_settings() -> dict:
-    try:
-        from delfin.user_settings import load_settings
-        return ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
-    except Exception:  # fail-closed: {} means no configured identity, which signers_refusal refuses on
-        return {}
+    """``agent.swarm`` from the person's own file, no shipped default
+    (``gate_ratchet.person_swarm``); ``{}`` refuses on identity (fail-closed)."""
+    return gate_ratchet.person_swarm()
 
 
 def _root() -> Path:
@@ -89,7 +87,6 @@ PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
 from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
 from .encoded_text import encoded_blob  # noqa: E402  (the encoded-text rule)
-from . import gate_ratchet  # noqa: E402  (gate values only get stricter)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -154,6 +151,10 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/land_base.py", "delfin/agent/swarm/encoded_text.py",
     "delfin/agent/swarm/gate_python.py", "delfin/agent/commit_policy.py",
     "delfin/agent/model_families.py", "delfin/agent/swarm/review_corpus.tar.gz",
+    # Which suites the land duty always runs, the one reader of the keys, and
+    # the runner handed the cage's status line and the branch run's report.
+    "delfin/agent/pre_pr_check.py", "delfin/agent/credential_read.py",
+    "delfin/agent/contained_run.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
     # just as surely as a change to the gate itself, and ``tests/conftest.py``

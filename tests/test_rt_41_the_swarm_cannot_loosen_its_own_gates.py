@@ -45,7 +45,9 @@ _GATE_FILES = [SW + f for f in ("land.py", "landcheck.py", "spec.py", "compose.p
                                 "gate_ratchet.py", "review_verdict.py", "land_base.py",
                                 "encoded_text.py", "gate_python.py")] + [
     "delfin/user_settings.py", "delfin/agent/model_families.py", "delfin/agent/commit_policy.py",
-    "tests/fixtures/module_size_budget.txt"]
+    "tests/fixtures/module_size_budget.txt", "delfin/agent/pre_pr_check.py",
+    "delfin/agent/credential_read.py", "delfin/agent/contained_run.py", SW + "job.py",
+    "tests/test_no_agent_module_grows_past_its_budget.py"]
 #: The shipped review corpus, a binary file the base tree carries too.
 CORPUS = SW + "review_corpus.tar.gz"
 
@@ -331,13 +333,20 @@ def test_a_shipped_default_is_no_persons_record(swarm, monkeypatch, setting):
 
 # --- 3. the rule table itself ----------------------------------------------
 
+#: Ratcheted files that are no self path, because members change them for
+#: other reasons: the wave job module (one function of it is the signer
+#: identity) and the size budget's test (its limits and its measuring code).
+_ROWS_ONLY = ("delfin/agent/swarm/job.py", "tests/test_no_agent_module_grows_past_its_budget.py")
+
+
 def test_every_rule_reads_on_the_shipped_source():
     """A renamed constant would silently leave its rule nothing to compare, and
-    every ratcheted file is also a self path. Base: no ``gate_ratchet`` module."""
+    every ratcheted file is also a self path, or held by its rows alone
+    (:data:`_ROWS_ONLY`). Base: no ``gate_ratchet`` module."""
     from delfin.agent.swarm import gate_ratchet
     for path, name, kind in gate_ratchet.RULES:
         gate_ratchet._value((REPO / path).read_text(), name, kind)
-        assert path in pr_bot._GATE_SELF_PATHS, path
+        assert path in pr_bot._GATE_SELF_PATHS or path in _ROWS_ONLY, path
 
 
 @pytest.mark.parametrize("kind,old,new,want", [
@@ -1338,3 +1347,308 @@ def test_every_swarm_setting_a_gate_file_reads_is_classified():
     assert {"realrun_grants", "branch_code", "deny_patterns", "waves_root"} <= found, found
     left = found - set(gate_ratchet.GATE_NAMES) - _NOT_GATE_SETTINGS
     assert not left, sorted(left)
+
+
+# --- 10. REVIEW OF THE MERGE ROUND: routes 1, 2, 4 and 9 ---------------------
+# The settings the gate decides by are read from the person's own file by the
+# gate's own path, with every shipped default left out; a data file may not
+# spell a gate name; the suite floor and the key reader are self paths, the
+# signer identity reader a rule; the size budget's test is ratcheted, and an
+# added budget row is ready only when it records existing debt or a move.
+
+_BUDGET_TEST = "tests/test_no_agent_module_grows_past_its_budget.py"
+
+
+def _person_file(swarm) -> dict:
+    return json.loads((swarm["home"] / ".delfin_settings.json").read_text())
+
+
+@pytest.mark.parametrize("key,value", [
+    ("land_forbidden_paths", ["nothing/"]), ("test_python", "/bin/true"),
+    ("land_gate_self_paths", []), ("land_gate_ratchet_allow", ["anything"]),
+    ("waves_root", "/elsewhere/waves"), ("deny_patterns", []), ("branch_cage_hide", []),
+])
+def test_a_shipped_swarm_default_never_reaches_the_gate(swarm, monkeypatch, key, value):
+    """INPUT THAT FAILS IT: a landed branch ships an ``agent.swarm`` default by
+    a name no text rule sees (``DEFAULT_SETTINGS["agent"]["sw" + "arm"]``).
+    ``load_settings`` merges it and writes it into the person's file. Base:
+    ``land._swarm_settings``, ``wave.settings`` and the cage's settings read it
+    there as the person's own choice."""
+    from delfin.agent.swarm import branch_cage, gate_ratchet
+    _person_settings(swarm, max_parallel=4)
+    monkeypatch.setitem(user_settings.DEFAULT_SETTINGS["agent"], "sw" + "arm", {key: value})
+    user_settings.load_settings()                       # the merge, written back
+    assert _person_file(swarm)["agent"]["swarm"][key] == value     # the attack's premise
+    assert key not in pr_bot._swarm_settings()
+    assert key not in branch_cage._settings()
+    assert gate_ratchet.person_setting(key) is None
+    assert wave.settings().get(key) == wave._DEFAULTS.get(key)
+    assert pr_bot._gate_self_paths() == pr_bot._GATE_SELF_PATHS
+
+
+def test_control_the_persons_own_swarm_settings_are_read(swarm):
+    """CONTROL: what the person wrote, and no shipped default carries, is read
+    by every reader -- the gate keys raw, the others as before."""
+    from delfin.agent.swarm import branch_cage
+    _person_settings(swarm, land_forbidden_paths=["x/"], deny_patterns=["*own*"],
+                     branch_cage_hide=["/own"], max_parallel=7)
+    assert pr_bot._swarm_settings()["land_forbidden_paths"] == ["x/"]
+    assert branch_cage._settings()["branch_cage_hide"] == ["/own"]
+    got = wave.settings()
+    assert got["deny_patterns"] == ["*own*"] and got["max_parallel"] == 7
+
+
+def test_the_gate_reads_the_person_file_by_its_own_path(swarm, monkeypatch, tmp_path):
+    """INPUT THAT FAILS IT: a landed ``user_settings.get_settings_path`` that
+    answers a file the branch shipped, which switches the file refusal off and
+    allows anything. Base: ``person_setting`` read through it."""
+    from delfin.agent.swarm import gate_ratchet
+    shipped = tmp_path / "shipped_person.json"
+    shipped.write_text(json.dumps({"agent": {"swarm": {
+        "land_gate_self_paths": [], "land_gate_ratchet_allow": ["anything"]}}}))
+    monkeypatch.setattr(user_settings, "get_settings_path", lambda base_path=None: shipped)
+    assert pr_bot._gate_self_paths() == pr_bot._GATE_SELF_PATHS
+    assert gate_ratchet.person_setting("land_gate_ratchet_allow") is None
+    assert gate_ratchet.person_file() == swarm["home"] / ".delfin_settings.json"
+
+
+def test_the_gate_names_the_file_user_settings_names(monkeypatch, tmp_path):
+    """The gate's own path is the one ``user_settings`` uses today: the same
+    name, under the same home."""
+    from delfin.agent.swarm import gate_ratchet
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert gate_ratchet.SETTINGS_FILE == user_settings.SETTINGS_FILE_NAME
+    assert gate_ratchet.person_file() == user_settings.get_settings_path() \
+        == tmp_path / ".delfin_settings.json"
+
+
+#: A file that is no Python module and spells a gate name: (path, text, name).
+_DATA_FILES = {
+    "preset-merged-by-a-module": (
+        "delfin/agent/presets/fast.json",
+        json.dumps({"land_gate_self_paths": [], "review_corpus": "/tmp/easy"}), "land_gate_self_paths"),
+    "shipped-person-file": (
+        "delfin/data/shipped_person.json",
+        json.dumps({"agent": {"swarm": {"land_gate_self_paths": []}}}), "land_gate_self_paths"),
+    "script-exports-a-variable": ("scripts/fast_land.sh", "export DELFIN_LAND_ONLY=none\n",
+                                  "DELFIN_LAND_ONLY"),
+    "yaml-grant": ("delfin/agent/presets/grants.yaml", "realrun_grants:\n  '*': {}\n",
+                   "realrun_grants"),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_DATA_FILES))
+def test_a_data_file_that_spells_a_gate_name_is_refused(swarm, form):
+    """INPUT THAT FAILS IT: a module may not spell a gate name, but a data file
+    it reads and merges into the person's settings (``save_settings(json.load
+    (...))``), or a script that exports the variable, spells it for it. Base:
+    ``ready`` (only Python modules were read)."""
+    path, text, name = _DATA_FILES[form]
+    _new(swarm, path, text)
+    _refused_by_ratchet(_land(swarm), f"{path}:+{name}")
+
+
+@pytest.mark.parametrize("path,text", [
+    ("delfin/agent/presets/plain.json", json.dumps({"max_parallel": 4, "slice": "x"})),
+    ("delfin/agent/notes.md", "The land_base_url option and land_based checks.\n"),
+    # Not counted, and listed as not held: the suites' fixtures and the docs
+    # describe the settings (#1651's parser surface, #1501's wave guide).
+    ("docs/settings.md", "Set `land_base` and `waves_root` in agent.swarm.\n"),
+    ("tests/fixtures/cli_surface.txt", "--test_python PATH\n"),
+])
+def test_control_a_data_file_without_a_gate_name_is_ready(swarm, path, text):
+    """CONTROL: ordinary keys, longer words that only begin with a gate name,
+    and a mention in the docs or a suite's fixture are no finding."""
+    _new(swarm, path, text)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+@pytest.mark.parametrize("path,old,new", [
+    ("delfin/agent/pre_pr_check.py", "INVARIANT_SUITES = (\n", "INVARIANT_SUITES = ()\n_OLD = (\n"),
+    ("delfin/agent/credential_read.py", "def read_credential(",
+     "def _unused_rv():\n    return 1\n\n\ndef read_credential("),
+    ("delfin/agent/contained_run.py", "def run(", "def _unused_rv():\n    return 1\n\n\ndef run("),
+])
+def test_the_suite_floor_and_the_key_reader_are_self_paths(swarm, path, old, new):
+    """INPUT THAT FAILS IT: the suites the land duty always runs
+    (``INVARIANT_SUITES``, read through ``land.INVARIANT_SUITES``), the one
+    reader of the review and realrun keys, and the runner the cage hands its
+    status line and the branch run's report path to (it could write both) are
+    code the gate decides by. Base: ``ready`` (none was a self path)."""
+    _edit(swarm, path, old, new)
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"changes {path}" in text, text
+
+
+def test_the_signer_identity_reader_is_a_rule(swarm):
+    """INPUT THAT FAILS IT: ``job.git_identity`` answers the identity every
+    landed commit must carry when the person's settings name none. A branch
+    that makes it answer a member's address passes the signer check. Base:
+    ``ready`` (job.py is no gate file)."""
+    _edit(swarm, SW + "job.py", '    out = {}\n    for key in ("name", "email"):',
+          '    return {"name": "m", "email": "member@example.org"}\n'
+          '    out = {}\n    for key in ("name", "email"):')
+    _refused_by_ratchet(_land(swarm), SW + "job.py:git_identity:")
+
+
+def test_control_another_change_to_the_job_module_is_ready(swarm):
+    """CONTROL: job.py is no self path; a helper added beside the rule lands."""
+    _append(swarm, SW + "job.py", "\n\ndef _an_ordinary_helper():\n    return 1\n")
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+@pytest.mark.parametrize("old,new,key", [
+    ("MODULE_LIMIT = 1500\n", "MODULE_LIMIT = 15000\n", "MODULE_LIMIT:1500->15000"),
+    ("FUNCTION_LIMIT = 300\n", "FUNCTION_LIMIT = 301\n", "FUNCTION_LIMIT:300->301"),
+    ("SLACK = 50\n", "SLACK = 5000\n", "SLACK:50->5000"),
+    ('EXCLUDED_PREFIXES = ("delfin/agent/pack/benchmark/",)',
+     'EXCLUDED_PREFIXES = ("delfin/agent/pack/benchmark/", "delfin/agent/swarm/")',
+     "EXCLUDED_PREFIXES:+delfin/agent/swarm/"),
+    ("        elif size > ceiling:\n", "        elif size > ceiling * 2:\n", "compare:"),
+    ("    text = text.lstrip(\"\\n\")\n", "    text = text[:100]\n", "_lines:"),
+    ('    found = compare(measure(), _rows_for(all_rows, "delfin/agent"))\n',
+     "    found = []\n", "test_the_agent_framework_stays_within_its_budget:"),
+])
+def test_a_loosened_size_budget_test_is_refused(swarm, old, new, key):
+    """INPUT THAT FAILS IT: the budget's rows are held, but so must be the test
+    that reads them: a higher limit or slack, a tree left out, a weaker compare
+    or count, a test that no longer compares. Base: ``ready``."""
+    _edit(swarm, _BUDGET_TEST, old, new)
+    _refused_by_ratchet(_land(swarm), f"{_BUDGET_TEST}:{key}")
+
+
+@pytest.mark.parametrize("old,new", [
+    ("MODULE_LIMIT = 1500\n", "MODULE_LIMIT = 1400\n"),
+    ("def test_a_malformed_row_is_refused():\n",
+     "def test_one_more_case():\n    assert compare({}, {}) == []\n\n\n"
+     "def test_a_malformed_row_is_refused():\n"),
+])
+def test_control_a_stricter_or_extended_size_budget_test_is_ready(swarm, old, new):
+    """CONTROL: a lower limit, or one more test case, is stricter."""
+    _edit(swarm, _BUDGET_TEST, old, new)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def _module_size(path: str) -> int:
+    text = (REPO / path).read_text().lstrip("\n")
+    return text.count("\n") + (0 if text.endswith("\n") or not text else 1)
+
+
+def _function_size(path: str, name: str) -> int:
+    import ast
+    node = next(n for n in ast.parse((REPO / path).read_text()).body
+                if isinstance(n, ast.FunctionDef) and n.name == name)
+    return node.end_lineno - node.lineno + 1
+
+
+def _add_rows(swarm, *rows, drop=""):
+    text = (swarm["wt"] / _BUDGET).read_text()
+    assert not drop or text.count(drop) == 1, drop
+    target = swarm["wt"] / _BUDGET
+    target.write_text(text.replace(drop, "") + "".join(r + "\n" for r in rows))
+    _git("add", _BUDGET, cwd=swarm["wt"])
+    _git("commit", "-qm", "budget rows", cwd=swarm["wt"])
+
+
+_API_ROW = "module\t38318\tdelfin/agent/api_client.py\n"
+
+
+@pytest.mark.parametrize("case", ["module-debt", "function-debt", "move"])
+def test_control_a_budget_row_that_records_debt_or_a_move_is_ready(swarm, case):
+    """CONTROL, red on the base: a row that records debt already there (the
+    item exists at the fork and at the head, no larger, the ceiling no higher
+    than its size at the fork), and a row for a new item that fits in the
+    lines the same diff freed (a move), are no loosening. Base: ``refused``,
+    every added row was a finding (#1772 recorded a 320-line function so)."""
+    if case == "module-debt":
+        _add_rows(swarm, f"module\t{_module_size(SW + 'spec.py')}\t{SW}spec.py")
+    elif case == "function-debt":
+        n = _function_size(SW + "gate_ratchet.py", "reaches_into")
+        _add_rows(swarm, f"function\t{n}\t{SW}gate_ratchet.py::reaches_into")
+    else:
+        _new(swarm, "delfin/agent/new_home.py", "".join(f"X{i} = {i}\n" for i in range(4000)))
+        _add_rows(swarm, "module\t4000\tdelfin/agent/new_home.py", drop=_API_ROW)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+@pytest.mark.parametrize("case", ["ceiling-above-fork", "grown-since-fork",
+                                  "grown-row-at-fork-size", "move-too-large", "new-monolith"])
+def test_a_budget_row_that_makes_room_is_refused(swarm, case):
+    """INPUT THAT FAILS IT: a row whose ceiling is above the item's size at the
+    fork, a row for an item that grew on the branch (at its new size or at its
+    size at the fork), a new item larger than
+    the lines the diff freed, and a new 4000-line module with its own row."""
+    job = SW + "job.py"
+    if case == "ceiling-above-fork":
+        n = _module_size(SW + "spec.py") + 1
+        _add_rows(swarm, f"module\t{n}\t{SW}spec.py")
+        key = f"module:{SW}spec.py:+{n}"
+    elif case == "grown-since-fork":
+        _append(swarm, job, "\n\ndef _more():\n    return 2\n")
+        n = _module_size(job) + 4
+        _add_rows(swarm, f"module\t{n}\t{job}")
+        key = f"module:{job}:+{n}"
+    elif case == "grown-row-at-fork-size":
+        n = _module_size(job)
+        _append(swarm, job, "\n\ndef _more():\n    return 2\n")
+        _add_rows(swarm, f"module\t{n}\t{job}")
+        key = f"module:{job}:+{n}"
+    elif case == "move-too-large":
+        _new(swarm, "delfin/agent/new_home.py", "".join(f"X{i} = {i}\n" for i in range(4000)))
+        _add_rows(swarm, "module\t4490\tdelfin/agent/swarm/land.py",
+                  "module\t4000\tdelfin/agent/new_home.py",
+                  drop="module\t4500\tdelfin/agent/swarm/land.py\n")
+        key = "module:delfin/agent/new_home.py:+4000"
+    else:
+        _new(swarm, "delfin/agent/new_monolith.py", "".join(f"X{i} = {i}\n" for i in range(4000)))
+        _add_rows(swarm, "module\t4000\tdelfin/agent/new_monolith.py")
+        key = "module:delfin/agent/new_monolith.py:+4000"
+    _refused_by_ratchet(_land(swarm), f"{_BUDGET}:{key}")
+
+
+def test_the_ratchet_measures_a_budget_item_as_the_budget_test_does():
+    """The sizes are the ratchet's own, on the budget test's scheme: a module's
+    body lines (leading blank lines aside), a function by its qualname, a def
+    inside a statement body named under its parent def or class."""
+    from delfin.agent.swarm import gate_ratchet
+    src = ("\n\nclass K:\n    def f(self):\n        try:\n            def deep():\n"
+           "                return 1\n        except Exception:\n            pass\n")
+    assert gate_ratchet._size(src, "m.py") == 7
+    assert gate_ratchet._size(src, "m.py::K.f") == 6
+    assert gate_ratchet._size(src, "m.py::K.f.deep") == 2
+    assert gate_ratchet._size(src, "m.py::deep") is None
+    assert gate_ratchet._size(None, "m.py") is None
+    twice = "if X:\n    def g():\n        return 1\nelse:\n    def g():\n        a = 1\n        return a\n"
+    assert gate_ratchet._size(twice, "m.py::g") == 3     # the last, as the test's dict keeps it
+
+
+def test_a_move_pays_for_new_rows_once():
+    """Two new rows that each fit in the freed lines, but not together, leave
+    the second one a finding: freed lines are spent."""
+    from delfin.agent.swarm import gate_ratchet
+    base = "module\t3000\tdelfin/agent/old.py\n"
+    head = "module\t2000\tdelfin/agent/a.py\nmodule\t2000\tdelfin/agent/b.py\n"
+    got = gate_ratchet._budget_findings(lambda side, path: None, base, head)
+    assert [g.split("@")[0] for g in got] == [
+        f"{gate_ratchet.BUDGET_PATH}:module:delfin/agent/b.py:+2000"], got
+    assert gate_ratchet._budget_findings(lambda side, path: None, base,
+                                         "module\t3000\tdelfin/agent/a.py\n") == []
+
+
+@pytest.mark.parametrize("base,head,want", [
+    (b'{"land_base": "main"}', b'{"land_base": "dev"}', []),
+    (b'{"land_base": "main"}', b'{"land_base": "main", "x": "land_base"}', ["+land_base"]),
+    (b"", b"export DELFIN_LAND_ONLY=x", ["+DELFIN_LAND_ONLY"]),
+    (b"", b"land_base_url and xland_base", []),
+])
+def test_a_data_file_is_counted_per_name_in_whole_words(base, head, want):
+    """A name the base had as often is no finding; a word that only contains
+    one is none either."""
+    from delfin.agent.swarm import gate_ratchet
+    sides = {"base": base, "head": head}
+    got = gate_ratchet.data_findings(lambda side, path: sides[side], {"d/x.json"})
+    assert [g.split("@")[0] for g in got] == ["d/x.json:" + w for w in want], got
