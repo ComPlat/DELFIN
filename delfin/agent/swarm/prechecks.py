@@ -1,4 +1,8 @@
-"""Pre-checks: review defect classes answered from the diff and the AST.
+"""Pre-checks: review defect classes answered from the diff and the AST
+plus the regex breadth measure (``delfin/agent/swarm/precheck_regex.py``:
+``regex-broader`` -- a changed pattern hits more text over a deterministic
+negative corpus and ``PR.md`` claims no hits; ``regex-superlinear`` -- the
+matching time grows super-linearly, or the timing subprocess times out).
 
 The final review of swarm pull requests kept refusing the same few shapes, each
 of which a reader of the diff can decide without running anything. Answered
@@ -50,7 +54,8 @@ import re
 #: the base (``land_base.absent_on_base``), and before that it was reported
 #: NOT MEASURED -- so the early hint must not refuse the landing a second time.
 BLOCKING = {"stale-pin": True, "git-identity": True, "base-import": False,
-            "path-compare": False}
+            "path-compare": False, "regex-broader": True,
+            "regex-superlinear": True}
 
 #: Spellings that give a scratch repository an identity.
 _IDENTITY = re.compile(r"user\.name|user\.email|GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)"
@@ -73,10 +78,12 @@ def run(wt, base: str, rev: str = "HEAD") -> list[dict]:
     """
     from . import landcheck as lc
     changed = lc.changed_paths(wt, base, rev)
+    from . import precheck_regex
     out = (stale_pins(wt, base, rev, changed)
            + missing_identity(wt, base, rev, changed)
            + base_imports(wt, base, rev)
-           + unnormalised_compares(wt, base, rev, changed))
+           + unnormalised_compares(wt, base, rev, changed)
+           + precheck_regex.regex_breadth(wt, base, rev, changed))
     for f in out:
         f["blocking"] = BLOCKING[f["cls"]]
     return sorted(out, key=lambda f: (f["file"], f["line"], f["cls"]))
