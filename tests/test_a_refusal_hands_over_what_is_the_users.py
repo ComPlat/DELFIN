@@ -110,7 +110,7 @@ def test_the_push_gate_still_returns_a_refusal():
     import pathlib
 
     src = (pathlib.Path(handover.__file__).resolve().parent
-           / "api_client.py").read_text(encoding="utf-8")
+           / "permission_gate" / "bash_publish.py").read_text(encoding="utf-8")
     at = src.index("blocked: `git push` publishes to a shared remote")
     window = src[at:at + 900]
     assert 'kind="push_unrequested"' in window, (

@@ -250,7 +250,7 @@ SECURITY_RELEVANT_MODULES: tuple[str, ...] = (
     "delfin/agent/api_client.py", "delfin/agent/shell_sandbox.py",  # the self-modification guard, keys; the cage's argv
     "delfin/agent/scrub.py",                # child env and tool-result redaction
     "delfin/agent/watcher_floor.py",        # the watcher with no verdict
-    "delfin/agent/local_tools/write_notes.py",  # the bash IO2 gate verdict
+    "delfin/agent/local_tools/write_notes.py", "delfin/agent/permission_gate/",  # the bash IO2 gate verdict; the gate's phases
     "delfin/agent/web_tools.py",            # egress, the untrusted text path
     "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",  # the cage's arguments and env; its forwarder's spread search
     "delfin/agent/swarm/member_files.py",   # the walk that refuses links

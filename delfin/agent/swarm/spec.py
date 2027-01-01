@@ -46,6 +46,8 @@ PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/shell_sandbox.py",
     # The bash IO2 gate verdict, moved out of api_client.py.
     "delfin/agent/local_tools/write_notes.py",
+    # The phases of the permission gate, moved out of api_client.py.
+    "delfin/agent/permission_gate/**",
     "delfin/agent/engine.py",
     # The parts moved out of engine.py (answer checks, tool-result ledgers).
     "delfin/agent/engine_parts/**",

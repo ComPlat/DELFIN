@@ -143,7 +143,8 @@ turn status line show `unisolated` (`isolation_posture.isolation_status`).
 ### 2. The permission gate
 
 `api_client._run_permission_gate` decides allow / ask / refuse for every tool
-call, before it runs. It applies, among others:
+call, before it runs (the orchestrator; its phases, in order, are in
+`delfin/agent/permission_gate/`). It applies, among others:
 
 - the shell deny patterns (`shell_deny.BASH_DENY_PATTERNS` plus the
   user's `kit.deny_patterns`, matched as case-insensitive regular

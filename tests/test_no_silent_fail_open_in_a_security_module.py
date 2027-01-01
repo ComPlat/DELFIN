@@ -75,6 +75,12 @@ _EXTRA = (
     "credentials", "workspace_trust", "scrub", "watcher_floor",
     "shell_sandbox", "transport_retry", "local_tools/code_language",
     "local_tools/write_notes", "round_compaction",
+    # The phases of the permission gate, moved out of api_client.
+    "permission_gate/__init__", "permission_gate/call", "permission_gate/entry",
+    "permission_gate/network", "permission_gate/writes",
+    "permission_gate/bash_deny", "permission_gate/bash_dialogs",
+    "permission_gate/bash_publish", "permission_gate/bash_admit",
+    "permission_gate/bash_ask",
 )
 
 #: The swarm's own decision modules.
