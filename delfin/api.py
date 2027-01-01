@@ -1390,6 +1390,11 @@ class ImagFreqResult:
     most_negative_line: int | None = None   # the line of the most negative mode, to cite file:line
 
 
+#: The answer for an output whose last frequency block was cut off.
+_FREQ_CUT_OFF = ("frequency block cut off (the job ended during the print): "
+                 "imaginary modes unknown")
+
+
 def extract_imaginary_frequencies(folder: str) -> ImagFreqResult:
     """Pull imaginary modes from the largest ``*.out`` in *folder*.
 
@@ -1427,13 +1432,17 @@ def extract_imaginary_frequencies(folder: str) -> ImagFreqResult:
     # prints one block per pass, and a whole-text scan counted a TS's one
     # imaginary mode once per pass (a first-order saddle read as a second-
     # order one). Line numbers stay those of the whole output.
-    from delfin.agent.energy_profile import last_frequency_block
+    # A last block cut off mid-print is unknown (error set, is_ts/is_minimum
+    # None), never "0 imaginary": its tail holds only the modes printed.
+    from delfin.agent.energy_profile import (
+        frequency_block_cut_off, last_frequency_block)
     block = last_frequency_block(text)
     if block is None:
         return ImagFreqResult(
             folder=str(p), output_file=target.name, n_imag=0, modes=[],
             most_negative=None, is_minimum=None, is_ts=None,
-            error="no Freq section (run with !Freq or !Opt Freq)",
+            error=(_FREQ_CUT_OFF if frequency_block_cut_off(text)
+                   else "no Freq section (run with !Freq or !Opt Freq)"),
         )
     offset = text.rfind(block)
 
@@ -2290,13 +2299,15 @@ def extract_vibrational_modes(folder: str) -> VibrationalModesResult:
     # Freq section: lines like "  N:   freq cm**-1  [***imaginary mode***]".
     # Only the LAST block: a repeated Freq prints one per pass, and the
     # first one belongs to the earlier pass.
-    from delfin.agent.energy_profile import last_frequency_block
+    from delfin.agent.energy_profile import (
+        frequency_block_cut_off, last_frequency_block)
     freq_block = last_frequency_block(text)
     if freq_block is None:
         return VibrationalModesResult(
             folder=str(folder), output_file=target.name,
             modes=[], n_modes=0, n_imag=0, n_real=0,
-            error="no Freq section in output",
+            error=(_FREQ_CUT_OFF if frequency_block_cut_off(text)
+                   else "no Freq section in output"),
         )
     freq_lines = _re.finditer(
         r"^\s*(\d+):\s*(-?\d+\.\d+)\s+cm\*\*-1(.*?)$",

@@ -36,7 +36,11 @@ def main(argv) -> int:
     counts = {}
     multi = False
     for out in outs:
-        n = len(collect_imaginary_modes(str(out)))
+        modes = collect_imaginary_modes(str(out))
+        if modes is None:      # frequency block cut off: no count to read
+            counts[out.name] = "unknown"
+            continue
+        n = len(modes)
         counts[out.name] = n
         if n >= 2:
             multi = True

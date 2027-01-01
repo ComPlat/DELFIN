@@ -132,25 +132,64 @@ HARTREE = {"kcal/mol": HARTREE_TO_KCAL_MOL, "kj/mol": HARTREE_TO_KJ_MOL,
 _FREQ_BLOCK = "VIBRATIONAL FREQUENCIES"
 
 
+#: One line of the ORCA mode list: ``     6:   -520.08 cm**-1  ***imaginary mode***``.
+_MODE_LINE = re.compile(r"^\s*\d+:\s*-?\d+\.\d+\s+cm\*\*-1")
+
+
+def _closed_list_end(text: str, at: int) -> int | None:
+    """End of the frequency block that starts at ``at``, or ``None``.
+
+    The block is complete when its mode list is closed by a blank line;
+    it ends after that line.
+    """
+    pos = at
+    in_list = False
+    for line in text[at:].splitlines(keepends=True):
+        pos += len(line)
+        if _MODE_LINE.match(line):
+            in_list = True
+        elif in_list:
+            if line.strip() == "" and line.endswith("\n"):
+                return pos
+            return None
+    return None
+
+
 def last_frequency_block(text: str) -> str | None:
-    """The LAST ``VIBRATIONAL FREQUENCIES`` block, up to ``NORMAL MODES``.
+    """The LAST ``VIBRATIONAL FREQUENCIES`` block, through its mode list.
 
     Only the last block: a restarted or repeated frequency run prints one
     block per pass, and reading the whole file counts a TS's mode twice.
-    ``None`` without a frequency block.
+
+    ORCA 6.1.1 prints the header, a preamble (rule, blank, scaling factor,
+    blank), the mode list ``0: ... cm**-1`` to ``3N-1: ...``, then two blank
+    lines and the ``NORMAL MODES`` table. The closing blank line is the
+    marker: a job killed during the print leaves the list unclosed, and its
+    tail holds only the modes printed so far (cut before mode 6, a saddle
+    reads as a minimum). Such a block gives ``None``, as no block does: the
+    count is unknown, never 0 (:func:`frequency_block_cut_off` tells the
+    two apart). ``NORMAL MODES`` itself is not required: a cut between the
+    closed list and that table loses no frequency. An earlier complete
+    block is NOT taken in place of a cut last one: it belongs to another
+    pass (another level, or another geometry in a compound run), not to the
+    answer this output ends with.
     """
     at = text.rfind(_FREQ_BLOCK)
     if at < 0:
         return None
-    block = text[at:]
-    end = block.find("NORMAL MODES")
-    if end > 0:
-        block = block[:end]
-    return block
+    end = _closed_list_end(text, at)
+    return None if end is None else text[at:end]
+
+
+def frequency_block_cut_off(text: str) -> bool:
+    """True when the output prints a frequency header but its last block
+    is incomplete: the imaginary-mode count is unknown, not 0."""
+    return _FREQ_BLOCK in text and last_frequency_block(text) is None
 
 
 def imaginary_modes(text: str) -> int | None:
-    """Imaginary modes in the LAST frequency block, or ``None`` without one."""
+    """Imaginary modes in the LAST frequency block, or ``None`` without a
+    complete one (no block, or the last one cut off)."""
     block = last_frequency_block(text)
     if block is None:
         return None

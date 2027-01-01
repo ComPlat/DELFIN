@@ -219,9 +219,16 @@ def _check_frequencies(out_path: Path, kinds: set[str]) -> list[Finding]:
         return []
     try:
         from delfin.imag import collect_imaginary_modes
-        modes = collect_imaginary_modes(str(out_path)) or []
+        modes = collect_imaginary_modes(str(out_path))
     except Exception:
         return []
+    if modes is None:
+        return [_finding(
+            "warn", "freq-cut-off",
+            "The frequency block is cut off (the job ended during the "
+            "print): the imaginary modes are unknown, the stationary point "
+            "is not confirmed.",
+            (("n_imag", "unknown"),))]
     n = len(modes)
     if n == 0:
         if "ts" in kinds:

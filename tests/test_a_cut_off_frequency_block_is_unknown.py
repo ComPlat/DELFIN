@@ -1,0 +1,218 @@
+"""A frequency block that was cut off answers "unknown", never "0 imaginary".
+
+ORCA 6.1.1 prints a frequency block as (fixture lines 1890-1910)::
+
+    -----------------------
+    VIBRATIONAL FREQUENCIES
+    -----------------------
+
+    Scaling factor for frequencies =  1.000000000  (already applied!)
+
+         0:       0.00 cm**-1
+         ...
+        11:    3857.37 cm**-1
+    <blank>
+    <blank>
+    ------------
+    NORMAL MODES
+
+A job killed during the print leaves the mode list without the blank line
+that ends it. Reading that tail counts only the modes printed so far: cut
+before mode 6 (the imaginary one), a saddle read as a minimum, which is the
+answer IMAG and ``is_ts`` act on. The block is complete when its mode list
+is closed by a blank line; the ``NORMAL MODES`` table is not required (a cut
+between the list and that table loses no frequency).
+
+When the LAST block is cut off the answer is unknown, even when an earlier
+pass printed a complete block: in the fixture the earlier block is job 1 at
+HF/STO-3G (-1117.82 cm-1) and the cut one job 2 at HF/3-21G (-520.08 cm-1).
+An earlier block belongs to another pass (another level, or in a compound
+run another geometry); reporting it as the answer of the output would put
+job 1's mode on job 2's structure.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from delfin import api, imag
+from delfin.agent import energy_profile as ep
+from delfin.gibbs_profile import discover
+
+FIXTURE = (Path(__file__).resolve().parent / "fixtures" / "orca_two_freq_blocks"
+           / "nh3_two_freq.out")
+TEXT = FIXTURE.read_text(encoding="utf-8")
+LINES = TEXT.splitlines(keepends=True)
+
+
+def _upto(line_no: int, extra: str = "") -> str:
+    """The fixture up to and including 1-based ``line_no``, plus ``extra``."""
+    return "".join(LINES[:line_no]) + extra
+
+
+#: second block cut in the middle of its frequency list, before mode 6 (the
+#: imaginary one): the PR head read this tail as 0 imaginary, a minimum
+CUT_MID_SECOND = _upto(1900)
+#: second block cut in the middle of its list, after mode 6 (mode 8 printed)
+CUT_MID_SECOND_AFTER_IMAG = _upto(1903)
+#: first (only) block cut before its imaginary mode 6 is printed
+CUT_BEFORE_IMAG = _upto(923)
+#: second block: last mode line printed, the closing blank line not yet
+CUT_AT_LAST_MODE = _upto(1906)
+#: second block: cut in the middle of the last mode line
+CUT_MID_LINE = _upto(1905, "    11:    3857")
+#: second block: header and preamble printed, no mode yet
+CUT_IN_PREAMBLE = _upto(1893)
+#: second block: cut in the leading spaces of mode 6's line -- a blank-looking
+#: fragment without its newline, not the blank line that closes the list
+CUT_IN_INDENT = _upto(1900, "     ")
+#: second block: cut mid-line (before ``cm**-1``), then a message a wrapper
+#: appended after the kill, set off by blank lines: the blank line after a
+#: broken line does not close the list
+CUT_THEN_MESSAGE = _upto(1900, "     6:    -520.08 cm\n\n"
+                         "ORCA finished by error termination in Freq\n\n")
+#: second block: list closed, cut before the NORMAL MODES table
+CUT_BEFORE_NORMAL_MODES = _upto(1907)
+
+
+def test_the_cut_points_are_where_the_names_say():
+    assert LINES[1899].strip() == "5:       0.00 cm**-1"
+    assert "***imaginary mode***" in LINES[1900]
+    assert LINES[1902].strip() == "8:    1783.11 cm**-1"
+    assert LINES[922].strip() == "5:       0.00 cm**-1"
+    assert "***imaginary mode***" in LINES[923]
+    assert LINES[1905].strip() == "11:    3857.37 cm**-1"
+    assert LINES[1906].strip() == ""
+    assert LINES[1892].startswith("Scaling factor")
+    assert LINES[1909].strip() == "NORMAL MODES"
+
+
+CUTS = {
+    "mid_second_list": CUT_MID_SECOND,
+    "mid_second_after_imag": CUT_MID_SECOND_AFTER_IMAG,
+    "before_imag": CUT_BEFORE_IMAG,
+    "at_last_mode": CUT_AT_LAST_MODE,
+    "mid_line": CUT_MID_LINE,
+    "in_preamble": CUT_IN_PREAMBLE,
+    "in_indent": CUT_IN_INDENT,
+    "then_message": CUT_THEN_MESSAGE,
+}
+
+
+@pytest.mark.parametrize("name", sorted(CUTS))
+def test_the_owner_answers_unknown(name):
+    text = CUTS[name]
+    assert ep.last_frequency_block(text) is None
+    assert ep.imaginary_modes(text) is None
+    assert ep.frequency_block_cut_off(text) is True
+
+
+def test_a_list_closed_before_normal_modes_is_complete():
+    text = CUT_BEFORE_NORMAL_MODES
+    assert ep.frequency_block_cut_off(text) is False
+    assert ep.imaginary_modes(text) == 1
+    block = ep.last_frequency_block(text)
+    assert "-520.08 cm**-1" in block and "-1117.82" not in block
+
+
+def test_the_whole_output_still_reads_the_last_block():
+    assert ep.frequency_block_cut_off(TEXT) is False
+    assert ep.imaginary_modes(TEXT) == 1
+    assert "-520.08" in ep.last_frequency_block(TEXT)
+
+
+def test_no_header_is_not_a_cut_off_block():
+    text = "FINAL SINGLE POINT ENERGY      -56.0\n"
+    assert ep.frequency_block_cut_off(text) is False
+    assert ep.last_frequency_block(text) is None
+
+
+def _folder(tmp_path: Path, text: str) -> Path:
+    (tmp_path / "cut.out").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+def test_imaginary_frequencies_are_unknown_not_zero(tmp_path, name):
+    res = api.extract_imaginary_frequencies(str(_folder(tmp_path, CUTS[name])))
+    assert res.error is not None and "cut off" in res.error
+    assert res.is_ts is None and res.is_minimum is None
+    assert res.modes == []
+
+
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+def test_vibrational_modes_are_unknown(tmp_path, name):
+    res = api.extract_vibrational_modes(str(_folder(tmp_path, CUTS[name])))
+    assert res.error is not None and "cut off" in res.error
+    assert res.modes == []
+
+
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+def test_the_text_reader_answers_none(tmp_path, name):
+    out = _folder(tmp_path, CUTS[name]) / "cut.out"
+    assert imag._collect_imaginary_modes_text(str(out)) is None
+
+
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+def test_discover_keeps_the_kind_unknown(tmp_path, name):
+    out = _folder(tmp_path, CUTS[name]) / "cut.out"
+    assert discover.imaginary_frequencies(CUTS[name]) is None
+    rec = discover.read_record(out, tmp_path)
+    assert rec.kind == discover.Kind.UNKNOWN
+    assert any("cut off" in w for w in rec.warnings)
+
+
+def test_discover_reads_a_complete_block_as_before(tmp_path):
+    assert discover.imaginary_frequencies(CUT_BEFORE_NORMAL_MODES) == (-520.08,)
+    assert discover.imaginary_frequencies(TEXT) == (-520.08,)
+
+
+# --------------------------------------------------------------------------
+# the callers: each reads the unknown as unknown, none as 0 imaginary
+
+
+@pytest.fixture()
+def cut_out(tmp_path: Path) -> Path:
+    return _folder(tmp_path, CUT_MID_SECOND) / "cut.out"
+
+
+def test_collect_imaginary_modes_answers_none(cut_out):
+    assert imag.collect_imaginary_modes(str(cut_out)) is None
+
+
+def test_the_energy_mark_names_the_unknown(cut_out):
+    mark = imag.imaginary_mode_mark(cut_out, {})
+    assert "cut off" in mark and "unknown" in mark
+
+
+def test_the_result_critic_does_not_call_it_a_minimum(cut_out):
+    from delfin.agent import result_critic
+    found = result_critic._check_frequencies(cut_out, {"freq"})
+    assert [f.rule for f in found] == ["freq-cut-off"]
+    assert found[0].severity == "warning"
+
+
+def test_the_result_check_fails_closed(cut_out):
+    from delfin.tools import result_checks
+    assert result_checks._imag_count_and_modes(cut_out) == (None, None)
+
+
+def test_the_thermochemistry_adapter_refuses(cut_out):
+    from delfin.tools import _registry
+    res = _registry.get("orca_th_opi").execute(
+        cut_out.parent, output_file=str(cut_out))
+    assert res.status.value == "failed"
+    assert "cut off" in res.error and res.data["Nimag"] is None
+
+
+def test_the_butane_verifier_counts_it_nowhere(cut_out):
+    from delfin.agent.pack.benchmark.accept import w28_bt1_verify
+    assert w28_bt1_verify._n_imag(cut_out) is None
+
+
+def test_the_ts_verifier_skips_it(cut_out):
+    from delfin.agent.pack.benchmark.accept import w20_or1_common
+    ok, why = w20_or1_common.one_imaginary_mode(cut_out.parent)
+    assert ok is False
+    assert "no imaginary-mode lines parsed" in why
