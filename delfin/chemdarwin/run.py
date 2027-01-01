@@ -41,7 +41,7 @@ from . import operators as _operators  # registers the shipped operators
 from . import selectors as _selectors  # registers the shipped selector
 from .archive import SUPPORTED_AXES, NicheMap, descriptor_axes
 from .molecule import canonical
-from .oracles import BudgetedOracle
+from .oracles import BudgetedOracle, DomainGuardedOracle
 from .registry import (
     ORACLES,
     check_registrations,
@@ -60,6 +60,23 @@ from .types import (
 __all__ = ["Run", "RunConfig", "run_record"]
 
 SCHEMA_VERSION = 1
+
+#: The registered oracle the frontier-gap guard measures with. Named once:
+#: the run builds it, the record prints it, and a build without it refuses
+#: --gap-floor rather than running unguarded.
+GAP_ORACLE_NAME = "xtb_gap"
+
+#: The property that oracle must be answering for its number to BE a gap.
+GAP_PROPERTY_NAME = "homo_lumo_gap_eV"
+
+#: The oracle options the guard may be built with: the infrastructure of a
+#: measurement (where it may run, how long, on how many cores, at which
+#: charge), never the objective's choice of property. Forwarding
+#: ``property_name`` to the guard made it compare a total energy in hartrees
+#: against a floor in eV and call the result a HOMO-LUMO gap (measured on
+#: CCO: refused at "-11.384 eV" where the gap is 12.310 eV), and a beta-only
+#: property name made the guard unconstructible.
+GUARD_OPTION_NAMES = ("gate", "timeout_s", "cores", "charge", "mult")
 
 
 def _build_oracle(config: "RunConfig"):
@@ -87,8 +104,42 @@ def _build_oracle(config: "RunConfig"):
         options = {name: value
                    for name, value in config.oracle_options.items()
                    if _accepts_keyword(cls, name)}
-        return cls(work_root=config.work_root, **options)
-    return get_oracle(config.oracle)
+        return _guarded(cls(work_root=config.work_root, **options), config)
+    return _guarded(get_oracle(config.oracle), config)
+
+
+def _guarded(oracle, config: "RunConfig"):
+    """*oracle*, behind the frontier-gap guard when the run asked for one.
+
+    The guard is built from the registry like any other oracle, with the
+    same destination and the same options, because it runs the same binary:
+    a guard constructed differently from the measurement it protects would
+    be judging a different calculation. A run that named no floor is handed
+    its oracle unwrapped, so nothing changes for it.
+
+    A floor with no registered gap oracle to measure it is refused by name:
+    the alternative is a run that reports a guard nobody could apply.
+    """
+    if config.gap_floor_ev is None:
+        return oracle
+    if (config.oracle == GAP_ORACLE_NAME
+            and getattr(oracle, "property_name", None) == GAP_PROPERTY_NAME):
+        # The objective already IS the gap: the guard is that same
+        # measurement, asked once (see DomainGuardedOracle.score).
+        return DomainGuardedOracle(oracle, guard=oracle,
+                                   floor=config.gap_floor_ev)
+    guard_cls = ORACLES.get(GAP_ORACLE_NAME)
+    if not isinstance(guard_cls, type):
+        raise ValueError(
+            f"--gap-floor needs the {GAP_ORACLE_NAME!r} oracle to measure "
+            f"the gap, and this build has no such registered oracle")
+    options = {name: value
+               for name, value in config.oracle_options.items()
+               if name in GUARD_OPTION_NAMES
+               and _accepts_keyword(guard_cls, name)}
+    guard = guard_cls(work_root=config.work_root, **options)
+    return DomainGuardedOracle(oracle, guard=guard,
+                               floor=config.gap_floor_ev)
 
 
 def _accepts_keyword(cls: type, name: str) -> bool:
@@ -179,7 +230,7 @@ class RunConfig:
                  "parents_per_generation", "breed_retries", "seeds",
                  "work_root", "oracle_options", "mode", "archive_axes",
                  "archive_bins", "operators", "source_data",
-                 "forbidden", "protected")
+                 "forbidden", "protected", "gap_floor_ev")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
@@ -193,7 +244,8 @@ class RunConfig:
                  operators: list[str] | None = None,
                  source_data: dict[str, str] | None = None,
                  forbidden: list[str] | None = None,
-                 protected: list[str] | None = None) -> None:
+                 protected: list[str] | None = None,
+                 gap_floor_ev: float | None = None) -> None:
         self.seed = int(seed)
         if self.seed < 0:
             # RDKit reads a negative embedding seed as "use randomness",
@@ -263,6 +315,20 @@ class RunConfig:
         # able to name what refused a molecule.
         self.forbidden = tuple(forbidden or ())
         self.protected = tuple(protected or ())
+        # The frontier-gap floor under which a measuring oracle's answer is
+        # refused as outside the method's range (see
+        # oracles.DomainGuardedOracle). None means no guard: every run that
+        # existed before this option keeps measuring exactly what it did,
+        # and a record without the guard section is a run where nobody
+        # asked -- never a guard that found nothing.
+        if gap_floor_ev is not None:
+            gap_floor_ev = float(gap_floor_ev)
+            if not (gap_floor_ev > 0.0) or gap_floor_ev != gap_floor_ev:
+                raise ValueError(
+                    f"the frontier-gap floor must be a positive number of eV "
+                    f"(got {gap_floor_ev}): a floor of zero or less refuses "
+                    f"nothing, which is not a guard")
+        self.gap_floor_ev = gap_floor_ev
         # Where an oracle that runs a binary writes its geometry and output.
         # The registry constructs a class with no arguments, so a registered
         # oracle that REQUIRES a destination cannot be built that way; the run
@@ -752,6 +818,12 @@ class Run:
             for name, operator in self.operators.items()
             if (provenance := getattr(operator, "record_provenance", None))
         }
+        # The guard, when the run was given a floor: read off the oracle the
+        # wrapper holds, so the record cannot claim a guard the run did not
+        # build.
+        guard = (self.oracle.oracle
+                 if isinstance(self.oracle.oracle, DomainGuardedOracle)
+                 else None)
         out = {
             "schema_version": SCHEMA_VERSION,
             "seed": self.config.seed,
@@ -766,6 +838,19 @@ class Run:
             # this: a number alone does not say what was measured.
             "property_name": getattr(self.oracle.oracle, "property_name",
                                     None),
+            # The domain guard: which quantity it measured, the floor the
+            # caller set, and the value every ACCEPTED candidate passed at,
+            # so a reported champion can state the gap it was accepted with.
+            # The refusals are in "failures" with their numbers. Absent when
+            # no floor was given -- never to be read as a guard that refused
+            # nothing.
+            **({"domain_guard": {"quantity": guard.quantity,
+                                 "unit": guard.unit,
+                                 "floor": guard.floor,
+                                 "measured_with": GAP_ORACLE_NAME,
+                                 "passed_at": dict(sorted(
+                                     guard.passed.items()))}}
+               if guard is not None else {}),
             "selector": self.selector.name,
             "operators": self.operator_names,
             # WHICH data each source-backed operator drew from: the path,

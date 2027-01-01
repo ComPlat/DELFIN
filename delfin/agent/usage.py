@@ -206,3 +206,36 @@ def record_session_end(session_id: str) -> None:
                 _CHILD_BASELINE_S = cpu
     except Exception:
         pass
+
+
+class StreamUsage:
+    """The usage counts one streamed request adds, chunk by chunk.
+
+    An OpenAI-compatible stream reports ``usage`` either once (on the last
+    chunk) or on every chunk (vLLM ``continuous_usage_stats`` and several
+    proxies), and a repeated report is the running total of the request so
+    far, not an increment: the prompt count repeats unchanged, the completion
+    count grows. Summing every report counted the prompt once per chunk, and
+    that sum feeds the real-token compaction trigger, the input-token cap and
+    the cost. ``step`` returns only what a report adds over the highest count
+    this request reported before, so a request is charged its largest report:
+    identical to the sum when usage arrives once, and the true count when it
+    arrives on every chunk. One instance per request; a retried request is a
+    new request and starts at zero.
+    """
+
+    __slots__ = ("_seen",)
+
+    def __init__(self) -> None:
+        self._seen = (0, 0, 0)
+
+    def step(self, usage: Any, cached_of: Any) -> tuple[int, int, int]:
+        """Added ``(prompt, completion, cached)`` tokens of one chunk's
+        ``usage``; ``(0, 0, 0)`` for a chunk without usage."""
+        if not usage:
+            return (0, 0, 0)
+        now = (usage.prompt_tokens or 0, usage.completion_tokens or 0,
+               cached_of(usage))
+        added = tuple(max(0, n - s) for n, s in zip(now, self._seen))
+        self._seen = tuple(max(n, s) for n, s in zip(now, self._seen))
+        return added  # type: ignore[return-value]

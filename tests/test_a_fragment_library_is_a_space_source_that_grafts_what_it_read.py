@@ -70,12 +70,16 @@ def test_the_shipped_libraries_load_and_say_what_they_carry():
 
     counts = {}
     for name in ("nlo_acceptors.txt", "nlo_donors.txt", "nlo_bridges.txt",
+                 "nlo_ring_systems.txt",
                  "tadf_donors.txt", "tadf_acceptors.txt"):
         path = _shipped(name)
         assert path.is_file(), f"the wheel ships {name}"
         fragments = load_fragment_file(path)
         assert fragments, f"{name} carries entries"
         counts[name] = {fragment.arity for fragment in fragments}
+    assert counts["nlo_ring_systems.txt"] == {2}, (
+        "a ring system in the chain joins two ends, so every entry carries two "
+        f"attachment points: {counts['nlo_ring_systems.txt']}")
     assert counts["nlo_bridges.txt"] == {2}, (
         "a bridge joins two ends, so every bridge carries two attachment "
         f"points: {counts['nlo_bridges.txt']}")

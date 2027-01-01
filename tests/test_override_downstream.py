@@ -136,3 +136,31 @@ class TestOverrideMarker:
     def test_electron_number_preserved(self):
         result = _apply_override_marker(self.SAMPLE_OCCUPIER, 2, "2026-04-14")
         assert "(Electron number: even)" in result
+
+
+def test_the_recalc_cascade_reads_the_config_main_reads(tmp_path):
+    """``delfin --recalc --occupier-override`` hands ``_downstream_stages`` the
+    config from ``read_control_file``, where the step lists are lists
+    (``oxidation_steps: ['1', '2']``), not CONTROL's text. Before the list
+    branch of ``_parse_override_step_list`` the parser read ``"['1', '2']"``
+    as no step, so an override recomputed only its own stage and left every
+    stage that depends on it stale."""
+    from delfin import define
+    from delfin.config import read_control_file
+
+    text = (define.OLD_TEMPLATE.replace("[CHARGE]", "0").replace("[SOLVENT]", "water")
+            .replace("method=[classic|manually|OCCUPIER]", "method=OCCUPIER")
+            .replace("oxidation_steps=\n", "oxidation_steps=1,2\n")
+            .replace("reduction_steps=\n", "reduction_steps=1\n"))
+    control = tmp_path / "CONTROL.txt"
+    control.write_text(text, encoding="utf-8")
+    config = read_control_file(str(control))
+    assert config["oxidation_steps"] == ["1", "2"], config["oxidation_steps"]
+    assert config["reduction_steps"] == ["1"], config["reduction_steps"]
+
+    assert _parse_override_step_list(["1", "2"]) == [1, 2]
+    assert _downstream_stages("initial_OCCUPIER", config) == [
+        "ox_step_1", "ox_step_2", "red_step_1"]
+    assert _downstream_stages("ox_step_1_OCCUPIER", config) == ["ox_step_2"]
+    assert _downstream_stages("ox_step_2_OCCUPIER", config) == []
+    assert _downstream_stages("red_step_1_OCCUPIER", config) == []
