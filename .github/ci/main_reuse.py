@@ -21,8 +21,9 @@ each read from the GitHub API:
    one kind of pull request whose run is the full suite with every side
    job (ci.yml: no selection step, and ``tests (py3.11)`` fails a
    selection there);
-4. the newest ci.yml pull_request run on that head completed with
-   conclusion ``success``;
+4. the newest ci.yml pull_request run on that head, from this
+   repository's branch (not a fork's), completed with conclusion
+   ``success``;
 5. every job of that run's latest attempt concluded ``success`` or
    ``skipped``, and each job in ``REQUIRED_JOBS`` (the seven shards, the
    aggregate, lint and the four side jobs) is present exactly once with
@@ -178,7 +179,9 @@ def _decide_push(sha: str, repo: str, api, ev: dict) -> Decision:
     runs = api.json(f"repos/{repo}/actions/workflows/ci.yml/runs"
                     f"?head_sha={head}&event=pull_request&per_page=100")["workflow_runs"]
     runs = [r for r in runs if r.get("head_sha") == head and r.get("event") == "pull_request"
-            and r.get("path") == WORKFLOW and r.get("head_branch") == head_ref]
+            and r.get("path") == WORKFLOW and r.get("head_branch") == head_ref
+            # A fork's pull request can carry the same head and branch name.
+            and (r.get("head_repository") or {}).get("full_name") == repo]
     if not runs:
         raise Doubt(f"no ci.yml pull_request run on the head of #{number}")
     run = max(runs, key=lambda r: (r["created_at"], r["id"]))

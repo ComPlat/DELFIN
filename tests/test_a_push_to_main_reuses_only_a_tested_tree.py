@@ -70,7 +70,8 @@ def _world() -> dict:
         f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={HEAD}&event=pull_request&per_page=100": {
             "workflow_runs": [{
                 "id": RUN, "head_sha": HEAD, "event": "pull_request", "path": mr.WORKFLOW,
-                "head_branch": "batch/20270101-0859", "status": "completed",
+                "head_branch": "batch/20270101-0859", "head_repository": {"full_name": REPO},
+                "status": "completed",
                 "conclusion": "success", "run_attempt": 1, "created_at": "2027-01-01T09:02:49Z"}]},
         f"repos/{REPO}/actions/runs/{RUN}/jobs?filter=latest&per_page=100": {
             "total_count": len(jobs), "jobs": jobs},
@@ -175,6 +176,20 @@ CASES = {
         w[f"repos/{REPO}/git/commits/{MAIN}"], parents=[{"sha": BASE}, {"sha": "9" * 40}]),
     "no CI run on the head": lambda w: _runs(w).clear(),
     "run of another workflow": lambda w: _set(_runs(w)[0], path=".github/workflows/tui.yml"),
+    "run on another branch": lambda w: _set(_runs(w)[0], head_branch="batch/other"),
+    "PR merged into another branch": lambda w: _set(
+        w[f"repos/{REPO}/commits/{MAIN}/pulls?per_page=100"][0]["base"], ref="release"),
+    "PR not merged": lambda w: _set(w[f"repos/{REPO}/commits/{MAIN}/pulls?per_page=100"][0], merged_at=None),
+    # the member's own run, on its own branch: only the batch/* rule refuses it
+    "member PR with its own green run": lambda w: (
+        _set(w[f"repos/{REPO}/commits/{MAIN}/pulls?per_page=100"][0]["head"], ref="fix/something"),
+        _set(_runs(w)[0], head_branch="fix/something")),
+    "a required job twice": lambda w: (
+        _joblist(w).append(dict(_job(w, "tests (py3.11, shard 3 of 7)"), id=777)),
+        _set(w[f"repos/{REPO}/actions/runs/{RUN}/jobs?filter=latest&per_page=100"], total_count=len(_joblist(w)))),
+    "another job twice": lambda w: (
+        _joblist(w).append(dict(_job(w, "coverage"), id=778)),
+        _set(w[f"repos/{REPO}/actions/runs/{RUN}/jobs?filter=latest&per_page=100"], total_count=len(_joblist(w)))),
     # a direct push: one parent
     "direct push": lambda w: _set(w[f"repos/{REPO}/git/commits/{MAIN}"], parents=[{"sha": BASE}]),
     # the log does not prove what was tested
@@ -195,6 +210,71 @@ def test_every_other_case_runs_the_full_matrix(case):
     d, _ = _decide(_with(CASES[case]))
     assert d.full is True, (case, d)
     assert d.reason
+
+
+# --------------------------------------------------------------------------
+# a line printed into the log cannot name the tested commit
+# --------------------------------------------------------------------------
+
+FORGED = "0" * 39 + "5"   # a commit with main's tree, made by anyone
+_TS = "2027-01-01T09:36:58.2Z "
+
+
+def _forged_world(log: str) -> dict:
+    """The run really tested another tree; a forged merge of the head has
+    main's tree. Only the log parse stands between the two."""
+    w = _world()
+    w[f"repos/{REPO}/git/commits/{TESTED}"]["tree"]["sha"] = OTHER_TREE
+    w[f"repos/{REPO}/git/commits/{FORGED}"] = {
+        "sha": FORGED, "tree": {"sha": TREE}, "parents": [{"sha": BASE}, {"sha": HEAD}]}
+    w[f"repos/{REPO}/actions/jobs/{AGG_JOB}/logs"] = log
+    return w
+
+
+INJECTED = {
+    # a step's output (timestamped by the runner like any real line)
+    "SHA line": _TS + f"  SHA: {FORGED}\n",
+    "fetch line": _TS + f"[command]/usr/bin/git fetch origin +{FORGED}:refs/remotes/pull/{PR}/merge\n",
+    "both lines": (_TS + f"[command]/usr/bin/git fetch origin +{FORGED}:refs/remotes/pull/{PR}/merge\n"
+                   + _TS + f"  SHA: {FORGED}\n"),
+    # a continuation line of a multi-line env value (PR_BODY): no timestamp
+    "PR body lines": f"  SHA: {FORGED}\n+{FORGED}:refs/remotes/pull/{PR}/merge\n",
+    # the merge ref of another pull request (a fork's run names its own)
+    "another PR's fetch": _TS + f"[command]/usr/bin/git fetch origin +{FORGED}:refs/remotes/pull/9999/merge\n",
+}
+
+
+def test_the_forged_world_is_refused_on_its_tree_alone():
+    d, _ = _decide(_forged_world(LOG))
+    assert d.full is True and "differs" in d.reason, d
+    d, _ = _decide(_forged_world(LOG.replace(TESTED, FORGED)))
+    assert d.full is False, d   # the forged commit would pass if the log named it alone
+
+
+@pytest.mark.parametrize("where", ["before", "after"])
+@pytest.mark.parametrize("what", sorted(INJECTED))
+def test_a_line_printed_into_the_log_never_names_the_tested_commit(what, where):
+    lines = LOG.splitlines(keepends=True)
+    at = 0 if where == "before" else len(lines)
+    log = "".join(lines[:at]) + INJECTED[what] + "".join(lines[at:])
+    d, _ = _decide(_forged_world(log))
+    assert d.full is True, (what, where, d)
+    assert "differs" not in d.reason, (what, where, d)   # refused by the parse, not the tree
+
+
+def test_a_fork_s_run_on_the_same_head_and_branch_is_not_the_batch_run():
+    """Anyone can open a pull request from a fork with the batch head and
+    branch name; its run is not the batch run and must not decide."""
+    w = _world()
+    _runs(w).append(dict(_runs(w)[0], id=RUN + 7, created_at="2027-01-01T09:40:00Z",
+                         head_repository={"full_name": "someone/DELFIN"},
+                         status="completed", conclusion="failure"))
+    d, _ = _decide(w)
+    assert d.full is False and d.evidence["run_id"] == RUN, d
+    w = _world()
+    _set(_runs(w)[0], head_repository={"full_name": "someone/DELFIN"})
+    d, _ = _decide(w)
+    assert d.full is True, d
 
 
 @pytest.mark.parametrize("broken", ["git/commits/" + MAIN, "/pulls", "/runs?", "/jobs?", "/logs",
