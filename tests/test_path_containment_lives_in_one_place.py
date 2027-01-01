@@ -517,7 +517,6 @@ INLINE_BACKLOG = frozenset({
     "dashboard/backend_slurm.py::_own_openmpi_home",
     "dashboard/branch_preview.py::verify_import",
     "orca_knowledge/experience.py::_walk_records",
-    "orca.py::_path_is_within",
 })
 
 
