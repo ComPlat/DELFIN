@@ -68,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
         help="read-only report of this repository's worktrees and branches, "
         "and a plan of what is safe to remove (see delfin-dev sprawl --help)",
     )
+    sub.add_parser(
+        "envflags", add_help=False,   # `--help` is env_flags' own
+        help="environment-flag census: the DELFIN_*/WEDDELL_*/LOOP_* reads "
+        "and the frozen multi-module count (see delfin-dev envflags --help)",
+    )
     args, rest = parser.parse_known_args(argv)
     if args.group == "fixtures":
         from delfin.fixtures_store import main as fixtures_main
@@ -93,6 +98,10 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.agent import sprawl
 
         return sprawl.main(rest)
+    if args.group == "envflags":
+        from delfin.agent.env_flags import main as envflags_main
+
+        return envflags_main(rest)
     parser.error(f"unknown group {args.group!r}")
     return 2
 

@@ -38,7 +38,7 @@ CI does not hold the values, and must not.
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import ast
 import os
 import re
 import subprocess
@@ -50,19 +50,18 @@ AGENT_TRAILER = re.compile(r"^Agent:[ \t]", re.MULTILINE)
 
 def _home_placeholders() -> tuple:
     """The home names that name nobody: ``output_guard.HOME_PLACEHOLDERS``,
-    the one list (the agent's ``~<name>/`` rule reads it too). Loaded from
-    the file, not imported: this job checks out that file and ``.github/ci``
-    only, and has no package installed. Its module level needs nothing
-    beyond the standard library."""
+    the one list (the agent's ``~<name>/`` rule reads it too). Read from the
+    file's syntax tree, not imported: this job checks out that file and
+    ``.github/ci`` only, and has no package installed, while the module
+    imports its credential shapes from a sibling module."""
     path = Path(__file__).resolve().parents[2] / "delfin" / "agent" / "output_guard.py"
-    spec = importlib.util.spec_from_file_location("_home_placeholders", path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod       # its dataclasses look themselves up
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.modules.pop(spec.name, None)
-    return tuple(mod.HOME_PLACEHOLDERS)
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "HOME_PLACEHOLDERS"):
+            return tuple(ast.literal_eval(node.value))
+    raise RuntimeError(f"{path}: no HOME_PLACEHOLDERS assignment")
 
 
 #: A home directory with a name that is not a placeholder (``/home/<user>/``

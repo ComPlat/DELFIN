@@ -22,6 +22,7 @@ from delfin.agent import pricing as _pricing
 # The turn composition shared with the terminal paths; stdlib-only at import.
 from delfin.agent import turn_context
 from delfin.agent.harness_rows import HarnessText
+from delfin.common.paths import is_within
 # The chat's stylesheet; also read as tab_agent._AGENT_CSS by other pages.
 from delfin.dashboard.agent_tab.style import _AGENT_CSS  # noqa: F401
 from delfin.dashboard.chat_markdown import render as _render_markdown
@@ -16065,12 +16066,8 @@ def create_tab(ctx):
                 target = base / subpath
             else:
                 target = base
-            # Security: don't escape calc_dir
-            try:
-                target.resolve().relative_to(ctx.calc_dir.resolve())
-            except ValueError:
-                return ctx.calc_dir
-            return target
+            # Security: don't escape calc_dir (a loop counts as escaping)
+            return target if is_within(target, ctx.calc_dir) else ctx.calc_dir
 
         def _file_not_found_hint(filepath: str, target: Path) -> str:
             # Delegate to the module-level pure helper (testable). The
@@ -17336,33 +17333,24 @@ def create_tab(ctx):
 
         raw = parts[2]
 
-        # Resolve to absolute path for reliable comparison
+        # Links are followed by the one containment check (a loop or an
+        # unreadable component is in no zone, so it is blocked).
         agent_rel = state.get("_agent_calc_path", "")
         base = ctx.calc_dir / agent_rel if agent_rel else ctx.calc_dir
-        target = (base / raw).resolve()
+        target = base / raw
 
         # Check zones in specificity order (most specific first)
-        try:
-            target.relative_to(ctx.agent_dir.resolve())
+        if is_within(target, ctx.agent_dir):
             return "workspace"
-        except (ValueError, RuntimeError):
-            pass
 
         # Remote archive (check before regular archive — may be a subdir)
         _remote = ctx.runtime_settings.get("remote_archive_dir", "")
-        if _remote:
-            try:
-                target.relative_to(Path(_remote).resolve())
-                return "remote_archive"
-            except (ValueError, RuntimeError):
-                pass
+        if _remote and is_within(target, _remote):
+            return "remote_archive"
 
         # Archive
-        try:
-            target.relative_to(ctx.archive_dir.resolve())
+        if is_within(target, ctx.archive_dir):
             return "archive"
-        except (ValueError, RuntimeError):
-            pass
 
         # Fallback: check keywords in the raw path for commands like
         # "/calc ls archive/" that may not resolve cleanly
@@ -17375,19 +17363,12 @@ def create_tab(ctx):
                 return "archive"
 
         # Calculations dir
-        try:
-            target.relative_to(ctx.calc_dir.resolve())
+        if is_within(target, ctx.calc_dir):
             return "calc"
-        except (ValueError, RuntimeError):
-            pass
 
         # Repo dir (for code agents)
-        if ctx.repo_dir:
-            try:
-                target.relative_to(Path(ctx.repo_dir).resolve())
-                return "repo"
-            except (ValueError, RuntimeError):
-                pass
+        if ctx.repo_dir and is_within(target, ctx.repo_dir):
+            return "repo"
 
         return "unknown"
 
