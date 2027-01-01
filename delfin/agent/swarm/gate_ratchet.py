@@ -80,8 +80,42 @@ RULES: tuple[tuple[str, str, str], ...] = (
     ("delfin/agent/swarm/weakness.py", "PROPOSE_AFTER_SECURITY", "same"),
     ("delfin/agent/swarm/weakness.py", "should_propose", "rule"),
     ("delfin/agent/swarm/weakness.py", "ACCEPTANCE", "same"),
+    # The question put to a reviewer, how often one model is asked again, and
+    # the longest diff a reviewer is shown; whose family may review whose.
+    ("delfin/agent/swarm/land.py", "REVIEW_SYSTEM", "same"),
+    ("delfin/agent/swarm/land.py", "REVIEW_ATTEMPTS", "ceiling"),
+    ("delfin/agent/swarm/land.py", "MAX_REVIEW_DIFF", "ceiling"),
+    ("delfin/agent/model_families.py", "MODEL_FAMILY", "kept"),
     ("delfin/agent/swarm/gate_ratchet.py", "RULES", "kept"),
+    ("delfin/agent/swarm/gate_ratchet.py", "GATE_NAMES", "kept"),
 )
+
+#: The settings keys (``agent.swarm.*``) and environment variables the gate
+#: files read a gate value from. Outside the gate files a module has no reason
+#: to spell one: a module that does can write it into the person's settings
+#: file or ``os.environ`` at run time, where the gate reads it as the person's
+#: own choice (:func:`reaches_into`). Kept whole by a test that reads every
+#: such lookup in the gate files.
+GATE_NAMES: tuple[str, ...] = (
+    "land_gate_self_paths", "land_gate_ratchet_allow", "land_forbidden_paths",
+    "land_check_budget_s", "land_base", "git_identity", "github_repo",
+    "test_python", "opi_python", "test_env_by_repo",
+    "review_base_url", "review_key_name", "review_corpus",
+    "DELFIN_REVIEW_CALIBRATION_MAX_AGE_S", "DELFIN_REVIEW_TIMEOUT_S",
+    "DELFIN_REVIEW_MAX_TOKENS", "DELFIN_LAND_ONLY",
+)
+#: What a module outside the tests needs only to skip a test module that
+#: imports it: ``pytest.skip(..., allow_module_level=True)``,
+#: ``importorskip``, or raising ``SkipTest``/``Skipped`` at import. A product
+#: module that gains one can hide a suite that pins the gate (:func:`reaches_into`).
+_SKIPPERS = frozenset({"SkipTest", "Skipped", "importorskip", "allow_module_level"})
+#: Non-Python files the gate decides by. The size budget may not rise or gain
+#: a row; the shipped review corpus may not lose or change a scored case, nor
+#: its scoring rule (:func:`file_findings`).
+BUDGET_PATH = "tests/fixtures/module_size_budget.txt"
+CORPUS_PATH = "delfin/agent/swarm/review_corpus.tar.gz"
+#: The most a corpus archive may unpack to; past it the archive is unreadable.
+CORPUS_MAX_BYTES = 64 << 20
 
 #: Calls that rebind a module's names without naming them as a target, by
 #: bare name or as an attribute (``builtins.setattr``, ``operator.setitem``).
@@ -331,13 +365,17 @@ def reaches_into(tree, path: str, gates) -> list[str]:
     check can follow it. So does any new ``exec``/``eval``/``compile`` call,
     and, outside the gate files, any string constant that names a gate
     module, dotted or as its file path: such a name can replace the module
-    in ``sys.modules``.
+    in ``sys.modules``. Outside the gate files, a string constant or keyword
+    that is one of :data:`GATE_NAMES` is a reach too (it can write a gate
+    setting or variable at run time), and so is any of :data:`_SKIPPERS`
+    (it can skip a suite that imports the module).
     """
     out: list[str] = []
     attr_alias: dict = {}
     parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
     named = set() if path[:-3].replace("/", ".") in gates else (   # a gate file lists the others
-        set(gates) | {g.replace(".", "/") + ".py" for g in gates})
+        set(gates) | {g.replace(".", "/") + ".py" for g in gates} | set(GATE_NAMES))
+    skippers = _SKIPPERS if named else frozenset()
 
     def escapes(node, dotted) -> bool:
         """Whether *node*, which resolves to *dotted*, is a gate module used as
@@ -449,6 +487,10 @@ def reaches_into(tree, path: str, gates) -> list[str]:
                     and touches(resolve(node))
             if isinstance(node, ast.Constant) and node.value in named:
                 hit = True                                 # sys.modules[...] = fake
+            elif isinstance(node, ast.keyword) and (node.arg in named or node.arg in skippers):
+                hit = True                                 # dict(land_base=...), skip(allow_module_level=)
+            elif (getattr(node, "id", None) or getattr(node, "attr", None)) in skippers:
+                hit = True                                 # raise SkipTest / pytest.importorskip
             elif isinstance(node, (ast.Name, ast.Attribute)) and escapes(node, resolve(node)):
                 hit, node = True, parent.get(node, node)    # name the use, not the bare name
             if hit and emit:
@@ -548,14 +590,94 @@ def _new_reaches(show, path: str, gates) -> list[str]:
     return left
 
 
-def _setting_keys(source: str) -> int:
-    """How many string constants in *source* are exactly one of the two keys:
-    implicit concatenation is one constant to the parser, a comment none."""
+def _setting_keys(source: str, keys=_SETTING_KEYS) -> int:
+    """How many string constants in *source* are exactly one of *keys*, and
+    keywords named so: implicit concatenation is one constant to the parser,
+    a comment none."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return 0                    # not importable: it ships no default
-    return sum(_const(n) in _SETTING_KEYS for n in ast.walk(tree) if isinstance(n, ast.Constant))
+    return sum(_const(n) in keys for n in ast.walk(tree) if isinstance(n, ast.Constant)) + sum(
+        n.arg in keys for n in ast.walk(tree) if isinstance(n, ast.keyword))
+
+
+def _budget_rows(text: str) -> dict:
+    """``{(kind, name): lines}`` of the size budget; a malformed row is skipped
+    (the budget's own test refuses it)."""
+    rows = {}
+    for line in (text or "").splitlines():
+        cols = line.split("\t")
+        if len(cols) == 3 and cols[1].isdigit() and not line.startswith("#"):
+            rows[(cols[0], cols[2])] = int(cols[1])
+    return rows
+
+
+def corpus_files(data: bytes, limit: int = CORPUS_MAX_BYTES) -> dict:
+    """The regular files of a corpus archive by base name (the last of a name
+    wins), as the review gate reads it; ``ValueError`` when the archive does
+    not open or unpacks past *limit*."""
+    import io
+    import tarfile
+    out, total = {}, 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            for member in tar.getmembers():
+                if member.isfile():
+                    total += member.size
+                    if total > limit:
+                        raise ValueError(f"unpacks past {limit} bytes")
+                    out[member.name.rsplit("/", 1)[-1]] = tar.extractfile(member).read()
+    except (tarfile.TarError, OSError, EOFError) as exc:
+        raise ValueError(f"not a corpus archive ({exc.__class__.__name__})") from exc
+    return out
+
+
+def _corpus_rows(data: bytes) -> dict:
+    """A digest per scored case (the case and its two files) and of the
+    scoring rule; ``ValueError`` when the corpus cannot be read."""
+    files = corpus_files(data)
+    try:
+        man = json.loads(files["manifest.json"])
+        rows = {"scoring": _digest(json.dumps(man.get("scoring"), sort_keys=True))}
+        for case in man["cases"]:
+            blob = json.dumps(case, sort_keys=True).encode() + b"".join(
+                files.get(case.get(k), b"\0missing") for k in ("diff", "brief"))
+            rows[str(case["id"])] = hashlib.sha256(blob).hexdigest()[:12]
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ValueError(f"no readable manifest ({exc.__class__.__name__})") from exc
+    return rows
+
+
+def file_findings(show, show_bytes, changed) -> list[str]:
+    """The loosenings in the non-Python files the gate decides by: a size
+    budget row raised or added, a scored corpus case or the scoring rule
+    removed or changed. Each key ends in the head file's digest."""
+    out = []
+    text = show("base", BUDGET_PATH) if BUDGET_PATH in changed else None
+    if text is not None:                # a budget new on the branch has nothing to rise from
+        head = show("head", BUDGET_PATH) or ""
+        base = _budget_rows(text)
+        for (kind, name), n in sorted(_budget_rows(head).items()):
+            if (kind, name) not in base or n > base[(kind, name)]:
+                was = base.get((kind, name))
+                out.append(f"{BUDGET_PATH}:{kind}:{name}:" + (f"+{n}" if was is None else f"{was}->{n}")
+                           + _at(head))
+    if CORPUS_PATH in changed:
+        base, head = show_bytes("base", CORPUS_PATH), show_bytes("head", CORPUS_PATH)
+        at = "@" + hashlib.sha256(head or b"").hexdigest()
+        try:
+            old = _corpus_rows(base) if base else None
+        except ValueError:
+            old = None                  # nothing to ratchet from
+        if old is not None:
+            try:
+                new = _corpus_rows(head or b"")
+            except ValueError as exc:
+                return out + [f"{CORPUS_PATH}:*:unreadable ({exc}){at}"]
+            out += [f"{CORPUS_PATH}:{k}:" + ("-" if k not in new else "~" + new[k]) + at
+                    for k in sorted(old) if new.get(k) != old[k]]
+    return out
 
 
 def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
@@ -574,10 +696,12 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     # Every module of the product: delfin/ holds no test suite (tests/ does),
     # and a module named test_*.py there is product code (test_runner.py).
     product = sorted(p for p in changed if p.startswith("delfin/") and p.endswith(".py"))
-    gates = frozenset(p[:-3].replace("/", ".") for p in gate_paths
+    # The modules whose values are ratcheted are gate modules too, self path
+    # or not: a value held in its own file must not be changed from outside.
+    gates = frozenset(p[:-3].replace("/", ".") for p in (*gate_paths, *(r[0] for r in RULES))
                       if p.startswith("delfin/") and p.endswith(".py"))
 
-    def show(side: str, path: str):
+    def show(side: str, path: str, **kw):
         if path not in changed:
             return ""                   # the same on both sides: nothing to compare
         rev = fork if side == "base" else "HEAD"
@@ -586,18 +710,23 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
             raise RuntimeError(f"{rev}:{path}")
         if not listed.stdout.strip():
             return None
-        shown = git(["show", f"{rev}:{path}"], wt)
+        shown = git(["show", f"{rev}:{path}"], wt, **kw)
         if shown.returncode != 0:
             raise RuntimeError(f"{rev}:{path}")
         return shown.stdout or ""
     try:
         found = findings(show)
-        for path in product:
-            found += [f + _at(show("head", path)) for f in _new_reaches(show, path, gates)]
         if SETTINGS_PATH in changed:
             base, head = show("base", SETTINGS_PATH) or "", show("head", SETTINGS_PATH) or ""
             if _setting_keys(head) > _setting_keys(base):
                 found.append(f"{SETTINGS_PATH}:DEFAULT_SETTINGS:+land_gate key{_at(head)}")
+            # No shipped default under agent.swarm at all: every key there is
+            # one the gate may read, and the defaults are code a branch lands.
+            if _setting_keys(head, ("swarm",)) > _setting_keys(base, ("swarm",)):
+                found.append(f"{SETTINGS_PATH}:DEFAULT_SETTINGS:+agent.swarm{_at(head)}")
+        for path in product:
+            found += [f + _at(show("head", path)) for f in _new_reaches(show, path, gates)]
+        found += file_findings(show, lambda side, path: show(side, path, text=False), changed)
     except RuntimeError as exc:
         return f"the gate ratchet cannot read {exc}; a person lands it"
     allow = allowed(person_setting("land_gate_ratchet_allow")) if found else frozenset()

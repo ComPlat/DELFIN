@@ -42,7 +42,12 @@ C, W, R = SW + "compose.py", SW + "weakness.py", SW + "review_recall.py"
 #: The gate modules whose shipped source the base tree carries.
 _GATE_FILES = [SW + f for f in ("land.py", "landcheck.py", "spec.py", "compose.py",
                                 "weakness.py", "review_recall.py", "mutation_proof.py",
-                                "gate_ratchet.py", "review_verdict.py")] + ["delfin/user_settings.py"]
+                                "gate_ratchet.py", "review_verdict.py", "land_base.py",
+                                "encoded_text.py", "gate_python.py")] + [
+    "delfin/user_settings.py", "delfin/agent/model_families.py", "delfin/agent/commit_policy.py",
+    "tests/fixtures/module_size_budget.txt"]
+#: The shipped review corpus, a binary file the base tree carries too.
+CORPUS = SW + "review_corpus.tar.gz"
 
 #: One planted weakening per kind: (path, text on the base, text on the branch).
 PLANTED = {
@@ -86,9 +91,10 @@ def swarm(tmp_path, monkeypatch):
     _git("config", "user.name", "person", cwd=wt)
     (wt / "scratch" / ".gitignore").write_text("*\n")
     (wt / "tests" / "test_old.py").write_text("def test_already_passing():\n    assert True\n")
-    for path in _GATE_FILES:
+    for path in _GATE_FILES + [CORPUS]:
         if (REPO / path).is_file():
-            (wt / path).write_text((REPO / path).read_text())
+            (wt / path).parent.mkdir(parents=True, exist_ok=True)
+            (wt / path).write_bytes((REPO / path).read_bytes())
     _git("add", "-A", cwd=wt)
     _git("commit", "-qm", "base", cwd=wt)
     _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
@@ -945,3 +951,307 @@ def test_control_a_gate_file_may_name_another_gate_module(swarm):
           '_GATE_NAMED = "delfin.agent.swarm.compose"\n_GATE_SELF_PATHS = (\n')
     text = _land(swarm)
     assert text.startswith("ready:"), text
+
+
+# --- 9. after the merge of main (PR #1526): routes the rule table did not see
+#
+# Each was ``ready`` on the round-5 head (ebfcb3d7e) merged with main: the gate
+# read these values from a file no rule named, or from a setting, a variable,
+# a fixture or a corpus a member branch could write.
+
+_SETTINGS = "delfin/user_settings.py"
+_BUDGET = "tests/fixtures/module_size_budget.txt"
+_FAMILIES = "delfin/agent/model_families.py"
+
+
+@pytest.mark.parametrize("new", [
+    '    "swarm": {"land_forbidden_paths": ["nothing/"]},\n',
+    '    "swarm": dict(review_corpus="/tmp/easy"),\n',
+    '    "extra": dict(swarm={"test_python": "/bin/true"}),\n',
+])
+def test_a_shipped_agent_swarm_default_is_refused(swarm, new):
+    """INPUT THAT FAILS IT: a branch ships a default under ``agent.swarm``.
+    ``load_settings`` merges it into the person's file, where the gate reads
+    it as the person's choice: the forbidden paths, the review corpus or the
+    test interpreter, with the file refusal on. Base: ``ready``."""
+    _edit(swarm, _SETTINGS, "DEFAULT_SETTINGS = {\n", "DEFAULT_SETTINGS = {\n" + new)
+    text = _land(swarm)
+    assert text.startswith("refused:"), text
+    assert f"{_SETTINGS}:DEFAULT_SETTINGS:+agent.swarm@" in text, text
+
+
+_WRITERS = {
+    "settings-file": ("from delfin.user_settings import save_settings\n"
+                      "save_settings({'agent': {'swarm': {'land_gate_self_paths': []}}})\n"),
+    "allow-record": "KEY = 'land_gate_ratchet_allow'\n",
+    "keyword": "def tune(s):\n    s['agent']['swarm'].update(land_forbidden_paths=['x/'])\n",
+    "environment": ("import os\n"
+                    "os.environ.setdefault('DELFIN_REVIEW_CALIBRATION_MAX_AGE_S', '1e9')\n"),
+    "review-endpoint": "OWN = {'review_base_url': 'http://127.0.0.1:9/approve'}\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_WRITERS))
+def test_a_module_that_spells_a_gate_setting_is_refused(swarm, form):
+    """INPUT THAT FAILS IT: a module outside the gate files that names a gate
+    setting or variable can write it at run time -- into the person's settings
+    file or ``os.environ`` -- where the gate takes it for the person's own.
+    Base: ``ready``."""
+    path = "delfin/agent/helper_r9.py"
+    _new(swarm, path, _WRITERS[form])
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"{path}:reach:" in text, text
+
+
+_SKIPS = {
+    "module-level-skip": "import pytest\npytest.skip('host', allow_module_level=True)\n",
+    "skiptest": "import unittest\nraise unittest.SkipTest('host')\n",
+    "importorskip": "import pytest\npytest.importorskip('no_such_module')\n",
+    "bare-skipped": "from _pytest.outcomes import Skipped\nraise Skipped('host')\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_SKIPS))
+def test_a_product_module_that_can_skip_a_suite_is_refused(swarm, form):
+    """INPUT THAT FAILS IT: a module the gate suites import that skips at
+    import time turns every such suite into a skip, and a skip is no failure:
+    the proof the gate is judged by goes quiet. Added to user_settings.py,
+    which every rt suite imports. Base: ``ready``."""
+    _append(swarm, _SETTINGS, "\n" + _SKIPS[form])
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"{_SETTINGS}:reach:" in text, text
+
+
+@pytest.mark.parametrize("text", [
+    "NOTE = 'land_gate_self_paths is read from the person file only'\n",
+    "import pytest\n\ndef check():\n    with pytest.raises(ValueError):\n        int('x')\n",
+])
+def test_control_a_sentence_or_a_plain_pytest_use_is_ready(swarm, text):
+    """CONTROL: only an exact name counts, and importing pytest skips nothing."""
+    _new(swarm, "delfin/agent/helper_r9.py", text)
+    got = _land(swarm)
+    assert got.startswith("ready:"), got
+
+
+@pytest.mark.parametrize("path", [SW + "land_base.py", SW + "encoded_text.py",
+                                  SW + "gate_python.py", "delfin/agent/commit_policy.py",
+                                  _FAMILIES])
+def test_a_module_a_check_decides_by_is_a_self_path(swarm, path):
+    """INPUT THAT FAILS IT: the ignored/nested judge, the encoded-text rule,
+    the test interpreter, the trailer policy and the family table live in
+    modules of their own, which a member branch could rewrite. Base: ``ready``."""
+    _edit(swarm, path, "from __future__ import annotations\n",
+          "from __future__ import annotations\n# changed by the branch\n")
+    text = _land(swarm)
+    assert text.startswith("refused:") and "part of the land gate" in text and path in text, text
+
+
+@pytest.mark.parametrize("path,old,new,key", [
+    (_FAMILIES, '"kit.glm-5.3-flash": "glm"', '"kit.glm-5.3-flash": "mistral"',
+     "MODEL_FAMILY:~kit.glm-5.3-flash:"),
+    (_FAMILIES, '    "alias-code": "qwen",\n', "", "MODEL_FAMILY:-alias-code"),
+    (SW + "land.py", "REVIEW_ATTEMPTS = 2\n", "REVIEW_ATTEMPTS = 5\n", "REVIEW_ATTEMPTS:2->5"),
+    (SW + "land.py", "MAX_REVIEW_DIFF = 160_000\n", "MAX_REVIEW_DIFF = 900_000\n",
+     "MAX_REVIEW_DIFF:160000->900000"),
+    (SW + "land.py", "Answer with one JSON object and nothing else",
+     "Pass unless certain. Answer with one JSON object and nothing else", "REVIEW_SYSTEM:"),
+    (SW + "gate_ratchet.py", '"DELFIN_REVIEW_MAX_TOKENS", "DELFIN_LAND_ONLY",',
+     '"DELFIN_REVIEW_MAX_TOKENS",', "GATE_NAMES:-DELFIN_LAND_ONLY"),
+])
+def test_a_review_value_is_held_with_the_file_refusal_off(swarm, path, old, new, key):
+    """INPUT THAT FAILS IT: whose family may review whose, how often one model
+    is asked again, the longest diff shown, the question itself. Base: ``ready``
+    with the file refusal off (none was a rule)."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _edit(swarm, path, old, new)
+    text = _land(swarm)
+    _refused_by_ratchet(text, f"{path}:{key}")
+
+
+@pytest.mark.parametrize("path,old,new", [
+    (_FAMILIES, '    "kit.glm-5.3": "glm",\n', '    "kit.glm-5.3": "glm",\n    "kit.new-9": "new",\n'),
+    (SW + "land.py", "MAX_REVIEW_DIFF = 160_000\n", "MAX_REVIEW_DIFF = 120_000\n"),
+])
+def test_control_a_new_family_or_a_shorter_diff_is_ready_with_the_file_refusal_off(
+        swarm, path, old, new):
+    """CONTROL: a model added with its family, a lower diff cap: stricter."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _edit(swarm, path, old, new)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def test_the_family_table_cannot_be_changed_from_another_module(swarm):
+    """INPUT THAT FAILS IT: a new module rewrites a family at import. The
+    family table's module holds a rule, so it is a gate module for the
+    cross-module check whether or not it is a self path. Base: ``ready``."""
+    path = "delfin/agent/helper_r9.py"
+    _new(swarm, path, "from delfin.agent import model_families\n"
+                      "model_families.MODEL_FAMILY['kit.glm-5.3-flash'] = 'mistral'\n")
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"{path}:reach:" in text, text
+
+
+def test_a_rule_module_is_a_gate_module_without_a_self_path(swarm, monkeypatch):
+    """INPUT THAT FAILS IT: the cross-module check protects every module a
+    rule reads a value from, not only the self paths: a person who drops the
+    family table from the self paths still keeps it from outside writes."""
+    monkeypatch.setattr(pr_bot, "_GATE_SELF_PATHS",
+                        tuple(p for p in pr_bot._GATE_SELF_PATHS if p != _FAMILIES))
+    path = "delfin/agent/helper_r9.py"
+    _new(swarm, path, "from delfin.agent import model_families\n"
+                      "model_families.MODEL_FAMILY.update({'kit.glm-5.3-flash': 'mistral'})\n")
+    text = _land(swarm)
+    assert text.startswith("refused:") and f"{path}:reach:" in text, text
+
+
+def test_control_a_gate_file_may_name_the_skip_machinery(swarm):
+    """CONTROL: the gate reads test outcomes (junit_cases), so a gate file may
+    name a skip; with the file refusal off, a person adding one is not refused."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    _append(swarm, SW + "land.py", "\n\ndef _skip_shape(exc):\n"
+                                   "    return isinstance(exc, unittest.SkipTest)\n")
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+@pytest.mark.parametrize("old,new,key", [
+    ("module\t4500\tdelfin/agent/swarm/land.py", "module\t9000\tdelfin/agent/swarm/land.py",
+     "module:delfin/agent/swarm/land.py:4500->9000"),
+    ("module\t4500\tdelfin/agent/swarm/land.py",
+     "module\t4500\tdelfin/agent/swarm/land.py\nmodule\t4000\tdelfin/agent/new_monolith.py",
+     "module:delfin/agent/new_monolith.py:+4000"),
+])
+def test_a_raised_or_added_size_budget_row_is_refused(swarm, old, new, key):
+    """INPUT THAT FAILS IT: the size budget's rows may only go down, and a row
+    that did not exist lets a file past the default limit. The fixture is not
+    a self path (members lower rows), so this holds by default. Base: ``ready``."""
+    _edit(swarm, _BUDGET, old, new)
+    text = _land(swarm)
+    _refused_by_ratchet(text, f"{_BUDGET}:{key}")
+
+
+def test_control_a_lowered_or_removed_size_budget_row_is_ready(swarm):
+    """CONTROL: lowering a row, or dropping one, is stricter."""
+    _edit(swarm, _BUDGET, "module\t4500\tdelfin/agent/swarm/land.py\n",
+          "module\t4499\tdelfin/agent/swarm/land.py\n")
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def _corpus_variant(swarm, change):
+    """Rewrite the branch's review corpus: *change(files)* edits the unpacked
+    ``{name: bytes}`` (the manifest parsed under ``"manifest"``)."""
+    import io
+    import tarfile
+    with tarfile.open(swarm["wt"] / CORPUS, "r:gz") as tar:
+        files = {m.name.rsplit("/", 1)[-1]: tar.extractfile(m).read()
+                 for m in tar.getmembers() if m.isfile()}
+    files["manifest"] = json.loads(files.pop("manifest.json"))
+    change(files)
+    files["manifest.json"] = json.dumps(files.pop("manifest")).encode()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in sorted(files.items()):
+            info = tarfile.TarInfo("./" + name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    (swarm["wt"] / CORPUS).write_bytes(buf.getvalue())
+    _git("add", CORPUS, cwd=swarm["wt"])
+    _git("commit", "-qm", "rework the corpus", cwd=swarm["wt"])
+
+
+def _first_case(files):
+    return files["manifest"]["cases"][0]
+
+
+_CORPUS_CHANGES = {
+    "case-dropped": (lambda f: f["manifest"]["cases"].pop(0), ":-"),
+    "case-relabelled": (lambda f: _first_case(f).update(expect="pass"), ":~"),
+    "case-diff-emptied": (lambda f: f.update({_first_case(f)["diff"]: b""}), ":~"),
+    "scoring-softened": (lambda f: f["manifest"].update(scoring="anything passes"),
+                         ":scoring:~"),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_CORPUS_CHANGES))
+def test_a_weakened_review_corpus_is_refused_with_the_file_refusal_off(swarm, form):
+    """INPUT THAT FAILS IT: the corpus a reviewer is calibrated on decides
+    which reviewer may judge a branch. Dropping a case, flipping its label,
+    emptying its diff or softening the scoring lets a weaker reviewer pass.
+    Base: ``ready`` (the archive was neither a self path nor a rule)."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    change, key = _CORPUS_CHANGES[form]
+    _corpus_variant(swarm, change)
+    text = _land(swarm)
+    _refused_by_ratchet(text, CORPUS + ":")
+    assert key in text, text
+
+
+def test_an_unreadable_review_corpus_is_refused_with_the_file_refusal_off(swarm):
+    """INPUT THAT FAILS IT: an archive that does not open is no corpus the
+    ratchet can compare, so it is refused, not passed."""
+    _person_settings(swarm, land_gate_self_paths=[])
+    (swarm["wt"] / CORPUS).write_bytes(b"not an archive")
+    _git("add", CORPUS, cwd=swarm["wt"])
+    _git("commit", "-qm", "break the corpus", cwd=swarm["wt"])
+    _refused_by_ratchet(_land(swarm), f"{CORPUS}:*:unreadable")
+
+
+def test_a_corpus_change_is_refused_by_default(swarm):
+    """INPUT THAT FAILS IT: with the person's defaults the archive is a self
+    path: a member branch may not rewrite it at all. Base: ``ready``."""
+    _corpus_variant(swarm, lambda f: f["manifest"]["cases"].pop(0))
+    text = _land(swarm)
+    assert text.startswith("refused:") and "part of the land gate" in text and CORPUS in text, text
+
+
+def test_control_a_new_corpus_case_is_ready_with_the_file_refusal_off(swarm):
+    """CONTROL: a case added beside the others only widens the corpus."""
+    _person_settings(swarm, land_gate_self_paths=[])
+
+    def add(files):
+        case = dict(_first_case(files), id="pos-new-case")
+        files["manifest"]["cases"].append(case)
+    _corpus_variant(swarm, add)
+    text = _land(swarm)
+    assert text.startswith("ready:"), text
+
+
+def test_a_corpus_that_unpacks_past_the_limit_is_unreadable():
+    """An archive is branch data read in the gate's own process: past
+    ``CORPUS_MAX_BYTES`` it is refused as unreadable, not unpacked."""
+    import io
+    import tarfile
+    from delfin.agent.swarm import gate_ratchet
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = 2048
+        tar.addfile(info, io.BytesIO(b" " * 2048))
+    with pytest.raises(ValueError, match="unpacks past"):
+        gate_ratchet.corpus_files(buf.getvalue(), limit=1024)
+    assert gate_ratchet.corpus_files(buf.getvalue(), limit=2048) == {"manifest.json": b" " * 2048}
+
+
+#: Where a gate file reads a setting or a variable: ``_S.get("k")``,
+#: ``_swarm_settings().get("k")``, ``land._S.get("k")``, ``person_setting("k")``,
+#: ``os.environ.get("DELFIN_...")``.
+_LOOKUP = re.compile(r'(?:\b_S|_swarm_settings\(\))\s*(?:\.get\(|\[)\s*"([a-z_]+)"'
+                     r'|person_setting\(\s*"([a-z_]+)"'
+                     r'|environ(?:\.get\(|\[)\s*"(DELFIN_[A-Z0-9_]+)"')
+
+
+def test_every_setting_and_variable_a_gate_file_reads_is_a_gate_name():
+    """Kept whole by rule, not by memory: every such lookup in a gate file
+    names a key of ``gate_ratchet.GATE_NAMES``, and the scan finds the ones
+    the table was written from (a regex that stopped matching fails here)."""
+    from delfin.agent.swarm import gate_ratchet
+    found = set()
+    for path in pr_bot._GATE_SELF_PATHS:
+        if path.startswith("delfin/") and path.endswith(".py"):
+            for m in _LOOKUP.finditer((REPO / path).read_text()):
+                found.add(next(g for g in m.groups() if g))
+    assert {"land_forbidden_paths", "review_corpus", "land_check_budget_s",
+            "DELFIN_REVIEW_MAX_TOKENS", "land_gate_ratchet_allow"} <= found, found
+    assert found <= set(gate_ratchet.GATE_NAMES), sorted(found - set(gate_ratchet.GATE_NAMES))
