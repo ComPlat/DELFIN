@@ -14,14 +14,21 @@ import pytest
 se = pytest.importorskip("delfin.dashboard.structure_editor")
 
 SOURCE = inspect.getsource(se)
+# The AUTO tooltip text lives in constructor_preview (the editor module is
+# at its size budget); the editor must use it for the AUTO button.
+from delfin.dashboard.constructor_preview import AUTO_BUTTON_TOOLTIP  # noqa: E402
+
+
+def test_the_auto_button_uses_the_shared_tooltip():
+    assert "tooltip=_constructor_preview.AUTO_BUTTON_TOOLTIP" in SOURCE
 
 
 def test_auto_tooltip_names_the_preview_and_the_job():
-    assert "Press BUILD for" in SOURCE, (
+    assert "Press BUILD for" in AUTO_BUTTON_TOOLTIP, (
         "the AUTO tooltip must say what BUILD previews")
-    assert "The preview here draws the best MANTA only" in SOURCE, (
+    assert "The preview here draws the best MANTA only" in AUTO_BUTTON_TOOLTIP, (
         "the AUTO tooltip must name the preview as a best-MANTA manifold")
-    assert "The preview here draws" in SOURCE, (
+    assert "The preview here draws" in AUTO_BUTTON_TOOLTIP, (
         "the AUTO tooltip must separate the dashboard preview from the job build")
     assert "build the SMILES with the measured builder pair" not in SOURCE, (
         "the tooltip must not promise the preview builds the funnel pair")
@@ -31,8 +38,8 @@ def test_auto_tooltip_says_what_the_job_builds_for_an_organic_smiles():
     # Since 31.12.2026 AUTO builds a metal-free SMILES ETKDG first
     # (AUTO_ORGANIC_ROUTE on by default); the tooltip must not promise the
     # metal pair for it, and must say the preview is another frame.
-    assert "metal-free SMILES with ETKDG first" in SOURCE
-    assert "the job usually passes on another frame" in SOURCE
+    assert "metal-free SMILES with ETKDG first" in AUTO_BUTTON_TOOLTIP
+    assert "the job usually passes on another frame" in AUTO_BUTTON_TOOLTIP
     assert "AUTO: the job builds the measured builder pair (MANTA2 + " not in SOURCE
 
 

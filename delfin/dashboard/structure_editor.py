@@ -20938,27 +20938,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     manta_button.style.button_color = '#1FA9C0'
     manta_button.style.font_weight = 'bold'
 
-    # AUTO: the funnel's route (auto_builder.route_constructors, WEDDELL
-    # picks) -- the Submit tab's default.  A metal complex builds with the
-    # measured pair MANTA2 + Molassembler; a metal-free SMILES with ETKDG
-    # first (AUTO_ORGANIC_ROUTE, on by default) and MANTA2, Molassembler only
-    # when the SMILES sets no R/S or E/Z.  BEST: the best MANTA the resolver
+    # AUTO: the funnel's route (constructor_preview.AUTO_BUTTON_TOOLTIP) --
+    # the Submit tab's default.  BEST: the best MANTA the resolver
     # names (cli_manta.best_construction, the same build the MANTA button
     # presses).  Same input (the SMILES in the box), same destination (every
     # frame lands through the same result path as MANTA's manifold).
     auto_button = widgets.Button(
         description='AUTO', button_style='success',
         layout=widgets.Layout(width='150px'),
-        tooltip='AUTO (CONTROL smiles_converter=AUTO, WEDDELL picks): the job '
-                'builds a metal complex with MANTA2 + Molassembler, a '
-                'metal-free SMILES with ETKDG first and MANTA2 (Molassembler '
-                'only when the SMILES sets no R/S or E/Z; '
-                'AUTO_ORGANIC_ROUTE=no in the CONTROL builds it as a metal '
-                'complex). The preview here draws the best MANTA only -- the '
-                'funnel does not run in the dashboard, so for a metal-free '
-                'SMILES the job usually passes on another frame (ETKDG '
-                'previews that ensemble). Press BUILD for a best-MANTA '
-                'manifold preview.',
+        tooltip=_constructor_preview.AUTO_BUTTON_TOOLTIP,
     )
     best_button = widgets.Button(
         description='BEST', button_style='success',
