@@ -343,11 +343,14 @@ def test_the_recalc_tab_submits_an_old_manual_folder_with_a_warning(tmp_path, ca
     assert not [h for h in get_multiplicity_hints(control_widget.value) if _EMPTY_OX2 in h]
 
 
-def test_the_agent_admits_delfin_recalc_on_an_old_manual_folder(tmp_path):
+def test_the_agent_admits_delfin_recalc_on_an_old_manual_folder(tmp_path, monkeypatch):
     """The agent's verdict on a delfin command in the folder: delfin --recalc
     is admitted (the folder ran), plain delfin is refused as at Submit."""
     from delfin.agent import calc_policy
 
+    # The folder's CONTROL asks for 4 cores; the core limit is not what this
+    # test judges, so the machine is pinned (a 2-core CI runner refused it).
+    monkeypatch.setattr(calc_policy, "_available_cpus", lambda: 8)
     folder = _old_manual_folder(tmp_path / "old_manual")
     _cores, _mc, problem = calc_policy.check_delfin_folder(folder)
     assert _EMPTY_OX2 in problem, problem
