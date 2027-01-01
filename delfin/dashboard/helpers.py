@@ -8,6 +8,10 @@ import re
 import ipywidgets as widgets
 
 from delfin.common.units import HARTREE_TO_KCAL_MOL as _HARTREE_TO_KCAL_MOL
+# CODATA 2018 (a_0 = 0.529177210903 A), the same source as the kcal factor
+# above; ORCA 6.1.1's printed table (manual sec. 10.3, 0.5291772083 A) is a
+# display-precision list, not a rival definition.
+from delfin.common.units import BOHR_TO_ANGSTROM as _BOHR_TO_ANGSTROM
 
 from .constants import JOB_TIME_LIMITS
 
@@ -18,7 +22,6 @@ _NEB_TRAJECTORY_ROW_RE = re.compile(
     r'\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)'
     r'\s+([-+]?\d*\.?\d+(?:[eEdD][-+]?\d+)?)\s*$'
 )
-_BOHR_TO_ANGSTROM = 0.529177210903
 
 
 def js_string_literal(value):

@@ -169,3 +169,190 @@ def test_the_schema_loader_runs_this_interpreter():
     )
     assert out.returncode == 0, out.stderr
     assert "protocolVersion" in out.stdout
+
+
+def test_a_stale_generated_ts_message_names_a_route_that_runs(tmp_path, monkeypatch):
+    """The stale-``generated.ts`` message must name a route a contributor can take.
+
+    ``precheck`` used to print "regenerate with delfin-dev precheck
+    --write-protocol" and fail. ``precheck``'s parser defines ``--diff``,
+    ``--python`` and ``--skip-ruff`` and no other, so the message named a flag
+    that does not exist: a contributor following it was sent to an
+    ``unrecognized arguments`` error, and the one line that explains a red
+    precheck explained nothing. The regeneration that exists is
+    ``bun scripts/gen-protocol.ts`` from ``tui`` -- the command the file's own
+    header and tui.yml use.
+
+    Driven through ``precheck`` -- the entry point ``delfin-dev precheck``
+    forwards to -- with only the diff and the interpreter faked, so the real
+    parser, the real generator and the real message are what run.
+    """
+    repo = tmp_path / "repo"
+    (repo / "tui" / "src" / "protocol").mkdir(parents=True)
+    stale = "// stale: not what the Python definition generates\n"
+    (repo / "tui" / "src" / "protocol" / "generated.ts").write_text(
+        stale, encoding="utf-8")
+
+    schema = load_protocol_schema()
+    printed: list[str] = []
+
+    def _stderr(text, *args, **kwargs):
+        printed.append(str(text))
+
+    def _stdout(text, *args, **kwargs):
+        printed.append(str(text))
+
+    monkeypatch.setattr(dev_precheck, "REPO", repo)
+    monkeypatch.setattr(dev_precheck, "changed_files",
+                        lambda *a, **k: ["delfin/agent/service/protocol.py"])
+    monkeypatch.setattr(dev_precheck, "load_protocol_schema", lambda: schema)
+    monkeypatch.setattr(sys, "stderr",
+                        type("E", (), {"write": staticmethod(_stderr)})())
+    monkeypatch.setattr(sys, "stdout",
+                        type("O", (), {"write": staticmethod(_stdout)})())
+
+    code = dev_precheck.precheck(
+        ["--skip-ruff", "--skip-invariants", "--skip-collection"])
+
+    reported = "".join(printed)
+    assert code == 1, f"a stale generated.ts must fail the precheck: {reported!r}"
+    assert "generated.ts is stale" in reported, reported
+    # The route that exists, named the way its own header names it.
+    assert "bun scripts/gen-protocol.ts" in reported, (
+        f"the message must name the regeneration that exists: {reported!r}")
+    # The route that did not exist, named as if it did.
+    assert "--write-protocol" not in reported, (
+        f"precheck advertised a flag its parser does not define: {reported!r}")
+
+    # The named route is real: the script is in the tree and is the one
+    # tui.yml runs. A message pointing at a script nobody ships is the same
+    # defect one path over.
+    gen = REPO / "tui" / "scripts" / "gen-protocol.ts"
+    assert gen.is_file(), f"{gen} is named but not committed"
+    workflow = (REPO / ".github" / "workflows" / "tui.yml").read_text(
+        encoding="utf-8")
+    assert "bun scripts/gen-protocol.ts" in workflow, (
+        "the route in the message is not the step CI runs")
+
+
+def test_a_protocol_change_does_not_fail_the_precheck_on_a_typescript_pin():
+    """A protocol change must not hand pytest a ``.test.ts``.
+
+    ``PIN_MAP`` maps a ``protocol.py`` change to both sides of the wire:
+    ``tui/test/protocol/generated.test.ts`` (run by ``bun test`` in tui.yml)
+    and the Python pin. ``select_pins`` is right to report both -- that is the
+    useful answer for a caller. But ``precheck`` passed the whole set to
+    ``python -m pytest``, which cannot collect a ``.test.ts``: it answered
+    ``ERROR: not found: ...generated.test.ts`` and ``precheck FAILED: pytest
+    pins``. So *every* change to ``protocol.py`` -- exactly the change this
+    pin exists to guard -- made the contributor's precheck red, and the pin
+    the branch adds never got the chance to be the reason.
+
+    The filter belongs where the files are about to be run, as for a deleted
+    test file: ``select_pins`` still names both, ``precheck`` runs the one
+    pytest can collect. Driven through ``precheck`` itself with the diff and
+    the interpreter faked, so the real filter and the real argv are measured.
+    """
+    calls: list[list[str]] = []
+    real_run = dev_precheck.subprocess.run
+
+    def _fake_run(argv, **kwargs):
+        # Fake only the pytest invocation; the schema loader also shells out
+        # (`python -m delfin.agent.service.protocol`) and must really run, or
+        # the check under test is measured on a mocked interpreter.
+        if "pytest" in argv:
+            calls.append(list(argv))
+
+            class _Done:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return _Done()
+        return real_run(argv, **kwargs)
+
+    real_changed = dev_precheck.changed_files
+    dev_precheck.changed_files = lambda *a, **k: [
+        "delfin/agent/service/protocol.py"]
+    dev_precheck.subprocess.run = _fake_run
+    try:
+        code = dev_precheck.precheck(
+            ["--skip-ruff", "--skip-invariants", "--skip-collection"])
+    finally:
+        dev_precheck.changed_files = real_changed
+        dev_precheck.subprocess.run = real_run
+
+    assert code == 0, (
+        "a protocol change must not fail the precheck on a pin pytest "
+        "cannot collect")
+    pytest_args = [a for argv in calls if "pytest" in argv for a in argv]
+    assert any(a.endswith(".py") for a in pytest_args), (
+        f"the Python protocol pin must still be run: {calls}")
+    assert not any(a.endswith(".test.ts") for a in pytest_args), (
+        f"precheck handed pytest a TypeScript test it cannot collect: {calls}")
+
+
+def test_the_protocol_pin_set_names_both_pins_and_says_what_it_leaves(
+        capsys):
+    """The protocol pin set and the skip line are each pinned exactly.
+
+    Three mutations of the wiring this branch landed survive the test above,
+    so each is asserted here on its own terms:
+
+    - ``PROTOCOL_PINS`` losing ``PROTOCOL_PIN``: the argv assertions above
+      still pass, because pytest would run only the Python pin and precheck
+      still exits 0. ``select_pins`` is the function a caller reads, so the
+      set membership is asserted on it directly, both names exact.
+    - the ``PIN_MAP`` row reverting to ``{PROTOCOL_PIN}``: the Python pin
+      would disappear from the same call. The equality below kills it --
+      a subset assertion would not.
+    - the skip print deleted or reworded: precheck would leave the TS pin
+      silently, and a contributor reading the run could not tell why pytest
+      did not collect it. The exact line is asserted through ``precheck``
+      itself, the entry point that prints it.
+    """
+    # Mutations 1 and 2: the pin set, through the mapping a change reads.
+    pins = select_pins(["delfin/agent/service/protocol.py"])
+    assert pins == dev_precheck.PROTOCOL_PINS, (
+        "select_pins for a protocol.py change must be exactly "
+        f"PROTOCOL_PINS, got {sorted(pins)}")
+    assert PROTOCOL_PIN in pins, (
+        "the TypeScript pin must stay in PROTOCOL_PINS")
+    assert ("tests/test_the_protocol_schema_is_pinned_and_a_breaking_change_"
+            "bumps_the_version.py") in pins, (
+        "the Python pin must stay in PROTOCOL_PINS")
+    _assert_pins_exist(pins)
+
+    # Mutation 3: the skip line, through precheck's own output.
+    calls: list[list[str]] = []
+    real_run = dev_precheck.subprocess.run
+
+    def _fake_run(argv, **kwargs):
+        if "pytest" in argv:
+            calls.append(list(argv))
+
+            class _Done:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return _Done()
+        return real_run(argv, **kwargs)
+
+    real_changed = dev_precheck.changed_files
+    dev_precheck.changed_files = lambda *a, **k: [
+        "delfin/agent/service/protocol.py"]
+    dev_precheck.subprocess.run = _fake_run
+    try:
+        code = dev_precheck.precheck(
+            ["--skip-ruff", "--skip-invariants", "--skip-collection"])
+    finally:
+        dev_precheck.changed_files = real_changed
+        dev_precheck.subprocess.run = real_run
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert ("not a pytest file, left to its own runner: "
+            "tui/test/protocol/generated.test.ts") in out, (
+        "precheck must name the pin it leaves to bun, got: "
+        + "\n".join(l for l in out.splitlines() if "pin" in l or "runner" in l))

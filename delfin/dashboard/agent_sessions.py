@@ -488,9 +488,10 @@ def _folders_like(typed: str) -> list[str]:
 
 
 #: The sidecar a session worktree carries (delfin.agent.session_worktree,
-#: which makes the tree; read below by read_worktree_sidecar).
-from delfin.agent.session_worktree import (
-    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,  # noqa: E402
+#: which makes the tree; read through workspace_state.read_sidecar below).
+from delfin.agent.session_worktree import (  # noqa: E402
+    WORKTREE_SIDECAR as _WORKTREE_SIDECAR,
+    sidecar_path as worktree_sidecar_path,
 )
 
 
@@ -590,20 +591,11 @@ def read_worktree_sidecar(workspace) -> dict | None:
     record.
     """
     import json
-    try:
-        here = Path(workspace).expanduser().resolve()
-    except Exception:
-        return None
-    for candidate in (here, *here.parents):
-        side = candidate / _WORKTREE_SIDECAR
-        try:
-            if side.is_file():
-                data = json.loads(side.read_text(encoding="utf-8"))
-                return data if isinstance(data, dict) else None
-        except (OSError, ValueError):
-            return None
-    return None
-
+    # FOUNDATION B5: the whole lookup (state dir first, legacy walk as
+    # fallback) lives in workspace_state.read_sidecar — extracted so this
+    # module stays within its budget; writer and reader share one place.
+    from delfin.agent.workspace_state import read_sidecar
+    return read_sidecar(workspace)
 
 #: How many trees one sweep may remove. A pass that walks a whole
 #: worktrees directory after a crash should not turn into an unbounded
@@ -923,8 +915,11 @@ def release_session_worktree(workspace) -> dict:
     could not be tidied.
     """
     from delfin.agent import worktree as _wt
+    from delfin.agent import session_worktree as _sw
     side = read_worktree_sidecar(workspace)
-    if not side:
+    # A released tree left its record behind (the record lives outside the
+    # tree now): a second release answers "nothing to release".
+    if not side or not _sw.referring_tree_exists(side):
         return {"released": False, "kept": ""}
     try:
         info = _wt.WorktreeInfo(
@@ -945,6 +940,10 @@ def release_session_worktree(workspace) -> dict:
                 "kept": "background jobs are still running in it"}
     if done.had_changes:
         return {"released": False, "kept": "it has uncommitted changes"}
+    if done.cleaned_up:
+        # The record described this tree and the tree is gone; the removal
+        # the in-tree record used to get for free is now an explicit step.
+        _sw.discard_sidecar(side)
     return {"released": bool(done.cleaned_up), "kept": ""}
 
 

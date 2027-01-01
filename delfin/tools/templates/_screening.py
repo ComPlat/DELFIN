@@ -45,8 +45,12 @@ conformer_screening.add("crest_conformers", label="crest")
 
 # ── Multi-level optimization: xTB → small DFT → large DFT ─────────────
 
-multi_level_opt = PipelineTemplate("multi_level_opt", defaults={
+# The multiplicity reaches every step that takes one (the xTB pre-opt
+# and the DFT steps); a caller who leaves it out gets 1, as before.
+multi_level_opt = PipelineTemplate(
+    "multi_level_opt", param_defaults={"mult": 1}, defaults={
     "charge": "{charge}",
+    "mult": "{mult}",
     "method": "{method}",
 })
 

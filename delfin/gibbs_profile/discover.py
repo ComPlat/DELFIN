@@ -47,6 +47,10 @@ from typing import Optional, Sequence
 from delfin.agent.energy_profile import (
     _ELECTRONIC_LINES, _FREE_LINES, _last, last_frequency_block,
 )
+from delfin.agent.run_evidence import (
+    XTB_ABNORMAL_END as _XTB_ABNORMAL_END,
+    XTB_NORMAL_END as _XTB_NORMAL_END,
+)
 from delfin.gibbs_profile.orca_text import (
     input_echo, level_of_theory, normal_mode,
 )
@@ -58,7 +62,7 @@ from delfin.gibbs_profile.types import (
 )
 from delfin.orca_knowledge.experience import _MULT
 from delfin.orca_read import (
-    _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS, read_thermochemistry,
+    _geometry_converged_text, read_thermochemistry,
 )
 from delfin.smart_recalc import OK_MARKER
 from delfin.tools.orca_out_index import orca_out_section
@@ -228,19 +232,38 @@ _XTB_GIBBS_EH = _FREE_LINES
 #: ``delfin.agent.energy_profile._ELECTRONIC_LINES`` like the free energy.
 _XTB_E_EH = _ELECTRONIC_LINES
 
-#: The optimiser's verdicts: the words :mod:`delfin.orca_read` reads
-#: (``_GEOMETRY_DONE_PATTERNS`` / ``_GEOMETRY_FAILED_PATTERNS``), plus ORCA 6's
-#: gave-up sentence, which only appears in mixed case. Read from the LAST
-#: verdict in the text: a restarted run prints one per pass, and the last one
-#: decides (``orca_read`` takes any done-word as converged).
-_GAVE_UP = "The optimization did not converge"
-_GEOM_CONVERGED = re.compile(
-    "|".join(re.escape(p) for p in (*_GEOMETRY_DONE_PATTERNS,
-                                    *_GEOMETRY_FAILED_PATTERNS, _GAVE_UP)),
-    re.IGNORECASE)
+#: ``*** FAILED TO CONVERGE GEOMETRY OPTIMIZATION ***`` -- xtb's own verdict
+#: when its optimiser gives up. Only the negative is read: a run without an
+#: optimisation (``--hess``) prints no verdict, so the absence of
+#: ``GEOMETRY OPTIMIZATION CONVERGED`` is not a failure.
+_XTB_OPT_FAILED = "FAILED TO CONVERGE GEOMETRY OPTIMIZATION"
 
-#: The optimiser's verdicts, split into what counts as converged.
-_NOT_CONVERGED = ("DID NOT CONVERGE", "FAILED TO CONVERGE")
+#: The line xtb prints when it ends normally, the marker
+#: ``delfin.agent.run_evidence.XTB_TERMINATED_NORMALLY`` reads (the committed
+#: real output tests/fixtures/energy_profile/xtb_BH3.out.gz carries it).
+#: The reader used to look for "normal end of the xtb program", which xtb
+#: never prints, so every real xtb record was warned as cut off.
+#: Anchored to a whole line: "abnormal termination of xtb" contains the
+#: plain phrase as a substring and must never read as a normal end.
+#: The patterns live in delfin.agent.run_evidence (one place), imported
+#: above as _XTB_NORMAL_END / _XTB_ABNORMAL_END.
+
+#: xtb writes the (ab)normal-termination line to STDERR; an output saved
+#: as ``xtb mol.xyz > out`` holds only stdout, whose last block is
+#: `` * finished run on <date>``. That line is accepted as the end of a
+#: finished run, but only when no abnormal-termination line and no failed
+#: optimisation are in the text.
+_XTB_FINISHED_RUN = re.compile(r"^\s*\*\s*finished run on\b", re.M)
+
+
+def _xtb_terminated(text: str) -> bool:
+    """True when the xtb output ended normally (stderr or stdout evidence)."""
+    if _XTB_ABNORMAL_END.search(text):
+        return False
+    if _XTB_NORMAL_END.search(text):
+        return True
+    return (_XTB_FINISHED_RUN.search(text) is not None
+            and _XTB_OPT_FAILED not in text)
 
 #: ``Total Charge           Charge          ....    0`` is read by
 #: :func:`delfin.agent.energy_profile.total_charge`;
@@ -272,7 +295,8 @@ def _sha256_of(path: Path) -> str:
 
 
 def _last_geometry_xyz(path: Path, text: str) -> str:
-    """The last ``CARTESIAN COORDINATES`` block as XYZ text.
+    """The last ``CARTESIAN COORDINATES`` block as XYZ text: the optimised
+    geometry, not the input one an Opt+Freq output prints first.
 
     Read through the section index: ``orca_out_section`` takes the block
     from one region read, so the output is never scanned whole twice --
@@ -282,11 +306,11 @@ def _last_geometry_xyz(path: Path, text: str) -> str:
         if _is_gzip(path):
             raise KeyError("the section index reads plain files only")
         lines = orca_out_section(path, "CARTESIAN COORDINATES (ANGSTROEM)",
-                                max_lines=500)
+                                n=-1, max_lines=500)
     except (KeyError, IndexError, OSError):
         # the section index knows ORCA banners only; a synthetic fixture
         # (or an unindexed output) is read from the text already in hand.
-        at = text.find("CARTESIAN COORDINATES (ANGSTROEM)")
+        at = text.rfind("CARTESIAN COORDINATES (ANGSTROEM)")
         if at < 0:
             return ""
         lines = text[at:].splitlines()
@@ -552,8 +576,11 @@ def _converged_verdict(text: str, terminated: bool) -> tuple[Optional[bool], str
     """``(converged, note)`` from the optimiser's own words.
 
     ``None`` when the output carries no verdict at all (an SP run never
-    prints one, so it is not an un-converged optimisation). The LAST verdict
-    wins: a restarted run prints one per pass.
+    prints one, so it is not an un-converged optimisation). The verdict is
+    :func:`delfin.orca_read._geometry_converged_text`, the one reading: an
+    explicit negative outranks ``OPTIMIZATION RUN DONE`` (which ORCA prints
+    after the cycle-limit warning too), and between explicit verdicts the
+    LAST one decides, because a restarted run prints one per pass.
 
     Two things make a run unusable as a state even when a Gibbs line is
     there, and both are reported so ``g_eh`` can be dropped by the caller:
@@ -562,11 +589,7 @@ def _converged_verdict(text: str, terminated: bool) -> tuple[Optional[bool], str
     thermochemistry block belongs to a geometry the optimiser had not
     finished with).
     """
-    verdicts = _GEOM_CONVERGED.findall(text)
-    converged: Optional[bool] = None
-    if verdicts:
-        last = verdicts[-1].upper()
-        converged = not any(word in last for word in _NOT_CONVERGED)
+    converged = _geometry_converged_text(text)
     note = ""
     if converged is False:
         note = "optimization did not converge"
@@ -605,16 +628,23 @@ def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRec
     warnings.extend(kind_warnings)
 
     # ---- the disposition of the run: one verdict, wherever it is read ----
-    terminated = _TERMINATED in text
-    if program == "xtb" and "normal end of the xtb program" not in text:
-        terminated = False
+    if program == "xtb":
+        terminated = _xtb_terminated(text)
+    else:
+        terminated = _TERMINATED in text
     converged: Optional[bool] = None
     if program == "ORCA":
         converged, note = _converged_verdict(text, terminated)
         if note:
             warnings.append(note)
-    elif program == "xtb" and not terminated:
-        warnings.append("xtb output did not end normally")
+    elif program == "xtb":
+        if _XTB_OPT_FAILED in text:
+            converged = False
+            warnings.append("xtb optimization did not converge")
+        elif _XTB_ABNORMAL_END.search(text):
+            warnings.append("xtb output reports abnormal termination")
+        elif not terminated:
+            warnings.append("xtb output did not end normally")
 
     # ---- G, T and the entropy treatment: ONE block ----
     reading, temperatures = _thermochemistry(path, program, temperature_k,
@@ -660,7 +690,11 @@ def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRec
     # Gibbs energy to draw: the block prices a geometry it did not accept.
     # The warning above already said WHY it is not a state; this one says
     # what happened to the number, so a reader of g_eh=None finds the reason.
-    if (program == "ORCA" and g_eh is not None
+    # Both programs: an xtb run that ended abnormally, or shows neither
+    # "normal termination of xtb" (stderr) nor " * finished run on"
+    # (stdout), may print a TOTAL FREE ENERGY for a geometry it never
+    # finished with.
+    if (program in ("ORCA", "xtb") and g_eh is not None
             and (converged is False or not terminated)):
         why = ("the optimization did not converge" if converged is False
                else "the output did not terminate normally")

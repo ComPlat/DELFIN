@@ -1,4 +1,4 @@
-"""Fuzzy edit-block matching, inspired by Aider's editblock coder.
+"""Fuzzy edit-block matching for whitespace-drifted edit requests.
 
 When an LLM proposes an `edit_file(old_string=..., new_string=...)` call,
 exact-string match is the gold standard. But LLMs frequently emit

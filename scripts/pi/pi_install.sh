@@ -61,8 +61,9 @@ SKIP_DEPS_RE='^pymol-open-source'
 # the Pi by themselves): ai-retro (aizynthfinder pins rdkit<2023, conflicts
 # with DELFIN's rdkit>=2023.3), pymol (built below).
 #
-# The orca extra (orca-pi 2.0.0, pure Python) is installed. orca-pi needs
-# numpy>=2.2.6 and rdkit<2026; every mendeleev DELFIN admits (<1.0) declares
+# The orca extra (orca-pi, pure Python) is installed. orca-pi needs
+# numpy>=2.2.6 (rdkit<2026 in 2.0.0, <2027 since 3.0.0); every mendeleev
+# DELFIN admits (<1.0) declares
 # numpy<2 on Python < 3.12, so the Pi's Python 3.11 set had "No solution
 # found" while orca-pi was in it. The same mendeleev 0.20.1 declares numpy 2
 # on 3.12 and the reference environment runs it on numpy 2.2.2, so the
@@ -393,8 +394,8 @@ shared_extras() {
         || echo "warning: doc index build failed (retry: delfin-docs-index)" >&2
     if ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
         echo "note: this kernel has no Landlock, so the agent asks about every command the cage" >&2
-        echo "      would run unasked. Once, as an admin (pi): sudo bash $ROOT/src/scripts/pi/pi_kernel_landlock.sh build," >&2
-        echo "      then: sudo bash $ROOT/src/scripts/pi/pi_kernel_landlock.sh try" >&2
+        echo "      would run unasked. Once, from your PC as the admin: scripts/pi/deploy_pi.sh --landlock pi@<host>" >&2
+        echo "      (not sudo on the copy in this tree: this account can rewrite it)" >&2
     fi
 }
 

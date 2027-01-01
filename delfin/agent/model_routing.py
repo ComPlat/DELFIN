@@ -25,6 +25,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import provider_table as _provider_table
+
 
 # Built-in per-provider tier defaults.  Adding a provider = adding a row.
 # These are FALLBACKS — settings["agent"]["routing"] overrides them.
@@ -36,12 +38,7 @@ from dataclasses import dataclass
 # itself said "ran on azure.gpt-5-nano"). With DeepSeek as the tier, a
 # DeepSeek parent keeps its model and a GLM parent's subagents skip the
 # queue.
-_PROVIDER_TIERS: dict[str, dict[str, str]] = {
-    "claude": {"strong": "sonnet",         "cheap": "haiku"},
-    "openai": {"strong": "gpt-5.4",        "cheap": "gpt-5.4-mini"},
-    "kit":    {"strong": "kit.glm-5.3-flash", "cheap": "kit.deepseek-v4-flash"},
-    "ollama": {"strong": "qwen3-coder:32b", "cheap": "qwen2.5-coder:7b"},
-}
+_PROVIDER_TIERS: dict[str, dict[str, str]] = _provider_table.provider_tiers()
 
 # Statically known-broken models (advertised by an endpoint but known to
 # fail). Currently EMPTY — the runtime detector (mark_broken, written by the

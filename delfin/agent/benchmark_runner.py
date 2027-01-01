@@ -661,15 +661,15 @@ class _PristineWorkspace:
         self.failed = False
 
     def _enter_scratch_home(self) -> None:
-        import tempfile
-
-        from . import state_paths as _sp
+        from . import scratch, state_paths as _sp
         if self._learning_home is not None:
             (self._learning_home / ".delfin").mkdir(parents=True,
                                                     exist_ok=True)
             home = self._learning_home
         else:
-            home = Path(tempfile.mkdtemp(prefix="bench-home-"))
+            # Owned + swept: a SIGKILLed run's home goes at the next attempt.
+            scratch.sweep("bench-home-")        # never raises, spares the live
+            home = scratch.owned_dir("bench-home-")
             self._scratch_home = home
         self._redirect = _sp.RedirectedUserState(
             home, keep=_sp.KEPT_BY_A_LIVE_RUN)
@@ -1238,17 +1238,17 @@ def setup_path(name: str, root: Path | str | None = None) -> Path:
 
 
 def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:
-    """The environment a setup or acceptance script runs in: the tree
-    under test first on the import path.
+    """The environment a setup or acceptance script runs in: the scrubbed
+    allow-list every agent child gets (``api_client._scrubbed_bash_env``),
+    with the tree under test first on the import path.
 
-    The scripts import delfin -- a setup checks its fixture through the
-    indexer, an acceptance script reads what the agent wrote through the
-    same code the agent used. A bare ``sys.executable`` resolves that
-    import through whatever delfin is INSTALLED for the interpreter,
-    which on a machine with several checkouts is not the one being
-    benchmarked. Observed 2026-09-10: a self-check that passed on the
-    tree failed under the suite, because the child imported an older
-    checkout's indexer and the record it built had no outcome.
+    Scrubbed because an acceptance script may run what the model wrote
+    (``pipeline.py``, ``summary.py``) outside the cage, so a provider key
+    in this process's environment must not reach it. The tree goes first
+    because the scripts import delfin, and a bare ``sys.executable``
+    resolves that through whatever delfin is INSTALLED -- observed
+    2026-09-10: a child imported an older checkout's indexer, and a
+    self-check that passed on the tree failed under the suite.
 
     ``task_id`` is exported as ``DELFIN_BENCH_TASK_ID`` because several
     tasks share one acceptance script and the script cannot otherwise
@@ -1256,11 +1256,11 @@ def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:
     a second argument on purpose: the setup/acceptance contract is
     "exactly one argument", and at least one script
     (``lh_metrics_accept.py``) enforces that. An explicit ``task_id``
-    overrides whatever the parent had; with none, the parent environment
-    passes through unchanged, so a caller that sets the variable itself is
-    honoured rather than overruled.
+    overrides whatever the parent had; with none, a parent's value passes
+    (``DELFIN_`` is on the allow-list), honoured rather than overruled.
     """
-    env = dict(os.environ)
+    from .api_client import _scrubbed_bash_env
+    env = _scrubbed_bash_env()
     base = str(Path(root).resolve() if root else Path(os.getcwd()).resolve())
     prior = env.get("PYTHONPATH", "")
     parts = [base] + [p for p in prior.split(os.pathsep) if p and p != base]

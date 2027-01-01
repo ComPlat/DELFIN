@@ -48,9 +48,18 @@ FLOORS = {
 
 
 def _requirements() -> dict[str, Requirement]:
+    """The requirement as installed, from the extra that carries the server.
+
+    voila, jupyter-server and tornado moved from ``dependencies`` to the
+    ``[chem]`` extra at 1.5.0 (the core is the agent now). The floor is a
+    statement about what a person who runs the dashboard gets, so it is read
+    from the extra -- and ``test_the_full_extra_carries_the_same_requirement``
+    below pins that ``[full]`` brings the same line, which is the install this
+    test protected before the split.
+    """
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     out = {}
-    for line in data["project"]["dependencies"]:
+    for line in data["project"]["optional-dependencies"]["chem"]:
         req = Requirement(line)
         out[req.name.lower().replace("_", "-")] = req
     return out
@@ -66,3 +75,22 @@ def test_the_floor_is_the_patched_release(name):
         f"{name}{spec} admits {vulnerable}")
     assert spec.contains(patched), f"{name}{spec} refuses the patched {patched}"
     assert any(s.operator in ("<", "<=") for s in spec), f"{name}{spec} has no ceiling"
+
+
+@pytest.mark.parametrize("name", sorted(FLOORS))
+def test_the_full_extra_carries_the_same_requirement(name):
+    """`pip install "delfin-complat[full]"` must bring the patched server.
+
+    The floor lives in `[chem]` since 1.5.0; `[full]` is written out as
+    chem + agent + docs rather than as a self-referencing extra
+    (tests/test_packaging_selfreference.py), so the two lists can drift apart
+    and this is what notices.
+    """
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    extras = data["project"]["optional-dependencies"]
+    chem = [line for line in extras["chem"]
+            if Requirement(line).name.lower().replace("_", "-") == name]
+    full = [line for line in extras["full"]
+            if Requirement(line).name.lower().replace("_", "-") == name]
+    assert chem and full, (chem, full)
+    assert chem == full, f"[chem] says {chem}, [full] says {full}"

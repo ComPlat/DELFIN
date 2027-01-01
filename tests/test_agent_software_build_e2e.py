@@ -264,12 +264,15 @@ def test_full_agent_session(
     statuses = {t["id"]: t["status"] for t in listed["tasks"]}
     assert statuses[t1["task"]["id"]] == "completed"
     assert statuses[t2["task"]["id"]] == "pending"
-    # And the file is in the right place (project-scoped).
-    tasks_file = workspace / ".delfin" / "session_tasks.json"
+    # And the file is in the right place: the workspace's state directory,
+    # outside the checkout -- asserted through the product's own resolver.
+    tasks_file = agent_tasks.get_store(workspace).path
     assert tasks_file.exists(), (
-        f"task store should live under workspace, not user home; "
+        f"task store should live in the workspace's state directory; "
         f"contents of workspace: {list(workspace.rglob('*'))}"
     )
+    assert workspace.resolve() not in tasks_file.resolve().parents
+    assert json.loads(tasks_file.read_text(encoding="utf-8"))["tasks"]
 
     # ---- 7. Audit-log inspection. ------------------------------------
     log_text = audit_to_tmp.read_text()

@@ -56,6 +56,7 @@ except Exception:                                                 # pragma: no c
 # the SMILES<->build atom correspondence is IDENTICAL to the landed axis (no drift).
 from delfin.weddell.detectors.csd_rmsd_best_isomer import COV_R as _COV, METALS as _MET   # noqa: E402
 from delfin.weddell.detectors.find_ml_bond_length import _identity_heavy_map, _full_graph_mapping  # noqa: E402
+from delfin.crystaltables import table  # noqa: E402
 
 # ---- thresholds (calibrated XRD-silent on clean CCDC; fire only on GROSS organic-H defects) --------
 # An H whose nearest non-metal heavy is beyond FLY_FAC x (r_parent + r_H) (and the absolute floor) has
@@ -73,7 +74,16 @@ _HYDRIDE_FAC = 1.30
 # Each is the ZERO-FALSE-FIRE line: no crystal hydrogen in the whole set lies past it.  Deliberately
 # NOT the p0.1 band edge -- these are the "cannot exist" floors, so they can gate without a single
 # false alarm.  The graded p0.1/p99.9 bands per signature bin are a separate, later step.
-_H_MIN_BOND = 0.70          # A -- X-H shorter than this: 1153 build H, 0 of 10.07 M crystal H
+_H_MIN_BOND = table("find_h_realism._H_MIN_BOND", default=0.70,
+                    generator={"cod": "delfin.weddell.detectors.find_h_realism",
+                               "csd": None},
+                    source="CSD-legacy",
+                    what="X-H floor below which no crystal hydrogen lies (A; 296952 H-complete CCDC crystals)")
+_H_MIN_CLEAR_DEF = table("find_h_realism._H_MIN_CLEAR_DEF", default=0.42,
+                         generator={"cod": "delfin.weddell.detectors.find_h_realism",
+                                    "csd": None},
+                         source="CSD-legacy",
+                         what="unlisted parent element -> the most permissive measured clearance floor (d/(vdW+vdW))")
 _H_MIN_HXH = {"C": 13.8, "N": 49.3, "O": 83.3}          # deg, H-X-H
 _H_MIN_HXY = {"C": 2.3, "N": 1.8, "O": 3.8}             # deg, H-X-Y (Y = heavy neighbour of X)
 _H_MIN_CLEAR = {"C": 0.48, "N": 0.47, "O": 0.44, "B": 0.42}   # d / (vdW + vdW), non-bonded

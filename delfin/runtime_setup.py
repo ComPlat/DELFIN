@@ -33,9 +33,17 @@ except ImportError:
 import logging as _logging
 
 _logger = _logging.getLogger(__name__)
-_ORCA_VERSION_RE = re.compile(r"orca[_-]?(\d+(?:[_\.-]\d+)*)", re.IGNORECASE)
 _XTB4STDA_RUNTIME_FILES = (".xtb4stdarc", ".param_stda1.xtb", ".param_stda2.xtb")
 _TURBOMOLE_COMMAND_NAMES = ("ridft", "dscf", "define")
+
+#: The extras both installers below pass. 1.5.0 moved the chemistry stack out
+#: of the core dependencies into [chem] and kept it whole in [full]: an install
+#: that asks for less ships a dashboard whose own start imports rdkit,
+#: ipywidgets, voila and the rest (measured: 66 distributions, of which
+#: [agent,docs] reaches 8). Both buttons rewrite the environment DELFIN itself
+#: runs in, so they ask for what today's environment has -- `[full]`, which the
+#: tests hold to the dashboard's start closure.
+_INSTALL_EXTRAS = "full"
 
 # xtb4stda is a Fortran binary with an 80-character path limit for
 # XTB4STDAHOME.  If the real path exceeds 60 characters we create a
@@ -204,9 +212,10 @@ def describe_orca_installation(path_value: str | Path | None) -> str:
     if not normalized:
         return "ORCA"
     name = Path(normalized).name
-    match = _ORCA_VERSION_RE.search(name)
-    if match:
-        version = match.group(1).replace("_", ".").replace("-", ".")
+    from delfin.orca_knowledge.versions import install_name_version
+
+    version = install_name_version(name)
+    if version:
         return f"ORCA {version}"
     return f"ORCA ({name})"
 
@@ -277,9 +286,11 @@ def discover_orca_installations(
         key was equal and the settings tab listed the versions in the order
         the directory happened to list them.
         """
-        match = _ORCA_VERSION_RE.search(Path(value).name)
-        if match:
-            parts = match.group(1).replace("_", ".").replace("-", ".").split(".")
+        from delfin.orca_knowledge.versions import install_name_version
+
+        named = install_name_version(Path(value).name)
+        if named:
+            parts = named.split(".")
             nums = []
             for p in parts:
                 try:
@@ -397,6 +408,32 @@ def chosen_orca_base(
         backend,
         auto_candidates=[found] if found else [],
     )
+
+
+def chosen_orca_version(
+    runtime_settings: dict | None,
+    backend: str,
+    *,
+    explicit_orca_base: str | None = None,
+    extra_roots: list[str | Path] | None = None,
+) -> tuple[str, tuple | None]:
+    """``(orca_base, version)``: the directory :func:`chosen_orca_base`
+    picks, unchanged, and the version that ORCA states in its header
+    (:func:`delfin.qm_runtime.orca_version`, e.g. ``(6, 1, 1)``; ``None``
+    when there is no ORCA or it does not answer).
+
+    The version is asked of the binary, not read from the directory name:
+    ``/opt/orca`` names none. A version-dependent choice takes it to
+    :func:`delfin.orca_knowledge.versions.feature`.
+    """
+    base = chosen_orca_base(runtime_settings, backend,
+                            explicit_orca_base=explicit_orca_base,
+                            extra_roots=extra_roots)
+    if not base:
+        return base, None
+    from delfin.qm_runtime import orca_version
+
+    return base, orca_version(base)
 
 
 def describe_installation_source(path_value: str | Path | None) -> str:
@@ -638,7 +675,9 @@ def write_delfin_env_file(
         path_entries.append(orca_root)
     if path_entries:
         joined = ":".join(path_entries)
-        lines.append(f'export PATH={_sq(joined)}":$PATH"')
+        # ${PATH:+:$PATH}: no empty entry (the current directory) when the
+        # PATH is unset or empty, as for LD_LIBRARY_PATH below.
+        lines.append(f'export PATH={_sq(joined)}"${{PATH:+:$PATH}}"')
     # ORCA's shared build loads its own libraries and OpenMPI's from here.
     library_entries = []
     if ompi_root and (Path(ompi_root) / "lib").is_dir():
@@ -872,8 +911,8 @@ echo "Creating fresh venv ..."
 echo "Upgrading pip + wheel ..."
 "{repo_root / '.venv' / 'bin' / 'python'}" -m pip install --upgrade pip wheel
 
-echo "Installing DELFIN (pip install -e .[agent,docs]) ..."
-"{repo_root / '.venv' / 'bin' / 'python'}" -m pip install -e "{repo_root}[agent,docs]"
+echo "Installing DELFIN (pip install -e .[{_INSTALL_EXTRAS}]) ..."
+"{repo_root / '.venv' / 'bin' / 'python'}" -m pip install -e "{repo_root}[{_INSTALL_EXTRAS}]"
 
 mkdir -p "{repo_root / '.runtime_cache'}"
 
@@ -1469,7 +1508,7 @@ def run_pip_install_editable() -> subprocess.CompletedProcess[str]:
         )
 
     return subprocess.run(
-        [python_bin, "-m", "pip", "install", "-e", ".[agent,docs]"],
+        [python_bin, "-m", "pip", "install", "-e", f".[{_INSTALL_EXTRAS}]"],
         cwd=str(repo_root),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -1480,15 +1519,13 @@ def run_pip_install_editable() -> subprocess.CompletedProcess[str]:
 
 
 def _prepend_path_env_once(path_entry: str) -> None:
-    normalized = str(Path(path_entry).expanduser())
+    from delfin.common.paths import search_path
+
+    normalized = os.path.abspath(os.path.expanduser(path_entry))
     current_entries = [item for item in os.environ.get("PATH", "").split(os.pathsep) if item]
     if normalized in current_entries:
         return
-    os.environ["PATH"] = (
-        normalized
-        if not current_entries
-        else f"{normalized}{os.pathsep}{os.environ.get('PATH', '')}"
-    )
+    os.environ["PATH"] = search_path(normalized, inherited=os.environ.get("PATH"))
 
 
 def apply_runtime_environment(*, qm_tools_root: str = "", orca_base: str = "", csp_tools_root: str = "", mlp_tools_root: str = "", tool_binaries: dict[str, str] | None = None) -> None:

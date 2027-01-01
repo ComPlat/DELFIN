@@ -97,7 +97,7 @@ def test_a_plain_directory_has_no_record(tmp_path):
 
 def test_a_corrupt_record_does_not_raise(repo):
     ws = Path(AS.session_worktree(str(repo)))
-    (ws / AS._WORKTREE_SIDECAR).write_text("{not json", encoding="utf-8")
+    AS.worktree_sidecar_path(ws).write_text("{not json", encoding="utf-8")
     assert AS.read_worktree_sidecar(ws) is None
     out = AS.release_session_worktree(ws)
     assert out["released"] is False

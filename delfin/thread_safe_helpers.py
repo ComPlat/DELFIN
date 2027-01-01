@@ -1,7 +1,6 @@
 """Thread-safe helpers for parallel workflow execution."""
 
 import os
-import re
 import sys
 import json
 import shutil
@@ -11,7 +10,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 from delfin.common.logging import get_logger
-from delfin.config import OCCUPIER_parser
+from delfin.config import OCCUPIER_parser, shift_control_charge
 from delfin.common.paths import ensure_relative_link
 from delfin.smart_recalc import first_configuration_finished
 from delfin.copy_helpers import read_occupier_file
@@ -246,6 +245,23 @@ def read_occupier_file_threadsafe(folder_path: Path, file_name: str,
                               preferred_index_override=preferred_index_override)
 
 
+def _preferred_sequence_entries(key: str, value: Any, folder: Path) -> List[Dict[str, Any]]:
+    """The mappings of one OCCUPIER sequence, for the parity line of the printout.
+
+    The parser hands even_seq/odd_seq over as a list of mappings.  Anything
+    else (a sequence that reached this point as text) is named in the log
+    and leaves the parity line out; it never stops the redox stage.
+    """
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple)):
+        return [entry for entry in value if isinstance(entry, dict)]
+    logger.warning(
+        "%s: %s is %s, not a list of mappings; the parity of the preferred "
+        "OCCUPIER setting is not shown", folder, key, type(value).__name__)
+    return []
+
+
 def _print_preferred_settings(folder: Path, multiplicity, broken_sym, min_fspe_index, config: Dict[str, Any]) -> None:
     if multiplicity is None and min_fspe_index is None:
         return
@@ -262,8 +278,10 @@ def _print_preferred_settings(folder: Path, multiplicity, broken_sym, min_fspe_i
     seq_bundle = resolve_sequences_for_delta(stage_config, species_delta)
     parity = None
     if min_fspe_index is not None:
-        even_seq = seq_bundle.get("even_seq", stage_config.get("even_seq", []))
-        odd_seq = seq_bundle.get("odd_seq", stage_config.get("odd_seq", []))
+        even_seq = _preferred_sequence_entries(
+            "even_seq", seq_bundle.get("even_seq", stage_config.get("even_seq", [])), folder)
+        odd_seq = _preferred_sequence_entries(
+            "odd_seq", seq_bundle.get("odd_seq", stage_config.get("odd_seq", [])), folder)
         if any(entry.get("index") == min_fspe_index for entry in even_seq):
             parity = "even_seq"
         elif any(entry.get("index") == min_fspe_index for entry in odd_seq):
@@ -309,10 +327,18 @@ def _ensure_xyz_header_threadsafe(xyz_path: Path, source_path: Path):
 
 
 def _update_control_file_threadsafe(control_path: Path, charge_delta: int, pal_override: Optional[int] = None):
-    """Update input_file, charge, and optionally PAL in CONTROL.txt file thread-safely."""
+    """Update input_file and the charge in CONTROL.txt thread-safely.
+
+    The charge shift goes through ``config.shift_control_charge``. A charge
+    that cannot be shifted is NOT logged and passed over: the ValueError
+    reaches ``prepare_occ_folder_2_only_setup``, which refuses the stage,
+    so a redox stage never runs at the parent's charge.
+    """
+    with control_path.open("r", encoding="utf-8") as f:
+        control_text = f.read()
+    control_text, old_charge, new_charge = shift_control_charge(control_text, charge_delta)
     try:
-        with control_path.open("r", encoding="utf-8") as f:
-            control_lines = f.readlines()
+        control_lines = control_text.splitlines(keepends=True)
 
         # Update input_file setting
         input_written = False
@@ -325,17 +351,6 @@ def _update_control_file_threadsafe(control_path: Path, charge_delta: int, pal_o
         if not input_written:
             control_lines.insert(0, "input_file=input.xyz\n")
 
-        # Update charge setting
-        if charge_delta != 0:
-            for i, line in enumerate(control_lines):
-                if line.strip().startswith("charge="):
-                    m = re.search(r"charge=([+-]?\d+)", line)
-                    if m:
-                        current_charge = int(m.group(1))
-                        new_charge = current_charge + charge_delta
-                        control_lines[i] = re.sub(r"charge=[+-]?\d+", f"charge={new_charge}", line)
-                        break
-
         with control_path.open("w", encoding="utf-8") as f:
             f.writelines(control_lines)
 
@@ -343,7 +358,7 @@ def _update_control_file_threadsafe(control_path: Path, charge_delta: int, pal_o
 
         msg_parts = ["input_file=input.xyz"]
         if charge_delta != 0:
-            msg_parts.append("charge adjusted")
+            msg_parts.append(f"charge {old_charge} -> {new_charge}")
         print(f"Updated CONTROL.txt ({', '.join(msg_parts)}).")
 
     except Exception as e:

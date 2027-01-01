@@ -53,8 +53,11 @@ def test_capture_is_wired_in_both_paths():
     from delfin.agent import api_client
 
     streaming = inspect.getsource(api_client.OpenAIClient.stream_message)
-    assert "_total_cached += _cached_tokens_of(" in streaming, (
+    # The streaming path hands the extractor to the per-request usage step
+    # and adds the cached tokens it returns.
+    assert "_uhw.step(chunk.usage, _cached_tokens_of)" in streaming, (
         "the streaming path no longer reads cached_tokens")
+    assert "_total_cached += _dc" in streaming
 
     absorber = inspect.getsource(api_client._absorb_non_streaming)
     assert "_cached_tokens_of(" in absorber, (

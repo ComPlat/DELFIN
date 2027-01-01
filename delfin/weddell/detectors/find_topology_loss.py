@@ -113,6 +113,9 @@ _BOND_TOL_METAL = _t("bond_tol", "metal", 0.55)
 # the two detectors share one coordinate model.  A donor BEYOND this is genuinely lost
 # (topoloss still fires); the SMILES-aware mdbreak catches strong-donor STRETCH separately.
 _COORD_MAX_ABS = 2.95
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml)
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_COORD_MAX_ABS = _ct_table("find_topology_loss._COORD_MAX_ABS", _COORD_MAX_ABS, generator=None, source="CSD-legacy", what="coordinate bond absolute cut")
 
 
 def parse_multiframe_xyz(path: Path):

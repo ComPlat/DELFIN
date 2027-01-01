@@ -20,7 +20,19 @@ name: Dependency review
 # comment on there and is skipped with a warning (src/comment-pr.ts).
 on:
   pull_request:
+    # As in ci.yml: no work on a draft (the jobs' `if:` below), and
+    # ready_for_review starts the run the moment it is marked ready. A
+    # draft cannot be merged, so nothing that merges skips this.
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
+
+# Superseded runs: the expression and flag of ci.yml (see the comment
+# there). A new push to a pull request cancels its old run; on main one run
+# is in progress and at most one waits, a newer push replacing the waiting
+# one; a merge-queue run is never cancelled.
+concurrency:
+  group: dependency-review-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
@@ -28,6 +40,11 @@ permissions:
 jobs:
   review:
     name: dependency review
+    # Not on a draft (see the pull_request trigger above).
+    # On a member pull request its steps run only when the change reaches
+    # what it checks (the step `Does the change reach it`, see the tier
+    # comment in ci.yml); a batch/* head and every other event run it.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -36,8 +53,36 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its base, for the reach step.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Does the change reach it
+        # The BASE commit's rule (side_jobs.py beside its selector, read
+        # with git show, never the checkout's copy, and inline rather than
+        # a local action: `uses: ./...` would run the pull request's own
+        # file). Anything but a member pull request, a base without the
+        # rule, or an error: it runs.
+        id: reach
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB: dependency-review.yml:review
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if [ "$EVENT" = pull_request ] &&
+             git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" decide --job "$JOB" --base HEAD^1 --head HEAD ||
+              { echo "the rule failed: the job runs"; echo "run=true" >> "$GITHUB_OUTPUT"; }
+          else
+            echo "not a member pull request, or the base has no rule: the job runs"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Review the dependency change
+        if: ${{ steps.reach.outputs.run != 'false' }}
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high

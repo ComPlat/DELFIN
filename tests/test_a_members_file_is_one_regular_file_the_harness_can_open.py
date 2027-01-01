@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent.swarm import friction, land as pr_bot, launch, mcp_server, member_files, wave
+from delfin.agent.swarm import friction, land as pr_bot, launch, mcp_server, member_files, run_gate, wave
 
 
 def _within(seconds: float, fn):
@@ -117,6 +117,10 @@ def landing(tmp_path, monkeypatch):
     (tmp_path / "run1" / "state.json").write_text(json.dumps(state))
     monkeypatch.setattr(pr_bot, "ROOT", tmp_path)
     monkeypatch.setattr(pr_bot, "check", lambda *a, **k: (False, "stub refusal"))
+    # The base as land() resolves it (refs/remotes/<base>): these tests are
+    # about what follows the resolution, so it answers one fixed commit.
+    monkeypatch.setattr(pr_bot, "_resolved_base",
+                        lambda *a, **k: {"sha": "0" * 40, "why": ""})
     logged: list = []
     return {"wt": wt, "state": state, "logged": logged, "log": logged.append, "tmp": tmp_path}
 
@@ -194,6 +198,9 @@ def test_the_mcp_review_hands_no_harness_file_to_the_client(tmp_path, monkeypatc
     (wt / "scratch" / "realrun" / "summary.md").write_text("# summary\n")
     monkeypatch.setattr(wave, "load_state", lambda run: {"agents": {"m1": {
         "worktree": str(wt), "branch": "b", "log": str(tmp_path / "none.log"), "task": {}}}})
+    # The run is started for this case: the review's own gate (an unknown
+    # run is refused) is tested in the boundary-refusal suite.
+    monkeypatch.setattr(run_gate, "require_started", lambda run: tmp_path)
     out = mcp_server.h_review("run1", "m1")
     assert "CANARY-SECRET-123" not in out
     assert "# summary" in out, out[:300]

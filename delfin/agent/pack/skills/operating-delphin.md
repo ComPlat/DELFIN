@@ -1,7 +1,7 @@
 ---
 name: operating
 description: Work in DELFIN's repo and runtime the measured way — tests, gates, knowledge, memory, partners
-domains: code
+domains: chemistry
 ---
 # Operating DELFIN the measured way
 

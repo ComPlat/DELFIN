@@ -117,7 +117,7 @@ def test_a_shell_or_an_interpreter_is_never_the_terminal(monkeypatch, command):
 
 
 @pytest.mark.parametrize("command", ["agent-cli", "/opt/tools/codex",
-                                     "/home/u/.local/bin/aider"])
+                                     "/home/u/.local/bin/any-prog"])
 def test_a_program_is_allowed(command):
     assert CT.refusal(command) == ""
 
