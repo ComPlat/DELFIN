@@ -1333,8 +1333,9 @@ server through its environment, not its command line. Opening the browser
 keeps it off every command line too (`delfin/browser_open.py`, used by the
 local launch and by `delfin-voila --job`): in a VS Code remote terminal the
 open request goes over VS Code's own per-user IPC socket, and only to a
-socket file owned by the user whose listening peer (`SO_PEERCRED`, where
-the system reports it) is the user too, elsewhere the
+socket file owned by the user whose listening peer (`SO_PEERCRED`) is the
+user too; where the system reports no peer, the socket's directory must be
+the user's and writable by no one else. Elsewhere the
 browser is given a 0600 redirect page that holds the tokenized URL. Served without
 the token, as jupyter-server requires for its login page: the package's own
 static assets (`/static/`, `/voila/static/`, `/voila/templates/`,

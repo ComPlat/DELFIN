@@ -34,7 +34,8 @@ _IPC_TIMEOUT_S = 5.0
 
 def _peer_is_this_user(sock: socket.socket, sock_path: str) -> bool:
     """True when the socket file and, where the system reports it, the
-    process listening on it belong to this user. A stale
+    process listening on it belong to this user; where it does not, the
+    socket's directory must be this user's and writable by no one else. A stale
     ``VSCODE_IPC_HOOK_CLI`` can name a path in a shared /tmp that another
     user has bound a listener to since; that listener must not get the URL."""
     uid = os.getuid()
@@ -47,7 +48,10 @@ def _peer_is_this_user(sock: socket.socket, sock_path: str) -> bool:
                                 struct.calcsize(fmt))
         _pid, peer_uid, _gid = struct.unpack(fmt, creds)
         return peer_uid == uid
-    return True
+    # No peer credentials (macOS): only a directory of this user's that no
+    # one else may write keeps another user from binding a listener there.
+    d = os.stat(os.path.dirname(os.path.abspath(sock_path)))
+    return d.st_uid == uid and not d.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
 
 
 def _vscode_open(url: str, sock_path: str) -> bool:

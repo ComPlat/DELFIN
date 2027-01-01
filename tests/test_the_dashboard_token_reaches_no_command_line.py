@@ -197,3 +197,164 @@ def test_a_socket_of_another_user_is_not_sent_the_token(tmp_path, monkeypatch, s
     assert TOKEN not in json.dumps(got.get("body", ""))
     assert started and _no_token_in(started)
     assert (tmp_path / "p.html").exists()
+
+
+# --- The listening peer, checked with SO_PEERCRED against a real listener
+# in another process. ``started`` patches ``subprocess.Popen`` itself, so the
+# listener is started with the real one, saved before any test runs.
+import subprocess as _subprocess  # noqa: E402
+import sys as _sys  # noqa: E402
+import time as _time  # noqa: E402
+
+_REAL_POPEN = _subprocess.Popen
+
+_LISTENER = r"""
+import socket, sys
+path, out = sys.argv[1], sys.argv[2]
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(1)
+srv.settimeout(20)
+conn, _ = srv.accept()
+conn.settimeout(10)
+data = b""
+try:
+    while True:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+        if b"\r\n\r\n" in data:
+            head, body = data.split(b"\r\n\r\n", 1)
+            n = int([l.split(b":")[1] for l in head.split(b"\r\n")
+                     if l.lower().startswith(b"content-length")][0])
+            if len(body) >= n:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n\"\"")
+                break
+except OSError:
+    pass
+open(out, "wb").write(data)
+"""
+
+
+def _peer_listener(sock_path: str, out: str):
+    proc = _REAL_POPEN([_sys.executable, "-c", _LISTENER, sock_path, out])
+    deadline = _time.monotonic() + 10
+    while not os.path.exists(sock_path):
+        assert proc.poll() is None and _time.monotonic() < deadline
+        _time.sleep(0.02)
+    return proc
+
+
+def _hook(sock_path):
+    return {"VSCODE_IPC_HOOK_CLI": sock_path, "BROWSER": "/srv/browser.sh"}
+
+
+@pytest.mark.skipif(not hasattr(socket, "SO_PEERCRED"), reason="no SO_PEERCRED")
+def test_a_listener_of_this_user_in_another_process_is_sent_the_url(tmp_path, started):
+    sock_path, out = str(tmp_path / "ipc.sock"), str(tmp_path / "got")
+    proc = _peer_listener(sock_path, out)
+    url = f"http://localhost:8866/?token={TOKEN}"
+    try:
+        assert browser_open.open_url(url, tmp_path / "p.html", _hook(sock_path)) is True
+    finally:
+        proc.wait(20)
+    assert json.loads(open(out, "rb").read().split(b"\r\n\r\n", 1)[1]) == \
+        {"type": "openExternal", "uris": [url]}
+    assert started == [] and not (tmp_path / "p.html").exists()
+
+
+@pytest.mark.skipif(not hasattr(socket, "SO_PEERCRED"), reason="no SO_PEERCRED")
+def test_a_listener_of_another_user_behind_an_own_socket_file_gets_nothing(
+        tmp_path, monkeypatch, started):
+    """The socket file passes (owned by "this" user); only the peer
+    credentials the kernel reports for the real listener differ. No second
+    uid here, so this user is given another uid: the file check is told the
+    same uid, the real SO_PEERCRED answer still names the real one."""
+    sock_path, out = str(tmp_path / "ipc.sock"), str(tmp_path / "got")
+    proc = _peer_listener(sock_path, out)
+    other = os.getuid() + 1
+    real_lstat = os.lstat
+
+    class _St:
+        def __init__(self, st):
+            self.st_mode, self.st_uid = st.st_mode, other
+
+    monkeypatch.setattr(browser_open.os, "getuid", lambda: other)
+    monkeypatch.setattr(browser_open.os, "lstat", lambda p: _St(real_lstat(p)))
+    url = f"http://localhost:8866/?token={TOKEN}"
+    try:
+        assert browser_open.open_url(url, tmp_path / "p.html", _hook(sock_path)) is True
+    finally:
+        proc.wait(20)
+    assert TOKEN.encode() not in open(out, "rb").read()
+    assert started and _no_token_in(started)
+    assert (tmp_path / "p.html").exists()
+
+
+def _served_without_peercred(tmp_path, monkeypatch, d):
+    monkeypatch.delattr(browser_open.socket, "SO_PEERCRED", raising=False)
+    sock_path = str(d / "ipc.sock")
+    got: dict = {}
+    t = _ipc_server(sock_path, b"200 OK", got)
+    url = f"http://localhost:8866/?token={TOKEN}"
+    try:
+        ok = browser_open.open_url(url, tmp_path / "p.html", _hook(sock_path))
+    finally:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(sock_path)
+                s.sendall(b"GET / HTTP/1.1\r\nContent-Length: 2\r\n\r\n\"\"")
+        except OSError:
+            pass
+        t.join(5)
+    return ok, got
+
+
+def test_without_peer_credentials_a_shared_directory_gets_nothing(
+        tmp_path, monkeypatch, started):
+    """Where the system reports no listening peer (macOS), a socket in a
+    directory other users may write (a shared /tmp) could be theirs by now:
+    the page is used."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o1777)
+    ok, got = _served_without_peercred(tmp_path, monkeypatch, shared)
+    assert ok is True
+    assert TOKEN not in json.dumps(got.get("body", ""))
+    assert started and _no_token_in(started)
+    assert (tmp_path / "p.html").exists()
+
+
+def test_without_peer_credentials_a_private_directory_is_sent_the_url(
+        tmp_path, monkeypatch, started):
+    """VS Code's own socket in a private directory (macOS ``$TMPDIR``)."""
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    os.chmod(private, 0o700)
+    ok, got = _served_without_peercred(tmp_path, monkeypatch, private)
+    assert ok is True and got["body"]["type"] == "openExternal"
+    assert started == [] and not (tmp_path / "p.html").exists()
+
+
+@pytest.mark.skipif(not _sys.platform.startswith("linux"), reason="abstract sockets are Linux")
+def test_an_abstract_socket_gets_nothing(tmp_path, started):
+    name = f"\0delfin-test-{os.getpid()}"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(name)
+    srv.listen(1)
+    srv.settimeout(0.5)
+    url = f"http://localhost:8866/?token={TOKEN}"
+    try:
+        assert browser_open.open_url(url, tmp_path / "p.html", _hook(name)) is True
+        try:
+            conn, _ = srv.accept()
+            conn.settimeout(0.5)
+            assert TOKEN.encode() not in conn.recv(4096)
+            conn.close()
+        except TimeoutError:
+            pass
+    finally:
+        srv.close()
+    assert started and _no_token_in(started)
+    assert (tmp_path / "p.html").exists()
