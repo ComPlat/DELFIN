@@ -132,12 +132,13 @@ def test_a_gas_opt_with_a_solvent_single_point_is_an_info():
 
 
 def test_the_freq_is_compared_with_the_latest_opt():
-    """A re-optimisation at another level gives the geometry the freq uses."""
+    """A re-optimisation at another level gives the geometry the freq uses:
+    the freq is compared with the latest optimisation, not the first."""
     spec = _chain(
-        _st("orca_opt_freq", "pre", method="PBE0", basis="def2-SVP", **T),
-        _st("orca_opt", "opt", method="PBE0", basis="def2-TZVP"),
+        _st("orca_opt", "pre", method="PBE0", basis="def2-SVP"),
+        _st("orca_opt_freq", "opt", method="PBE0", basis="def2-TZVP", **T),
         _st("orca_freq", "freq", method="PBE0", basis="def2-TZVP", **T))
-    assert ("level-consistency", "freq", "warning") not in _found(spec)
+    assert _found(spec) == set()
 
 
 def test_the_grader_owes_no_reason_for_an_info():
