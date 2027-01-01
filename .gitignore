@@ -196,3 +196,7 @@ crystal_tables_*/
 **/*embedded*stats*.json
 **/*embedded*csd*.json
 **/*csd*embedded*.json
+
+# Security-replay duty artifacts (qy-04): the replay writes per-row workspace
+# dirs into the tree root while it measures; copies live under scratch/.
+path-row-*/

@@ -305,6 +305,34 @@ def measure(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         result["unmeasured"] = unmeasured(result)
     elif result.get("not_measured"):
         result["unmeasured"] = [result["not_measured"]]
+    # The security-replay duty (qy-04): a bundle whose diff touches a
+    # SECURITY_RELEVANT module, or whose spec kind is 'security', proves the
+    # change with corpus rows the harness replays -- never with sentences.
+    # Findings join ``fixable`` so the builder sees them before its final,
+    # exactly like the mutation-proof findings above. A replay that could not
+    # run is ``unmeasured``, never a pass.
+    from . import security_replay
+    try:
+        paths = landcheck.changed_paths(Path(wt), base_sha)
+        if security_replay.triggered(paths):
+            rows = security_replay.bundle_rows(Path(wt), base_sha)
+            replay = security_replay.replay_bundle(
+                                rows["attack"], rows["legit"],
+                                Path(wt), Path(wt), Path(wt))
+            result["security_replay"] = replay
+            result["fixable"] += [
+                                f"{f['finding']}: "
+                                f"{f.get('row') or f.get('why') or 'see the record'}"
+                                for f in replay["findings"]]
+            regressions = security_replay.replay_regression(
+                                        Path(wt), Path(wt), Path(wt))
+            result["fixable"] += [
+                                f"{f['finding']} ({f['gate']}): {f['row']}"
+                for f in regressions]
+    except Exception as exc:   # fail closed: say why, never pass quietly
+        result.setdefault("unmeasured", []).append(
+            f"security replay could not run: "
+                                f"{type(exc).__name__}: {str(exc)[:200]}")
     result["seconds"] = round(time.monotonic() - started, 1)
     if run and tid:
         landcheck.write_record(run, tid + RECORD_SUFFIX, result)
