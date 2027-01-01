@@ -146,3 +146,30 @@ def test_the_cache_home_candidate_is_used_when_it_is_sound(tmp_path,
     assert result == tmp_path / "cache" / "delfin" / "voila-login"
     assert stat.S_IMODE(os.lstat(result).st_mode) == 0o700
     assert stat.S_IMODE(os.lstat(result.parent).st_mode) == 0o700
+
+
+@pytest.mark.parametrize("loose", [0o750, 0o770, 0o705])
+def test_a_group_or_other_accessible_directory_is_refused_alone(
+        shared_tmp, monkeypatch, loose):
+    """Group bits alone are refused as well as other bits: on a cluster
+    the group is every user of the project, and it must not read the
+    token."""
+    planted = _planted(shared_tmp)
+    (planted / "tokens").mkdir(parents=True)
+    os.chmod(planted / "tokens", loose)
+    os.chmod(planted, loose)
+    real_chmod = os.chmod
+    refused = {os.path.realpath(planted), os.path.realpath(planted / "tokens")}
+
+    def chmod(path, mode, *a, **kw):
+        if os.path.realpath(path) in refused:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_chmod(path, mode, *a, **kw)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    result = cli_voila._secure_cache_dir("tokens")
+    monkeypatch.setattr(os, "chmod", real_chmod)
+    try:
+        _assert_private_and_not_inside(result, planted)
+    finally:
+        real_chmod(planted, 0o700)
