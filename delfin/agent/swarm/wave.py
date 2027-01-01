@@ -58,6 +58,7 @@ from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths, refuse_operator_run
 from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -161,6 +162,7 @@ _DEFAULTS = {
     # install the installed DELFIN IS a working tree. "" runs the installed
     # one. ``refresh_harness`` puts it on origin/main at each start.
     "harness": "",
+    "hide_ops": True, "operator_dirs": OPERATOR_DIRS,   # hidden from members: launch.operator_paths
 }
 
 
@@ -1086,10 +1088,8 @@ def _member_file(wt, rel: str) -> bool:
     return member_files.is_regular(wt, rel)
 
 
-def _hidden(task: dict) -> list[str]:
-    hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
-    hide.append(str(Path.home() / ".delfin"))
-    return list(dict.fromkeys(hide))
+def _hidden(task: dict, run: str = "", cfg: dict | None = None) -> list[str]:
+    return hidden_cage_paths(task, cfg or settings(), run=run, record=record)
 
 
 def _copy_in(src_wt: Path, dest_wt: Path, dest_rel: str, depth: int = 2,
@@ -1328,8 +1328,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1", DELFIN_MEMBER_REF=f"refs/heads/{branch}",
                DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
-               DELFIN_CAGE_HIDE=os.pathsep.join(
-                   list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
+               DELFIN_CAGE_HIDE=cage_hide_env(task, run, cfg, repo))
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
     host_headroom.member_env(cfg, run, tid, env)      # TMPDIR, frozen-interval file
@@ -1564,6 +1563,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             "with them removed from its history), or stop tracking them first. Patterns: "
             "agent.swarm.deny_patterns and the repository's .swarm-hide.")
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
+    refuse_operator_run(run, cfg)            # before the run dir: nothing lands in ops/
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
     record_harness = refresh_harness(cfg) if cfg.get("harness") and not _state_path(run).exists() else None  # a new run (a staged one has tasks.json, no state): harness on main

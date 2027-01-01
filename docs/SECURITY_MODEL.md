@@ -1593,8 +1593,13 @@ In `bypassPermissions` under bubblewrap, the mounts hold what the shell
 gates refuse, whatever the spelling: writes only under the roots, the home
 secrets masked, every path under a write root that the secret deny globs
 name masked (`bypass_cage.secret_paths`; a file by `/dev/null`, a directory
-by an empty tmpfs), and the existing `.delfin` configuration bound
-read-only (`bypass_cage.readonly_configs`). The walk visits every directory
+by an empty tmpfs), and every existing path the protected list names --
+the `.delfin` configuration and the agent's own permission and sandbox
+sources, `.git` left to its own binds -- bound read-only
+(`bypass_cage.readonly_protected`). A git command whose target would
+rewrite one of those paths is refused before it starts
+(`held_git.refusal`: git stops half-way on EBUSY); that is a guard for the
+member's tree, the mounts hold the files either way. The walk visits every directory
 (dependency trees, environments, caches, `.git` except `.git/objects`);
 nothing a command can create makes it skip one. A directory that holds
 files of HEAD is descended instead of masked, so a commit never records
