@@ -103,6 +103,10 @@ GATE_NAMES: tuple[str, ...] = (
     "review_base_url", "review_key_name", "review_corpus",
     "DELFIN_REVIEW_CALIBRATION_MAX_AGE_S", "DELFIN_REVIEW_TIMEOUT_S",
     "DELFIN_REVIEW_MAX_TOKENS", "DELFIN_LAND_ONLY",
+    # Read through wave.settings() and the cage: what a member's cage hides,
+    # what a realrun is granted, whose keys members draw, where runs live.
+    "realrun_grants", "deny_patterns", "branch_cage_hide", "branch_code", "key_pool",
+    "waves_root", "DELFIN_CAGE_HIDE",
 )
 #: What a module outside the tests needs only to skip a test module that
 #: imports it: ``pytest.skip(..., allow_module_level=True)``,
@@ -116,6 +120,8 @@ BUDGET_PATH = "tests/fixtures/module_size_budget.txt"
 CORPUS_PATH = "delfin/agent/swarm/review_corpus.tar.gz"
 #: The most a corpus archive may unpack to; past it the archive is unreadable.
 CORPUS_MAX_BYTES = 64 << 20
+#: The most members a corpus archive may hold (the shipped one has 49).
+CORPUS_MAX_MEMBERS = 4096
 
 #: Calls that rebind a module's names without naming them as a target, by
 #: bare name or as an attribute (``builtins.setattr``, ``operator.setitem``).
@@ -485,8 +491,15 @@ def reaches_into(tree, path: str, gates) -> list[str]:
             else:
                 hit = isinstance(node, ast.Subscript) and getattr(node.value, "attr", "") == "modules" \
                     and touches(resolve(node))
-            if isinstance(node, ast.Constant) and node.value in named:
-                hit = True                                 # sys.modules[...] = fake
+            if isinstance(node, ast.Constant) and (node.value in named or (
+                    node.value in skippers and (node.value != "Skipped" or _called(parent.get(node))
+                                                == "getattr"))):   # "Skipped" is a UI label too
+                hit = True                                 # sys.modules[...] = fake, **{"allow_module_level": 1}
+            elif isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] in skippers:
+                hit = True                                 # from unittest import SkipTest as S
+            elif (skippers and isinstance(node, ast.Attribute) and node.attr == "Exception"
+                  and (getattr(node.value, "attr", None) or getattr(node.value, "id", None)) == "skip"):
+                hit = True                                 # raise pytest.skip.Exception(msg, True, True)
             elif isinstance(node, ast.keyword) and (node.arg in named or node.arg in skippers):
                 hit = True                                 # dict(land_base=...), skip(allow_module_level=)
             elif (getattr(node, "id", None) or getattr(node, "attr", None)) in skippers:
@@ -613,22 +626,47 @@ def _budget_rows(text: str) -> dict:
     return rows
 
 
-def corpus_files(data: bytes, limit: int = CORPUS_MAX_BYTES) -> dict:
+def _gunzip(data: bytes, limit: int) -> bytes:
+    """*data* unpacked, every gzip member of it; ``ValueError`` past *limit*
+    bytes, before more than that is held."""
+    import zlib
+    out, rest = bytearray(), data
+    while rest.strip(b"\0"):       # gzip allows zero padding after a member
+        unpack = zlib.decompressobj(wbits=31)
+        out += unpack.decompress(rest, limit + 1 - len(out))
+        if len(out) > limit:
+            raise ValueError(f"unpacks past {limit} bytes")
+        if not unpack.eof:
+            raise ValueError("not a corpus archive (truncated)")
+        rest = unpack.unused_data
+    return bytes(out)
+
+
+def corpus_files(data: bytes, limit: int = CORPUS_MAX_BYTES,
+                 members: int = CORPUS_MAX_MEMBERS) -> dict:
     """The regular files of a corpus archive by base name (the last of a name
     wins), as the review gate reads it; ``ValueError`` when the archive does
-    not open or unpacks past *limit*."""
+    not open, unpacks past *limit* (the tar stream as a whole, so a header is
+    bounded too, and each file as it would be read, so a sparse one is) or
+    holds more than *members* entries."""
     import io
     import tarfile
+    import zlib
     out, total = {}, 0
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-            for member in tar.getmembers():
+        # The tar stream: the files, one header block and one extended-header
+        # block per member, and the end-of-archive record.
+        raw = _gunzip(data, limit + 1024 * members + 10240)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+            for count, member in enumerate(tar, 1):     # one header at a time
+                if count > members:
+                    raise ValueError(f"more than {members} members")
                 if member.isfile():
                     total += member.size
                     if total > limit:
                         raise ValueError(f"unpacks past {limit} bytes")
                     out[member.name.rsplit("/", 1)[-1]] = tar.extractfile(member).read()
-    except (tarfile.TarError, OSError, EOFError) as exc:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
         raise ValueError(f"not a corpus archive ({exc.__class__.__name__})") from exc
     return out
 

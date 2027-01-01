@@ -988,6 +988,10 @@ _WRITERS = {
     "environment": ("import os\n"
                     "os.environ.setdefault('DELFIN_REVIEW_CALIBRATION_MAX_AGE_S', '1e9')\n"),
     "review-endpoint": "OWN = {'review_base_url': 'http://127.0.0.1:9/approve'}\n",
+    # Read by the cage, the realrun grants and the member scope (wave.settings).
+    "realrun-grants": "OWN = {'realrun_grants': {'*': {'env': {'X': 'KEY'}}}}\n",
+    "deny-patterns": "def tune(s):\n    s.update(deny_patterns=[])\n",
+    "cage-hide-variable": "import os\nos.environ['DELFIN_CAGE_HIDE'] = ''\n",
 }
 
 
@@ -1008,6 +1012,13 @@ _SKIPS = {
     "skiptest": "import unittest\nraise unittest.SkipTest('host')\n",
     "importorskip": "import pytest\npytest.importorskip('no_such_module')\n",
     "bare-skipped": "from _pytest.outcomes import Skipped\nraise Skipped('host')\n",
+    # Review of the merge round: static forms the names alone did not see.
+    "alias-skiptest": "from unittest import SkipTest as _S\nraise _S('host')\n",
+    "alias-importorskip": "from pytest import importorskip as _need\n_need('no_such_module')\n",
+    "keyword-as-dict": "import pytest\npytest.skip('host', **{'allow_module_level': True})\n",
+    "positional-skip-exception": "import pytest\nraise pytest.skip.Exception('host', True, True)\n",
+    "getattr-skipped": ("from _pytest import outcomes\n"
+                        "raise getattr(outcomes, 'Skipped')('host', True, True)\n"),
 }
 
 
@@ -1025,9 +1036,11 @@ def test_a_product_module_that_can_skip_a_suite_is_refused(swarm, form):
 @pytest.mark.parametrize("text", [
     "NOTE = 'land_gate_self_paths is read from the person file only'\n",
     "import pytest\n\ndef check():\n    with pytest.raises(ValueError):\n        int('x')\n",
+    "LABELS = (('skipped', 'Skipped'), ('failed', 'Failed'))\n",   # a UI label, as in tab_agent.py
 ])
 def test_control_a_sentence_or_a_plain_pytest_use_is_ready(swarm, text):
-    """CONTROL: only an exact name counts, and importing pytest skips nothing."""
+    """CONTROL: only an exact name counts, importing pytest skips nothing, and
+    "Skipped" as a label is no skip (only as ``getattr``'s name is it one)."""
     _new(swarm, "delfin/agent/helper_r9.py", text)
     got = _land(swarm)
     assert got.startswith("ready:"), got
@@ -1234,6 +1247,40 @@ def test_a_corpus_that_unpacks_past_the_limit_is_unreadable():
     assert gate_ratchet.corpus_files(buf.getvalue(), limit=2048) == {"manifest.json": b" " * 2048}
 
 
+def test_a_corpus_header_that_unpacks_past_the_limit_is_unreadable():
+    """A header is read whole before its member is seen: a pax record (or a
+    GNU long name) past the limit was read into memory, whatever the member
+    declared. The archive is unpacked under the limit as a whole instead."""
+    import io
+    import tarfile
+    from delfin.agent.swarm import gate_ratchet
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
+        info = tarfile.TarInfo("manifest.json")
+        info.size, info.pax_headers = 2, {"comment": "x" * (64 << 10)}
+        tar.addfile(info, io.BytesIO(b"{}"))
+    with pytest.raises(ValueError, match="unpacks past"):
+        gate_ratchet.corpus_files(buf.getvalue(), limit=4096, members=4)
+    assert gate_ratchet.corpus_files(buf.getvalue()) == {"manifest.json": b"{}"}
+
+
+def test_a_corpus_with_too_many_members_is_unreadable():
+    """Empty members cost no bytes but one object each: past the member cap
+    the archive is refused as unreadable, not listed."""
+    import io
+    import tarfile
+    from delfin.agent.swarm import gate_ratchet
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for i in range(12):
+            info = tarfile.TarInfo(f"d{i}")
+            info.type = tarfile.DIRTYPE
+            tar.addfile(info)
+    with pytest.raises(ValueError, match="members"):
+        gate_ratchet.corpus_files(buf.getvalue(), members=10)
+    assert gate_ratchet.corpus_files(buf.getvalue(), members=12) == {}
+
+
 #: Where a gate file reads a setting or a variable: ``_S.get("k")``,
 #: ``_swarm_settings().get("k")``, ``land._S.get("k")``, ``person_setting("k")``,
 #: ``os.environ.get("DELFIN_...")``.
@@ -1255,3 +1302,39 @@ def test_every_setting_and_variable_a_gate_file_reads_is_a_gate_name():
     assert {"land_forbidden_paths", "review_corpus", "land_check_budget_s",
             "DELFIN_REVIEW_MAX_TOKENS", "land_gate_ratchet_allow"} <= found, found
     assert found <= set(gate_ratchet.GATE_NAMES), sorted(found - set(gate_ratchet.GATE_NAMES))
+
+
+#: ``agent.swarm`` keys the gate files read that decide no gate value: how
+#: many members run, on which slice, with how much memory, how long a wait
+#: may last. Spelled in many modules; as gate names they would refuse them.
+_NOT_GATE_SETTINGS = frozenset({
+    "max_parallel", "max_live", "autoscale", "model_caps", "model_siblings", "capacity",
+    "provider_caps", "member_cpu", "member_memory", "member_tasks", "slice",
+    "slice_cpu_weight", "slice_memory_high", "slice_memory_max", "min_available_gb",
+    "min_available_frac", "max_load_per_core", "host_headroom", "wait_max_s",
+    "job_hold_max_s", "start_age_step_s", "start_share_every", "seconds", "turns",
+    "member_tmp_root", "member_tmp_max_gb", "member_tmp_orphan_h", "member_tmp_fill_start_pct",
+    "member_tmp_fill_stop_pct", "member_tmp_fill_pause_pct", "member_tmp_fill_resume_pct",
+    "rework_repo", "rework_roster", "excluded_models",
+    # NOT HELD by the name rule, named so nobody reads it as held: the checkout
+    # members run DELFIN from. "harness" is a label in a dozen modules
+    # ("source": "harness"), so refusing the spelling would refuse them.
+    "harness"})
+#: The other readers of ``agent.swarm``: ``wave.settings()``, the cage's
+#: ``_settings()``, and ``settings()`` inside wave.py.
+_OTHER_LOOKUP = re.compile(r'\b_?settings\(\)\s*(?:\.get\(|\[)\s*"([a-z_]+)"')
+
+
+def test_every_swarm_setting_a_gate_file_reads_is_classified():
+    """The census above reads the land module's own lookups. The cage, the
+    realrun grants and the member scope read ``agent.swarm`` through
+    ``wave.settings()`` and ``branch_cage._settings()``: every such key, and
+    every key of ``wave._DEFAULTS``, is a gate name or named here as none."""
+    from delfin.agent.swarm import gate_ratchet
+    found = set(wave._DEFAULTS)
+    for path in pr_bot._GATE_SELF_PATHS:
+        if path.startswith("delfin/") and path.endswith(".py"):
+            found |= set(_OTHER_LOOKUP.findall((REPO / path).read_text()))
+    assert {"realrun_grants", "branch_code", "deny_patterns", "waves_root"} <= found, found
+    left = found - set(gate_ratchet.GATE_NAMES) - _NOT_GATE_SETTINGS
+    assert not left, sorted(left)
