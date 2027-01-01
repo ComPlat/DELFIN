@@ -23,6 +23,10 @@ on:
       - "tests/tui_service.py"
       - ".github/workflows/tui.yml"
   pull_request:
+    # As in ci.yml: no work on a draft (the jobs' `if:` below), and
+    # ready_for_review starts the run the moment it is marked ready. A
+    # draft cannot be merged, so nothing that merges skips this.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   # `window and service` is required, so a merge queue waits for it on its
   # gh-readonly-queue/main/* ref as well. merge_group takes no paths filter:
@@ -31,8 +35,10 @@ on:
   # cancels a queue run.
   merge_group:
 
+# Superseded runs: the expression and flag of ci.yml (see the comment
+# there); a merge-queue run is grouped by its commit and never cancelled.
 concurrency:
-  group: tui-${{ (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
+  group: tui-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
 permissions:
@@ -41,10 +47,13 @@ permissions:
 jobs:
   changes:
     name: what the change covers
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       covered: ${{ steps.diff.outputs.covered }}
+      binary: ${{ steps.diff.outputs.binary }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,26 +70,32 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          covered=true
+          # binary: what the binaries are built from (the window's sources
+          # and this workflow); `binary` reads it on a member pull request.
+          covered=true binary=true
           if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD); then
-            covered=false
+            covered=false binary=false
             while IFS= read -r f; do
               case "$f" in
-                tui/*|delfin/agent/service/*|tests/test_a_tui_*.py|tests/test_the_tui_*.py) covered=true ;;
-                tests/test_the_agent_service_*.py|tests/tui_service.py|.github/workflows/tui.yml) covered=true ;;
+                tui/*|.github/workflows/tui.yml) covered=true binary=true ;;
+                delfin/agent/service/*|tests/test_a_tui_*.py|tests/test_the_tui_*.py) covered=true ;;
+                tests/test_the_agent_service_*.py|tests/tui_service.py) covered=true ;;
               esac
             done <<< "$files"
           fi
-          echo "covered=$covered"
+          echo "covered=$covered binary=$binary"
           echo "covered=$covered" >> "$GITHUB_OUTPUT"
+          echo "binary=$binary" >> "$GITHUB_OUTPUT"
 
   test:
     name: window and service
     needs: changes
     # Skipped only on a definite "not covered". Without !cancelled() a failed
     # `changes` job would skip this one too, and a skipped required check
-    # passes; so a failure there runs the tests instead.
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.covered == 'true') }}
+    # passes; so a failure there runs the tests instead. Not on a draft:
+    # `changes` is skipped there, and without the draft term that skip
+    # would run the tests.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.result != 'success' || needs.changes.outputs.covered == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -98,7 +113,7 @@ jobs:
       - name: Install DELFIN
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
-          pip install -e ".[agent,dev]"
+          pip install -e ".[full,dev]"
 
       - name: Set up Bun 1.4.3
         # The release archive, checked against a pinned hash, rather than a
@@ -141,10 +156,16 @@ jobs:
 
   binary:
     name: binary (${{ matrix.target }})
-    needs: test
+    needs: [changes, test]
     # Not required, and two of its four runners are scarce macOS images; a
-    # queue entry does not wait for it, so it does not build there.
-    if: ${{ github.event_name != 'merge_group' }}
+    # queue entry does not wait for it, so it does not build there. On a
+    # pull request it builds for a batch/* head (the tier term of ci.yml),
+    # and for a member pull request that changes what the binaries are
+    # built from (`changes`), so a broken build shows there and not first
+    # in the merge train's batch.
+    # `test` must have succeeded, as before; a failed `changes` (whose
+    # outputs are then empty) builds wherever it built before.
+    if: ${{ !cancelled() && needs.test.result == 'success' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.changes.outputs.binary == 'true') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     # macOS hosted runners are scarce: GitHub cancels a job it cannot place

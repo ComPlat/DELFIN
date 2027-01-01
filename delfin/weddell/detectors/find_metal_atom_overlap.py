@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from delfin.weddell import _config
+from delfin.crystaltables import table  # the register: crystal-derived constants, swappable
 
 # Element symbols → atomic radii (covalent radii in Å, source: Cordero 2008)
 _COV_RADII = {
@@ -81,7 +82,8 @@ _TRANSITION_METALS = frozenset(
 # Overlap cutoff = _OVERLAP_FACTOR x (r_M + r_X).  0.60 is the SHIPPED value; the env override exists
 # so the raised, CCDC-measured floor can be A/B-ed without changing anyone's default behaviour.
 # See detect_overlaps for the calibration.
-_OVERLAP_FACTOR = 0.60
+_OVERLAP_FACTOR = table("find_metal_atom_overlap._OVERLAP_FACTOR", default=0.60, source="CSD-legacy",
+                        what="global M-X overlap cutoff factor x(r_M+r_X) (find_metal_atom_overlap --ratios)")
 
 
 def _overlap_factor():
@@ -118,7 +120,8 @@ def _overlap_factor():
 #     pad 0.25 -> 10 contacts | 0.20 -> 16 | 0.15 -> 23 | 0.12 -> 46 | 0.10 -> 74   (of 6149410)
 # _FLOOR_PAD = 0.20 keeps the corpus false-fire at 16 contacts = 0.00026 %, while lifting e.g.
 # Zn-O from 0.60 to 0.78 -- which is what makes a 1.18 A Zn-O collapse (one Zn build, r = 0.628) visible.
-_FLOOR_PAD = 0.20
+_FLOOR_PAD = table("find_metal_atom_overlap._FLOOR_PAD", default=0.20, source="CSD-legacy",
+                    what="percentile floor pad keeping the corpus false-fire at 16 of 6149410 contacts (find_metal_atom_overlap --ratios)")
 _FLOOR_NMIN = 200
 _PAIR_FLOOR: dict = {}          # (metal, donor) -> p0.1% ratio
 _DONOR_FLOOR: dict = {}         # donor          -> p0.1% ratio pooled over centres

@@ -46,9 +46,52 @@ _CONTROL_FILE_LOCATION_CACHE: Dict[str, Optional[Path]] = {}
 _CPHF_PATTERN = re.compile(r'ITERATION\s+(\d+):.*?\(\s*[\d.]+\s+sec\s+(\d+)/(\d+)\s+done\)')
 _FREQ_PATTERN = re.compile(r'(\d+)\s+\(of\s+(\d+)\)')
 
+# ORCA asks for NMR shieldings in one of four ways (ORCA 7.0 manual, 5.22.1,
+# 5.22.11 and the %eprnmr keyword list 5.22.12; 6.1: 5.21.1, 5.21.10,
+# 5.21.11): the simple keyword "! NMR", "NMRShielding 1|2" in %eprnmr, the
+# "shift" flag on a "Nuclei = ... { }" line, or the "srot" flag there (spin-
+# rotation constants make ORCA compute the GIAO shieldings as well).  An
+# %eprnmr block on its own may hold only EPR requests (gtensor, aiso/adip,
+# DTensor), which give no shieldings to report.
+_NMR_SHIELDING_KEYWORD_RE = re.compile(r"\bnmrshielding\b\s*=?\s*([^\s#]*)", re.IGNORECASE)
+_NUCLEI_FLAGS_RE = re.compile(r"\bnuclei\b[^{}]*\{([^}]*)\}", re.IGNORECASE)
+_NMR_SHIELDING_NUCLEI_FLAGS = frozenset({"shift", "srot"})
+# An ORCA comment runs from "#" to the end of the line, or to a second "#"
+# (manual 7.0, 2.1.1).
+_CLOSED_COMMENT_RE = re.compile(r"#[^#\n]*#")
+
+
+def _strip_orca_comments(line: str) -> str:
+    return _CLOSED_COMMENT_RE.sub(" ", line).split("#", 1)[0]
+
+
+def _nmr_shielding_requested(text: str) -> bool:
+    """True when an ORCA input asks for NMR shieldings (see the patterns above)."""
+    lines = [_strip_orca_comments(line) for line in text.splitlines()]
+    for line in lines:
+        if line.lstrip().startswith("!"):
+            if "NMR" in line.replace("!", " ").upper().split():
+                return True
+    body = "\n".join(lines)
+    for match in _NMR_SHIELDING_KEYWORD_RE.finditer(body):
+        if match.group(1).lower() not in ("0", "false"):
+            return True
+    for match in _NUCLEI_FLAGS_RE.finditer(body):
+        flags = re.split(r"[\s,]+", match.group(1).strip().lower())
+        if _NMR_SHIELDING_NUCLEI_FLAGS.intersection(flags):
+            return True
+    return False
+
+
 def _is_nmr_input_file(input_path: Path) -> bool:
+    """True for an %eprnmr input that requests NMR shieldings.
+
+    Only such a job can be turned into an NMR report.  An EPR-only %eprnmr
+    job (g-tensor, hyperfine, D-tensor) is not an NMR job.
+    """
     try:
-        return "EPRNMR" in input_path.read_text(encoding="utf-8", errors="replace").upper()
+        text = input_path.read_text(encoding="utf-8", errors="replace")
+        return "EPRNMR" in text.upper() and _nmr_shielding_requested(text)
     except Exception:
         logger.exception("Failed to inspect ORCA input for NMR markers: %s", input_path)
         return False
@@ -177,6 +220,22 @@ def _split_job_sections(lines: List[str]) -> List[Tuple[List[str], Optional[str]
     return parts
 
 
+def _bases_for_a_hamiltonian_override(before: str, after: str,
+                                      control_path: Optional[Path]) -> Tuple[str, Optional[str]]:
+    """utils.bases_for_a_hamiltonian_override with the run's CONTROL, read only when needed."""
+    from delfin.utils import bases_for_a_hamiltonian_override, hamiltonian_of_job
+
+    if not hamiltonian_of_job(after) or "def2-ecp" not in after.lower():
+        return after, None
+    from delfin.config import _load_template_defaults, read_control_file
+
+    try:
+        config = read_control_file(str(control_path)) if control_path else _load_template_defaults()
+    except Exception:  # noqa: BLE001 - the run reads it the same way; fall back to the template
+        config = _load_template_defaults()
+    return bases_for_a_hamiltonian_override(before, after, config)
+
+
 def _apply_overrides_to_section(
     section_lines: List[str],
     *,
@@ -184,6 +243,7 @@ def _apply_overrides_to_section(
     keyword_map: Dict[str, List[str]],
     addition_map: Dict[str, List[str]],
     folder: str = "",
+    control_path: Optional[Path] = None,
 ) -> Tuple[List[str], bool]:
     """Merge the matching keyword:/additions: values into one ORCA job section.
 
@@ -212,6 +272,9 @@ def _apply_overrides_to_section(
         updated, more = orca_input.apply_to_job(updated, keywords=keywords, additions=additions, many_jobs=many)
         notes.extend(more)
     label = base_label or file_stem
+    updated, swap_note = _bases_for_a_hamiltonian_override(text, updated, control_path)
+    if swap_note:
+        notes.append(swap_note)
     for note in dict.fromkeys(notes):
         logger.warning("CONTROL override for %s: %s", label, note)
     if updated == text:
@@ -266,6 +329,7 @@ def _apply_control_overrides_to_input(input_path: Path, working_dir: Optional[Pa
             keyword_map=keyword_map,
             addition_map=addition_map,
             folder=input_path.parent.name,
+            control_path=control_path,
         )
         updated_lines.extend(updated_part)
         changed_any = changed_any or changed
@@ -1345,23 +1409,37 @@ def _run_orca_isolated(
                 modified = True
                 logger.debug(f"Rewrote {n} %moinp reference(s) to absolute path")
 
-            # Rewrite "* xyzfile charge mult file.xyz" (only first job, not after $new_job)
-            new_job_match = re.search(r'\$new_job', iso_inp_content, re.IGNORECASE)
-            first_job_end = new_job_match.start() if new_job_match else len(iso_inp_content)
-            first_job = iso_inp_content[:first_job_end]
-            rest = iso_inp_content[first_job_end:]
-
-            def rewrite_xyzfile(m):
-                prefix, charge, mult, filename = m.group(1), m.group(2), m.group(3), m.group(4)
-                if filename.startswith('/'):
-                    return m.group(0)
-                abs_path = str(parent_dir / filename)
-                return f'{prefix}xyzfile {charge} {mult} {abs_path}'
-            new_first_job, n = re.subn(r'(\*\s*)xyzfile\s+(\S+)\s+(\S+)\s+(\S+)', rewrite_xyzfile, first_job, flags=re.IGNORECASE)
-            if n > 0:
-                iso_inp_content = new_first_job + rest
+            # Rewrite "* xyzfile charge mult file.xyz" to an absolute path
+            # in every job.  ORCA runs with cwd=iso_dir, where only the input
+            # was copied, so a relative name there resolves to nothing.  The
+            # exception is a later job that reads the geometry an EARLIER
+            # job of the same input wrote into iso_dir: ORCA names it after
+            # the input stem, or after that job's %base (an OPT followed by
+            # "* xyzfile ... <stem>.xyz").  Such a name stays relative.
+            job_texts = re.split(r'(?im)^(?=[ \t]*\$new_job)', iso_inp_content)
+            produced_here = {f"{input_path.stem}.xyz"}
+            rewritten_jobs = []
+            n_xyz = 0
+            for job_index, job_text in enumerate(job_texts):
+                def rewrite_xyzfile(m, _later=job_index > 0):
+                    prefix, charge, mult, filename = m.group(1), m.group(2), m.group(3), m.group(4)
+                    if filename.startswith('/'):
+                        return m.group(0)
+                    if _later and filename in produced_here:
+                        return m.group(0)
+                    abs_path = str(parent_dir / filename)
+                    return f'{prefix}xyzfile {charge} {mult} {abs_path}'
+                new_job_text, n = re.subn(r'(\*\s*)xyzfile\s+(\S+)\s+(\S+)\s+(\S+)', rewrite_xyzfile, job_text, flags=re.IGNORECASE)
+                n_xyz += n
+                rewritten_jobs.append(new_job_text)
+                job_base = _extract_base_label(job_text.splitlines())
+                if job_base:
+                    produced_here.add(f"{job_base}.xyz")
+            new_content = "".join(rewritten_jobs)
+            if n_xyz > 0 and new_content != iso_inp_content:
+                iso_inp_content = new_content
                 modified = True
-                logger.debug(f"Rewrote {n} xyzfile reference(s) to absolute path")
+                logger.debug("Rewrote xyzfile reference(s) to absolute path")
 
             # Rewrite "file.hess" -> absolute path
             def rewrite_hess(m):
@@ -1556,6 +1634,27 @@ def _cleanup_isolated_dir(iso_dir: Path, initial_delay: float = 0.5) -> None:
         logger.warning(f"Could not clean up isolated directory {iso_dir}: {last_exc}")
 
 
+def _check_input_before_start(input_path: Path, *, working_dir: Optional[Path], isolate: bool) -> None:
+    """delfin.common.orca_input_precheck on the input ORCA is about to read; never raises.
+
+    Relative file names are looked up where ORCA will look for them: next to
+    the input for an isolated run (its copy names them by absolute path), in
+    ``working_dir`` otherwise, else in the current directory.
+    """
+    try:
+        from delfin.common.orca_input_precheck import check_before_start
+
+        if isolate:
+            base_dir = input_path.parent
+        elif working_dir is not None:
+            base_dir = Path(working_dir)
+        else:
+            base_dir = Path.cwd()
+        check_before_start(input_path, base_dir=base_dir)
+    except Exception as exc:  # noqa: BLE001 - the check never stops a start
+        logger.info("[input_check] %s not checked: %s: %s", input_path.name, type(exc).__name__, exc)
+
+
 def run_orca(
     input_file_path: str,
     output_log: str,
@@ -1664,6 +1763,11 @@ def run_orca(
             input_file_path,
         )
         return _auto_generate_nmr_report(input_path, output_path)
+
+    # ORCA starts now: read the input with DELFIN's own parser first and say
+    # what looks wrong (log + <base>.input_check.txt).  Warn only -- the input
+    # is not changed and nothing here can stop the start (orca.input_check).
+    _check_input_before_start(input_path, working_dir=working_dir, isolate=isolate)
 
     # Isolated execution: run ORCA in a separate subdirectory to avoid
     # race conditions on parallel filesystems (Lustre)

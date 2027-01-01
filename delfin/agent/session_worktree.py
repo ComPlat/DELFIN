@@ -64,10 +64,44 @@ class NeedsLocalProject(RuntimeError):
         self.question = question
 
 
-#: Beside the worktree's own git metadata, not in a central registry: the
-#: record and the thing it describes are then removed by the same act, so
-#: there is no list that can outlive its entries.
+#: The sidecar's OLD name inside the worktree. Still read so a worktree
+#: created before the state moved is recognised, and never written.
 WORKTREE_SIDECAR = ".delfin/session_worktree.json"
+LEGACY_SIDECAR = WORKTREE_SIDECAR
+
+
+def sidecar_path(tree) -> Path:
+    """Where the sidecar of the worktree at *tree* lives: OUTSIDE the tree.
+
+    In the tree's own state directory, keyed by the tree's path (the path
+    the writer records), so writer and reader resolve the same file.
+    """
+    try:
+        from .workspace_state import state_file
+        return state_file(tree, "session_worktree.json")
+    except Exception:
+        return Path(tree) / WORKTREE_SIDECAR
+
+
+def referring_tree_exists(side: dict) -> bool:
+    """Whether the tree a sidecar record names is still on disk.
+
+    The record lives outside the tree now, so the two are no longer removed
+    by the same act. Absent or unreadable field: False.
+    """
+    try:
+        named = str((side or {}).get("path") or "").strip()
+    except AttributeError:
+        return False
+    return bool(named) and Path(named).is_dir()
+
+
+def discard_sidecar(side: dict) -> None:
+    """Remove the record of a worktree that has been cleaned up. Never raises."""
+    try:
+        sidecar_path((side or {}).get("path") or "").unlink()
+    except Exception:
+        pass
 
 
 def exclude_locally(root: str, common_dir: str, pattern: str = ".delfin/") -> None:
@@ -96,8 +130,16 @@ def write_worktree_sidecar(info) -> None:
     judging another node's pid."""
     import socket
     from . import proc_identity as _proc_identity
+    from .workspace_state import migrate_once
     try:
-        path = Path(info.path) / WORKTREE_SIDECAR
+        # FOUNDATION B5: the sidecar lives OUTSIDE the worktree, in the
+        # workspace's state directory — ``.delfin/session_worktree.json``
+        # inside the tree made the repository dirty. Keyed by the TREE's
+        # path (the one the reader walks up to), not the repository root:
+        # workspace_state keys its directories by path, so a different key
+        # would put writer and reader in two different directories.
+        path = sidecar_path(info.path)
+        migrate_once(Path(info.path) / WORKTREE_SIDECAR, path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
             "repo_dir": str(info.repo_dir),
@@ -242,6 +284,7 @@ def merge(worktree_path, *, target_dir: Optional[str] = None) -> dict:
             "message": str(res.get("message") or "")}
 
 
-__all__ = ["BRANCH_PREFIX", "WORKTREE_SIDECAR", "NeedsLocalProject", "create",
-           "start", "merge", "listing", "exclude_locally",
-           "write_worktree_sidecar"]
+__all__ = ["BRANCH_PREFIX", "WORKTREE_SIDECAR", "LEGACY_SIDECAR", "NeedsLocalProject",
+           "create", "start", "merge", "listing", "exclude_locally",
+           "write_worktree_sidecar", "sidecar_path", "referring_tree_exists",
+           "discard_sidecar"]

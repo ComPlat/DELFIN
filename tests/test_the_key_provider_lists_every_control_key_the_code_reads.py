@@ -47,6 +47,8 @@ INTERNAL_KEYS = {
     "_neutral_electrons": "occupier arithmetic helper",
     "_found_metals": "structure-tool internal",
     "_post_attach_callback": "workflow engine internal",
+    "_fukui_explicit_basis": "delfin-fukui --basis carried in the merged "
+                             "run config, not a CONTROL key",
     # bench / agent harness configuration, not the CONTROL.txt surface
     "accounting": "bench harness setting",
     "daily_budget_core_hours": "bench harness setting",

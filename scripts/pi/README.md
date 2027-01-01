@@ -42,7 +42,7 @@ beyond a few thousand atoms, training) goes to a cluster.
 
 | Group | What | Switch (default 1) | Installed from |
 | --- | --- | --- | --- |
-| `opi` | ORCA's Python interface (`orca-pi==2.0.0`): builds ORCA inputs, reads ORCA outputs; no ORCA run | `orca` in `DELFIN_PI_SKIP_EXTRAS` turns it off | the `orca` extra |
+| `opi` | ORCA's Python interface (`orca-pi==3.0.0`): builds ORCA inputs, reads ORCA outputs; no ORCA run | `orca` in `DELFIN_PI_SKIP_EXTRAS` turns it off | the `orca` extra |
 | `pyscf` | PySCF: HF, DFT, MP2, CC on small molecules | `DELFIN_PI_PYSCF` | PyPI `pyscf==2.14.0` (aarch64 wheel) |
 | `openmm` | OpenMM, CPU/Reference platforms | `DELFIN_PI_OPENMM` | PyPI `openmm==8.6.1` (manylinux_2_34 aarch64 wheel) |
 | `torch` | torch (CPU) + MACE | `DELFIN_PI_TORCH` | PyPI CPU index, `mace-torch==0.3.17` (also in the `mlp-full` extra) |
@@ -73,7 +73,7 @@ list` shows presence only, as the doctor does.
 
 The `orca` extra resolves on the Pi through one override,
 `scripts/pi/pi-overrides.txt` (`numpy>=2.2.6,<2.3`, inside the core's own
-range): orca-pi 2.0.0 needs numpy>=2.2.6 and rdkit<2026, and every mendeleev
+range): orca-pi needs numpy>=2.2.6 (and rdkit<2026 in 2.0.0, <2027 since 3.0.0), and every mendeleev
 DELFIN admits declares numpy<2 on Python < 3.12 (numpy 2 on 3.12). Resolved
 for aarch64/cp311 on 2026-11-03 with `uv pip compile --python-platform
 aarch64-unknown-linux-gnu --python-version 3.11 --torch-backend cpu
@@ -184,9 +184,12 @@ archive, and the same `/boot/config-<release>`) with only
   again, the Landlock kernel does not get those updates by itself.
 
 A prepared card does this on first boot (`LANDLOCK_KERNEL=0` skips it). An
-existing Pi: `scripts/pi/deploy_pi.sh --landlock delfin@<host>`, or on the Pi
-`sudo bash ~/delfin/src/scripts/pi/pi_kernel_landlock.sh build` then `... try`.
-`... remove` goes back to the stock kernel.
+existing Pi: `scripts/pi/deploy_pi.sh --landlock pi@<host>` (as the admin; it
+uploads the script from your tree and runs that copy). Never run the copy in
+the agent's deployed tree with sudo: the agent account can rewrite it. On the
+Pi by hand, copy it out first (`sudo install -o root -m 755 <script>
+/root/pi_kernel_landlock.sh`) and run `sudo bash /root/pi_kernel_landlock.sh
+build` then `... try`; `... remove` goes back to the stock kernel.
 
 Known limits, not Pi-specific: `schnetpack` does not import with torch 2.13
 (`T_co` was removed from torch). Architector and molSimplify are installed

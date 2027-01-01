@@ -45,10 +45,13 @@ def _extract_jsonrpc_from_sse(raw: str, rid: Any) -> dict:
     """Pull the JSON-RPC message matching ``rid`` out of an SSE body.
 
     SSE frames are blank-line-separated; ``data:`` lines carry the payload
-    (concatenated with newlines per spec). Returns the frame whose ``id``
-    matches, else the first JSON object seen, else an error dict.
+    (concatenated with newlines per spec). A line ends at CRLF, LF or CR
+    (WHATWG "Interpreting an event stream"), so every ending is folded to LF
+    before the frames are split. Returns the frame whose ``id`` matches, else
+    the first JSON object seen, else an error dict.
     """
     best: dict | None = None
+    raw = raw.replace("\r\n", "\n").replace("\r", "\n")
     for frame in re.split(r"\n\n+", raw):
         datas = [ln[len("data:"):].lstrip()
                  for ln in frame.splitlines() if ln.startswith("data:")]

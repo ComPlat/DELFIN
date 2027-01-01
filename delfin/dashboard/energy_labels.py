@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import re
 
-HARTREE_TO_KCAL_PER_MOL = 627.509474
+from delfin.common.units import HARTREE_TO_KCAL_MOL as HARTREE_TO_KCAL_PER_MOL
 _COMMENT_ENERGY_RE = re.compile(
     r'(?<![A-Za-z0-9_])([+-]?(?:(?:\d+\.\d*)|(?:\d*\.\d+)|(?:\d+(?:[Ee][+-]?\d+))))(?![A-Za-z0-9_])'
 )

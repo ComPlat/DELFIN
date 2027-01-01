@@ -1,0 +1,135 @@
+# SYNTHETIC test fixture written for DELFIN -- not ORCA output
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+
+                        Program Version 6.1.1  -  RELEASE   -
+
+================================================================================
+                                 INPUT FILE
+================================================================================
+NAME = saddle.inp
+|  1> ! wB97X-D4 def2-TZVP OptTS Freq
+|  2> * xyz 0 3
+|  3> C 0.222600 -0.352000 0.445700
+|  3> H 0.852600 0.278000 1.075700
+|  3> H -0.407400 -0.982000 1.075700
+|  3> H -0.407400 0.278000 -0.184300
+|  4> *
+
+                               ************************
+                               * GEOMETRY OPTIMIZATION *
+                               ************************
+                    **** THE OPTIMIZATION HAS CONVERGED ****
+
+
+--------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+--------------------------
+  C      0.222600000     -0.352000000     0.445700000
+  H      0.852600000     0.278000000     1.075700000
+  H     -0.407400000    -0.982000000     1.075700000
+  H     -0.407400000     0.278000000    -0.184300000
+
+Total Charge           Charge          ....    0
+Multiplicity          Mult            ....    3
+
+Total Number of Atoms          ....    4
+
+               *           SCF CONVERGED AFTER  14 CYCLES          *
+
+----------------------
+UHF SPIN CONTAMINATION
+----------------------
+
+Warning: in a DFT calculation there is little theoretical justification to
+         calculate <S**2> as in Hartree-Fock theory. Consider it only as a
+         diagnostic tool!
+
+Expectation value of <S**2>     :   2.005762
+Ideal value S*(S+1) for S=1.0   :   2.000000
+Deviation                       :   0.005762
+
+---------------------------
+VIBRATIONAL FREQUENCIES
+---------------------------
+
+Scaling factor for frequencies =  1.000000000  (already applied!)
+   0:         0.00 cm**-1
+   1:         0.00 cm**-1
+   2:         0.00 cm**-1
+   3:         0.00 cm**-1
+   4:         0.00 cm**-1
+   5:         0.00 cm**-1
+   6:      -519.97 cm**-1  ***imaginary mode***
+
+------------
+NORMAL MODES
+------------
+
+These modes are the Cartesian displacements weighted by the diagonal matrix
+M(i,i)=1/sqrt(m[i]) where m[i] is the mass of the displaced atom
+Thus, these vectors are normalized but *not* orthogonal
+
+                  0          1          2          3          4          5    
+      0       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      1       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      2       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      3       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      4       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      5       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      6       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      7       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      8       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+      9       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+     10       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+     11       0.000000   0.000000   0.000000   0.000000   0.000000   0.000000
+                  6    
+      0      -0.180000
+      1       0.090000
+      2      -0.040000
+      3       0.160000
+      4      -0.080000
+      5       0.050000
+      6      -0.140000
+      7       0.110000
+      8      -0.060000
+      9       0.120000
+     10      -0.100000
+     11       0.070000
+
+
+------------------
+THERMOCHEMISTRY AT 298.15K
+------------------
+Temperature                         ...     298.15 K
+Pressure                            ...      1.00 atm
+
+--------------------------------------------------
+INNER ENERGY
+--------------------------------------------------
+Electronic energy                    ...    -114.49963415 Eh
+Zero point energy                    ...    0.01800000 Eh
+
+--------------------------------------------------
+ENTHALPY
+--------------------------------------------------
+Total Enthalpy                       ...    -114.47555415 Eh
+
+--------------------------------------------------
+ENTROPY
+--------------------------------------------------
+Vibrational entropy computed according to the QRRHO of S. Grimme (The Journal of Chemical Physics, 2012, 136, 9955)
+Total entropy correction             ...    0.00420000 Eh
+
+--------------------------------------------------
+GIBBS FREE ENERGY
+--------------------------------------------------
+Thermal Gibbs free energy correction ...    -0.00420000 Eh
+Final Gibbs free energy         ...    -114.47975415 Eh
+
+
+FINAL SINGLE POINT ENERGY         -114.49963415
+
+                              ****ORCA TERMINATED NORMALLY****
+TOTAL RUN TIME: 0 days 0 hours 0 minutes 12 seconds 345 msec

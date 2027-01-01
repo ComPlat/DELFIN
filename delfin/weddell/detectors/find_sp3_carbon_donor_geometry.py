@@ -95,11 +95,18 @@ _UNIV_LINEAR_DEG = 155.0   # heavy-donor (P/S/As/...) M-D-X collapse threshold; 
 # bent, so use a TIGHTER threshold (measured on a Mn-ethanol build: median M-O-C 151 vs ideal 109).  Calibrated
 # to stay 0/275 clean.
 _ON_LINEAR_DEG = 140.0
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml)
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_M_D_RATIO_MAX = _ct_table("find_sp3_carbon_donor_geometry._M_D_RATIO_MAX", _M_D_RATIO_MAX, generator=None, source="CSD-legacy", what="M-D weak-contact ratio gate")
+_ON_SP_RATIO = _ct_table("find_sp3_carbon_donor_geometry._ON_SP_RATIO", _ON_SP_RATIO, generator=None, source="CSD-legacy", what="O/N pass sp cutoff")
+_UNIV_LINEAR_DEG = _ct_table("find_sp3_carbon_donor_geometry._UNIV_LINEAR_DEG", _UNIV_LINEAR_DEG, generator=None, source="CSD-legacy", what="heavy-donor collapse threshold")
+_ON_LINEAR_DEG = _ct_table("find_sp3_carbon_donor_geometry._ON_LINEAR_DEG", _ON_LINEAR_DEG, generator=None, source="CSD-legacy", what="O/N tighter linear threshold")
 _COVR: Dict[str, float] = {
     "H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57, "Si": 1.11, "P": 1.07, "S": 1.05,
     "Cl": 1.02, "As": 1.19, "Se": 1.20, "Br": 1.20, "Ge": 1.20, "Sn": 1.39, "Sb": 1.39, "Te": 1.38,
     "I": 1.39,
 }
+_COVR = _ct_table("find_sp3_carbon_donor_geometry._COVR", _COVR, generator=None, source="CSD-legacy", what="covalent radii table")
 # Metal covalent radii (Cordero 2008) for the weak-contact ratio gate only; default 1.45 (mid-TM).
 _METAL_COVR: Dict[str, float] = {
     "Sc": 1.70, "Ti": 1.60, "V": 1.53, "Cr": 1.39, "Mn": 1.39, "Fe": 1.32, "Co": 1.26, "Ni": 1.24,
@@ -393,6 +400,7 @@ def _lone_pair_occupied(coords, syms, m_idx: int, d_idx: int):
     worst = None
     _nb = set(subs) | {m_idx, d_idx}
     _hb = os.environ.get("DELFIN_EYE_LONE_PAIR_HBOND", "0") == "1"
+    _fa2 = os.environ.get("WEDDELL2_FALSEALARM2", "0").strip() == "1"
     for x, xs in enumerate(syms):
         if x in _nb or xs in _METALS:
             continue
@@ -400,6 +408,10 @@ def _lone_pair_occupied(coords, syms, m_idx: int, d_idx: int):
         dist = float(_np.linalg.norm(xv))
         if dist < 0.4 or dist > _LP_CLASH_MAX:
             continue
+        if _fa2 and xs != "H" and any(
+                math.dist(coords[x], coords[s]) < (_covr(xs) + _covr(syms[s])) * 1.30 for s in subs):
+            continue                                     # WEDDELL2_FALSEALARM2: a 1,3 neighbour of the donor --
+            #                                              that distance is set by a bond angle, it is no clash
         c = float(_np.dot(xv / (dist + 1e-12), lp))
         if c > _LP_CONE_COS and _hb and xs == "H" and _lp_h_is_hbond_contact(coords, syms, x, d_idx, dist):
             continue                                     # H-bond contact to the acceptor lp, not a clash

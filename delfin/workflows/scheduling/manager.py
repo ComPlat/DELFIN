@@ -35,6 +35,51 @@ class _TrackedProcess:
     cwd: Optional[str]
 
 
+class _InterruptFlag(threading.Event):
+    """The manager's shutdown flag; a signal handler can raise it without a lock.
+
+    ``threading.Event.set`` takes the event's condition lock. A handler runs
+    in the main thread between two bytecodes, possibly while that thread
+    holds the very lock, so it calls ``raise_from_signal`` instead: a plain
+    attribute write that ``is_set`` sees at once. The interrupt worker then
+    calls ``set`` for anyone who waits on the flag; ``lower`` resets both.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._raised_by_signal = False
+
+    def raise_from_signal(self) -> None:
+        self._raised_by_signal = True
+
+    def is_set(self) -> bool:
+        return self._raised_by_signal or super().is_set()
+
+    def lower(self) -> None:
+        self._raised_by_signal = False
+        super().clear()
+
+
+#: Default of _perform_interrupt_shutdown(pool=...): the manager's pool now.
+_CURRENT_POOL = object()
+
+
+def _run_directory() -> Optional[str]:
+    """The directory this run works in (where its CONTROL.txt is), or None."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def _signal_safe_write(message: bytes) -> None:
+    """Write to stderr from a signal handler: one syscall, no buffer, no lock."""
+    try:
+        os.write(2, message)
+    except OSError:
+        pass
+
+
 def _safe_int(value: Any, default: int) -> int:
     try:
         text = str(value).strip()
@@ -222,9 +267,13 @@ class GlobalJobManager:
         self._signal_handler_installed: bool = False
         self._sigterm_handler_installed: bool = False
         self._previous_sigint_handler: Optional[Callable] = None
+        self._previous_sigterm_handler: Optional[Callable] = None
         self._previous_wakeup_fd: Optional[int] = None
         self._wakeup_fd: Optional[int] = None
-        self._shutdown_requested = threading.Event()
+        self._shutdown_requested = _InterruptFlag()
+        # Set by reset() and never cleared: this instance is no longer the
+        # process's manager. Not _shutdown_requested, which shutdown() clears.
+        self._retired = threading.Event()
         self._stdin_monitor_started = False
         self._sig_watchdog_started = False
         self._tracked_lock = threading.RLock()
@@ -261,7 +310,7 @@ class GlobalJobManager:
         (occupier.py).
         """
         # Ensure previous shutdown/interrupt state doesn't leak into a new run
-        self._shutdown_requested.clear()
+        self._shutdown_requested.lower()
 
         sanitized = self._sanitize_resource_config(config)
         requested_signature = self._config_signature_value(sanitized)
@@ -276,10 +325,28 @@ class GlobalJobManager:
                 'parallel_mode': sanitized['parallel_mode'],
             })
 
+        if self.pool is not None and getattr(self.pool, "_shutdown", False):
+            # A pool shut down by an interrupt or by hand never takes a job
+            # again; "reusing" it made every submit_job raise.
+            logger.info("Previous core pool was shut down – building a new one")
+            self.pool = None
+            self._config_signature = None
+
         if self.pool is not None:
             if self._config_signature == requested_signature:
                 logger.info("Global job manager already initialized with matching configuration – reusing existing pool")
                 self.config = sanitized
+                # The kill policy is this run's CONTROL, not the first
+                # initialize's in this process (a GUPPY minimal config, say).
+                apply_timeouts = getattr(self.pool, "apply_timeout_settings", None)
+                if callable(apply_timeouts):
+                    apply_timeouts(sanitized)
+                # A new run on an idle pool starts with its own failure count
+                # (wait_for_completion, adaptive parallelism); a nested
+                # initialize while jobs run keeps the running count.
+                begin_run = getattr(self.pool, "begin_run", None)
+                if callable(begin_run):
+                    begin_run(metrics_dir=_run_directory())
                 return
 
             running_jobs = 0
@@ -314,6 +381,9 @@ class GlobalJobManager:
             total_memory_mb=self.total_memory,
             max_jobs=self.max_jobs,
             config=self.config,
+            # The run directory: DELFIN runs in the folder of its CONTROL.txt.
+            # The pool writes its metrics (one file per run) there.
+            metrics_dir=_run_directory(),
         )
 
         pool_id = id(self.pool)
@@ -421,10 +491,12 @@ class GlobalJobManager:
     def shutdown(self) -> None:
         """Shutdown the global manager and clean up resources."""
         self._terminate_all_processes(reason="shutdown")
-        if self.pool is not None:
+        pool = self.pool
+        if pool is not None:
             logger.info("Shutting down global job manager")
-            self.pool.shutdown()
-            self.pool = None
+            pool.shutdown()
+            if self.pool is pool:
+                self.pool = None
         self._config_signature = None
         self.config = {}
         self.parallel_mode = "auto"
@@ -432,7 +504,7 @@ class GlobalJobManager:
         self.max_jobs = 1
         self.total_memory = 1000
         self.maxcore_per_job = 1000
-        self._shutdown_requested.clear()
+        self._shutdown_requested.lower()
 
     def get_status(self) -> Dict[str, Any]:
         """Get current status of the global manager.
@@ -482,13 +554,34 @@ class GlobalJobManager:
     def reset(cls) -> None:
         """Reset the singleton instance (mainly for testing).
 
+        The instance's pool is shut down, its SIGINT watchdog ends, and the
+        SIGINT/SIGTERM handlers it replaced are put back.
+
         WARNING: This should only be used in tests or when reinitializing
         the entire application.
         """
         with cls._lock:
-            if cls._instance is not None and cls._instance.pool is not None:
-                cls._instance.pool.shutdown()
-            cls._instance = None
+            instance, cls._instance = cls._instance, None
+        if instance is None or not instance._initialized:
+            return  # made by __new__ alone: __init__ set nothing up
+        instance._retired.set()
+        instance._restore_signal_handlers()
+        if instance.pool is not None:
+            instance.pool.shutdown()
+
+    def _restore_signal_handlers(self) -> None:
+        """Put back the handlers this instance replaced, where still its own."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for signum, own, previous in (
+            (signal.SIGINT, self._handle_sigint, self._previous_sigint_handler),
+            (signal.SIGTERM, self._handle_sigterm, self._previous_sigterm_handler),
+        ):
+            if signal.getsignal(signum) == own:
+                # None: the previous handler was not installed from Python.
+                signal.signal(signum, signal.SIG_DFL if previous is None else previous)
+        self._signal_handler_installed = False
+        self._sigterm_handler_installed = False
 
     @staticmethod
     def _config_signature_value(config: Dict[str, Any]) -> Tuple[int, int, int, str]:
@@ -577,6 +670,7 @@ class GlobalJobManager:
                 except Exception:
                     logger.debug("Could not install signal wakeup fd", exc_info=True)
 
+            self._ensure_interrupt_worker()
             self._previous_sigint_handler = signal.getsignal(signal.SIGINT)
             signal.signal(signal.SIGINT, self._handle_sigint)
             self._signal_handler_installed = True
@@ -591,6 +685,8 @@ class GlobalJobManager:
         if threading.current_thread() is not threading.main_thread():
             return
         try:
+            self._ensure_interrupt_worker()
+            self._previous_sigterm_handler = signal.getsignal(signal.SIGTERM)
             signal.signal(signal.SIGTERM, self._handle_sigterm)
             self._sigterm_handler_installed = True
             logger.info("Registered SIGTERM handler for tmux/screen Ctrl+C compatibility")
@@ -615,17 +711,28 @@ class GlobalJobManager:
         except Exception:
             return
 
+        # Only a terminal can send a raw Ctrl+C byte. Without one -- sbatch
+        # (stdin /dev/null, no controlling tty), nohup, a dashboard start in
+        # its own session, a pipe -- select() reports stdin readable at once,
+        # read() returns b'' at EOF, and the loop below would spin one CPU at
+        # 100 % for the whole run, competing for the GIL with the main thread.
+        try:
+            stdin_fd = sys.stdin.fileno() if hasattr(sys.stdin, "fileno") else None
+        except Exception:
+            stdin_fd = None
+        try:
+            stdin_is_tty = stdin_fd is not None and os.isatty(stdin_fd)
+        except Exception:
+            stdin_is_tty = False
+        if not stdin_is_tty:
+            logger.debug("stdin is not a terminal – skipping stdin interrupt monitor")
+            return
+
         manager_self = self
 
         def _monitor() -> None:
             logger.info("stdin interrupt monitor thread started")
-            fds = []
-            try:
-                if hasattr(sys.stdin, "fileno"):
-                    fd = sys.stdin.fileno()
-                    fds.append(fd)
-            except Exception:
-                pass
+            fds = [stdin_fd]
             # Fallback: read from controlling TTY directly (nested tmux/screen)
             try:
                 tty = os.open("/dev/tty", os.O_RDONLY | os.O_NONBLOCK)
@@ -633,11 +740,10 @@ class GlobalJobManager:
             except Exception:
                 tty = None
 
-            if not fds:
-                logger.warning("stdin monitor: no attachable fd (stdin/tty) – Ctrl+C bytes may not be detected")
-                return
-
-            while True:
+            # Ends with the manager: reset() retires it, and a retired
+            # manager's monitor must not keep reading stdin for the next one.
+            # It also ends when every descriptor has reached EOF.
+            while fds and not manager_self._retired.is_set():
                 try:
                     rlist, _, _ = select.select(fds, [], [], 1.0)
                     if not rlist:
@@ -645,18 +751,27 @@ class GlobalJobManager:
                     for ready_fd in rlist:
                         try:
                             data = os.read(ready_fd, 1)
-                        except Exception:
+                        except BlockingIOError:
                             continue
+                        except Exception:
+                            data = b""
                         if not data:
+                            # EOF (terminal hung up, stdin closed): this
+                            # descriptor stays readable forever -- drop it
+                            # instead of selecting on it in a tight loop.
+                            fds.remove(ready_fd)
                             continue
                         if data == b"\x03":  # Ctrl+C character
+                            logger.info("stdin monitor: detected raw Ctrl+C byte")
+                            # Deliver a real SIGINT to this process: the handler
+                            # then runs in the main thread and interrupts it.
+                            # Calling the handler here ran it in this thread --
+                            # the main thread went on, and every later Ctrl+C
+                            # was swallowed as "cleanup already in progress".
                             try:
-                                logger.info("stdin monitor: detected raw Ctrl+C byte")
-                                # Directly invoke handler to avoid kernel delivery quirks
-                                manager_self._handle_sigint(signal.SIGINT, None)
-                            except KeyboardInterrupt:
-                                # Handler intentionally raises; swallow in this helper thread
-                                pass
+                                os.kill(os.getpid(), signal.SIGINT)
+                            except OSError:
+                                logger.debug("stdin monitor: could not raise SIGINT", exc_info=True)
                 except Exception as exc:
                     logger.debug("stdin monitor error: %s", exc, exc_info=True)
                     break
@@ -667,7 +782,7 @@ class GlobalJobManager:
                 except Exception:
                     pass
 
-        t = threading.Thread(target=_monitor, daemon=True)
+        t = threading.Thread(target=_monitor, name="delfin-stdin-monitor", daemon=True)
         t.start()
         self._stdin_monitor_started = True
 
@@ -717,7 +832,11 @@ class GlobalJobManager:
             import sys
             desired = manager_self._handle_sigint
             last_reported = None
-            while not manager_self._shutdown_requested.is_set():
+            # Waits on the event, not in time.sleep: reset() ends the thread at
+            # once, and code that replaces time.sleep cannot turn it into a
+            # busy loop.
+            while not (manager_self._shutdown_requested.is_set()
+                       or manager_self._retired.is_set()):
                 try:
                     current = signal.getsignal(signal.SIGINT)
                     if not _same_handler(current, desired):
@@ -738,93 +857,171 @@ class GlobalJobManager:
                                 sys.stderr.flush()
                             except Exception:
                                 pass
-                    time.sleep(1.0)
+                    manager_self._retired.wait(1.0)
                 except Exception:
                     logger.debug("Signal watchdog loop error", exc_info=True)
-                    time.sleep(2.0)
+                    manager_self._retired.wait(2.0)
 
         if os.environ.get("DELFIN_DISABLE_SIGINT_WATCHDOG"):
             logger.debug("DELFIN_DISABLE_SIGINT_WATCHDOG set – skipping SIGINT handler watchdog")
             return
 
-        t = threading.Thread(target=_watch, daemon=True)
+        t = threading.Thread(target=_watch, name="delfin-sigint-watchdog", daemon=True)
         t.start()
         self._sig_watchdog_started = True
+
+    # The signal handlers below run in the main thread between two bytecodes
+    # -- possibly while that thread holds a lock (queue.Queue.mutex inside a
+    # submit loop, the logging lock, the pool lock). They therefore take no
+    # lock and do no logging: they raise the interrupt flag, SIGKILL the
+    # tracked ORCA process groups (plain syscalls over a lock-free snapshot),
+    # wake the interrupt worker thread and raise KeyboardInterrupt. The worker
+    # does the rest -- logging, the straggler scan, the pool shutdown -- in
+    # ordinary thread context.
+
+    def _ensure_interrupt_worker(self) -> None:
+        """Start the thread that finishes an interrupt outside the handler."""
+        if getattr(self, "_interrupt_wake_fd", None) is not None:
+            return
+        try:
+            import fcntl
+            rd, wr = os.pipe()
+            for fd in (rd, wr):
+                flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+                fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        except Exception:  # noqa: BLE001
+            logger.debug("Could not create the interrupt wake pipe", exc_info=True)
+            return
+        self._interrupt_wake_fd = wr
+        manager_self = self
+
+        def _run_interrupt_worker() -> None:
+            import select
+            try:
+                while not manager_self._retired.is_set():
+                    try:
+                        ready, _, _ = select.select([rd], [], [], 1.0)
+                    except (OSError, ValueError):
+                        break
+                    if not ready:
+                        continue
+                    try:
+                        data = os.read(rd, 64)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        break
+                    for signum in data:
+                        manager_self._finish_interrupt(signum)
+            finally:
+                manager_self._interrupt_wake_fd = None
+                for fd in (rd, wr):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+        threading.Thread(
+            target=_run_interrupt_worker, name="delfin-interrupt-worker", daemon=True
+        ).start()
+
+    def _finish_interrupt(self, signum: int) -> None:
+        """The part of an interrupt that needs locks and logging (worker thread)."""
+        name = "SIGTERM" if signum == signal.SIGTERM else "SIGINT"
+        self._shutdown_requested.set()
+        logger.warning("%s received – aborting active DELFIN jobs and ORCA processes.", name)
+        try:
+            self._perform_interrupt_shutdown(
+                signum, pool=getattr(self, "_interrupted_pool", None))
+        except Exception:  # noqa: BLE001
+            logger.warning("Error while shutting down after %s", name, exc_info=True)
+        _signal_safe_write(b"\xe2\x87\xa2 Cleanup complete, exiting...\n")
+
+    def _kill_tracked_groups_from_signal(self) -> None:
+        """SIGKILL every tracked ORCA process group; safe inside a signal handler."""
+        try:
+            records = list(self._tracked_processes.values())  # C-level copy, no lock
+        except RuntimeError:
+            return
+        if records:
+            _signal_safe_write(
+                f"\u21e2 Terminating {len(records)} tracked ORCA process(es)...\n".encode()
+            )
+        for record in records:
+            # Ended already (returncode set by an earlier wait): its pid or
+            # group may belong to someone else now. Read only -- no poll()
+            # in a signal handler.
+            if getattr(record.process, "returncode", None) is not None:
+                continue
+            try:
+                if record.pgid is not None and hasattr(os, "killpg"):
+                    os.killpg(record.pgid, signal.SIGKILL)
+                else:
+                    os.kill(record.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def _signal_interrupt(self, signum: int, marker: bytes) -> None:
+        """Handler body shared by SIGINT and SIGTERM (no lock, no logging)."""
+        _signal_safe_write(marker)
+        self._shutdown_requested.raise_from_signal()
+        # The pool this signal interrupts, fixed now: plain attribute writes,
+        # no lock. Marked shut down at once, so neither a submit nor an
+        # initialize() that runs before the worker reuses it; the worker
+        # shuts down exactly this one, never a pool built after the signal.
+        pool = self.pool
+        if pool is not None:
+            pool._shutdown = True
+        self._interrupted_pool = pool
+        self._kill_tracked_groups_from_signal()
+        wake_fd = getattr(self, "_interrupt_wake_fd", None)
+        if wake_fd is not None:
+            try:
+                os.write(wake_fd, bytes([int(signum) & 0xFF]))
+            except OSError:
+                pass
 
     def _handle_sigterm(self, signum, frame) -> None:  # noqa: ANN001
         """Handle SIGTERM (e.g., tmux/screen sending SIGTERM on Ctrl+C)."""
         if self._shutdown_requested.is_set():
-            logger.warning("SIGTERM received again – cleanup already in progress")
-            return
-        # Emit immediate stderr marker so users see we caught the signal
-        import sys
-        print("\n🛑 SIGTERM received – terminating DELFIN/ORCA...", file=sys.stderr, flush=True)
-        self._shutdown_requested.set()
-        logger.warning("SIGTERM received – aborting active DELFIN jobs and ORCA processes.")
-
-        # Show how many processes we're about to terminate
-        with self._tracked_lock:
-            num_processes = len(self._tracked_processes)
-        if num_processes > 0:
-            print(f"⇢ Terminating {num_processes} tracked ORCA process(es)...", file=sys.stderr, flush=True)
-
-        try:
-            self._perform_interrupt_shutdown(signum)
-        finally:
-            print("⇢ Cleanup complete, exiting...", file=sys.stderr, flush=True)
-            # Emulate default behavior: raise KeyboardInterrupt for higher-level handlers
+            # Cleanup is under way; a repeated request is not swallowed, and
+            # kills what was registered since the first one.
+            self._kill_tracked_groups_from_signal()
             raise KeyboardInterrupt
+        self._signal_interrupt(signum, "\n🛑 SIGTERM received – terminating DELFIN/ORCA...\n".encode())
+        # Emulate default behavior: raise KeyboardInterrupt for higher-level handlers
+        raise KeyboardInterrupt
 
     def _handle_sigint(self, signum, frame) -> None:  # noqa: ANN001
         if self._shutdown_requested.is_set():
-            logger.warning("SIGINT received again – cleanup already in progress")
-            return
+            # A second Ctrl+C while cleanup runs interrupts again instead of
+            # being swallowed: the user can always get out. ORCA groups
+            # registered since the first Ctrl+C are killed first.
+            self._kill_tracked_groups_from_signal()
+            raise KeyboardInterrupt
 
-        # Emit immediate marker - write directly to stderr fd to bypass any buffering
-        import sys
-        import os
+        self._signal_interrupt(signum, b"\n\xf0\x9f\x9b\x91 SIGINT received - terminating DELFIN/ORCA...\n")
+
+        previous = self._previous_sigint_handler
+        if previous in (None, signal.SIG_IGN):
+            raise KeyboardInterrupt
+        if previous is signal.SIG_DFL:
+            raise KeyboardInterrupt
         try:
-            os.write(2, b"\n\xf0\x9f\x9b\x91 SIGINT received - terminating DELFIN/ORCA...\n")
-        except:
-            pass
+            previous(signum, frame)
+        except KeyboardInterrupt:
+            raise
+        except Exception:  # noqa: BLE001
+            raise KeyboardInterrupt
+        else:
+            raise KeyboardInterrupt
 
-        self._shutdown_requested.set()
-        logger.warning("SIGINT received – aborting active DELFIN jobs and ORCA processes.")
+    def _perform_interrupt_shutdown(self, signum: int, pool: Any = _CURRENT_POOL) -> None:
+        """Kill the processes and shut down *pool* (default: the current one).
 
-        # Show how many processes we're about to terminate
-        with self._tracked_lock:
-            num_processes = len(self._tracked_processes)
-        if num_processes > 0:
-            try:
-                msg = f"⇢ Terminating {num_processes} tracked ORCA process(es)...\n".encode()
-                os.write(2, msg)
-            except:
-                pass
-
-        try:
-            self._perform_interrupt_shutdown(signum)
-        finally:
-            try:
-                os.write(2, b"\xe2\x87\xa2 Cleanup complete, exiting...\n")
-            except:
-                pass
-
-            previous = self._previous_sigint_handler
-            if previous in (None, signal.SIG_IGN):
-                raise KeyboardInterrupt
-            if previous is signal.SIG_DFL:
-                raise KeyboardInterrupt
-            try:
-                previous(signum, frame)
-            except KeyboardInterrupt:
-                raise
-            except Exception:  # noqa: BLE001
-                logger.debug("Previous SIGINT handler raised", exc_info=True)
-                raise KeyboardInterrupt
-            else:
-                raise KeyboardInterrupt
-
-    def _perform_interrupt_shutdown(self, signum: int) -> None:
+        The interrupt worker passes the pool the signal handler captured: a
+        pool that initialize() built after the signal is never shut down.
+        """
         reason = f"signal {signum}"
         self._terminate_all_processes(reason=reason)
 
@@ -832,12 +1029,18 @@ class GlobalJobManager:
         # (race condition: ORCA starts in thread but not yet registered)
         self._kill_straggler_orca_processes()
 
-        if self.pool is not None:
+        if pool is _CURRENT_POOL:
+            pool = self.pool
+        if pool is not None:
             try:
                 # On interrupt: don't wait for jobs, cancel pending
-                self.pool.shutdown(wait=False, cancel_pending=True)
+                pool.shutdown(wait=False, cancel_pending=True)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Error while shutting down core pool after SIGINT: %s", exc)
+            # self.pool stays: the main thread's shutdown() still waits for
+            # the job threads through it (dropping it here raced with that).
+            # A shut-down pool never takes a job again; the next initialize()
+            # in this process sees _shutdown and builds a live one.
 
     def _kill_straggler_orca_processes(self) -> None:
         """Kill any ORCA processes that might not have been registered yet.
@@ -905,6 +1108,16 @@ class GlobalJobManager:
                 cwd=str(cwd) if cwd else None,
             )
             self._tracked_processes[token] = record
+
+        # The job running on this thread started it: its CPU time is that
+        # job's computing time (timeouts count CPU time, not wall clock).
+        pool = self.pool
+        if pool is not None and hasattr(pool, "note_job_process"):
+            try:
+                from delfin.workflows.scheduling.pool import get_current_job_id
+                pool.note_job_process(get_current_job_id(), pid)
+            except Exception:  # noqa: BLE001
+                logger.debug("Could not attach pid %s to its pool job", pid, exc_info=True)
 
         logger.debug(
             "Registered subprocess %s (pid=%s, pgid=%s, label=%s)",

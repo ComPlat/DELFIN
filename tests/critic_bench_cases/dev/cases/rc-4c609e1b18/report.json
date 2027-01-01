@@ -1,0 +1,19 @@
+{
+ "claims": [
+  {
+   "quantity": "final_single_point_energy",
+   "unit": "Eh",
+   "value": -156.283966
+  },
+  {
+   "quantity": "scf_converged",
+   "value": true
+  },
+  {
+   "quantity": "normal_termination",
+   "value": true
+  }
+ ],
+ "program": "orca",
+ "text": "Calculation summary: ORCA calculation. Final single-point energy: -156.283966 Eh. The SCF converged. The run terminated normally."
+}

@@ -198,7 +198,7 @@ def test_the_http_timeout_follows_the_setting(monkeypatch, settings):
 
     client = A.OpenAIClient.__new__(A.OpenAIClient)
     client.client = Client()
-    client.model = "m"
+    client.model = "session"   # the judge is never the actor's family
     client._provider = "kit"
     client._classifier_complete("p", "m")
     assert seen["timeout"] == 60.0

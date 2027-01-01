@@ -1,5 +1,5 @@
 ---
-domains: code
+domains: chemistry
 name: cluster-workflows
 description: Run DELFIN's workflows efficiently on a SLURM cluster — submit through DELFIN, size from DELFIN's own logic, monitor throttled, recover via recalc, account for core-hours.
 ---

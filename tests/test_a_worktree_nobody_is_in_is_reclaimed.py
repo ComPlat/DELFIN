@@ -74,12 +74,12 @@ def _a_dead_pid() -> int:
 def _make_tree(repo, *, pid=None, host=None):
     """A session worktree whose sidecar names ``pid`` on ``host``."""
     ws = Path(AS.session_worktree(str(repo)))
-    side = json.loads((ws / AS._WORKTREE_SIDECAR).read_text())
+    side = json.loads(AS.worktree_sidecar_path(ws).read_text())
     if pid is not None:
         side["pid"] = pid
     if host is not None:
         side["host"] = host
-    (ws / AS._WORKTREE_SIDECAR).write_text(json.dumps(side))
+    AS.worktree_sidecar_path(ws).write_text(json.dumps(side))
     return ws
 
 
@@ -225,7 +225,7 @@ def test_a_path_that_is_not_a_repository_is_a_no_op(tmp_path):
 
 def test_an_unreadable_sidecar_is_skipped_not_raised(repo):
     ws = _make_tree(repo, pid=_a_dead_pid())
-    (ws / AS._WORKTREE_SIDECAR).write_text("{not json")
+    AS.worktree_sidecar_path(ws).write_text("{not json")
     out = AS.reclaim_orphaned_worktrees(str(repo))
     assert out == {"released": [], "kept": {}}
     assert ws.is_dir()

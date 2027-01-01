@@ -162,7 +162,12 @@ def _make_wave(tmp_path, monkeypatch):
     (wt / "README").write_text("base\n", encoding="utf-8")
     _git("add", "README", cwd=wt)
     _git("commit", "-qm", "base", cwd=wt)
-    _git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=wt)
+    # The base as land() resolves it: a configured remote whose fetched tip
+    # is the base commit, in the repository the run's state names.
+    _git("init", "-q", "--bare", str(tmp_path / "origin.git"), cwd=tmp_path)
+    _git("remote", "add", "origin", str(tmp_path / "origin.git"), cwd=wt)
+    _git("push", "-q", "origin", "main", cwd=wt)
+    _git("fetch", "-q", "origin", cwd=wt)
     (wt / "tests").mkdir()
     (wt / "tests" / "test_new.py").write_text(
         f"# {DIFF_MARK}\ndef test_x():\n    assert True\n", encoding="utf-8")
@@ -175,7 +180,7 @@ def _make_wave(tmp_path, monkeypatch):
 
     log_file = tmp_path / "m1.log"
     log_file.write_text("", encoding="utf-8")
-    state = {"agents": {"m1": {
+    state = {"repo": str(wt), "agents": {"m1": {
         "worktree": str(wt), "log": str(log_file), "branch": "wave/w1/m1",
         "task": {"id": "m1", "model": ROSTER[0],
                  "brief": f"PACKAGE a13 -- {BRIEF_MARK}\n"}}}}
@@ -581,7 +586,7 @@ def test_the_shipped_patch_is_minimal_and_targets_only_the_protected_module():
     assert touched == {"delfin/agent/swarm/land.py"}
     assert "-            try:" in text
     assert "-            except Exception:" in text
-    assert "+            wrote = review_record.record_review_verdict(rec, REVIEW_LOG)" in text
+    assert "+            wrote = review_record.record_review_verdict(rec, _review_log_path())" in text
     # No second vocabulary or ad-hoc classification inside the protected file:
     # the codes live in review_record.CAUSES and nowhere else.
     assert "write:" not in text and "place:" not in text and "verdict:" not in text

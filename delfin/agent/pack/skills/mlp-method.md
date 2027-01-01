@@ -1,6 +1,6 @@
 ---
 name: mlp-method
-domains: code
+domains: chemistry
 description: >
   Choose and drive DELFIN's machine-learned potential adapters (ANI-2x,
   AIMNet2, MACE-OFF, CHGNet, ...) safely: which elements and charges each

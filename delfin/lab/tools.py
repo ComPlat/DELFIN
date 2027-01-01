@@ -45,6 +45,27 @@ from . import store as _store
 TOOL_NAMES = frozenset({"lab_devices", "lab_read", "lab_set",
                         "lab_plan_check", "lab_estop", "lab_run"})
 
+#: The lab tools that only REPORT state: they read the manifest, the fresh
+#: readings and an e-stop's own latch, and move nothing. ``lab_estop`` is a
+#: report on purpose -- it moves devices toward their safe state, and asking
+#: a dialog to approve an emergency stop is the wrong question.
+REPORTING_TOOLS = frozenset({"lab_devices", "lab_read", "lab_plan_check",
+                             "lab_estop"})
+
+#: The reports a read-only role may still call. The emergency stop is not
+#: here: a literature-reading role never operates the lab, and the role
+#: tests pin ``lab_estop`` as denied to it.
+ROLE_REPORTING_TOOLS = REPORTING_TOOLS - {"lab_estop"}
+
+#: The lab tools that write (a device setpoint or a whole-lab run): every
+#: name in ``TOOL_NAMES`` that is not a report. These are the names the
+#: side-effect gate asks about, both audit chains record, and a read-only
+#: role is denied -- derived here once so the lists cannot disagree about
+#: what a lab write is. A lab tool added to ``TOOL_NAMES`` next month lands
+#: in this set (and so is gated) from the moment it exists, until somebody
+#: deliberately names it a report above.
+DEVICE_WRITE_TOOLS = TOOL_NAMES - REPORTING_TOOLS
+
 
 def _actor(permissions):
     from .safety import Actor
@@ -206,12 +227,22 @@ def execute(name: str, arguments: dict, permissions=None) -> str:
     kernel = Kernel.load()
     actor = _actor(permissions)
     if name == "lab_estop":
-        from . import estop
-        out = estop.trigger(module=args.get("module") or None,
-                            reason=str(args.get("reason") or "agent e-stop"),
-                            by=actor.person, kernel=kernel)
-        out["note"] = ("writes are refused until a person runs "
-                       "`delfin-agent lab estop --clear`")
+        # The operator tab's stop answer, so a stop that reached no device
+        # (unreadable manifest, nothing in scope) is a refusal here too and
+        # not ``ok: true, stopped: []``.
+        from . import operator as _operator
+        module = args.get("module") or None
+        reason = str(args.get("reason") or "agent e-stop")
+        if module:
+            out = _operator.module_stop(module, reason=reason,
+                                        by=actor.person, kernel=kernel)
+        else:
+            out = _operator.global_stop(reason=reason, by=actor.person,
+                                        kernel=kernel)
+        if out.get("code") != "unknown_module":
+            # the flag is written even when no device was reached
+            out["note"] = ("writes are refused until a person runs "
+                           "`delfin-agent lab estop --clear`")
         return json.dumps(out)
     if kernel.manifest is None:
         return json.dumps({"error": kernel.load_error})

@@ -268,6 +268,9 @@ def test_only_the_slash_commands_grant_trust():
         # the sense this module means: it decides what the first token of a
         # line MEANS, and the grant lives beside the loader it gates.
         "delfin/agent/slash_commands.py",
+        # /trust grant webhook: the remoteTrigger URL a workspace may set
+        # decides where the user's webhook secret is sent.
+        "delfin/agent/notify.py",
     }
     callers = set()
     for path in sorted(root.joinpath("delfin").rglob("*.py")):

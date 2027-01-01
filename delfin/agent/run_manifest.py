@@ -122,7 +122,21 @@ def _environment(unresolved: list[str]) -> dict[str, Any]:
         # ORCA and a box-drawing rule for CREST. A version field holding
         # decoration is worse than an empty one -- it reads as a version
         # to anyone comparing two manifests.
-        for args in ([found, "--version"], [found, "-v"]):
+        if name == "orca":
+            # ORCA reads --version as an input file name; `orca -v` is
+            # asked where DELFIN asks it everywhere (qm_runtime).
+            # The program header is read where every ORCA version is read;
+            # a text without one gets the pattern every engine gets.
+            from delfin.orca_knowledge.versions import banner_text
+            from delfin.qm_runtime import orca_version_output
+
+            said = orca_version_output(found) or ""
+            loose = _VERSION_RE.search(said)
+            stated = banner_text(said) or (loose.group(1) if loose else "")
+            if stated:
+                out["engines"][name]["version"] = stated
+        for args in ([] if name == "orca" else
+                     ([found, "--version"], [found, "-v"])):
             try:
                 res = subprocess.run(args, capture_output=True, text=True,
                                      timeout=10, check=False)

@@ -1,0 +1,107 @@
+{
+ "metric": "R2",
+ "reader": "hop",
+ "documents": [
+  "README.md"
+ ],
+ "max_hops": 1,
+ "batch": 6,
+ "frame": {
+  "system": "You are new to the software the document describes. Answer only from the document and from Markdown files you open through its links. Do not use outside knowledge or guess. If they do not state the answer, write NOT STATED.",
+  "instructions": "To read a Markdown file this document links to, reply only with lines `OPEN: <link target exactly as written in the document>` (at most one file per question in total). When ready, reply with one line per question: `A<number>: <answer, at most 25 words> | SOURCE: <README.md or the file you used>`.",
+  "after_open": "Continue: open more files (OPEN: ...) or give all answers in the `A<number>: ... | SOURCE: ...` format."
+ },
+ "items": [
+  {
+   "category": "install",
+   "q": "Which pip extra installs DELFIN's chemistry stack (what calculations, the dashboard and reports need)?",
+   "accept": [
+    "\\bchem\\b",
+    "\\bfull\\b"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "__import__('delfin.main', fromlist=['_']).CHEM_EXTRA_HINT"
+   },
+   "id": "r2-01",
+   "split": "dev"
+  },
+  {
+   "category": "install",
+   "q": "Which Python versions does DELFIN support?",
+   "accept": [
+    "3\\.10\\D{1,12}3\\.12",
+    ">=\\s*3\\.10\\s*,\\s*<\\s*3\\.13",
+    "3\\.10\\D+3\\.11\\D+3\\.12"
+   ],
+   "reject": [
+    "3\\.9\\b"
+   ],
+   "key_from": {
+    "py": "toml('project', 'requires-python')"
+   },
+   "id": "r2-03",
+   "split": "dev"
+  },
+  {
+   "category": "legal",
+   "q": "Under which licence is DELFIN released?",
+   "accept": [
+    "LGPL[- ]?(v?3|3\\.0)",
+    "Lesser General Public License"
+   ],
+   "reject": [
+    "\\bMIT\\b",
+    "Apache"
+   ],
+   "key_from": {
+    "py": "toml('project', 'license')"
+   },
+   "id": "r2-04",
+   "split": "dev"
+  },
+  {
+   "category": "agent",
+   "q": "Besides the KIT Toolbox, which Helmholtz-hosted model service can the agent use?",
+   "accept": [
+    "blablador"
+   ],
+   "reject": [],
+   "key_from": {
+    "py": "'Blablador' if 'blablador' in __import__('delfin.agent.swarm.realrun', fromlist=['_']).PROVIDER_KEYS else ''"
+   },
+   "id": "r2-12",
+   "split": "dev"
+  },
+  {
+   "category": "agent",
+   "q": "Which local model server software can the agent use so that model calls stay on your own hardware?",
+   "accept": [
+    "ollama"
+   ],
+   "reject": [],
+   "key_from": {
+    "grep": "delfin/agent/api_client.py",
+    "pattern": "provider == \"(ollama)\""
+   },
+   "id": "r2-13",
+   "split": "dev"
+  },
+  {
+   "category": "workflows",
+   "q": "Which quantum-chemistry program runs DELFIN's CONTROL.txt workflow (redox potentials, excited states)?",
+   "accept": [
+    "\\bORCA\\b"
+   ],
+   "reject": [
+    "Gaussian"
+   ],
+   "key_from": {
+    "grep": "delfin/define.py",
+    "pattern": "\\b(ORCA)\\b"
+   },
+   "id": "r2-20",
+   "split": "dev"
+  }
+ ]
+}

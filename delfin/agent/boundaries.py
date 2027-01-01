@@ -60,9 +60,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from . import provider_table as _provider_table
+
 ASKERS = ("terminal", "approvals", "nobody")
 MODES = ("plan", "default", "acceptEdits", "bypassPermissions")
-GATED_PROVIDERS = ("kit", "openai", "ollama")
+#: The providers DELFIN's executor gate covers.  Derived from the one provider
+#: table (``provider_table.ids_with("gated")``) rather than listed here; the
+#: name stays because callers import it and the gate reads it as a tuple.
+GATED_PROVIDERS = _provider_table.gated_providers()
 
 #: Containment announcements made once per process. They say what holds
 #: a command, not why one was allowed or refused, so they never become a

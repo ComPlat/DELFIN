@@ -8,9 +8,11 @@ that shared layer: it formats ``branch_ops`` answers into a few lines and
 resolves what a number means. The surfaces stay thin -- a handler calls
 one function here and prints the text.
 
-Numbering, one rule for every surface: a number names a row of the
-``mine`` view as :func:`rows_text` printed it (1-based, ``main`` is 1).
-A typed branch name always works too, whatever was listed last.
+Numbering: a number names a row of the listing the command answers --
+for ``test`` the ``mine`` view as :func:`rows_text` printed it (1-based,
+``main`` is 1), for ``cleanup ok`` the cleanup listing as
+:func:`cleanup_text` printed it. A typed branch name always works too,
+whatever was listed last.
 
 Deletion, the dashboard's rules: ``cleanup`` lists what
 ``branch_cleanup`` offers (merged branches and stale worktrees only, so
@@ -116,9 +118,10 @@ def cleanup_text(workspace) -> str:
     return "\n".join(lines)
 
 
-def cleanup_names(workspace) -> list[str]:
+def cleanup_names(workspace, *, include_unmerged: bool = False) -> list[str]:
     """The names :func:`cleanup_text` numbered, in its order."""
-    candidates, _kept = branch_ops.cleanup_candidates(_workspace(workspace))
+    candidates, _kept = branch_ops.cleanup_candidates(
+        _workspace(workspace), include_unmerged=include_unmerged)
     if not candidates:
         return []
     return [str(c["name"]) for c in candidates]
@@ -131,9 +134,14 @@ def cleanup_confirm_text(workspace, token: str = "", *,
     ``branch_cleanup.delete``: its rules are re-read at deletion, so a
     branch that moved or became the checkout's branch since the listing
     is kept with a reason."""
-    names = cleanup_names(workspace)
+    names = cleanup_names(workspace, include_unmerged=include_unmerged)
     if token.strip():
-        ref = resolve(workspace, token)
+        ref = token.strip().lstrip("#")
+        if ref.isdigit():
+            # a row of the cleanup listing, the numbers cleanup_text printed
+            # (not the ``mine`` view: its 2 is another branch)
+            n = int(ref)
+            ref = names[n - 1] if 1 <= n <= len(names) else ""
         if not ref:
             return (f"no branch {token!r} (a number names a row of the "
                     "cleanup listing)", False)
@@ -143,9 +151,13 @@ def cleanup_confirm_text(workspace, token: str = "", *,
         if not chosen:
             return ("nothing to clean up: no merged branches, no stale "
                     "worktrees.", False)
+    # No count was shown unless the listing offered unmerged branches, so
+    # a branch with commits of its own (typed by name, or one that gained
+    # commits since the listing) is kept: the second confirmation is the
+    # dashboard's or a terminal's.
     result = branch_ops.cleanup_delete(
         _workspace(workspace), chosen, confirm=True,
-        confirm_unmerged=True if include_unmerged else None)
+        confirm_unmerged=include_unmerged)
     return (result.get("text") or ("deleted" if result.get("ok")
                                    else "not deleted"),
             bool(result.get("ok")))
