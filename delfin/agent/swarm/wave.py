@@ -1300,8 +1300,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     refuse_launch(run)                # a held staged rework wave launches nothing
     _reap_children()                             # a member of OURS that ended
     cfg = settings()
-    tid = task["id"]
-    d = run_dir(run)
+    tid, d = task["id"], run_dir(run)
     wt = d / tid
     branch = member_refs.branch_for(run, tid, repo)   # wave/<run>/<tid>/head on a new run
     base = str(task.get("base") or "origin/main")

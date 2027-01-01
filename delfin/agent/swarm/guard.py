@@ -1257,18 +1257,15 @@ def _tick(start_tasks: bool) -> dict:
                 rd["start_error"] = str(exc)[:300]
         # What the Landlock cage cannot hold, checked outside it (ref_guard):
         # before the stage, so a held member is neither resumed nor final.
+        live = {m["id"] for m in everyone if m["run"] == run}
         try:
-            rd["ref_holds"] = ref_guard.check_run(     # state re-read: a start just ran
-                run, live={m["id"] for m in everyone if m["run"] == run})
+            rd["ref_holds"] = ref_guard.check_run(run, live=live)   # state re-read: a start just ran
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        # ... and a live member's config.worktree and git files (worktree_config),
-        # after ref_guard: a repointed registration is held by ref_guard first,
-        # then its recorded bytes are put back here.
+        # ... then worktree_config puts back a live member's git files (ref_guard held a repointed one).
         try:
             rd["config_planted"] = worktree_config.check_run(
-                run, state.get("agents") or {}, {m["id"] for m in everyone if m["run"] == run},
-                repo=state.get("repo"))
+                run, state.get("agents") or {}, live, repo=state.get("repo"))
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["config_check_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if state.get("stages"):
