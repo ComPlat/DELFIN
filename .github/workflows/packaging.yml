@@ -45,9 +45,10 @@ jobs:
   distribution:
     name: distribution contents
     # Not on a draft (see the pull_request trigger above).
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # On a member pull request its steps run only when the change reaches
+    # what it checks (the step `Does the change reach it`, see the tier
+    # comment in ci.yml); a batch/* head and every other event run it.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -56,19 +57,49 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its base, for the reach step.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Does the change reach it
+        # The BASE commit's rule (side_jobs.py beside its selector, read
+        # with git show, never the checkout's copy, and inline rather than
+        # a local action: `uses: ./...` would run the pull request's own
+        # file). Anything but a member pull request, a base without the
+        # rule, or an error: it runs.
+        id: reach
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB: packaging.yml:distribution
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if [ "$EVENT" = pull_request ] &&
+             git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" decide --job "$JOB" --base HEAD^1 --head HEAD ||
+              { echo "the rule failed: the job runs"; echo "run=true" >> "$GITHUB_OUTPUT"; }
+          else
+            echo "not a member pull request, or the base has no rule: the job runs"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
+        if: ${{ steps.reach.outputs.run != 'false' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
       - name: Install the pinned build tools
+        if: ${{ steps.reach.outputs.run != 'false' }}
         # The same hashed file release.yml builds with, so a pull request
         # builds with the toolchain a release would.
         run: |
           python -m pip install --require-hashes -r .github/ci/release-requirements.txt
 
       - name: Plant installer output where a release machine would have it
+        if: ${{ steps.reach.outputs.run != 'false' }}
         run: |
           mkdir -p delfin/qm_tools/bin delfin/qm_tools/share/xtb4stda delfin/qm_tools/downloads
           printf '\177ELF\002\001\001stand-in' > delfin/qm_tools/bin/xtb4stda
@@ -78,17 +109,19 @@ jobs:
           printf 'stand-in' > delfin/qm_tools/downloads/xtb4stda
 
       - name: Build sdist and wheel
+        if: ${{ steps.reach.outputs.run != 'false' }}
         run: |
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           python -m build --no-isolation --outdir dist .
           python -m build --no-isolation --wheel --outdir dist-direct .
 
       - name: Check the distributions
+        if: ${{ steps.reach.outputs.run != 'false' }}
         run: |
           python scripts/check_distribution.py dist/*.tar.gz dist/*.whl dist-direct/*.whl
 
       - name: List what was built
-        if: always()
+        if: ${{ always() && steps.reach.outputs.run != 'false' }}
         run: |
           ls -l dist dist-direct || true
           for w in dist/*.whl; do unzip -l "$w" | grep -E 'dist-info/(licenses/|METADATA)' || true; done
@@ -96,9 +129,10 @@ jobs:
   dependency-licences:
     name: dependency licences
     # Not on a draft (see the pull_request trigger above).
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # On a member pull request its steps run only when the change reaches
+    # what it checks (the step `Does the change reach it`, see the tier
+    # comment in ci.yml); a batch/* head and every other event run it.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The licences of what `pip install "delfin-complat[full]"` puts into an
@@ -126,13 +160,42 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its base, for the reach step.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Does the change reach it
+        # The BASE commit's rule (side_jobs.py beside its selector, read
+        # with git show, never the checkout's copy, and inline rather than
+        # a local action: `uses: ./...` would run the pull request's own
+        # file). Anything but a member pull request, a base without the
+        # rule, or an error: it runs.
+        id: reach
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB: packaging.yml:dependency-licences
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if [ "$EVENT" = pull_request ] &&
+             git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" decide --job "$JOB" --base HEAD^1 --head HEAD ||
+              { echo "the rule failed: the job runs"; echo "run=true" >> "$GITHUB_OUTPUT"; }
+          else
+            echo "not a member pull request, or the base has no rule: the job runs"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
+        if: ${{ steps.reach.outputs.run != 'false' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
       - name: Install pip-licenses, and DELFIN with every default extra
+        if: ${{ steps.reach.outputs.run != 'false' }}
         # pip-licenses first and pinned; DELFIN after it without
         # constraints, so its dependencies resolve as for a user and a
         # pinned helper never moves one of them.
@@ -142,6 +205,7 @@ jobs:
           pip install ".[full]"
 
       - name: Check the licences
+        if: ${{ steps.reach.outputs.run != 'false' }}
         run: |
           pip-licenses --from=mixed --format=json --output-file deps.json
           python scripts/check_dependency_licences.py deps.json --extras full
@@ -149,9 +213,10 @@ jobs:
   reuse:
     name: REUSE compliance
     # Not on a draft (see the pull_request trigger above).
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # On a member pull request its steps run only when the change reaches
+    # what it checks (the step `Does the change reach it`, see the tier
+    # comment in ci.yml); a batch/* head and every other event run it.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Every file has an SPDX licence and a copyright line, through the bulk
@@ -164,13 +229,42 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its base, for the reach step.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Does the change reach it
+        # The BASE commit's rule (side_jobs.py beside its selector, read
+        # with git show, never the checkout's copy, and inline rather than
+        # a local action: `uses: ./...` would run the pull request's own
+        # file). Anything but a member pull request, a base without the
+        # rule, or an error: it runs.
+        id: reach
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB: packaging.yml:reuse
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if [ "$EVENT" = pull_request ] &&
+             git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" decide --job "$JOB" --base HEAD^1 --head HEAD ||
+              { echo "the rule failed: the job runs"; echo "run=true" >> "$GITHUB_OUTPUT"; }
+          else
+            echo "not a member pull request, or the base has no rule: the job runs"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
+        if: ${{ steps.reach.outputs.run != 'false' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
       - name: Lint
+        if: ${{ steps.reach.outputs.run != 'false' }}
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install -c .github/ci/constraints-ci.txt reuse

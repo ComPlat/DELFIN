@@ -725,3 +725,104 @@ def test_a_member_keeps_only_its_latest_pytest_basetemp(rig):
     assert own["PYTEST_ADDOPTS"] == "-x -o tmp_path_retention_policy=all"
     pct = _REAL_FILL(cfg)
     assert pct is not None and 0.0 <= pct <= 100.0
+
+
+# -- a ROT pause that lasts is said (2026-12-30/31) --------------------------------
+
+# The night of 2026-12-30/31 as the live root recorded it: the watch showed ROT
+# (root disk 100 %) from 17:41:51 to 02:14:42 UTC, 33 members were frozen at
+# 17:41:51 and thawed at 02:14:42 (``frozen_s`` 30771), and the tick ran at
+# these times. Its line read ``"held": false, "why": ""`` and no attention
+# item was raised: 33 places were taken for 8.5 h and nobody was told.
+NIGHT_FREEZE = 1798652511.0
+NIGHT_THAW = NIGHT_FREEZE + 30771.0
+NIGHT_TICKS = ["17:59:13", "18:16:59", "18:36:27", "18:55:38", "19:14:33", "19:31:42",
+               "19:48:43", "20:05:09", "20:22:38", "20:40:13", "20:58:25", "21:16:10",
+               "21:35:15", "21:53:51", "22:11:32", "22:29:03", "22:45:56", "23:01:25",
+               "23:16:45", "23:31:51", "23:47:32", "00:03:15", "00:19:17", "00:34:43",
+               "00:49:03", "01:03:35", "01:17:48", "01:31:48", "01:45:45", "01:59:27",
+               "02:13:32"]
+
+
+def _night_t(hms: str) -> float:
+    day = "2026-12-30" if hms >= "12" else "2026-12-31"
+    return datetime.fromisoformat(f"{day}T{hms}+00:00").timestamp()
+
+
+@pytest.fixture
+def alarms(rig, monkeypatch):
+    got: list[tuple] = []
+    monkeypatch.setattr(guard, "_attention", lambda *a, **k: got.append(a))
+    return got
+
+
+def _night_members(rig, n=33):
+    return [_member(rig, run=f"r{i % 7}", tid=f"m{i}", pid=100 + i) for i in range(n)]
+
+
+def test_the_night_s_rot_pause_raises_an_alarm_and_names_its_cause(rig, alarms):
+    members = _night_members(rig)
+    cfg = rig["cfg"]["cfg"]
+    _write(rig["ampel"], ampel="ROT", headroom=0.0, t=NIGHT_FREEZE, root_disk_pct=100)
+    did = host_headroom.enforce(members, cfg, NIGHT_FREEZE)
+    assert len(did["frozen"]) == 33 and alarms == []          # a short ROT is no news
+    notes = []
+    for hms in NIGHT_TICKS:
+        t = _night_t(hms)
+        _write(rig["ampel"], ampel="ROT", headroom=0.0, t=t, root_disk_pct=100)
+        host_headroom.step(cfg, t)                            # the ramp writes its file
+        did = host_headroom.enforce(members, cfg, t)
+        notes.append(host_headroom.tick_note({"pause": did}))
+    # First alarm at the first tick 30 min into the pause (18:16:59), then one
+    # every 2 h while it lasts: 18:16, 20:22, 22:29, 00:34 -- four, not 31.
+    assert len(alarms) == 4
+    kind, title, detail = alarms[0]
+    assert kind == "session_state"
+    assert "33 member(s) frozen by host ROT for 35 min" in title
+    assert "root_disk_pct 100" in detail and "2026-12-30 17:41 UTC" in detail
+    assert "member-hours" in detail and "thaws them" in detail
+    assert notes[0] == "ROT: 33 member(s) frozen for 17 min (9.6 member-hours)"
+    assert notes[-1].startswith("ROT: 33 member(s) frozen for 512 min")
+    # GRUEN thaws them all; the line goes quiet and a later short ROT is
+    # a new episode that waits its own 30 min.
+    _write(rig["ampel"], ampel="GRUEN", t=NIGHT_THAW)
+    did = host_headroom.enforce(members, cfg, NIGHT_THAW)
+    assert len(did["thawed"]) == 33 and host_headroom.tick_note({"pause": did}) == ""
+    later = NIGHT_THAW + 3600
+    _write(rig["ampel"], ampel="ROT", headroom=0.0, t=later, root_disk_pct=96)
+    host_headroom.enforce(members, cfg, later)
+    _write(rig["ampel"], ampel="ROT", headroom=0.0, t=later + 1700, root_disk_pct=96)
+    host_headroom.enforce(members, cfg, later + 1700)
+    assert len(alarms) == 4
+    _write(rig["ampel"], ampel="ROT", headroom=0.0, t=later + 1800, root_disk_pct=96)
+    host_headroom.enforce(members, cfg, later + 1800)
+    assert len(alarms) == 5 and "root_disk_pct 96" in alarms[-1][2]
+
+
+def test_the_rot_alarm_can_be_switched_off_and_its_default_is_half_an_hour(rig, alarms):
+    assert host_headroom.config({"host_headroom": {}})["rot_alert_after_s"] == 1800.0
+    cfg = dict(rig["cfg"]["cfg"])
+    cfg["host_headroom"] = dict(cfg["host_headroom"], rot_alert_after_s=0)
+    rig["cfg"]["cfg"] = cfg
+    m = _member(rig)
+    for t in (T0, T0 + 7200, T0 + 86400):
+        _write(rig["ampel"], ampel="ROT", headroom=0.0, t=t)
+        did = host_headroom.enforce([m], cfg, t)
+    assert alarms == [] and did["rot"]["members"] == 1
+
+
+def test_members_frozen_for_their_temp_folder_raise_no_rot_alarm(rig, alarms):
+    m = _member(rig, frozen_since=T0 - 86400, frozen_by="tmp")
+    _write(rig["ampel"], ampel="ROT", headroom=0.0, t=T0)
+    did = host_headroom.enforce([m], rig["cfg"]["cfg"], T0)
+    assert alarms == [] and did["rot"] == {"members": 0}
+    assert host_headroom.tick_note({"pause": did}) == ""
+
+
+def test_the_tick_line_carries_the_host_pause(rig, monkeypatch):
+    lines: list[str] = []
+    monkeypatch.setattr(guard, "tick", lambda: {"host_headroom": {"pause": {"rot": {
+        "members": 33, "min": 512, "member_hours": 282.1}}}})
+    guard.loop(0, ticks=1, sleep=lambda s: None, log=lines.append)
+    assert json.loads(lines[0])["host"] == (
+        "ROT: 33 member(s) frozen for 512 min (282.1 member-hours)")

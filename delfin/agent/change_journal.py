@@ -81,6 +81,8 @@ from .state_paths import state_root
 from . import state_file as _state_file
 from typing import Any, Optional
 
+from delfin.common.paths import is_within
+
 MAX_PRE_IMAGE_BYTES = 2 * 1024 * 1024   # 2 MB
 MAX_ENTRIES_PER_SESSION = 500
 #: Overlay records (``overlay_workspace``): the pre-image is in the
@@ -929,12 +931,11 @@ def revert(
             })
         return result
 
-    ws_resolved: Optional[Path] = None
+    # Resolved by the one containment check (links followed, a loop is
+    # outside on every Python), not here.
+    ws_root: Optional[Path] = None
     if workspace is not None:
-        try:
-            ws_resolved = Path(workspace).expanduser().resolve()
-        except OSError:
-            ws_resolved = Path(workspace)
+        ws_root = Path(workspace).expanduser()
 
     sdir = _session_dir(session_id)
     undone_now: dict[int, int] = {}      # reverted seq -> undo record seq
@@ -970,12 +971,8 @@ def revert(
         try:
             target = Path(path_str)
 
-            if ws_resolved is not None:
-                try:
-                    inside = target.resolve().is_relative_to(ws_resolved)
-                except OSError:
-                    inside = False
-                if not inside:
+            if ws_root is not None:
+                if not is_within(target, ws_root):
                     # Counted, not named. The agent has to know something
                     # was left alone; the path belongs to a workspace this
                     # run cannot reach, and naming it is how one run's

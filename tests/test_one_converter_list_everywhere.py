@@ -23,7 +23,7 @@ from delfin.common.control_validator import (  # noqa: E402
 def test_control_validator_is_the_source():
     expected = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR",
                 "MOLSIMPLIFY", "MACE", "RXEMBED",
-                "MOLASSEMBLER", "METALLOGEN", "MECOBI")
+                "MOLASSEMBLER", "METALLOGEN", "MECOBI", "ETKDG")
     assert SMILES_CONVERTER_MODES == expected
     assert SMILES_CONVERTER_ALIASES == {"GUPPY": "MANTA"}
 
@@ -109,7 +109,7 @@ def test_the_thermodynamics_workflow_builds_through_the_same_table(tmp_path, mon
 def test_the_messages_name_every_mode():
     from delfin.config import _MISSING_KEY_MESSAGES
 
-    with pytest.raises(ValueError, match="METALLOGEN, or MECOBI"):
+    with pytest.raises(ValueError, match="MECOBI, or ETKDG"):
         normalize_smiles_converter_mode("NOT_A_MODE")
     assert ", ".join(SMILES_CONVERTER_MODES) in _MISSING_KEY_MESSAGES["smiles_converter"]
 

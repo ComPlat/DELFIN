@@ -88,15 +88,11 @@ def _has_dangerous_word(text: str) -> bool:
 def _resolves_inside(path: str, worktree_root: Path) -> bool:
     """True when ``path`` (relative to the worktree or absolute) resolves
     to a location inside ``worktree_root``, never out via ``..``/symlink."""
-    try:
-        p = Path(path)
-        if not p.is_absolute():
-            p = worktree_root / p
-        p = p.resolve()
-        p.relative_to(worktree_root)
-        return True
-    except (ValueError, OSError):
-        return False
+    from delfin.common.paths import is_within
+    p = Path(path)
+    if not p.is_absolute():
+        p = worktree_root / p
+    return is_within(p, worktree_root)
 
 
 def _under_special(path: str, worktree_root: Path) -> bool:
@@ -106,9 +102,10 @@ def _under_special(path: str, worktree_root: Path) -> bool:
         p = Path(path)
         if not p.is_absolute():
             p = worktree_root / p
-        p = p.resolve()
-        parts = p.parts
-        root_parts = worktree_root.resolve().parts
+        # A link loop raises here on every Python (and refuses).
+        from delfin.common.paths import resolve_links
+        parts = resolve_links(p).parts
+        root_parts = resolve_links(worktree_root).parts
         return ".git" in parts[len(root_parts):] or \
             ".delfin" in parts[len(root_parts):]
     except (ValueError, OSError):
