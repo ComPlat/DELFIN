@@ -14,7 +14,11 @@ report success from the batch run's evidence) only when ALL of this holds,
 each read from the GitHub API:
 
 1. the event is a push to ``refs/heads/main``;
-2. the pushed commit is a two-parent merge commit;
+2. the pushed commit is a two-parent merge commit, and it changes none of
+   ``CI_LOGIC_PATHS`` against its first parent (main before the merge).
+   The decision runs on a push to main only, never in a pull request's
+   run: a batch that changes this script, ci.yml or a file they run would
+   be judged on its own landing by logic no run has exercised;
 3. exactly one pull request was merged as this commit (``merge_commit_sha``
    equals it), into main, from a ``batch/*`` branch of this repository,
    and its head is the commit's second parent. A ``batch/*`` head is the
@@ -74,6 +78,20 @@ REQUIRED_JOBS = tuple(f"tests (py3.11, shard {k} of {SHARDS})" for k in range(1,
     "generalist toolchains (node, cargo, go)",
     "reference environment (py3.12, numpy 2.2)",
 )
+# The CI logic: this script, the workflow, and every file a ci.yml step runs,
+# installs from or checks out by name, or a .github/ci script imports. A
+# merge that changes any of them (content, mode, presence) runs the full
+# matrix. A directory entry covers everything below it. Kept complete by
+# tests/test_a_push_to_main_reuses_only_a_tested_tree.py, which reads ci.yml.
+CI_LOGIC_PATHS = (
+    WORKFLOW,
+    ".github/ci",                       # main_reuse.py, ci_shards, shard_plugin, select_tests, side_jobs, pr_hygiene, ...
+    "delfin/agent/ci_prior_art.py",     # imported by .github/ci/prior_art_check.py (lint)
+    "delfin/agent/output_guard.py",     # read by .github/ci/pr_hygiene.py (tests (py3.11))
+    "env/reference-environment.lock",   # reference environment
+    "scripts/claims.py",                # lint
+    "scripts/license_guard.py",         # lint
+)
 FULL_SUITE_LINE = "**Full suite**: every collected test ran."
 _SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -85,7 +103,7 @@ class Decision:
     evidence: dict = field(default_factory=dict)
 
     def line(self) -> str:
-        keys = ("pr", "run_id", "run_attempt", "tested_commit", "tested_tree", "main_tree")
+        keys = ("ci_logic_changed", "pr", "run_id", "run_attempt", "tested_commit", "tested_tree", "main_tree")
         parts = [f"{k}={self.evidence[k]}" for k in keys if k in self.evidence]
         return ("full" if self.full else "reuse") + ": " + self.reason + (
             " (" + ", ".join(parts) + ")" if parts else "")
@@ -136,6 +154,37 @@ def _check_jobs(jobs: list[dict]) -> None:
         raise Doubt("a job name appears twice in the run")
 
 
+def _entry(api, repo: str, root: str, path: str, cache: dict):
+    """``(type, mode, sha)`` of ``path`` in the tree ``root``, or None when
+    it is not there. One git/trees call per directory level, cached by tree
+    sha (an unchanged subtree is read once). A truncated listing or a
+    missing field raises: doubt runs the matrix."""
+    sha = root
+    parts = path.split("/")
+    for depth, name in enumerate(parts):
+        if sha not in cache:
+            doc = api.json(f"repos/{repo}/git/trees/{sha}")
+            if doc.get("truncated") is not False:
+                raise Doubt(f"the listing of tree {sha} is truncated or incomplete")
+            cache[sha] = {e["path"]: (e["type"], e["mode"], e["sha"]) for e in doc["tree"]}
+        hit = cache[sha].get(name)
+        if hit is None:
+            return None
+        if depth == len(parts) - 1:
+            return hit
+        if hit[0] != "tree":
+            return ("not a directory",) + hit
+        sha = hit[2]
+    return None
+
+
+def ci_logic_changes(api, repo: str, before_tree: str, after_tree: str) -> list[str]:
+    """The entries of ``CI_LOGIC_PATHS`` that differ between two trees."""
+    cache: dict = {}
+    return [p for p in CI_LOGIC_PATHS
+            if _entry(api, repo, before_tree, p, cache) != _entry(api, repo, after_tree, p, cache)]
+
+
 def decide(event: str, ref: str, sha: str, repo: str, api) -> Decision:
     """The decision for one push; ``api`` has ``json(path)`` and
     ``text(path)`` for paths below the API root."""
@@ -160,6 +209,12 @@ def _decide_push(sha: str, repo: str, api, ev: dict) -> Decision:
     parents = [p["sha"] for p in commit["parents"]]
     if len(parents) != 2:
         raise Doubt(f"the commit has {len(parents)} parent(s): a direct push, not a merged pull request")
+    before = api.json(f"repos/{repo}/git/commits/{parents[0]}")["tree"]["sha"]
+    changed = ci_logic_changes(api, repo, before, ev["main_tree"])
+    if changed:
+        ev["ci_logic_changed"] = ", ".join(changed)
+        raise Doubt(f"the merge changes the CI logic ({', '.join(changed)}): "
+                    "its own landing is not decided by it")
 
     pulls = api.json(f"repos/{repo}/commits/{sha}/pulls?per_page=100")
     merged = [p for p in pulls

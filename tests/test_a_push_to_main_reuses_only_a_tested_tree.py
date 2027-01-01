@@ -57,10 +57,64 @@ def _jobs():
     return jobs
 
 
-def _world() -> dict:
+BASE_TREE = "c" * 40
+
+# A file of each guarded path, a product file and a test file, as main had
+# them before the merge; the batch below changes only the last two.
+BASE_FILES = {
+    ".github/workflows/ci.yml": "ci-1",
+    ".github/workflows/tui.yml": "tui-1",
+    ".github/ci/main_reuse.py": "reuse-1",
+    ".github/ci/ci_shards.py": "shards-1",
+    ".github/ci/select_tests.py": "select-1",
+    ".github/ci/always-run.txt": "always-1",
+    ".github/ci_notes/x.py": "notes-1",
+    "delfin/agent/ci_prior_art.py": "prior-1",
+    "delfin/agent/output_guard.py": "guard-1",
+    "delfin/agent/api_client.py": "client-1",
+    "env/reference-environment.lock": "lock-1",
+    "scripts/claims.py": "claims-1",
+    "scripts/license_guard.py": "licence-1",
+    "tests/test_x.py": "test-1",
+    "README.md": "readme-1",
+}
+MAIN_FILES = dict(BASE_FILES, **{"delfin/agent/api_client.py": "client-2", "tests/test_x.py": "test-2"})
+
+
+def _trees(files: dict, root: str) -> dict:
+    """git/trees responses (one level each) for ``files`` (path -> content
+    tag); the root tree gets the sha ``root``, a subtree the hash of what it
+    holds, so equal subtrees have equal shas as in git."""
+    import hashlib
+    docs: dict = {}
+
+    def build(prefix: str, sha: str | None = None) -> str:
+        names = sorted({p[len(prefix):].split("/", 1)[0] for p in files if p.startswith(prefix)})
+        entries = []
+        for name in names:
+            path = prefix + name
+            if path in files:
+                mode, kind = ("100755", "blob") if files[path].endswith("+x") else ("100644", "blob")
+                entries.append({"path": name, "mode": mode, "type": kind,
+                                "sha": hashlib.sha1(files[path].encode()).hexdigest()})
+            else:
+                entries.append({"path": name, "mode": "040000", "type": "tree",
+                                "sha": build(path + "/")})
+        own = sha or hashlib.sha1(repr(entries).encode()).hexdigest()
+        docs[f"repos/{REPO}/git/trees/{own}"] = {"sha": own, "tree": entries, "truncated": False}
+        return own
+
+    build("", root)
+    return docs
+
+
+def _world(base_files: dict = BASE_FILES, main_files: dict = MAIN_FILES) -> dict:
     """path -> response of a green batch landing whose trees agree."""
     jobs = _jobs()
     return {
+        **_trees(base_files, BASE_TREE), **_trees(main_files, TREE),
+        f"repos/{REPO}/git/commits/{BASE}": {
+            "sha": BASE, "tree": {"sha": BASE_TREE}, "parents": [{"sha": "0" * 39 + "9"}]},
         f"repos/{REPO}/git/commits/{MAIN}": {
             "sha": MAIN, "tree": {"sha": TREE}, "parents": [{"sha": BASE}, {"sha": HEAD}]},
         f"repos/{REPO}/commits/{MAIN}/pulls?per_page=100": [{
@@ -277,7 +331,8 @@ def test_a_fork_s_run_on_the_same_head_and_branch_is_not_the_batch_run():
     assert d.full is True, d
 
 
-@pytest.mark.parametrize("broken", ["git/commits/" + MAIN, "/pulls", "/runs?", "/jobs?", "/logs",
+@pytest.mark.parametrize("broken", ["git/commits/" + MAIN, "git/commits/" + BASE, "git/trees/" + BASE_TREE,
+                                    "git/trees/" + TREE, "/pulls", "/runs?", "/jobs?", "/logs",
                                     "git/commits/" + TESTED])
 def test_an_api_failure_at_any_step_runs_the_full_matrix(broken):
     d, api = _decide(broken=broken)
@@ -294,6 +349,163 @@ def test_any_event_but_a_push_to_main_runs_the_full_matrix_without_asking(event,
     d, api = _decide(event=event, ref=ref)
     assert d.full is True, d
     assert api.calls == []
+
+
+# --------------------------------------------------------------------------
+# a merge that changes the CI logic never decides its own landing
+# --------------------------------------------------------------------------
+# The `reuse` job runs on a push to main only, never in a pull request's
+# run: a batch that changes main_reuse.py, ci.yml, or a file either of them
+# runs, would otherwise be judged on its own landing by logic no run has
+# exercised. Such a merge runs the full matrix.
+
+CHANGED = {
+    "ci.yml": {".github/workflows/ci.yml": "ci-2"},
+    "main_reuse.py": {".github/ci/main_reuse.py": "reuse-2"},
+    "a .github/ci script": {".github/ci/ci_shards.py": "shards-2"},
+    "a .github/ci data file": {".github/ci/always-run.txt": "always-2"},
+    "a new .github/ci file": {".github/ci/new_helper.py": "new-1"},
+    "the prior-art module": {"delfin/agent/ci_prior_art.py": "prior-2"},
+    "the output guard pr_hygiene reads": {"delfin/agent/output_guard.py": "guard-2"},
+    "the reference lock": {"env/reference-environment.lock": "lock-2"},
+    "claims.py": {"scripts/claims.py": "claims-2"},
+    "license_guard.py": {"scripts/license_guard.py": "licence-2"},
+    "the executable bit of main_reuse.py": {".github/ci/main_reuse.py": "reuse-1+x"},
+}
+
+
+@pytest.mark.parametrize("case", sorted(CHANGED))
+def test_a_merge_that_changes_the_ci_logic_runs_the_full_matrix(case):
+    d, _ = _decide(_world(main_files=dict(MAIN_FILES, **CHANGED[case])))
+    assert d.full is True, (case, d)
+    assert "CI logic" in d.reason, (case, d)
+    assert d.evidence.get("ci_logic_changed"), d
+
+
+@pytest.mark.parametrize("gone", [".github/ci/always-run.txt", "scripts/claims.py",
+                                  ".github/workflows/ci.yml"])
+def test_a_merge_that_deletes_a_ci_logic_file_runs_the_full_matrix(gone):
+    main_files = {p: v for p, v in MAIN_FILES.items() if p != gone}
+    d, _ = _decide(_world(main_files=main_files))
+    guard = next(g for g in mr.CI_LOGIC_PATHS if gone == g or gone.startswith(g + "/"))
+    assert d.full is True and d.evidence.get("ci_logic_changed") == guard, d
+
+
+def test_a_path_becoming_a_directory_runs_the_full_matrix():
+    main_files = {p: v for p, v in MAIN_FILES.items() if p != "scripts/claims.py"}
+    main_files["scripts/claims.py/inner.py"] = "claims-2"
+    d, _ = _decide(_world(main_files=main_files))
+    assert d.full is True and "CI logic" in d.reason, d
+
+
+@pytest.mark.parametrize("edit", [
+    {".github/workflows/tui.yml": "tui-2"},          # another workflow
+    {".github/ci_notes/x.py": "notes-2"},            # a sibling that only shares the prefix
+    {"README.md": "readme-2"},
+    {"delfin/agent/new_module.py": "new-1"},
+])
+def test_a_change_outside_the_ci_logic_still_reuses(edit):
+    d, _ = _decide(_world(main_files=dict(MAIN_FILES, **edit)))
+    assert d.full is False, (edit, d)
+
+
+def test_the_ci_logic_is_compared_with_the_first_parent_not_the_head():
+    """The batch changed ci.yml on its branch, main had the same change
+    already: nothing of the CI logic differs between main before and after."""
+    base = dict(BASE_FILES, **{".github/workflows/ci.yml": "ci-2"})
+    main = dict(MAIN_FILES, **{".github/workflows/ci.yml": "ci-2"})
+    d, _ = _decide(_world(base_files=base, main_files=main))
+    assert d.full is False, d
+
+
+def test_a_truncated_tree_runs_the_full_matrix():
+    w = _world()
+    w[f"repos/{REPO}/git/trees/{TREE}"]["truncated"] = True
+    d, _ = _decide(w)
+    assert d.full is True, d
+
+
+def test_a_tree_entry_without_its_fields_runs_the_full_matrix():
+    w = _world()
+    for e in w[f"repos/{REPO}/git/trees/{TREE}"]["tree"]:
+        e.pop("sha")
+    d, _ = _decide(w)
+    assert d.full is True, d
+
+
+def test_the_ci_logic_is_checked_before_any_run_is_read():
+    """Cheapest first, and no run, job or log can outweigh it."""
+    d, api = _decide(_world(main_files=dict(MAIN_FILES, **{".github/ci/main_reuse.py": "reuse-2"})))
+    assert d.full is True
+    assert not any("/runs?" in c or "/jobs" in c or "/logs" in c for c in api.calls), api.calls
+
+
+def test_the_guarded_paths_live_in_one_tuple():
+    assert isinstance(mr.CI_LOGIC_PATHS, tuple) and mr.CI_LOGIC_PATHS
+    assert ".github/workflows/ci.yml" in mr.CI_LOGIC_PATHS
+    assert ".github/ci" in mr.CI_LOGIC_PATHS        # main_reuse.py itself and every script beside it
+    assert mr.WORKFLOW in mr.CI_LOGIC_PATHS
+    assert len(set(mr.CI_LOGIC_PATHS)) == len(mr.CI_LOGIC_PATHS)
+    for p in mr.CI_LOGIC_PATHS:
+        assert p == p.strip("/") and (ROOT / p).exists(), p
+
+
+def _covered(path: str) -> bool:
+    return any(path == g or path.startswith(g + "/") for g in mr.CI_LOGIC_PATHS)
+
+
+def _named_by_ci_yml() -> set[str]:
+    """Every repository file a ci.yml step runs, installs from or checks out
+    by name. Test files are left out: they are what the batch run tested."""
+    import re
+    names: set[str] = set()
+
+    def texts(obj):
+        if isinstance(obj, dict):
+            for v in obj.values():
+                yield from texts(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                yield from texts(v)
+        elif isinstance(obj, str):
+            yield obj
+
+    for job in JOBS.values():
+        for step in job.get("steps", []):
+            for text in texts({k: step.get(k) for k in ("run", "with", "env")}):
+                for tok in re.findall(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*", text):
+                    tok = tok.strip("/")
+                    if "/" in tok and (ROOT / tok).is_file() and not tok.startswith("tests/"):
+                        names.add(tok)
+    return names
+
+
+def _imported_by_ci_scripts() -> set[str]:
+    """Repository modules the .github/ci scripts import (one level)."""
+    import ast
+    found: set[str] = set()
+    for script in sorted((ROOT / ".github" / "ci").glob("*.py")):
+        for node in ast.walk(ast.parse(script.read_text(encoding="utf-8"))):
+            mods = []
+            if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                mods = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            for mod in mods:
+                rel = mod.replace(".", "/")
+                for cand in (f"{rel}.py", f".github/ci/{rel}.py", f"{rel}/__init__.py"):
+                    if (ROOT / cand).is_file() and not cand.endswith("__init__.py"):
+                        found.add(cand)
+    return found
+
+
+def test_every_file_ci_yml_runs_or_its_scripts_import_is_guarded():
+    named = _named_by_ci_yml()
+    assert ".github/ci/main_reuse.py" in named and "scripts/license_guard.py" in named
+    imported = _imported_by_ci_scripts()
+    assert "delfin/agent/ci_prior_art.py" in imported
+    missing = sorted(p for p in named | imported if not _covered(p))
+    assert not missing, f"add to main_reuse.CI_LOGIC_PATHS: {missing}"
 
 
 # --------------------------------------------------------------------------
