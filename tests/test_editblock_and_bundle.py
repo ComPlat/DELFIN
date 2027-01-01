@@ -1,4 +1,4 @@
-"""Tests for the Aider-style editblock fallback, the project_dev bundle
+"""Tests for the fuzzy editblock fallback, the project_dev bundle
 tool, and bash output smart-truncation.
 
 Covers:

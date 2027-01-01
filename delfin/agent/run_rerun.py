@@ -65,8 +65,6 @@ DEFAULT_TOLERANCE_HA = 1e-6
 
 _FINAL_ENERGY = re.compile(
     r"FINAL SINGLE POINT ENERGY\s+(-?\d+\.\d+)", re.IGNORECASE)
-_ORCA_VERSION = re.compile(
-    r"Program Version\s+(\d+\.\d+\.\d+)", re.IGNORECASE)
 
 
 @dataclass
@@ -132,13 +130,16 @@ def final_energy(text: str) -> Optional[float]:
 
 
 def engine_version(text: str) -> str:
-    m = _ORCA_VERSION.search(text or "")
-    return m.group(1) if m else ""
+    """The ORCA version *text* states ("6.1.1"), "" when none: the one
+    header reader, :func:`delfin.orca_knowledge.versions.banner_text`."""
+    from delfin.orca_knowledge.versions import banner_text
+
+    return banner_text(text, patch_required=True)
 
 
 def _executable(name: str = "orca") -> str:
     try:
-        from delfin.utils import find_tool_executable
+        from delfin.qm_runtime import find_tool_executable
         return str(find_tool_executable(name) or "")
     except Exception:                                   # noqa: BLE001
         return str(shutil.which(name) or "")

@@ -59,8 +59,8 @@ from delfin.mlp_tools.orca_mlips import ext_params_for
 __all__ = [
     'GEOMETRY_KINDS', 'ISSUE_METALS', 'FinalInput', 'PreoptInputs',
     'MlipSolvent', 'Verdict', 'alpb_stand_in', 'build_inputs', 'check',
-    'mlip_solvent', 'preview_text', 'provenance', 'read_final_input',
-    'xtb_solvent',
+    'element_message', 'mlip_solvent', 'mlip_solvent_for', 'preview_text',
+    'provenance', 'read_final_input', 'uncovered_elements', 'xtb_solvent',
 ]
 
 #: Where the uncovered-metal limitation is tracked, quoted in the reason a
@@ -425,17 +425,43 @@ def mlip_solvent(parsed: 'FinalInput', xtb_cmd: Optional[str] = None,
     refused: the DFT job keeps its solvent either way, and the MLIP geometry
     is only a starting point.
     """
-    orca = parsed.orca_solvent or None
+    return mlip_solvent_for(
+        parsed.orca_solvent, xtb_cmd, xtb_known=xtb_known,
+        solvation=parsed.solvation,
+    )
+
+
+def mlip_solvent_for(orca_solvent: Optional[str],
+                     xtb_cmd: Optional[str] = None, *, xtb_known: bool = True,
+                     solvation: Optional[str] = None,
+                     whole_job: bool = False) -> MlipSolvent:
+    """The MLIP solvent for one ORCA solvent name, with *xtb_cmd* as the xtb found.
+
+    The name-based form of :func:`mlip_solvent`, for a caller that holds a
+    solvent name but no parsed input: a job that runs *entirely* on the MLIP
+    (`!ExtOpt` with a `%method ProgExt`) has no DFT part left, so its
+    warnings must not promise that "the DFT job keeps" the solvent.
+    ``whole_job=True`` words them for that case and changes nothing else;
+    ``solvation`` is only read to spell the ORCA solvent in a warning.
+    """
+    orca = orca_solvent or None
     wanted = xtb_solvent(orca) if orca else None
     warnings: list = []
     stand_in_text = None
-    dft = f'{parsed.solvation}({orca})' if parsed.solvation and orca else orca
+    dft = f'{solvation}({orca})' if solvation and orca else orca
     if orca and wanted is None:
-        warnings.append(
-            f'ORCA solvent {orca!r} has no xtb ALPB equivalent, so the MLIP '
-            f'part runs without solvent while the DFT job keeps {dft}. The '
-            f'geometry is then from the gas phase.'
-        )
+        if whole_job:
+            warnings.append(
+                f'ORCA solvent {orca!r} has no xtb ALPB equivalent, so the '
+                f'MLIP job runs without solvent. Every energy and gradient '
+                f'in it is then from the gas phase.'
+            )
+        else:
+            warnings.append(
+                f'ORCA solvent {orca!r} has no xtb ALPB equivalent, so the MLIP '
+                f'part runs without solvent while the DFT job keeps {dft}. The '
+                f'geometry is then from the gas phase.'
+            )
     missing = bool(wanted) and xtb_known and not _xtb_usable(xtb_cmd)
     # A stand-in only where ALPB actually runs: in the gas phase there is
     # no liquid to substitute.
@@ -444,18 +470,27 @@ def mlip_solvent(parsed: 'FinalInput', xtb_cmd: Optional[str] = None,
         liquid, xtb_name = pair
         stand_in_text = (
             f'ALPB has no {orca} ({liquid}); the MLIP runs with '
-            f'{_xtb_label(xtb_name)} as an approximation. The DFT job keeps '
-            f'{dft}.'
+            f'{_xtb_label(xtb_name)} as an approximation.'
         )
+        if not whole_job:
+            stand_in_text = f'{stand_in_text} The DFT job keeps {dft}.'
         warnings.append(stand_in_text)
     if missing:
-        warnings.append(
-            f'xtb not found: the input\'s solvent {orca} needs ALPB('
-            f'{_xtb_label(wanted)}) from xtb, so the MLIP pre-optimisation '
-            f'runs in the GAS PHASE. The DFT job keeps {dft}. To run the MLIP '
-            f'in solvent: Settings \u2192 qm_tools \u2192 install xtb, then '
-            f'tick the box again.'
-        )
+        if whole_job:
+            warnings.append(
+                f'xtb not found: solvent {orca} needs ALPB('
+                f'{_xtb_label(wanted)}) from xtb, so the MLIP job runs in the '
+                f'GAS PHASE. To run the MLIP in solvent: Settings \u2192 '
+                f'qm_tools \u2192 install xtb, then choose the MLIP level again.'
+            )
+        else:
+            warnings.append(
+                f'xtb not found: the input\'s solvent {orca} needs ALPB('
+                f'{_xtb_label(wanted)}) from xtb, so the MLIP pre-optimisation '
+                f'runs in the GAS PHASE. The DFT job keeps {dft}. To run the MLIP '
+                f'in solvent: Settings \u2192 qm_tools \u2192 install xtb, then '
+                f'tick the box again.'
+            )
     return MlipSolvent(
         orca_solvent=orca, wanted=wanted,
         alpb=None if missing else wanted,
@@ -521,6 +556,52 @@ def _elements_of(text: str) -> list:
     return found
 
 
+def uncovered_elements(elements: Optional[Sequence[str]],
+                       backend: str = 'aimnet2') -> list:
+    """The elements of *elements* that *backend* was never trained on, in order.
+
+    Compared case-insensitively after normalising each symbol to ``Cl``-form,
+    so ``'cl'`` and ``'CL'`` are both chlorine.  An empty list when the
+    backend publishes no element list (it then claims no scope) or when
+    nothing was given.
+    """
+    covered = registry.get_backend(backend).elements
+    given = [e for e in (elements or []) if e]
+    if covered is None or not given:
+        return []
+    allowed_up = {e.upper() for e in covered}
+    uncovered: list = []
+    for element in given:
+        symbol = str(element).strip()
+        normalised = symbol[:1].upper() + symbol[1:].lower()
+        if normalised.upper() not in allowed_up and symbol not in uncovered:
+            uncovered.append(symbol)
+    return uncovered
+
+
+def element_message(backend: str, uncovered: Sequence[str], *,
+                    whole_job: bool = False) -> str:
+    """Why a molecule holding *uncovered* cannot run on *backend*.
+
+    ``whole_job=True`` words it for a job that runs *entirely* on the MLIP:
+    a pre-optimisation merely loses its starting geometry, an all-MLIP job
+    has no other method left to fall back on.
+    """
+    metals = f'Metal complexes need UMA, see {ISSUE_METALS}'
+    names = ', '.join(uncovered)
+    if whole_job:
+        return (
+            f'{backend} is not trained on {names}, so an all-MLIP job has no '
+            f'energy or gradient for '
+            f'{"them" if len(uncovered) > 1 else "it"} at all. {metals}'
+        )
+    return (
+        f'{backend} is not trained on {names}; the '
+        f'MLIP step has no energy for {"them" if len(uncovered) > 1 else "it"}. '
+        f'{metals}'
+    )
+
+
 def check(
     parsed: FinalInput,
     elements: Optional[Sequence[str]] = None,
@@ -555,23 +636,9 @@ def check(
             f'this step covers {", ".join(sorted(GEOMETRY_KINDS))}.'
         )
 
-    spec = registry.get_backend(backend)
-    covered = spec.elements
-    given = [e for e in (elements or []) if e]
-    if covered is not None and given:
-        allowed_up = {e.upper() for e in covered}
-        uncovered: list = []
-        for element in given:
-            symbol = str(element).strip()
-            normalised = symbol[:1].upper() + symbol[1:].lower()
-            if normalised.upper() not in allowed_up and symbol not in uncovered:
-                uncovered.append(symbol)
-        if uncovered:
-            reasons.append(
-                f'{backend} is not trained on {", ".join(uncovered)}; the '
-                f'MLIP step has no energy for {"them" if len(uncovered) > 1 else "it"}. '
-                f'Metal complexes need UMA, see {ISSUE_METALS}'
-            )
+    uncovered = uncovered_elements(elements, backend)
+    if uncovered:
+        reasons.append(element_message(backend, uncovered))
 
     if parsed.mult is not None and parsed.mult > 1:
         warnings.append(

@@ -21,6 +21,8 @@ from . import state_file as _state_file
 from .state_paths import state_root
 from typing import Any
 
+from delfin.common.paths import contained_path, is_within_or_unknown
+
 from . import german as _german
 from . import safe_git
 
@@ -122,22 +124,12 @@ def _atomic_write(path: Path, text: str) -> None:
 
     Memory files are rewritten on every recall, and a dashboard session and
     a CLI session can share one repo: a plain ``write_text`` truncates first,
-    so a reader racing the writer would observe an empty or torn file."""
-    import tempfile
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-        _set_file_perms(path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    so a reader racing the writer would observe an empty or torn file.
+    The rename is the keeper's (``state_file.write_bytes_atomic``);
+    ``mode_best_effort`` + ``chmod_after`` keep the best-effort 0600 this
+    set by hand."""
+    _state_file.write_bytes_atomic(path, text.encode("utf-8"),
+                                   mode_best_effort=True, chmod_after=0o600)
 
 
 # Frontmatter fields the store owns and rewrites itself; anything else found
@@ -344,19 +336,23 @@ def save_memory(
 ) -> int:
     """Append a memory fact. Returns the index of the new fact.
 
+    Scrubbed by ``memory_guard.scrub_for_keeping``, the KEEPING gate every store
+    uses; a scrub that cannot certify it REFUSES the write. On the base, one
+    shape pass raising wrote the planted token to disk.
+
     A fact whose ``source`` is not the user (the distill pass writes
-    "auto-distill" here when it has no repository) is refused with
-    ``MemoryRefused`` when it carries an instruction channel, as in
-    ``save_typed_memory``."""
+    "auto-distill" here) is refused with ``MemoryRefused`` when it carries an
+    instruction channel, as in ``save_typed_memory``."""
     if str(source or "user").strip().lower() != "user":
         reasons = memory_instruction_refusals(text)
         if reasons:
             raise MemoryRefused(reasons)
     p = path or _DEFAULT_PATH
+    stored_text = scrub_for_keeping(text, store=p).strip()
     data, moved = _read_for_write(p)
     facts = data.get("facts", [])
     facts.append({
-        "text": _without_secrets(text).strip(),
+        "text": stored_text,
         "source": source,
         "created_at": time.time(),
     })
@@ -716,23 +712,20 @@ def register_office_workspace(path: Path | str) -> None:
 
 
 def is_office_workspace(path: Path | str) -> bool:
-    """True when ``path`` is a registered office folder or lies inside one."""
-    try:
-        target = Path(path).expanduser().resolve()
-    except OSError:
-        return False
+    """True when ``path`` is a registered office folder or lies inside one.
+
+    Inside REFUSES here (a checkout's hooks are ineligible, a memory is
+    filed in the office domain whatever the write asked for), so a path
+    whose place cannot be told (a link loop, a component past PATH_MAX or
+    behind EACCES) counts as inside a registered folder. A registered
+    folder that is no reachable directory any more (removed, behind EACCES,
+    a stale mount) is skipped: nothing can be worked on inside it, and
+    counting it would make every folder an office folder."""
+    target = Path(path).expanduser()
     with _OFFICE_WS_LOCK:
         known = set(_load_office_workspaces())
-    for entry in known:
-        try:
-            root = Path(entry)
-            if target == root:
-                return True
-            target.relative_to(root)
-            return True
-        except (OSError, ValueError):
-            continue
-    return False
+    return any(os.path.isdir(entry) and is_within_or_unknown(target, entry)
+               for entry in known)
 
 
 def _spec_memory_domain(role_id: str) -> str:
@@ -838,9 +831,10 @@ def filter_memory_index(
                 survivors += 1
             continue
         rel = match.group(1).strip()
+        target = contained_path(memory_dir, rel)
+        if target is None:
+            continue
         try:
-            target = (memory_dir / rel).resolve()
-            target.relative_to(Path(memory_dir).resolve())
             text = target.read_text(encoding="utf-8", errors="replace")
         except (OSError, ValueError):
             continue
@@ -1218,13 +1212,9 @@ def save_typed_memory(text: str, **kwargs):
     use (bash_jobs.cross_process_lock): bounded, and it proceeds unlocked
     after its deadline rather than holding a turn hostage.
     """
-    # A memory is read back into every later session's prompt, in every
-    # project for the user-wide store, and sent to whichever provider that
-    # session uses. A key pasted into a chat and distilled, or a token the
-    # model was steered into remember(), must not travel that far.
-    text = _without_secrets(text)
+    text = scrub_for_keeping(text, store="typed memory")
     if kwargs.get("title"):
-        kwargs["title"] = _without_secrets(kwargs["title"])
+        kwargs["title"] = scrub_for_keeping(kwargs["title"], store="typed memory")
     # A note the model wrote may not carry an instruction channel. Checked
     # here, in front of every agent-sourced writer (the remember tool, the
     # distill pass), so a write path added later is covered too. The
@@ -1266,6 +1256,12 @@ def _delfin_plans_dir(repo_root: Path) -> Path:
 # Old callers/tests keep working.
 _claude_memory_dir = _delfin_memory_dir
 _claude_plans_dir = _delfin_plans_dir
+
+# The memory BOUNDARY lives in ``memory_guard`` (the guard that KEEPS a text,
+# beside the one that passes it on), re-exported so a caller catches ONE refusal.
+from .memory_guard import (ForgetResult, MemoryUnscannable,  # noqa: E402
+                           delete_in_every_store, forget_typed_memory,
+                           match_record, scrub_for_keeping)
 
 
 def list_plans(repo_root: Path | str) -> list[dict]:
@@ -1816,21 +1812,14 @@ def delete_typed_memory(
     ``"all"`` tries the project store first, then the global one.
     Returns the deleted path, or None if not found."""
     if scope == "all":
-        return (delete_typed_memory(repo_root, name_or_file, scope="project")
-                or delete_typed_memory(repo_root, name_or_file, scope="user"))
+        return delete_in_every_store(delete_typed_memory, repo_root,
+                                     name_or_file)
     scope = "user" if scope == "user" else "project"
     target = (name_or_file or "").strip().lower()
     if not target:
         return None
     memory_dir = _memory_dir_for_scope(repo_root, scope)
-    match = None
-    for rec in list_typed_memories(repo_root, scope=scope):
-        if (rec["file"].lower() == target
-                or rec["file"].lower() == target + ".md"
-                or rec["name"].lower() == target
-                or rec["name"].lower() == target.removesuffix(".md")):
-            match = rec
-            break
+    match = match_record(list_typed_memories(repo_root, scope=scope), target)
     if match is None:
         return None
     p = Path(match["path"])
@@ -1955,11 +1944,9 @@ def record_memory_recall(
     except OSError:
         return 0
     for fname in wanted:
-        try:
-            p = (resolved_memory_dir / fname).resolve()
-            p.relative_to(resolved_memory_dir)
-        except (OSError, ValueError):
+        if contained_path(resolved_memory_dir, fname) is None:
             continue
+        p = (resolved_memory_dir / fname).resolve()
         if not p.is_file():
             continue
         try:
@@ -2032,11 +2019,9 @@ def record_stale_hits(
     except OSError:
         return 0
     for fname in wanted:
-        try:
-            p = (resolved_memory_dir / fname).resolve()
-            p.relative_to(resolved_memory_dir)
-        except (OSError, ValueError):
+        if contained_path(resolved_memory_dir, fname) is None:
             continue
+        p = (resolved_memory_dir / fname).resolve()
         if not p.is_file():
             continue
         try:
@@ -2242,7 +2227,15 @@ def collect_reference_anchors(
         except OSError:
             continue
         if 1 <= line_no <= len(lines):
-            anchor = lines[line_no - 1].strip()[:_ANCHOR_MAX_CHARS]
+            # Scrubbed WHOLE, then cut: a cut first can split a held key
+            # with no prefix, so the exact-value pass no longer matches it
+            # and the first part of the key is kept. A line the scrub
+            # changed gives no anchor: the placeholder never occurs in the
+            # file, so the drift check would report it moved for good.
+            line = lines[line_no - 1].strip()
+            if scrub_for_keeping(line, store="anchors") != line:
+                continue
+            anchor = line[:_ANCHOR_MAX_CHARS]
             if anchor:
                 anchors[ref] = anchor
     return anchors

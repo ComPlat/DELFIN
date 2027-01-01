@@ -247,9 +247,15 @@ def test_a_second_ending_after_the_same_boot_is_not_resumed_again(waves, monkeyp
     assert resumed_pid != before, "the case's premise: the member was resumed"
 
     # Killed again, writing nothing: the log is untouched, so it is still
-    # older than the boot, and the member is gone.
+    # older than the boot, and the member is gone. The stand-in lives ~25 ms,
+    # so it may have ended and been reaped before the kill (measured on CI,
+    # run 52933911777: ProcessLookupError). Gone either way; the
+    # ``_log_before_boot`` below removes whatever it wrote.
     import signal
-    os.kill(int(resumed_pid), signal.SIGKILL)
+    try:
+        os.kill(int(resumed_pid), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     deadline = time.time() + 30
     while time.time() < deadline and wave.alive(resumed_pid):
         time.sleep(0.05)
@@ -386,6 +392,32 @@ def test_a_held_member_is_left_to_the_person_holding_it(waves, monkeypatch):
     did = guard.tick()
     assert not [r for r in did.get("reboot_resumes") or [] if r.get("id") == "arm"], did
     assert wave.load_state("rb5")["agents"]["arm"]["pid"] == before
+
+
+def test_a_lander_held_on_its_self_check_is_left_to_the_person_holding_it(
+        waves, monkeypatch):
+    """The land stage's own hold marker (``<tid>.held``) is a person's hold.
+
+    A lander held past its deadline has been reported to a person
+    (``land_hold``); a host reboot must not resume it out from under that
+    decision. The marker is in ``wave.HOLD_MARKERS``, so the same reboot gate
+    that skips ``endpoint_failed`` skips it -- and the member is not started
+    again in this boot.
+
+    RED on origin/main (no such marker in ``HOLD_MARKERS``) and RED on this
+    branch before the fix, where the new ``.held`` marker was in neither
+    ``HOLD_MARKERS`` nor the stall reader's tuple.
+    """
+    before = _started_and_ended(waves, "rb7")
+    _log_before_boot(waves, "rb7")
+    (wave.run_dir("rb7") / "arm.held").write_text(
+        '{"since": 1, "kind": "findings", "key": "k", "escalated": null}\n')
+    _booted(monkeypatch, 10)
+    did = guard.tick()
+    assert not [r for r in did.get("reboot_resumes") or [] if r.get("id") == "arm"], did
+    assert wave.load_state("rb7")["agents"]["arm"]["pid"] == before
+    assert not _events("rb7", "resumed_after_reboot")
+    assert "held" in wave.HOLD_MARKERS
 
 
 def test_the_run_of_another_tool_is_not_this_ticks_to_resume(waves, monkeypatch):

@@ -174,6 +174,19 @@ _SUM3_REPORT = 348.0     # deg -- surface (informational) below the hard flag
 # margin below the clean floor (silent on clean) while firing on a genuinely flattened amine.
 _OOP_MIN_DEG = 45.0      # deg -- FLAG a 4-coordinate sp3 N whose metal out-of-plane elevation is BELOW this
 
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_SUM3_THR = _ct_table("find_lone_pair_coordination._SUM3_THR", _SUM3_THR,
+                      generator=None, source="CSD-legacy",
+                      what="sum-of-three-angles pyramidal flag threshold (deg)")
+_SUM3_REPORT = _ct_table("find_lone_pair_coordination._SUM3_REPORT", _SUM3_REPORT,
+                         generator=None, source="CSD-legacy",
+                         what="sum-of-three-angles informational surface (deg)")
+_OOP_MIN_DEG = _ct_table("find_lone_pair_coordination._OOP_MIN_DEG", _OOP_MIN_DEG,
+                         generator=None, source="CSD-legacy",
+                         what="metal out-of-plane elevation flag threshold (deg)")
+
 _SEV_SCALE = 10.0        # severity = (distance past threshold) / this  (sum3 THR+10 -> sev 1.0)
 
 # Geometric bond-order gates (fractions of the covalent-radius sum):
@@ -460,7 +473,29 @@ def _percentile(sorted_vals: List[float], q: float) -> Optional[float]:
     return sorted_vals[lo] * (1 - (pos - lo)) + sorted_vals[hi] * (pos - lo)
 
 
-def calibrate(clean_dir: Path, sample: int, seed: int) -> Dict:
+def _slot_files_from_calibration(reliable: List[float], source: str = "corpus") -> Dict[str, str]:
+    """The register override files a calibration run writes, by file name.
+
+    Only ``_SUM3_THR`` is measured here: the p99.9 of the XRD-reliable
+    thioether basis. The shipped default adds O-flattening headroom on top
+    of that percentile, so the written value is the measured basis to review
+    before installing, not a drop-in copy of the default. ``_OOP_MIN_DEG``
+    is a margin below the clean floor, not a percentile, and gets no file.
+    """
+    p999 = _percentile(sorted(reliable), 99.9)
+    if p999 is None:
+        return {}
+    return {
+        "find_lone_pair_coordination._SUM3_THR.tsv":
+            f"# source: {source}\n"
+            "# measured p99.9 of the reliable thioether basis; the shipped default adds\n"
+            "# O-flattening headroom on top -- review before installing\n"
+            f"value\t{p999:.1f}\n",
+    }
+
+
+def calibrate(clean_dir: Path, sample: int, seed: int, tsv_out: Optional[Path] = None,
+              source: Optional[str] = None) -> Dict:
     """Scan clean-CCDC frame-0 geometries; collect sum3 per DONOR CLASS + theta_M for 4-coord N.  The
     threshold is baked from the reliable FIREABLE population (thioether S/Se/Te on directional metals);
     water is reported with the riding-H caveat; ethers / ionic-metal donors are report-only."""
@@ -518,6 +553,14 @@ def calibrate(clean_dir: Path, sample: int, seed: int) -> Dict:
     reliable = sorted(buckets["thioether_dir"])                   # the XRD-reliable FIREABLE basis
     n_fire_rel = sum(1 for v in reliable if v > _SUM3_THR)
     n_fire_theta = sum(1 for v in theta_dir if v < _OOP_MIN_DEG)
+    if tsv_out is not None:
+        # The slot's generator: one override file per slot, in the shape
+        # table() reads (a scalar slot: one ``value`` row).
+        tsv_out.mkdir(parents=True, exist_ok=True)
+        label = source or f"measured on {n_files} files"
+        for fname, text in _slot_files_from_calibration(reliable, label).items():
+            (tsv_out / fname).write_text(text, encoding="utf-8")
+            print(f"wrote {tsv_out / fname}")
     return {
         "n_frames": n_frames, "n_files": n_files, "buckets": buckets, "reliable": reliable,
         "theta_dir": theta_dir, "n_fire_reliable": n_fire_rel, "n_fire_theta": n_fire_theta,
@@ -547,10 +590,17 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--frame", type=int, default=0, help="analyze: which frame (default 0)")
     ap.add_argument("--all-frames", action="store_true", help="analyze: scan every frame, report worst")
+    ap.add_argument("--tsv-out", default=None,
+                    help="calibrate: also write the register override file(s) into this folder "
+                         "(crystal-tables embedded/ shape)")
+    ap.add_argument("--source-label", default=None,
+                    help="calibrate --tsv-out: the corpus the file says it was measured on")
     args = ap.parse_args()
 
     if args.calibrate:
-        cal = calibrate(Path(args.target), args.sample, args.seed)
+        cal = calibrate(Path(args.target), args.sample, args.seed,
+                        tsv_out=Path(args.tsv_out) if args.tsv_out else None,
+                        source=args.source_label)
         b = cal["buckets"]
         print(f"[calibrate] files={cal['n_files']}  frames={cal['n_frames']}   "
               f"(baked _SUM3_THR={_SUM3_THR}, _OOP_MIN_DEG={_OOP_MIN_DEG})")

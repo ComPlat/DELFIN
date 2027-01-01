@@ -739,8 +739,8 @@ def _trust(ctx, args: str) -> CommandResult:
 
     Trusting a digest nobody has read is not consent, so the bare command
     only ever SHOWS. The grant still goes through hooks_editor /
-    mcp_editor / skills, the thin wrappers an existing test enumerates as
-    the only call sites of `workspace_trust.trust_workspace`; this
+    mcp_editor / skills / slash_commands / notify, the thin wrappers an
+    existing test enumerates as the only call sites of `workspace_trust.trust_workspace`; this
     command types the user's decision into them and adds no other. Naming a
     remedy the terminal cannot reach was the older failure: the text said
     "the hooks / MCP editors" and nothing here could open either.
@@ -751,8 +751,8 @@ def _trust(ctx, args: str) -> CommandResult:
         return _trust_change(ctx, action, kind)
     if action:
         return CommandResult(output=(
-            "usage: /trust  |  /trust grant hooks|mcp|skills|commands  |  "
-            "/trust revoke hooks|mcp|skills|commands"))
+            "usage: /trust  |  /trust grant hooks|mcp|skills|commands|webhook  |  "
+            "/trust revoke hooks|mcp|skills|commands|webhook"))
     try:
         from . import workspace_trust
         notices = workspace_trust.pending_notices(ctx.workspace)
@@ -761,7 +761,7 @@ def _trust(ctx, args: str) -> CommandResult:
         body = "\n".join(f"  {n}" for n in notices)
         return CommandResult(output=(
             f"{body}\n"
-            "  /trust grant hooks | mcp | skills | commands — only you can, "
+            "  /trust grant hooks | mcp | skills | commands | webhook — only you can, "
             "and only for what is listed above."))
     except Exception as exc:
         return CommandResult(output=f"trust state unavailable ({exc})")
@@ -782,9 +782,11 @@ def _trust_change(ctx, action: str, kind: str) -> CommandResult:
             from . import skills as editor
         elif kind == "commands":
             from . import slash_commands as editor
+        elif kind == "webhook":
+            from . import notify as editor
         else:
             return CommandResult(output=
-                                 "/trust grant|revoke hooks|mcp|skills|commands")
+                                 "/trust grant|revoke hooks|mcp|skills|commands|webhook")
     except Exception as exc:
         return CommandResult(output=f"{kind} trust is unavailable here ({exc})")
     try:
@@ -1057,24 +1059,21 @@ def _memories(ctx, args: str) -> CommandResult:
 
 
 def _forget(ctx, args: str) -> CommandResult:
-    """Delete one memory, by name.
+    """Delete one memory, by name, from every store that holds it.
 
-    Both stores are searched and the deletion is reported with the path
-    it removed: a "done" that names nothing cannot be told apart from a
-    no-op, and this one deletes a file.
+    The deletion is reported with the path it removed AND with what certified
+    it: a "done" that names nothing cannot be told apart from a no-op, this one
+    deletes a file, and an unverified removal may leave a recalled copy.
     """
     name = args.strip()
     if not name:
         return CommandResult(output="usage: /forget <name>  (see /memories)")
     try:
-        from .memory_store import delete_typed_memory
-        path = delete_typed_memory(ctx.workspace, name, scope="all")
+        from .memory_guard import forget_typed_memory
+        result = forget_typed_memory(ctx.workspace, name, scope="all")
     except Exception as exc:
         return CommandResult(output=f"could not delete: {exc}")
-    if path is None:
-        return CommandResult(output=(
-            f"no memory named {name!r} — /memories lists them"))
-    return CommandResult(output=f"deleted {name} → {path}")
+    return CommandResult(output=result.describe())
 
 
 def _undo(ctx, _args: str) -> CommandResult:

@@ -73,7 +73,8 @@ PIN = ROOT / "tests" / "fixtures" / "fail_open_census.json"
 _EXTRA = (
     "api_client", "safe_git", "web_tools", "egress_proxy", "output_guard",
     "credentials", "workspace_trust", "scrub", "watcher_floor",
-    "shell_sandbox", "transport_retry",
+    "shell_sandbox", "transport_retry", "local_tools/code_language",
+    "local_tools/write_notes", "round_compaction",
 )
 
 #: The swarm's own decision modules.

@@ -13,7 +13,7 @@ name: Dependency audit
 # on main's commit status, and it turns green by upgrading or by recording a
 # decision in .github/ci/audit-ignore.txt.
 #
-# What is audited: the closure pip resolves for `.[agent,docs]` into an
+# What is audited: the closure pip resolves for `.[full]` into an
 # empty environment (.github/ci/audit_closure.py), i.e. what a user installs.
 # Not the runner's interpreter: on 2026-10-15 the old job's only finding
 # was the hosted Python's own setuptools 79.0.1 (PYSEC-2026-3447), which no
@@ -25,6 +25,10 @@ on:
     - cron: "41 3 * * *"
   workflow_dispatch:
   pull_request:
+    # As in ci.yml: no work on a draft (the jobs' `if:` below), and
+    # ready_for_review starts the run the moment it is marked ready. A
+    # draft cannot be merged, so nothing that merges skips this.
+    types: [opened, synchronize, reopened, ready_for_review]
     # A change to the audit itself is tested by running it.
     paths:
       - ".github/workflows/audit.yml"
@@ -42,6 +46,8 @@ permissions:
 jobs:
   audit:
     name: dependency audit
+    # Not on a draft (see the pull_request trigger above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -67,7 +73,7 @@ jobs:
         # expected names refuse an empty or truncated closure, which
         # pip-audit would report as "No known vulnerabilities found".
         run: |
-          pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/resolved.json" ".[agent,docs]"
+          pip install --dry-run --ignore-installed --quiet --report "$RUNNER_TEMP/resolved.json" ".[full]"
           python .github/ci/audit_closure.py "$RUNNER_TEMP/resolved.json" \
             --minimum 50 --expect numpy --expect rdkit > "$RUNNER_TEMP/closure.txt"
           echo "closure: $(wc -l < "$RUNNER_TEMP/closure.txt") distributions"

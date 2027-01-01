@@ -204,14 +204,26 @@ def test_dashboard_and_control_call_the_same_build_with_the_same_settings(monkey
 
 def test_control_accepts_mace_and_the_pipeline_builds_with_it(tmp_path, monkeypatch):
     from delfin.common.control_validator import _as_smiles_converter
-    from delfin.define import TEMPLATE
+    from delfin.define import OLD_TEMPLATE, TEMPLATE
     from delfin.workflows import pipeline
 
     assert _as_smiles_converter("mace") == "MACE"
-    from delfin.common.control_validator import SMILES_CONVERTER_MODES
+    from delfin.common.control_validator import SMILES_CONVERTER_MODES, SMILES_CONVERTER_ROUTES
 
-    # The template offers exactly the one list (and so MACE among it).
-    assert "smiles_converter=[" + "|".join(SMILES_CONVERTER_MODES) + "]" in TEMPLATE
+    # ETKDG (the organic conformer ensemble) is offered by the Submit tab and
+    # accepted by the key; the CONTROL templates' choice lines are kept as
+    # they were (their layout is the maintainers' decision), so it is not
+    # written there.
+    in_templates = tuple(m for m in SMILES_CONVERTER_MODES if m != "ETKDG")
+    # The old head offers exactly the one list (and so MACE among it) ...
+    assert "smiles_converter=[" + "|".join(in_templates) + "]" in OLD_TEMPLATE
+    # ... the shipped head (23.12.2026) every constructor plus the two routes
+    # AUTO and BEST, each once -- MACE among them.
+    line = next(l for l in TEMPLATE.splitlines() if l.startswith("smiles_converter="))
+    offered = line.split("=", 1)[1].strip("[]").split("|")
+    assert len(offered) == len(set(offered))
+    assert set(offered) == set(in_templates) | set(SMILES_CONVERTER_ROUTES)
+    assert "MACE" in offered
     assert pipeline._resolve_smiles_converter({"smiles_converter": "MACE"}) == "MACE"
 
     calls = []

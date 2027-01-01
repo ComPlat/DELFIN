@@ -83,6 +83,10 @@ _GATE_V2_DONOR_HIGH: Dict[str, float] = {
 _GATE_V2_DONOR_LOW_MULTIBOND: Dict[str, float] = {
     "O": 0.70, "N": 0.72, "S": 0.72, "C": 0.70, "Se": 0.72,
 }
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml)
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+_GATE_V2_DONOR_HIGH = _ct_table("pre_uff_snap._GATE_V2_DONOR_HIGH", _GATE_V2_DONOR_HIGH, generator=None, source="CSD-legacy", what="relaxed upper bound per donor")
+_GATE_V2_DONOR_LOW_MULTIBOND = _ct_table("pre_uff_snap._GATE_V2_DONOR_LOW_MULTIBOND", _GATE_V2_DONOR_LOW_MULTIBOND, generator=None, source="CSD-legacy", what="relaxed lower bound, multibond")
 
 
 def _cn5_enum_complete_enabled() -> bool:

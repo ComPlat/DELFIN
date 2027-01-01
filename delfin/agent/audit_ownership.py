@@ -32,6 +32,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from delfin.common.paths import is_within_or_unknown
+
 from . import trust_store
 
 
@@ -40,8 +42,11 @@ def _real(path: Path) -> str:
 
 
 def _inside(path: Path, root: Path) -> bool:
-    p, r = _real(path), _real(root)
-    return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
+    # Inside means REFUSE here, so the one check's safe answer (False for
+    # what it cannot answer) is the unsafe one: a log path whose place
+    # cannot be told (a link loop, a NUL byte, a component past PATH_MAX
+    # or behind EACCES) counts as inside and the write is refused.
+    return is_within_or_unknown(path, root)
 
 
 def refusal_note(log_path: Path) -> Optional[str]:

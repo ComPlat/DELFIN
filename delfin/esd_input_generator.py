@@ -16,7 +16,8 @@ from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
-from delfin.utils import resolve_level_of_theory
+from delfin.common.orca_input import broken_symmetry_sites, job_requests_broken_symmetry, split_jobs
+from delfin.utils import def2_ecp_tag, metal_basis_for_element, resolve_level_of_theory
 
 logger = get_logger(__name__)
 
@@ -182,10 +183,16 @@ def _parse_tddft_and_derive_deltascf(s0_out_path: Path, state: str) -> Optional[
     # m = to_orb - lumo_num    # How many orbitals above LUMO
     #
     # For Singlets (S1, S2, S3, ...): Standard single excitation
-    #   HOMO-n → LUMO+m: alphaconf [0]*(m+1) + [1]*(n+1), betaconf "0"
+    #   ALPHACONF lists the frontier occupations from the hole upwards; every
+    #   orbital below the first entry is occupied, every one above the last
+    #   is empty (ORCA manual, deltaSCF: "HOMO-1/LUMO -> 0,1,1",
+    #   "HOMO/LUMO+1 -> 0,0,1").
+    #   HOMO-n → LUMO+m: alphaconf [0] + [1]*n + [0]*m + [1], betaconf "0"
     #   Examples:
     #     HOMO→LUMO (n=0, m=0): alphaconf "0,1", betaconf "0"
     #     HOMO-1→LUMO (n=1, m=0): alphaconf "0,1,1", betaconf "0"
+    #     HOMO→LUMO+1 (n=0, m=1): alphaconf "0,0,1", betaconf "0"
+    #     HOMO-1→LUMO+1 (n=1, m=1): alphaconf "0,1,0,1", betaconf "0"
     #
     # For Triplets (T1, T2, T3, ...): Two electrons with parallel spin
     #   HOMO-n → LUMO+m:
@@ -219,18 +226,29 @@ def _parse_tddft_and_derive_deltascf(s0_out_path: Path, state: str) -> Optional[
         logger.info(f"{state}: Triplet config (HOMO-{n}→LUMO+{m}) - ALPHACONF {alphaconf}, BETACONF {betaconf}")
     elif from_spin == 'a':
         # Alpha excitation (standard for Singlets)
-        alphaconf_list = [0] * (m + 1) + [1] * (n + 1)
-        alphaconf = ','.join(map(str, alphaconf_list))
+        alphaconf = _single_excitation_conf(n, m)
         betaconf = "0"
         logger.info(f"{state}: Singlet config - ALPHACONF {alphaconf}, BETACONF {betaconf}")
     else:
-        # Beta excitation (fallback for other cases)
-        alphaconf = "0,1"  # Still promote alpha
-        betaconf_list = [0] * (m + 1) + [1] * (n + 1)
-        betaconf = ','.join(map(str, betaconf_list))
+        # Beta excitation: the beta electron is the one promoted; the alpha
+        # channel stays in its ground configuration ("0", as BETACONF "0" in
+        # the alpha branch).  "0,1" here promoted an alpha electron as well:
+        # two excitations instead of one.
+        alphaconf = "0"
+        betaconf = _single_excitation_conf(n, m)
         logger.info(f"{state}: Beta excitation - ALPHACONF {alphaconf}, BETACONF {betaconf}")
 
     return (alphaconf, betaconf)
+
+
+def _single_excitation_conf(n: int, m: int) -> str:
+    """ALPHACONF/BETACONF string of one HOMO-n -> LUMO+m excitation.
+
+    The list starts at the hole (HOMO-n, occupation 0), keeps the n orbitals
+    up to the HOMO occupied, leaves the m orbitals from the LUMO empty and
+    ends at the particle (LUMO+m, occupation 1).
+    """
+    return ','.join(map(str, [0] + [1] * n + [0] * m + [1]))
 
 
 def _build_solvation_keyword(implicit_solvation_model: str, solvent: str) -> str:
@@ -497,6 +515,7 @@ def _resolve_temperature_K(config: Dict[str, Any], default: float = 298.15) -> f
 def _format_basis_block_for_metals(
     metals: List[str],
     metal_basisset: Optional[str],
+    config: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Generate a %basis block for metals when using xyzfile (no inline coords).
 
@@ -506,6 +525,8 @@ def _format_basis_block_for_metals(
     Args:
         metals: List of metal symbols (e.g., ['Ir', 'Pt'])
         metal_basisset: Basis set for metals (e.g., 'SARC-ZORA-TZVP')
+        config: the run's configuration; with relativity=none on a heavy metal
+            a def2 metal basis gets its def2-ECP line (utils.def2_ecp_tag)
 
     Returns:
         %basis block string, or empty string if no metals/basis
@@ -520,7 +541,11 @@ def _format_basis_block_for_metals(
 
     lines = ["%basis"]
     for metal in unique_metals:
-        lines.append(f'  NewGTO {metal} "{metal_basisset}" end')
+        # a basis that exists for this metal (SARC from Rb on only)
+        basis = metal_basis_for_element(metal, metal_basisset, list(metals), config or {})
+        lines.append(f'  NewGTO {metal} "{basis}" end')
+        if def2_ecp_tag(metal, basis, list(metals), config or {}):
+            lines.append(f'  NewECP {metal} "def2-ECP" end')
     lines.append("end")
 
     return "\n".join(lines) + "\n"
@@ -1001,7 +1026,7 @@ def _create_state_input_delta_scf(
             f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
             # Add %basis block for metals when using xyzfile
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write(f"\n{basis_block}")
 
@@ -1049,7 +1074,7 @@ def _create_state_input_delta_scf(
             f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
             # Add %basis block for metals when using xyzfile
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write("\n")
                 f.write(basis_block)
@@ -1098,7 +1123,7 @@ def _create_state_input_delta_scf(
             f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
             # Add %basis block for metals when using xyzfile
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write("\n")
                 f.write(basis_block)
@@ -1357,7 +1382,7 @@ def _create_state_input_hybrid1(
         f.write("end\n")
 
         # Add %basis block for metals when using xyzfile
-        basis_block = _format_basis_block_for_metals(metals, metal_basisset)
+        basis_block = _format_basis_block_for_metals(metals, metal_basisset, config)
         if basis_block:
             f.write(f"\n{basis_block}")
 
@@ -1563,7 +1588,7 @@ def _create_state_input_tddft(
             _write_output_blocks(f)
             _write_tddft_block(f, triplets=True)
             f.write("\n")
-            basis_block = _format_basis_block_for_metals(metals, metal_basis)
+            basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
             if basis_block:
                 f.write(basis_block)
                 f.write("\n")
@@ -1636,7 +1661,7 @@ def _create_state_input_tddft(
                 # TDDFT block for check job
                 f.write("\n" + tddft_settings.tddft_block(config, triplets=True) + "\n")
 
-                basis_block = _format_basis_block_for_metals(metals, metal_basis)
+                basis_block = _format_basis_block_for_metals(metals, metal_basis, config)
                 if basis_block:
                     f.write("\n")
                     f.write(basis_block)
@@ -2489,6 +2514,74 @@ def create_phosp_input(
     return str(input_file)
 
 
+#: Switches ORCA's broken-symmetry machinery off for one job.
+BROKEN_SYM_OFF_LINE = "%scf BrokenSym 0,0 end"
+
+
+def appended_job_broken_sym_and_guess(inp_file: str, config: Dict[str, Any],
+                                      own_broken_sym: str = "") -> tuple[str, str]:
+    """The ``%scf BrokenSym`` line and the guess keyword a job appended to *inp_file* needs.
+
+    ORCA (6.1.1 and 7.0.0, measured) keeps ``%scf BrokenSym NA,NB`` for every
+    later ``$new_job`` job of the same file, and a later job starts from the
+    previous job's orbitals (manual 2.1.5).  After a broken-symmetry job
+    those are broken-symmetry orbitals.  So the broken-symmetry line is:
+
+    * the appended job's own line when its own state is broken symmetry;
+    * else ``BrokenSym 0,0`` when an earlier job of the file is broken symmetry;
+    * else nothing.
+
+    And when an earlier job is broken symmetry, the job starts from its own
+    guess: the CONTROL ``initial_guess`` keyword the main jobs use (PModel
+    when unset).  Then the job equals the same job run alone (measured on
+    both versions).  Without broken symmetry earlier in the file both are
+    empty, and the file stays byte-identical to before.
+
+    Read *inp_file* before the new job is appended.
+    """
+    try:
+        text = Path(inp_file).read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        text = ""
+    earlier = any(job_requests_broken_symmetry(job) for job in split_jobs(text))
+    own = str(own_broken_sym or "").strip()
+    line = own or (BROKEN_SYM_OFF_LINE if earlier else "")
+    guess = ""
+    if earlier:
+        guess = (str(config.get("initial_guess", "")).split() or [""])[0] or "PModel"
+    return line, guess
+
+
+def warn_ip_ea_ions_of_a_many_spin_broken_symmetry_parent(inp_file: str) -> bool:
+    """Warn when the IP/EA ions appended to *inp_file* may not be its parent's ions.
+
+    The appended IP/EA jobs are written as plain doublets (M=2) from a fresh
+    guess.  For a ``BrokenSym 1,1`` parent that is the vertical ion: one
+    electron removed or added leaves one unpaired electron.  For a parent with
+    NA + NB > 2 (``BrokenSym 3,1``, ``5,5``, ...) the vertical ion of the
+    broken-symmetry state is itself broken-symmetry-like, and an M=2 SCF from
+    a fresh guess may converge to another state.  The input is not changed;
+    this logs one WARNING and returns True.  Read *inp_file* before the ions
+    are appended: its first job is the parent.
+    """
+    try:
+        text = Path(inp_file).read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        return False
+    jobs = split_jobs(text)
+    sites = broken_symmetry_sites(jobs[0]) if jobs else None
+    if sites is None or sum(sites) <= 2:
+        return False
+    logger.warning(
+        "%s: the parent job is broken symmetry BrokenSym %d,%d (NA+NB = %d > 2). The appended "
+        "IP/EA ions are computed as plain M=2 from a fresh guess and may not be the ion of the "
+        "parent's broken-symmetry state; check their <S**2> and spin populations. Planned: a "
+        "later restructure takes the IP/EA spin state from ox/red step 1.",
+        Path(inp_file).name, sites[0], sites[1], sum(sites),
+    )
+    return True
+
+
 def append_properties_of_interest_jobs(
     inp_file: str,
     xyz_file: str,
@@ -2572,6 +2665,13 @@ def append_properties_of_interest_jobs(
     # Build output blocks (same as main job)
     output_blocks = collect_output_blocks(config)
 
+    # The vertical ions are written as plain doublets: no broken symmetry of
+    # their own, but switched off, with their own guess, when the job before
+    # them was broken symmetry.  Right for a BrokenSym 1,1 parent; for one
+    # with NA+NB > 2 the vertical ion is itself broken-symmetry-like (warned).
+    warn_ip_ea_ions_of_a_many_spin_broken_symmetry_parent(inp_file)
+    broken_sym_line, guess = appended_job_broken_sym_and_guess(inp_file, config)
+
     # Append to input file
     with open(inp_file, 'a') as f:
         for prop_name, charge, mult in jobs_to_add:
@@ -2583,6 +2683,8 @@ def append_properties_of_interest_jobs(
             # Add solvation keyword only if model is set
             if solvation_kw:
                 keywords.append(solvation_kw)
+            if guess:
+                keywords.append(guess)
 
             f.write("! " + " ".join(k for k in keywords if str(k).strip()) + "\n")
 
@@ -2596,6 +2698,8 @@ def append_properties_of_interest_jobs(
 
             # SCF settings
             f.write(f"%scf maxiter {maxiter} end\n")
+            if broken_sym_line:
+                f.write(f"{broken_sym_line}\n")
 
             # Output blocks
             for block in output_blocks:
@@ -2605,7 +2709,10 @@ def append_properties_of_interest_jobs(
             if metals and metal_basis:
                 f.write("\n%basis\n")
                 for metal in metals:
-                    f.write(f'  NewGTO {metal} "{metal_basis}" end\n')
+                    basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                    f.write(f'  NewGTO {metal} "{basis}" end\n')
+                    if def2_ecp_tag(metal, basis, list(metals), config):
+                        f.write(f'  NewECP {metal} "def2-ECP" end\n')
                 f.write("end\n")
 
             # Geometry - use xyzfile to reference optimized geometry (filename only, no path)
@@ -2626,8 +2733,18 @@ def append_reorganisation_energy_jobs(
     main_basisset: str,
     metal_basisset: str,
     mode: str,
+    neutral_broken_sym: str = "",
 ) -> None:
-    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file."""
+    """Append a neutral single-point job for lambda_p or lambda_m to an existing input file.
+
+    The appended job is the neutral species at the charged geometry, so it
+    carries the neutral's spin state: ``neutral_multiplicity`` and, when the
+    neutral is a broken-symmetry solution, ``neutral_broken_sym`` (an
+    ``%scf BrokenSym a,b end`` line, as the main inputs carry it).  Without
+    one, the job switches broken symmetry off if the charged job before it
+    was broken symmetry, and then starts from its own guess
+    (:func:`appended_job_broken_sym_and_guess`).
+    """
     if not reorganisation_energy:
         return
 
@@ -2669,6 +2786,7 @@ def append_reorganisation_energy_jobs(
     xyz_filename = f"{Path(inp_file).stem}.xyz"
 
     logger.info("Adding reorganisation_energy job %s to %s", job_base, inp_file)
+    broken_sym_line, guess = appended_job_broken_sym_and_guess(inp_file, config, neutral_broken_sym)
 
     with open(inp_file, 'a', encoding='utf-8') as handle:
         handle.write("\n$new_job\n")
@@ -2676,16 +2794,23 @@ def append_reorganisation_energy_jobs(
         keywords = [functional, rel_token, main_basis, disp_corr, ri_jkx, aux_jk]
         if solvation_kw:
             keywords.append(solvation_kw)
+        if guess:
+            keywords.append(guess)
         handle.write("! " + " ".join(k for k in keywords if str(k).strip()) + "\n")
         handle.write(f'%base "{job_base}"\n')
         handle.write(f"%pal nprocs {pal} end\n")
         handle.write(f"%maxcore {maxcore}\n")
         handle.write(f"%scf maxiter {maxiter} end\n")
+        if broken_sym_line:
+            handle.write(f"{broken_sym_line}\n")
 
         if metals and metal_basis:
             handle.write("\n%basis\n")
             for metal in metals:
-                handle.write(f'  NewGTO {metal} "{metal_basis}" end\n')
+                basis = metal_basis_for_element(metal, metal_basis, list(metals), config)
+                handle.write(f'  NewGTO {metal} "{basis}" end\n')
+                if def2_ecp_tag(metal, basis, list(metals), config):
+                    handle.write(f'  NewECP {metal} "def2-ECP" end\n')
             handle.write("end\n")
 
         handle.write(f"\n* xyzfile {neutral_charge} {neutral_multiplicity} {xyz_filename}\n")

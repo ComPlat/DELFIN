@@ -1,5 +1,5 @@
 ---
-domains: research
+domains: chemistry
 ---
 # Scientific method — how to report a DELFIN result
 

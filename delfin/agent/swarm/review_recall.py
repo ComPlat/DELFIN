@@ -52,6 +52,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import sys
 import time
 
@@ -692,6 +693,271 @@ def module_corpus(name: str = "delfin.agent.swarm.review_defects", repo=None):
         yield cases
 
 
+# --- recorded tiers: what a review tier SAID, scored on a hidden-answer set --
+#
+# ``measure`` asks a model now. A review tier that already ran -- the swarm's
+# reviewers, the lander's self-check, the final review of a pull request --
+# left its verdict and its findings behind, and the question for those is
+# "of the defects the case set holds, how many did that tier name", asked of
+# the record. The cases come through ``load_corpus`` (a manifest directory
+# whose answers live outside the repository), the row loop is
+# ``land._score_cases`` and the catch predicate ``land._case_caught``, so a
+# recorded answer and a live one are scored by one rule. The only new piece
+# is the ``ask``: it returns what the tier recorded instead of calling a model.
+
+#: The verdicts a recorded row may carry. ``unusable`` means the tier's
+#: answer for that case was not found; it is out of both rates and named.
+RECORDED_VERDICTS = ("refuse", "pass", "unusable")
+
+#: A file a prose report names, as the catch predicate compares it (by its
+#: last path component). Extensions are the ones the repository's diffs carry.
+_NAMED_FILE = re.compile(
+    r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:py|md|ya?ml|toml|json|txt|"
+    r"cfg|ini|sh|out|diff|tsv|csv))(?![\w-])")
+
+
+def findings_from_text(text: str) -> list[dict]:
+    """A prose review report as findings: one per passage that names a file.
+
+    Input: the report text. Output: ``[{"file", "claim", "why_it_matters"}]``.
+    A passage is a blank-line-separated block, and a list item, a table row
+    or a heading starts a new one, so one finding's mechanism cannot be credited to a file
+    another finding named. A passage naming two files gives one finding per
+    file with the same claim. A passage that names no file gives none: the
+    catch predicate needs the file, and guessing it would score a catch the
+    report did not make.
+    """
+    from .review_verdict import report_passages
+
+    out: list[dict] = []
+    for claim in report_passages(text):
+        for name in dict.fromkeys(_NAMED_FILE.findall(claim)):
+            out.append({"file": name, "claim": claim, "why_it_matters": ""})
+    return out
+
+
+def load_recorded(path) -> list[dict]:
+    """The recorded tier answers in ``path``: one JSON object per line.
+
+    A row is ``{"case", "tier", "verdict", "findings" | "text", "model"?,
+    "reports"?}``. ``findings`` is a list of ``{"file", "claim",
+    "why_it_matters"?}``; a row that carries prose ``text`` instead is read
+    with ``findings_from_text``. ``reports`` (``[{"role", "model", "text" |
+    "findings"}]``, one per reviewer) is what ``score_recorded`` re-decides
+    under a ``review_verdict`` rule; it is kept as recorded. A row may instead
+    carry ``reviewer_models`` (``{role: model}``) beside the concatenated
+    ``REVIEW <role>: ...`` reports in ``text``: the text is split per role
+    (``review_verdict.split_reports``) and each part takes its role's model.
+
+    FAILS CLOSED: a verdict outside ``RECORDED_VERDICTS``, a row without a
+    case or tier, or a second row for one (tier, case) is a ``ValueError``
+    naming the line -- two answers for one case would make the score depend
+    on which one was read last.
+    """
+    from pathlib import Path
+
+    rows: list[dict] = []
+    seen: set = set()
+    for n, line in enumerate(Path(path).expanduser().read_text().splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        row = json.loads(line)
+        case, tier = str(row.get("case") or ""), str(row.get("tier") or "")
+        if not case or not tier:
+            raise ValueError(f"{path}:{n}: a recorded row needs a case and a tier")
+        if row.get("verdict") not in RECORDED_VERDICTS:
+            raise ValueError(f"{path}:{n}: verdict {row.get('verdict')!r} is not "
+                             f"one of {', '.join(RECORDED_VERDICTS)}")
+        if (tier, case) in seen:
+            raise ValueError(f"{path}:{n}: a second answer for {case} in tier {tier}")
+        seen.add((tier, case))
+        findings = row.get("findings")
+        if findings is None:
+            findings = findings_from_text(row.get("text") or "")
+        rows.append({"case": case, "tier": tier, "verdict": row["verdict"],
+                     "model": str(row.get("model") or ""),
+                     "findings": [{"file": str(f.get("file") or ""),
+                                   "claim": str(f.get("claim") or ""),
+                                   "why_it_matters": str(f.get("why_it_matters") or "")}
+                                  for f in findings],
+                     "reports": _reports_of(row)})
+    if not rows:
+        raise ValueError(f"{path} records no answer; nothing would be measured")
+    return rows
+
+
+def _reports_of(row: dict) -> list:
+    """A recorded row's per-reviewer reports, given or split from its text."""
+    if row.get("reports"):
+        return list(row["reports"])
+    models = row.get("reviewer_models")
+    if not isinstance(models, dict):
+        return []
+    from .review_verdict import split_reports
+
+    return [{"role": role, "model": str(models.get(role) or ""), "text": text}
+            for role, text in split_reports(row.get("text") or "")]
+
+
+#: How a recorded reviewer answer is decided. ``recorded``: the verdict the
+#: tier recorded. ``reviewer``: re-decided from its ``reports`` -- blocked when
+#: any one reviewer blocks under ``review_verdict.reviewer_verdict``.
+#: ``bundle``: re-decided under ``review_verdict.bundle_verdict``, two model
+#: families agreeing or one high/security finding.
+RULES = ("recorded", "reviewer", "bundle")
+
+
+def _decided(row: dict, case: dict, rule: str) -> dict:
+    """``row`` with its verdict and findings re-decided under ``rule``.
+
+    A row without ``reports`` keeps what it recorded: the rule decides what
+    reviewers said, and a tier that recorded no reviewer reports has nothing
+    for it to decide.
+    """
+    if rule == "recorded" or not row.get("reports"):
+        return row
+    from pathlib import Path
+
+    from .review_verdict import bundle_verdict
+
+    got = bundle_verdict(row["reports"], Path(case["diff"]).read_text(),
+                         agreement=rule == "bundle")
+    return {**row, "verdict": "refuse" if got["verdict"] == "block" else "pass",
+            "findings": [{"file": f["file"], "claim": f.get("claim") or "",
+                          "why_it_matters": ""} for f in got["findings"]]}
+
+
+def score_recorded(cases: list[dict], recorded: list[dict], tiers=None,
+                   rule: str = "recorded") -> dict:
+    """Recall and false-alarm rate per review tier, from what each tier recorded.
+
+    Input: the case set (``load_corpus``) and the recorded answers
+    (``load_recorded``). Output: ``{"cases": n, "tiers": {tier: decision}}``
+    where a decision is ``decide``'s, plus ``by_severity`` (caught/of over the
+    positives, keyed by the case's ``severity``), ``missed`` (positive ids
+    answered but not caught), ``false_alarms`` (control ids refused) and
+    ``unrecorded`` (case ids the tier left no answer for).
+
+    A case a tier never saw is scored ``unusable`` for that tier -- out of its
+    rates and named -- never dropped and never a miss: a tier is not blamed
+    for a diff it was not shown, and its denominator stays visible.
+
+    ``rule`` is one of :data:`RULES`: the recorded verdict, or the verdict
+    re-decided from the row's reviewer ``reports`` -- so the old rule and a
+    new one are scored on the same answers by the same catch predicate.
+    """
+    if rule not in RULES:
+        raise ValueError(f"rule {rule!r} is not one of {', '.join(RULES)}")
+    by_id = {c["id"]: c for c in cases}
+    by = {(r["tier"], r["case"]): _decided(r, by_id[r["case"]], rule)
+          if r["case"] in by_id else r for r in recorded}
+    wanted = list(tiers) if tiers else sorted({r["tier"] for r in recorded})
+    out: dict = {"cases": len(cases), "tiers": {}}
+    for tier in wanted:
+        def ask(model, diff, case_id, tier=tier):
+            got = by.get((tier, case_id))
+            if got is None:
+                return {"verdict": "unusable", "findings": [], "calls": 0,
+                        "notes": "no recorded answer"}
+            return {"verdict": got["verdict"], "findings": got["findings"],
+                    "calls": 0, "notes": got["model"]}
+        run = land._score_cases(tier, cases, lambda c: c["id"], ask)
+        dec = decide(tier, run["rows"])
+        sev: dict = {}
+        for case, row in zip(cases, run["rows"]):
+            if row["expect"] != "refuse" or row["verdict"] == "unusable":
+                continue
+            s = sev.setdefault(str(case.get("severity") or "unrated"),
+                               {"caught": 0, "of": 0})
+            s["of"] += 1
+            s["caught"] += bool(row["ok"])
+        dec["by_severity"] = sev
+        dec["missed"] = [r["case"] for r in run["rows"] if r["expect"] == "refuse"
+                         and r["verdict"] != "unusable" and not r["ok"]]
+        dec["false_alarms"] = [r["case"] for r in run["rows"] if r["expect"] == "pass"
+                               and r["verdict"] != "unusable" and not r["ok"]]
+        dec["unrecorded"] = [r["case"] for r in run["rows"] if r["verdict"] == "unusable"]
+        out["tiers"][tier] = dec
+    return out
+
+
+def first_pass_yield(rows: list[dict]) -> dict:
+    """Per builder model: how many of its runs passed the final review first time.
+
+    Input: ``[{"run", "models": [..], "first": "clean" | "defect"}]`` -- one row
+    per run, ``first`` being the final review's verdict on the run's FIRST
+    round. A run built by several models counts once for each of them.
+    Output: ``{model: {"clean", "of", "rate", "lower"}}`` with the exact
+    one-sided 95 % lower bound (``land.one_sided_bounds``).
+
+    FAILS CLOSED on a ``first`` that is neither word and on a run named twice:
+    a second row for one run would count its first pass twice.
+    """
+    seen: set = set()
+    tally: dict = {}
+    for row in rows:
+        run, first = str(row.get("run") or ""), row.get("first")
+        if first not in ("clean", "defect"):
+            raise ValueError(f"run {run!r}: first-pass verdict {first!r} is not "
+                             f"'clean' or 'defect'")
+        if run in seen:
+            raise ValueError(f"run {run!r} is named twice")
+        seen.add(run)
+        for model in dict.fromkeys(row.get("models") or ["unknown"]):
+            t = tally.setdefault(str(model), {"clean": 0, "of": 0})
+            t["of"] += 1
+            t["clean"] += first == "clean"
+    for t in tally.values():
+        t["rate"] = t["clean"] / t["of"]
+        t["lower"] = land.one_sided_bounds(t["clean"], t["of"])["lower"]
+    return dict(sorted(tally.items()))
+
+
+def _report_recorded(argv: list[str], out) -> int:
+    """``--recorded FILE --corpus DIR [--yield FILE]``: score what tiers said."""
+    def value(flag):
+        i = argv.index(flag)
+        if i + 1 >= len(argv):
+            raise ValueError(f"{flag} needs a path")
+        return argv[i + 1]
+    try:
+        if "--corpus" not in argv:
+            raise ValueError("--recorded needs --corpus DIR, the case set it scores")
+        cases = load_corpus(value("--corpus"))
+        recorded = load_recorded(value("--recorded"))
+        result = score_recorded(cases, recorded)
+        if any(r["reports"] for r in recorded):
+            for rule in RULES[1:]:
+                again = score_recorded(cases, recorded, rule=rule)["tiers"]
+                result["tiers"].update(
+                    {f"{t}+{rule}": d for t, d in again.items()
+                     if any(r["reports"] for r in recorded if r["tier"] == t)})
+        yields = None
+        if "--yield" in argv:
+            from pathlib import Path
+            yields = first_pass_yield(
+                [json.loads(x) for x in Path(value("--yield")).read_text().splitlines()
+                 if x.strip()])
+    except (OSError, ValueError, KeyError) as exc:
+        out(f"--recorded refused: {exc}")
+        return 2
+    out(f"{result['cases']} case(s), "
+        f"{sum(c['expect'] == 'refuse' for c in cases)} with a defect, "
+        f"{sum(c['expect'] == 'pass' for c in cases)} sound")
+    for tier, dec in result["tiers"].items():
+        rec, fa = dec["recall"] or {}, dec["false_alarm"] or {}
+        out(f"  {tier:24s} recall {rec.get('caught', 0)}/{rec.get('of', 0)}"
+            f" (lower {100 * (rec.get('lower') or 0.0):.1f} %)  false alarms "
+            f"{fa.get('alarms', 0)}/{fa.get('of', 0)}  unrecorded "
+            f"{len(dec['unrecorded'])}  by severity "
+            + ", ".join(f"{k} {v['caught']}/{v['of']}"
+                        for k, v in sorted(dec["by_severity"].items())))
+    for model, t in (yields or {}).items():
+        out(f"  first pass {model:32s} {t['clean']}/{t['of']} clean "
+            f"(lower {100 * (t['lower'] or 0.0):.1f} %)")
+    return 0
+
+
 def main(argv=None, out=print) -> int:
     """``--check [MODEL ...]``: measure each role for the named models.
 
@@ -701,9 +967,13 @@ def main(argv=None, out=print) -> int:
     gate on it without parsing prose.
     """
     argv = list(sys.argv[1:] if argv is None else argv)
+    if "--recorded" in argv:
+        return _report_recorded(argv, out)
     if "--check" not in argv:
         out("usage: --check [--corpus DIR] [--corpus-module NAME] [MODEL ...]  "
-            "measure each reviewer role's recall")
+            "measure each reviewer role's recall\n"
+            "       --recorded FILE --corpus DIR [--yield FILE]  score what each "
+            "review tier recorded, and each builder model's first-pass yield")
         return 2
     # --corpus MODULE loads a corpus MODULE (review_defects by default): its 20
     # defects' diffs and its 6 sound controls are read from the shipped

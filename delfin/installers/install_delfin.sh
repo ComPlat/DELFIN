@@ -41,7 +41,7 @@
 #   --no-orca         do not look for ORCA
 #   --no-openmpi      do not set up OpenMPI
 #   --python PATH     a Python 3.10/3.11 to build the venv from
-#   --extras LIST     pip extras for DELFIN (default: agent,docs; add pdf for
+#   --extras LIST     pip extras for DELFIN (default: agent,docs,test,chem; add pdf for
 #                     the PDF viewer, PyMuPDF, AGPL-3.0)
 #   --dry-run         print what would be done and change nothing
 #   --list            print every tool that can be installed, by group
@@ -119,7 +119,7 @@ DELFIN_REPO_URL="${DELFIN_REPO_URL:-https://github.com/ComPlat/DELFIN.git}"
 # of ordinary work: pytest lived only in `dev`, which this default does
 # not select, so every site install produced an environment whose test
 # tool could not start. Two packages.
-DELFIN_EXTRAS="${DELFIN_EXTRAS-agent,docs,test}"
+DELFIN_EXTRAS="${DELFIN_EXTRAS-agent,docs,test,chem}"
 ORCA_SOURCE="${ORCA_DIR:-${ORCA_TARBALL:-}}"
 ORCA_EXPLICIT=0
 [ -z "$ORCA_SOURCE" ] || ORCA_EXPLICIT=1
@@ -207,7 +207,7 @@ use_own_openmpi() {
   fi
   export MPICC="$OMPI_FOUND/bin/mpicc" MPICXX="$OMPI_FOUND/bin/mpicxx" \
          MPIFC="$OMPI_FOUND/bin/mpifort" MPIRUN="$OMPI_FOUND/bin/mpirun" MPI_ROOT="$OMPI_FOUND"
-  export PATH="$OMPI_FOUND/bin:$PATH"
+  export PATH="$OMPI_FOUND/bin${PATH:+:$PATH}"
   # The module's lib is on LD_LIBRARY_PATH too, and its libmpi has the same
   # soname (libmpi.so.40): mpi4py built against this OpenMPI loaded the
   # module's at the install check, and Genarris' extension failed to load.

@@ -600,6 +600,10 @@ class MCPServer:
     transport: str = "stdio"
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
+    # Declared credential destinations (``inject``): held by the cage's
+    # injecting forwarder, never by the process (mcp_credentials).
+    inject: Any = field(default_factory=dict)
+    _held: Any = None
     # Declared filesystem containment, or None for "as it always ran".
     # Applied at the launch because it cannot be applied at the call: see
     # mcp_isolation's module docstring.
@@ -662,7 +666,21 @@ class MCPServer:
             # variables, an object sets values with ${NAME} from the parent.
             from .api_client import _configured_child_env
             env = _configured_child_env(self.env or {})
-            argv = [self.command, *self.args]
+            from . import mcp_credentials
+            if mcp_credentials.declares(self.inject):
+                refusal = mcp_credentials.hold(self, env)
+                if refusal:
+                    self.last_error, self.proc = refusal, None
+                    return
+            # Spawn the file the package preflight resolved on this same
+            # child PATH, not the bare name: a second PATH search at exec
+            # time could find another program than the one checked.
+            from .mcp_launch_line import resolve_program
+            program = self.command
+            if program and not any(sep and sep in program
+                                   for sep in (os.sep, os.altsep)):
+                program = resolve_program(program, env.get("PATH")) or program
+            argv = [program, *self.args]
             if self.isolation is not None:
                 # A declared containment either holds or the server does
                 # not run. Starting it anyway would leave the config file
@@ -684,7 +702,7 @@ class MCPServer:
                         self.name)
                 else:
                     argv = mcp_isolation.bwrap_argv(
-                        self.command, self.args, self.isolation)
+                        program, self.args, self.isolation)
             try:
                 # stderr is PIPED, not discarded. It used to be DEVNULL,
                 # which threw away the only account a dying server ever
@@ -759,6 +777,8 @@ class MCPServer:
             self._initialised = False
             self._reader_proc = None
             self._closed_reason = "server stopped"
+        from . import mcp_credentials
+        mcp_credentials.release(self)
         if proc is None:
             return
         try:
@@ -1304,6 +1324,10 @@ def _server_from_config(name: str, cfg: dict,
         command=str(cfg.get("command", "")),
         args=list(cfg.get("args", []) or []),
         env=_env_spec(cfg.get("env")),
+        # Written as it stands, not coerced: a malformed declaration has
+        # to reach mcp_credentials.hold, which refuses it by name. Coercing
+        # it to {} here read "inject": [] as "no credentials".
+        inject=cfg.get("inject", {}),
         # Only stdio. An HTTP server runs somewhere DELFIN cannot build a
         # namespace around, so accepting roots there would be a promise
         # made by a field nobody enforces.
@@ -1615,11 +1639,8 @@ def get_registry(workspace: Path | None = None) -> MCPRegistry:
 
 
 def reset_registry(workspace: Path | None = None) -> None:
-    """Stop and clear registries — one workspace's, or all of them.
-
-    Used by ``/mcp reload`` and by tests. Shutdown happens after the lock
-    is released: it terminates subprocesses and waits on them, which is
-    not work to hold a lock across.
+    """Stop and clear registries — one workspace's, or all of them — for
+    ``/mcp reload`` and tests (``stop_registries`` does the stopping).
 
     A reload also drops this process's pin decisions (answers, in-memory
     pins, withheld tools, one-per-process notes): they are verdicts about
@@ -1627,18 +1648,21 @@ def reset_registry(workspace: Path | None = None) -> None:
     discovered again, so a changed description is re-checked against the
     person instead of being answered from a stale in-memory verdict."""
     forget_pin_decisions()
+    wanted = None if workspace is None else registry_key(workspace)
+    stop_registries(lambda key: wanted is None or key == wanted)
+
+
+def stop_registries(select) -> int:
+    """The one take-down: remove each registry whose key ``select`` accepts
+    under the lock, stop it after (that waits on children); count them."""
     with _REGISTRY_LOCK:
-        if workspace is None:
-            stopping = list(_REGISTRIES.values())
-            _REGISTRIES.clear()
-        else:
-            found = _REGISTRIES.pop(registry_key(workspace), None)
-            stopping = [found] if found is not None else []
+        stopping = [_REGISTRIES.pop(k) for k in list(_REGISTRIES) if select(k)]
     for registry in stopping:
         try:
             registry.shutdown()
         except Exception:
             pass
+    return len(stopping)
 
 
 def effective_servers(workspace: Path | None) -> list[dict]:

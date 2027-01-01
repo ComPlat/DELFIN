@@ -85,6 +85,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from delfin.agent import proc_identity
+from delfin.agent.lock_break import break_stale_lock
 from delfin.agent import process_budget
 from delfin.agent import safe_git
 from delfin.agent import untrusted
@@ -544,7 +545,7 @@ def _lease_is_stale(lease_path: Path) -> tuple[bool, str]:
         info = json.loads(raw)
     except ValueError:
         # Being written this instant, or torn: judged by its age alone, and
-        # broken only against that same content (see _break_lease).
+        # broken only against that same content (see break_stale_lock).
         return (time.time() - mtime) > _LEASE_S, "torn:" + raw
     nonce = str(info.get("nonce") or "")
     if time.time() - float(info.get("ts") or 0) > _LEASE_S and time.time() - mtime > _LEASE_S:
@@ -574,41 +575,13 @@ def _take_lease(lease_path: Path, deadline: float):
         except FileExistsError:
             stale, stale_nonce = _lease_is_stale(lease_path)
             if stale:
-                _break_lease(lease_path, stale_nonce)
+                break_stale_lock(lease_path, stale_nonce)
                 continue
         except OSError:
             return None
         if time.monotonic() >= deadline:
             return None
         time.sleep(0.005)
-
-
-def _break_lease(lease_path: Path, judged_nonce: str) -> None:
-    """Remove a stale lease without removing a fresh one that replaced it
-    between the judgement and the removal."""
-    aside = lease_path.with_name(f"{lease_path.name}.broken-{secrets.token_hex(4)}")
-    try:
-        os.rename(lease_path, aside)
-    except OSError:
-        return
-    try:
-        raw = aside.read_text(encoding="utf-8")
-    except OSError:
-        raw = None
-    try:
-        taken = "torn:" + raw if judged_nonce.startswith("torn:") else \
-            str(json.loads(raw or "{}").get("nonce") or "")
-    except ValueError:
-        taken = "torn:" + (raw or "")
-    if raw is None or taken != judged_nonce:
-        try:
-            os.link(aside, lease_path)          # put the fresh one back
-        except OSError:
-            pass
-    try:
-        aside.unlink()
-    except OSError:
-        pass
 
 
 def _release_lease(lease) -> None:

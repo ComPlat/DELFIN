@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Iterable, Sequence
 import re
 
+from delfin.common.units import BOHR_TO_ANGSTROM
+
 
 CENSO_NMR_SOLVENT_CHOICES: tuple[tuple[str, str], ...] = (
     ("chloroform", "chcl3"),
@@ -58,7 +60,7 @@ def normalize_anmr_solvent_name(solvent: str) -> str:
 def xyz_body_to_coord_text(xyz_body: str | Iterable[str]) -> str:
     """Convert XYZ atom lines to TURBOMOLE ``coord`` format."""
     lines = xyz_body.splitlines() if isinstance(xyz_body, str) else list(xyz_body)
-    bohr = 1.8897259886
+    bohr = 1.0 / BOHR_TO_ANGSTROM
     coord_lines: list[str] = []
     for line in lines:
         parts = str(line).split()
@@ -97,9 +99,19 @@ def build_censo_anmr_rc(
     if refinement_threshold is None:
         refinement_threshold = 0.0
     orca_version = ""
-    match = re.search(r"orca[_-]?(\d+)_(\d+)_(\d+)", str(orca_path or ""), re.IGNORECASE)
-    if match:
-        orca_version = ".".join(match.groups())
+    if orca_path:
+        # Asked of the binary (``orca -v``, no calculation): a default
+        # /opt/orca symlink names no version. The install path is read
+        # only when ORCA cannot be asked.
+        from delfin.qm_runtime import orca_version as _ask_orca_version
+
+        asked = _ask_orca_version(orca_path)
+        if asked:
+            orca_version = ".".join(str(part) for part in asked)
+    if not orca_version:
+        match = re.search(r"orca[_-]?(\d+)_(\d+)_(\d+)", str(orca_path or ""), re.IGNORECASE)
+        if match:
+            orca_version = ".".join(match.groups())
 
     path_lines = [
         f"orcapath = {orca_path}".rstrip(),

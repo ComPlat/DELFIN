@@ -25,8 +25,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 
 _HERE = Path(__file__).resolve().parent
 _PACK = _HERE / "pack" / "benchmark"
@@ -307,6 +305,11 @@ def write_yaml(
         "# `python -m delfin.agent.generate_fact_tasks` after editing\n"
         "# _PROGRAM_BLOCK_TESTS in delfin/agent/generate_fact_tasks.py.\n\n"
     )
+    # PyYAML is the agent's ([project].dependencies), imported here rather
+    # than at module level: the block-test TABLES above are read by
+    # verify_guard and optimize_check without ever writing a YAML file, and
+    # a module-level import made those two need the writer too.
+    import yaml
     body = yaml.safe_dump(
         {"tasks": tasks}, sort_keys=False, allow_unicode=True,
         default_flow_style=False,
