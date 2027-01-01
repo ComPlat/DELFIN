@@ -371,7 +371,38 @@ def validate_dir(directory: Path) -> tuple[list[str], int]:
             rel = f"{sub}/{f.relative_to(d)}"
             lines.append(f"{rel}: " + ("ok" if not errs else "; ".join(errs)))
 
+    stations = root / "stations"
+    if stations.is_dir():
+        from .stations.spec import load_station_file
+        for f in _yaml_files(stations):
+            errors = load_station_file(f, root)
+            errs = errors if isinstance(errors, list) else []
+            n_errors += bool(errs)
+            rel = f"stations/{f.relative_to(stations)}"
+            lines.append(f"{rel}: " + ("ok" if not errs else "; ".join(errs)))
+
     return lines, n_errors
+
+
+def _yaml_files(d: Path) -> list[Path]:
+    """The ``stations/*.yaml`` candidates, in the shape the loader reads.
+
+    A name that is not a directory is taken as a file whether or not it
+    exists: a dangling link is then refused BY NAME by the containment
+    check (``load_station_file`` -> ``_read_plugin_file``) instead of
+    silently vanishing from the one list a person reads.
+    """
+    out: list[Path] = []
+    try:
+        children = sorted(d.iterdir())
+    except OSError:
+        return []
+    for child in children:
+        if child.is_dir():
+            continue
+        if child.suffix in (".yaml", ".yml") or child.is_symlink():
+            out.append(child)
+    return out
 
 
 def list_plugins(workspace: Path | None) -> list[str]:
