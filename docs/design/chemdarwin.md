@@ -756,6 +756,177 @@ carries the files and the patterns themselves, so a space built with a
 protected chromophore is identifiable as a different space from one built
 without.
 
+## The screen — what is worth an oracle call
+
+The gate above asks what the space may HOLD, relative to the parent a product
+came from. The screen asks the other question, and asks it of the molecule
+alone: is this product worth paying for. With a cheap descriptor oracle the
+difference is bookkeeping; with xTB, and even more with DFT, it is the whole
+cost of the run, because a reaction SMARTS that fires on the wrong atom
+answers a molecule RDKit parses happily and a calculation cannot tell from a
+real candidate until it has been paid for.
+
+`delfin/chemdarwin/screen.py`. Eight rules, each a frozen dataclass with a
+`name` and a `reason(mol)`:
+
+| Rule | Refuses | Default |
+| --- | --- | --- |
+| `elements` | an element the shipped methods were not measured on | the organic set plus B, Si, P, Se |
+| `size` | a fragment, or a molecule beyond the geometry work | 4 to 120 heavy atoms |
+| `charge` | a net charge no salt explains | ±2 |
+| `radicals` | unpaired electrons | none allowed |
+| `rings` | an implausible ring, or a welded ring system | largest 8, at most 6 fused |
+| `pi_system` | no pi system worth calling a chromophore | at least 6 atoms |
+| `conjugation` | no measurable donor-acceptor path | span at least 4 |
+| `properties` | the Lipinski/Veber window | MW 500, logP 5, 5 donors, 10 acceptors, 10 rotatable bonds |
+| `alerts` | a published alert collection (PAINS, Brenk, NIH, ZINC, ChEMBL) | off |
+
+Five presets compose them, and `--screen` names one. The defaults are not a
+matter of taste: they were chosen against seventeen published chromophores --
+the classical push-pull dyes (p-nitroaniline, MNA, DANS, Disperse Red 1,
+methyl orange, a julolidine nitrostilbene, a dicyanovinyl thiophene, a TCF
+chromophore, DCM), the ionic ones (the DAST cation, a Brooker merocyanine)
+and the emitter families (4CzIPN, DMAC-TRZ, a phenoxazine triazine, 2CzPN,
+ACRSA, a multi-resonance NBN core). The fixture is in
+`tests/test_the_screen_refuses_what_is_not_worth_measuring.py` and every
+number below is one test per molecule, not a sentence:
+
+| Preset | Rules | Of the 17 published chromophores it refuses |
+| --- | --- | --- |
+| `off` | none | 0 |
+| `sanity` | elements, size, charge, radicals, rings | **0** |
+| `chromophore` | `sanity` + pi system | **0** |
+| `push-pull` | `sanity` + conjugation | 11 |
+| `drug-like` | `sanity` + properties + PAINS + Brenk | **17** |
+
+### Why the obvious screen is the wrong one
+
+The obvious way to keep junk out is a published alert set, and RDKit ships
+sixteen of them in `FilterCatalog` at no new dependency: PAINS (Baell and
+Holloway, J. Med. Chem. 53 (2010) 2719), the Brenk list (Brenk et al.,
+ChemMedChem 3 (2008) 435), the NIH and ZINC sets, the ChEMBL collections.
+Measured on the seventeen, a screen built from them refuses every single one,
+and it refuses them for the groups that make a chromophore work:
+
+| Published system | First alert that fires | What the alert is |
+| --- | --- | --- |
+| DANS | PAINS_A `anil_di_alk_B(251)` | the dialkylamino donor |
+| Disperse Red 1 | PAINS_A `anil_di_alk_A(478)` | the donor, again |
+| DANS (Brenk alone) | `nitro_group` | the acceptor |
+| a dicyanovinyl thiophene | Brenk `conjugated_nitrile_group` | the acceptor |
+| a Brooker merocyanine | Brenk `quaternary_nitrogen_1` | the cationic end |
+| Disperse Red 1 (NIH) | `azo_aryl` | the bridge |
+| a multi-resonance NBN core | Brenk `heavy_metal` | the boron |
+| 4CzIPN | the property window, at MW 789 | the four carbazole donors |
+
+A screen assembled from medicinal-chemistry experience therefore throws away
+the target of the search. That is why the alert collections are offered by
+name, are off in every preset but the comparison arm, and why `drug-like`
+exists to make this table reproducible rather than to be run.
+
+### A limit this measurement found in our own descriptor
+
+`push-pull` refuses eleven of the seventeen, and the reason is not the
+molecules. The span descriptor identifies a donor as a neutral N/O/S carrying
+saturated alkyl neighbours and an acceptor as a pi atom bearing an
+electron-withdrawing group, and on this set that definition misses:
+
+- the unsubstituted aniline donor (p-nitroaniline, MNA),
+- a ring-fused alkylamine donor (julolidine),
+- every aryl-amine donor of the TADF family (carbazole, acridine,
+  phenoxazine) -- so all five emitters,
+- an anionic phenolate donor (the Brooker merocyanine),
+- a cationic pyridinium acceptor (the DAST cation).
+
+Since `conjugated_span` is also an axis of the map, the consequence is larger
+than this screen: for the TADF family the span axis currently cannot place
+what the loop explores. The screen works around it (the `chromophore` preset
+asks only for a pi system, which keeps all seventeen), and widening the donor
+and acceptor definitions, measured against the same fixture, is the next
+piece of descriptor work rather than something to hide in a screen.
+
+### What a screen-free run actually measures
+
+The preset tables above are measured on published molecules. The question a
+run asks is the other way round: of the molecules a run WITHOUT a screen paid
+for, how many were worth paying for. Three runs from DANS, budget 60, QED as
+the objective, 177 distinct children measured, each child then offered to
+every screen:
+
+| Screen | Of those 177 children it would have refused | Why |
+| --- | --- | --- |
+| `sanity` | 38 (21.5%) | all 38 for size: the couplings grow past 120 heavy atoms |
+| `chromophore` | 38 (21.5%) | the same 38; every child that fits has a pi system |
+| `push-pull` | 177 (100%) | 38 size, 139 no measurable span |
+| `drug-like` | 177 (100%) | 38 size, 139 the property window |
+
+So on a cheap objective a little over one oracle call in five went to a
+molecule outside the size window the geometry work was measured on. That is
+the part a screen is for, and with xTB or DFT it is the part that costs real
+time.
+
+The 100% of `push-pull` is not what it looks like, and it is worth stating
+precisely, because it would be easy to read as "the operators destroy the
+chromophore". Broken down for one seed (59 children): 11 refused for size,
+and **48 refused with one single reason, `ambiguous donor attachment
+points`**. The children have not lost the donor -- they have SEVERAL, because
+the shipped rules graft further amines onto a molecule that already carries
+one, and the span descriptor refuses an ambiguous end rather than picking a
+path. Since the span is also an axis of the map, the consequence is that the
+map cannot place four out of five children of a push-pull seed, whatever the
+screen does. Widening the descriptor (a rule for which donor counts when
+several are present, measured against the same fixture) is the open piece of
+work this measurement points at; the screen neither causes it nor hides it.
+
+A screen costs wall time rather than saving it when the objective is cheap:
+measured over twelve runs of the same shape, `sanity` took 86, 171 and 83
+seconds against 56, 79 and 52 for no screen. The cost is not the rules --
+they are a handful of atom-list reads -- but the extra breeding draws a run
+makes when the screen refuses the products of a generation, each of which
+runs the operators again. Against an objective that takes minutes per
+molecule the trade is the other way round, which is the case the screen
+exists for.
+
+### Where it sits in the loop
+
+Source proposes -> gate refuses relative to the parent -> **screen refuses
+absolutely** -> the draw picks one child -> the oracle is paid. The screen is
+asked BEFORE the draw, not after: a refused product that could win the draw
+would cost the generation its child while a valid sibling sat beside it. With
+the default (`off`) the screen is one attribute read and the RNG sees exactly
+the candidates it saw before, so every record written before this option
+keeps its bytes.
+
+Seeds are not screened. A caller who names ethanol as the seed means it;
+screening the seed list would leave the run with nothing to measure and a
+record that blamed the operators for it.
+
+The record gains one section, and only when a screen was asked for:
+
+```json
+"screen": {
+  "name": "chromophore",
+  "rules": ["elements", "size", "charge", "radicals", "rings", "pi_system"],
+  "refused": {"pi_system": 7, "rings": 2}
+}
+```
+
+An empty `refused` under a named screen means the screen was asked and
+refused nothing, which is a different fact from no screen at all -- hence the
+section is present in the one case and absent in the other.
+
+### Not built here
+
+- No synthetic-accessibility score. RDKit ships the Ertl/Schuffenhauer SA
+  score in `Contrib`, and its fragment table is a pickle: loading it would
+  mean unpickling a data file inside a run, which this package does not do.
+  A score computed from the published fragment contributions, with the table
+  read from text, is a piece of work on its own.
+- No retrosynthesis check. A real one is a service call per molecule; the
+  screen must cost less than the oracle it protects.
+- No learned filter. A model that says "this looks like a dye" is a model
+  source (`model:command`), judged as one, and not a silent gate.
+
 ## The evidence record — what it may claim
 
 `delfin/chemdarwin/evidence.py` writes `DIR/evidence/` beside every run:
