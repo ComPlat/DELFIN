@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -18,6 +19,8 @@ from delfin.dynamic_pool import JobPriority, PoolJob
 from delfin.global_manager import get_global_manager
 from delfin.orca import run_orca
 from delfin.qm_runtime import get_xtb4stda_runtime_status, resolve_tool, run_tool
+from delfin import smart_recalc
+from delfin.agent.run_evidence import xtb_log_ended_normally
 
 logger = get_logger(__name__)
 
@@ -233,24 +236,30 @@ def _write_xyz_inputs(input_xyz: str, label: str, workdir: Path) -> tuple[Path, 
 
 def _write_xyz_text_inputs(xyz_text: str, label: str, workdir: Path) -> tuple[Path, Path]:
     raw_lines = [line.rstrip() for line in str(xyz_text).splitlines()]
-    content_lines = [line for line in raw_lines if line.strip()]
-    if not content_lines:
+    while raw_lines and not raw_lines[0].strip():
+        raw_lines.pop(0)
+    if not raw_lines:
         raise RuntimeError("XYZ input text is empty")
 
     coord_lines: list[str]
     xyz_lines: list[str]
     try:
-        atom_count = int(content_lines[0].strip())
+        atom_count = int(raw_lines[0].strip())
     except ValueError:
-        coord_lines = content_lines
+        # No atom-count header: keep the old verbatim behaviour.
+        coord_lines = [line for line in raw_lines if line.strip()]
         xyz_lines = [str(len(coord_lines)), label, *coord_lines]
     else:
         if atom_count < 1:
             raise RuntimeError("XYZ atom count must be positive")
-        if len(content_lines) < atom_count + 2:
+        # Count records on the raw lines: line 2 of an XYZ frame is a free
+        # comment line and may be empty, so a blank line here is a record,
+        # not whitespace to drop (same rule as the file twin
+        # _write_xyz_inputs).
+        if len(raw_lines) < atom_count + 2:
             raise RuntimeError("XYZ input text is incomplete")
-        xyz_lines = content_lines[: atom_count + 2]
-        coord_lines = xyz_lines[2:]
+        xyz_lines = raw_lines[: atom_count + 2]
+        coord_lines = [line for line in xyz_lines[2:] if line.strip()]
 
     start_path = workdir / "start.txt"
     start_path.write_text("\n".join(coord_lines) + "\n", encoding="utf-8")
@@ -305,6 +314,74 @@ def _parse_xtb_total_energy(output_path: Path) -> Optional[float]:
         return None
 
 
+def _xtb_log_ended_normally(output_path: Path) -> bool:
+    """True when the last 8 KB of an xTB log hold the normal-termination line
+    (matched as a whole line, delfin/agent/run_evidence.py) and no abnormal
+    termination. smart_recalc's has_ok_marker() looks for ORCA's marker only,
+    so an xTB log needs its own check. A missing or unreadable log has no
+    termination marker.
+    """
+    try:
+        with output_path.open(encoding="utf-8", errors="replace") as handle:
+            handle.seek(max(0, output_path.stat().st_size - 8192))
+            return xtb_log_ended_normally(handle.read())
+    except OSError:
+        return False
+
+
+def _stage_request_fingerprint(input_path: Path, params: dict) -> str:
+    """The request a stage makes: its input file bytes and its parameters.
+
+    A finished stage is kept only when this digest matches the one recorded
+    when it finished, so a changed geometry or a changed setting reruns it.
+    """
+    digest = hashlib.sha256()
+    digest.update(json.dumps(params, sort_keys=True, default=str).encode("utf-8"))
+    digest.update(b"\n")
+    try:
+        digest.update(input_path.read_bytes())
+    except OSError:
+        digest.update(b"<missing>")
+    return digest.hexdigest()
+
+
+_STAGE_STAMP_SUFFIX = ".tadf_xtb_stamp"
+
+
+def _stage_stamp_path(output_path: Path) -> Path:
+    return output_path.with_suffix(output_path.suffix + _STAGE_STAMP_SUFFIX)
+
+
+def _stamp_stage(output_path: Path, fingerprint: str, **recorded) -> None:
+    """Record which request produced a finished stage, next to its log.
+
+    Written by the run that finished the stage, not only under recalc: the run
+    that writes an output is the one that knows which input produced it.
+    """
+    try:
+        _stage_stamp_path(output_path).write_text(
+            json.dumps({"fingerprint": fingerprint, **recorded}), encoding="utf-8"
+        )
+    except OSError as exc:
+        logger.debug("Could not stamp stage %s: %s", output_path, exc)
+
+
+def _recorded_stage(output_path: Path, fingerprint: str) -> Optional[dict]:
+    """The stamp of a finished stage made from this same request, or None.
+
+    None unless DELFIN_RECALC is on: a plain run computes every stage again.
+    """
+    if not smart_recalc.recalc_enabled():
+        return None
+    try:
+        record = json.loads(_stage_stamp_path(output_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("fingerprint") != fingerprint:
+        return None
+    return record
+
+
 def _run_xtb_opt(
     input_xyz: Path,
     workdir: Path,
@@ -322,6 +399,20 @@ def _run_xtb_opt(
     shutil.copyfile(input_xyz, local_input)
 
     output_path = stage_dir / "xtb_opt.out"
+    optimized_xyz = stage_dir / "xtbopt.xyz"
+    final_xyz = workdir / output_name
+    request_fp = _stage_request_fingerprint(input_xyz, {
+        "stage": "xtb_opt", "charge": charge, "multiplicity": multiplicity,
+    })
+    if (
+        _recorded_stage(output_path, request_fp)
+        and optimized_xyz.exists()
+        and _xtb_log_ended_normally(output_path)
+    ):
+        logger.info("[recalc] skipping xTB optimization in %s; request unchanged", stage_dir)
+        shutil.copyfile(optimized_xyz, final_xyz)
+        return output_path, final_xyz, _parse_xtb_total_energy(output_path)
+
     uhf = max(0, int(multiplicity) - 1)
     with output_path.open("w", encoding="utf-8") as log_file:
         run_tool(
@@ -342,12 +433,11 @@ def _run_xtb_opt(
             track_process=True,
         )
 
-    optimized_xyz = stage_dir / "xtbopt.xyz"
     if not optimized_xyz.exists():
         raise RuntimeError(f"xTB optimization did not produce {optimized_xyz.name}")
 
-    final_xyz = workdir / output_name
     shutil.copyfile(optimized_xyz, final_xyz)
+    _stamp_stage(output_path, request_fp)
     return output_path, final_xyz, _parse_xtb_total_energy(output_path)
 
 
@@ -367,6 +457,16 @@ def _run_xtb_singlepoint(
     shutil.copyfile(input_xyz, local_input)
 
     output_path = stage_dir / "xtb_sp.out"
+    request_fp = _stage_request_fingerprint(input_xyz, {
+        "stage": "xtb_sp", "charge": charge, "multiplicity": multiplicity,
+    })
+    if (
+        _recorded_stage(output_path, request_fp)
+        and _xtb_log_ended_normally(output_path)
+    ):
+        logger.info("[recalc] skipping xTB single point in %s; request unchanged", stage_dir)
+        return output_path, _parse_xtb_total_energy(output_path)
+
     uhf = max(0, int(multiplicity) - 1)
     with output_path.open("w", encoding="utf-8") as log_file:
         run_tool(
@@ -386,6 +486,7 @@ def _run_xtb_singlepoint(
             track_process=True,
         )
 
+    _stamp_stage(output_path, request_fp)
     return output_path, _parse_xtb_total_energy(output_path)
 
 
@@ -404,6 +505,16 @@ def _run_crest(
     shutil.copyfile(input_xyz, local_input)
 
     output_path = stage_dir / "CREST.out"
+    crest_best = stage_dir / "crest_best.xyz"
+    final_xyz = workdir / "crest_best.xyz"
+    request_fp = _stage_request_fingerprint(input_xyz, {
+        "stage": "crest", "charge": charge, "multiplicity": multiplicity,
+    })
+    if _recorded_stage(output_path, request_fp) and crest_best.exists():
+        logger.info("[recalc] skipping CREST in %s; request unchanged", stage_dir)
+        shutil.copyfile(crest_best, final_xyz)
+        return output_path, final_xyz
+
     uhf = max(0, int(multiplicity) - 1)
     with output_path.open("w", encoding="utf-8") as log_file:
         run_tool(
@@ -423,12 +534,11 @@ def _run_crest(
             track_process=True,
         )
 
-    crest_best = stage_dir / "crest_best.xyz"
     if not crest_best.exists():
         raise RuntimeError(f"CREST did not produce {crest_best.name}")
 
-    final_xyz = workdir / "crest_best.xyz"
     shutil.copyfile(crest_best, final_xyz)
+    _stamp_stage(output_path, request_fp)
     return output_path, final_xyz
 
 
@@ -531,6 +641,15 @@ def _run_excited_method(
 ) -> tuple[Path, Optional[Path]]:
     output_stem = f"{method}_{'triplet' if triplet else 'singlet'}"
     output_path = workdir / f"{output_stem}.out"
+    renamed = workdir / ("tda_triplet.dat" if triplet else "tda_singlet.dat")
+    request_fp = _stage_request_fingerprint(workdir / "wfn.xtb", {
+        "stage": "excited", "method": method, "triplet": triplet,
+        "energy_window": energy_window, "use_bfw": use_bfw,
+    })
+    if _recorded_stage(output_path, request_fp) and output_path.exists():
+        logger.info("[recalc] skipping %s in %s; request unchanged", method, workdir)
+        return output_path, (renamed if renamed.exists() else None)
+
     args = ["-xtb", "-e", str(energy_window)]
     if use_bfw:
         args.append("-BFW")
@@ -549,7 +668,7 @@ def _run_excited_method(
         )
 
     tda_path = workdir / "tda.dat"
-    renamed = workdir / ("tda_triplet.dat" if triplet else "tda_singlet.dat")
+    _stamp_stage(output_path, request_fp)
     if tda_path.exists():
         tda_path.replace(renamed)
         return output_path, renamed
@@ -691,13 +810,22 @@ def run_single_tadf_xtb(
             output_name="s0_xtbopt.xyz",
         )
 
-    _run_xtb4stda(
-        current_xyz,
-        workdir,
-        charge=charge,
-        multiplicity=multiplicity,
-        cores=cores,
-    )
+    stda_wfn = workdir / "wfn.xtb"
+    stda_output = workdir / "xtb4stda.out"
+    stda_fp = _stage_request_fingerprint(current_xyz, {
+        "stage": "xtb4stda", "charge": charge, "multiplicity": multiplicity,
+    })
+    if _recorded_stage(stda_output, stda_fp) and stda_wfn.exists():
+        logger.info("[recalc] skipping xtb4stda in %s; request unchanged", workdir)
+    else:
+        _run_xtb4stda(
+            current_xyz,
+            workdir,
+            charge=charge,
+            multiplicity=multiplicity,
+            cores=cores,
+        )
+        _stamp_stage(stda_output, stda_fp)
     singlet_out, tda_singlet = _run_excited_method(
         workdir,
         method=excited_method,
@@ -1108,6 +1236,8 @@ def run_cli(argv: list[str]) -> int:
         pool = manager.get_pool()
         lock = threading.Lock()
         order = {entry.label: idx for idx, entry in enumerate(entries)}
+        batch_job_ids: list[str] = []
+        batch_labels: dict[str, str] = {}
 
         for entry in entries:
             workdir = base_workdir / entry.label
@@ -1152,8 +1282,19 @@ def run_cli(argv: list[str]) -> int:
                 working_dir=workdir,
             )
             pool.submit_job(pool_job)
+            batch_job_ids.append(pool_job.job_id)
+            batch_labels[pool_job.job_id] = entry.label
 
-        pool.wait_for_completion()
+        # Wait for this batch, not for every job on the shared pool.
+        if not pool.wait_for_completion(job_ids=batch_job_ids):
+            # An entry the pool cancelled (shutdown, interrupt) never ran: it is
+            # an error of the batch, never silently missing from the results.
+            finished = {item.label for item in results}
+            for label in batch_labels.values():
+                if label not in finished and label not in errors:
+                    errors[label] = "never ran: cancelled by the job pool"
+                    logger.error("%s never ran (cancelled by the job pool); the results "
+                                 "are PARTIAL", label)
         results.sort(key=lambda item: order.get(item.label, 10**9))
         for result in results:
             _print_result(result)

@@ -1,11 +1,12 @@
 """Path utilities for DELFIN."""
 from __future__ import annotations
 
+import errno
 import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, Union
+from typing import Iterator, Optional, Union
 
 SCRATCH_ENV = "DELFIN_SCRATCH"
 
@@ -52,6 +53,61 @@ def resolve_path(path: Union[str, Path]) -> Path:
         return candidate
 
 
+#: Symlinks one resolution may follow before it is a loop (Linux MAXSYMLINKS).
+_MAX_LINK_HOPS = 40
+
+#: readlink() errors that prove a component is no link: kept lexically.
+_NOT_A_LINK = frozenset({errno.EINVAL, errno.ENOENT, errno.ENOTDIR})
+
+
+def resolve_links(path: Union[str, Path]) -> Path:
+    """``Path(path).resolve(strict=False)`` that raises on a symlink loop.
+
+    ``Path.resolve`` raises ``RuntimeError`` on a loop up to Python 3.12;
+    from 3.13 it delegates to ``os.path.realpath``, which returns the loop
+    lexically, where it sits. A containment check cannot rest on either, so
+    the walk is done here, one component at a time: ``..`` pops an already
+    resolved prefix, a link is replaced by its target, and more than
+    :data:`_MAX_LINK_HOPS` links raise ``OSError(ELOOP)`` -- the same answer
+    the kernel gives on an open. A component that is not a link (or does
+    not exist) is kept as written, as ``strict=False`` does; one that cannot
+    be inspected (``ENAMETOOLONG``, ``EACCES``) raises, because it may be a
+    link. A relative path is anchored at the process cwd.
+    """
+    text = os.fspath(path)  # a NUL byte: os.readlink raises ValueError
+    if not os.path.isabs(text):
+        text = os.path.join(os.getcwd(), text)
+    todo = [c for c in text.split(os.sep) if c][::-1]
+    parts: list[str] = []
+    hops = 0
+    while todo:
+        name = todo.pop()
+        if name == ".":
+            continue
+        if name == "..":
+            if parts:
+                parts.pop()
+            continue
+        here = os.sep + os.sep.join(parts + [name])
+        try:
+            target = os.readlink(here)
+        except OSError as exc:
+            if exc.errno not in _NOT_A_LINK:
+                # Cannot be inspected (ENAMETOOLONG past PATH_MAX, EACCES):
+                # it may be a link, so no answer -- fail closed.
+                raise
+            # Not a link (EINVAL), or nothing there: keep it lexically.
+            parts.append(name)
+            continue
+        hops += 1
+        if hops > _MAX_LINK_HOPS:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), text)
+        if os.path.isabs(target):
+            parts = []
+        todo.extend([c for c in target.split(os.sep) if c][::-1])
+    return Path(os.sep + os.sep.join(parts))
+
+
 def is_within(path: Union[str, Path], root: Union[str, Path], *,
               include_root: bool = True) -> bool:
     """Whether ``path`` lies inside ``root``, links followed — one check.
@@ -60,10 +116,9 @@ def is_within(path: Union[str, Path], root: Union[str, Path], *,
       write-target gate that must refuse a target AT the workspace root);
     * a question that cannot be answered is answered ``False``: an empty
       path or root (an empty path would resolve to the process cwd), a NUL
-      byte, and a symlink loop. On Python 3.10-3.12 ``resolve()`` raises on
-      a loop and the loop reads outside; from 3.13 on ``resolve(strict=False)``
-      no longer raises and a loop resolves lexically, where it sits
-      (``requires-python`` is ``<3.13`` today).
+      byte, and a symlink loop -- on every Python, because the links are
+      followed by :func:`resolve_links`, not by the version-dependent
+      ``Path.resolve`` (3.10-3.12 raise on a loop, 3.13+ do not);
     * ``False`` is the safe answer for a gate where inside GRANTS something
       (an exemption, a containment check before a read). A gate where inside
       REFUSES (``audit_ownership``) must treat an unresolvable path itself,
@@ -76,13 +131,60 @@ def is_within(path: Union[str, Path], root: Union[str, Path], *,
     if not path or not root:
         return False
     try:
-        p = Path(path).resolve(strict=False)
-        base = Path(root).resolve(strict=False)
+        p = resolve_links(path)
+        base = resolve_links(root)
     except (OSError, RuntimeError, ValueError):
         return False
     # One expression, so the containment idiom is the answer itself (the
     # structural test reads this shape as the mechanism living here).
     return include_root if p == base else base in p.parents
+
+
+def is_within_or_unknown(path: Union[str, Path], root: Union[str, Path], *,
+                         include_root: bool = True) -> bool:
+    """:func:`is_within` for a gate where inside REFUSES something.
+
+    The question :func:`is_within` cannot answer (an empty path or root, a
+    NUL byte, a symlink loop, a component past PATH_MAX or behind EACCES)
+    is answered ``True`` here: a path whose place is unknown may lie inside,
+    so the refusal stands.
+
+    The text comparison is case-sensitive, and on a case-insensitive file
+    system (macOS APFS by default, Windows NTFS) ``~/.DELFIN`` names the
+    same directory as ``~/.delfin`` while it reads outside -- the unsafe
+    answer here (``os.path.normcase`` does not fold case on macOS). So a
+    path the text puts outside is asked once more by identity: when the
+    root's ``(st_dev, st_ino)`` is the path's own or an existing
+    ancestor's, it is inside. That holds whatever the file system folds
+    (case, Unicode normalisation) and for a bind mount of the root too. A
+    component that cannot be inspected answers ``True``.
+    """
+    if not path or not root:
+        return True
+    try:
+        p = resolve_links(path)
+        base = resolve_links(root)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    if is_within(path, root, include_root=include_root):
+        return True
+    try:
+        top = os.stat(base)
+    except FileNotFoundError:
+        return False  # no root on disk: nothing can alias it
+    except OSError:
+        return True
+    want = (top.st_dev, top.st_ino)
+    for i, here in enumerate((p, *p.parents)):
+        try:
+            st = os.stat(here)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # not there (yet): its first existing ancestor decides
+        except OSError:
+            return True
+        if (st.st_dev, st.st_ino) == want:
+            return include_root or i > 0
+    return False
 
 
 def get_runtime_dir() -> Path:
@@ -108,6 +210,36 @@ def scratch_path(*parts: Union[str, Path], create: bool = False) -> Path:
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def contained_path(root: Union[str, Path], relative: Union[str, Path]) -> Optional[Path]:
+    """``root / relative`` when it stays strictly inside *root*, else ``None``.
+
+    The single containment check for a caller-supplied name or relative path
+    that is joined under a fixed directory before a read or a write. Both
+    sides are resolved before the comparison, so a ``..`` segment, an
+    absolute *relative* (which ``pathlib`` lets replace *root*) and a
+    symlink inside *root* that points elsewhere are all refused. An
+    absolute path that does lie inside *root* is accepted. *root* itself is
+    not "inside". A path that cannot be resolved (an embedded NUL byte, a
+    symlink loop) counts as outside.
+
+    The unresolved join is returned, so a caller that displays the path or
+    compares it with other paths under *root* sees the spelling it chose.
+    """
+    text = str(relative) if relative is not None else ""
+    if not text.strip():
+        return None
+    base = Path(root)
+    candidate = base / text
+    try:
+        top = resolve_links(base)
+        resolved = resolve_links(candidate)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved == top or top not in resolved.parents:
+        return None
+    return candidate
 
 
 def ensure_relative_link(src: Union[str, Path], dest: Union[str, Path]) -> bool:
@@ -142,9 +274,11 @@ __all__ = [
     "pushd",
     "resolve_path",
     "is_within",
+    "resolve_links",
     "get_runtime_dir",
     "scratch_path",
     "ensure_relative_link",
+    "contained_path",
 ]
 
 

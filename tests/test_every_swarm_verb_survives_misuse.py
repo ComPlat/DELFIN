@@ -106,6 +106,7 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     "wave rework": ("precondition", "arguments", "twice"),
     "wave review-record": ("arguments", "bad-findings", "twice"),
     "wave land-pcov": _PRECOND,
+    "wave from-findings": ("arguments",),
     "wave mcp": "serves the verbs over stdio and never returns; driving it "
                 "would block the suite",
     # -- verbs main's parser declares and this integration drives ------------
@@ -519,6 +520,25 @@ def test_the_mcp_readers_of_one_run_leave_no_stray_run_directory(tmp_path):
     for name, out in answers.items():
         assert "no run 'nosuch'" in json.loads(out).get("error", ""), (name, out)
     assert not stray, "a refused MCP reader created the run's directory"
+
+
+def test_the_mcp_land_refuses_a_run_name_outside_the_waves_root(tmp_path, monkeypatch):
+    """wave_land asked no run rule: ``..`` or an absolute path read a
+    state.json outside the waves root, and an unknown name crashed the
+    handler with FileNotFoundError."""
+    from delfin.agent.swarm import land
+    from delfin.agent.swarm import mcp_server as MS
+    with Rig(child_env=child_env(tmp_path)) as rig:
+        monkeypatch.setattr(land, "ROOT", rig.waves)
+        outside = rig.waves.parent
+        (outside / "state.json").write_text(json.dumps(
+            {"repo": str(rig.repo), "land": "none", "agents": {}}))
+        answers = {name: json.loads(MS.h_land([name]))
+                   for name in ("..", str(outside), "nosuchrun")}
+        stray = (outside / "events.jsonl").exists()
+    for name, got in answers.items():
+        assert "error" in got and "log" not in got, (name, got)
+    assert not stray, "a refused land wrote outside the waves root"
 
 
 def test_the_mcp_add_refuses_a_closed_run_and_takes_a_finished_one(tmp_path):

@@ -140,7 +140,9 @@ def test_the_esp_cube_request_ends_with_the_menu_entries_of_that_binary(tmp_path
     assert esp_report._orca_plot_generate_esp_cube(_gbw(tmp_path / "calc")) is True
     sent = log.read_text().rstrip("|").split("\n")
     generate, leave = ORCA7_FINISH if layout == 7 else ORCA6_FINISH
-    assert sent[:3] == ["1", "43", "0"]
+    # the density is named after the state (the gbw stem); an index such as
+    # "0" made orca_plot share one density file "0" between all states
+    assert sent[:3] == ["1", "43", "initial.scfp"]
     assert sent[3:5] == [generate, leave]
 
 

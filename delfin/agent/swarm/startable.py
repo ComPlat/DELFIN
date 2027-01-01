@@ -58,6 +58,8 @@ start": the start still decides, with its own rules and its own messages.
 """
 from __future__ import annotations
 
+import time
+
 from . import capacity, wave
 
 
@@ -74,6 +76,38 @@ def _could_start(task: dict) -> bool:
     if not refs:
         return True
     return any(wave.ended(r) for r in refs)
+
+
+def _ready_without_observation(task: dict, now: float | None = None) -> bool:
+    """``wave.ready``'s answer WITHOUT its observation side effect.
+
+    ``wave.ready`` is the product's rule, but it also OBSERVES: for every ended
+    dependency it calls ``moved_dependencies`` -> ``branch_moved_by_another``,
+    which runs two ``git`` subprocesses per dependency and may write a
+    ``branch_moved`` event. That observation is a side effect a read-only
+    caller must not pay (the module docstring above measures the cost), and a
+    jam report is read-only by construction.
+
+    This is ``ready``'s decision half only, byte-for-byte the same conditions:
+    no ``after`` -> True; a proof hold in ``after`` -> False; every ref ended
+    -> True; else ``after_min`` ended refs whose first ended ``after_wait_s``
+    ago. It never calls ``moved_dependencies``, so it writes nothing and runs
+    no git. The tick's cost filter keeps ``_could_start`` (it must stay cheap
+    and optimistic); a gate that must NOT loosen uses this.
+    """
+    refs = task.get("after") or []
+    if not refs:
+        return True
+    if wave.proof_held_in(refs):
+        return False
+    done = [r for r in refs if wave.ended(r)]
+    if len(done) == len(refs):
+        return True
+    need = int(task.get("after_min") or 0)
+    if need and len(done) >= need:
+        first = min(wave._ended_at(r) for r in done)
+        return ((now or time.time()) - first) >= int(task.get("after_wait_s") or 0)
+    return False
 
 
 def _members_by_provider(live: list[dict]) -> dict:
@@ -105,13 +139,15 @@ def _still_live(live: list[dict]) -> list[dict]:
 
 
 def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
-                     cfg: dict) -> dict:
+                     cfg: dict, share: bool = False) -> dict:
     """The pass's start step for one run, as the report it wrote.
 
     ``{}`` when the run has no waiting task; ``{"started": [...]}`` when the
     start was worth paying for; ``{"start_deferred": why}`` when it was not. A
     place taken here is appended to ``live`` (the caller's list, read once a
     pass), so the next run is answered against the swarm as it now is.
+    ``share``: the tick's minimum-share offer (``run_order.give``) -- one
+    launch, which a queued resume of the same provider does not hold back.
     """
     waiting = [t for t in tasks if t["id"] not in state["agents"]]
     if not waiting:
@@ -123,19 +159,19 @@ def start_or_why_not(run: str, tasks: list[dict], state: dict, live: list,
         run_parallel = int(state.get("parallel") or 0) or None
     except (TypeError, ValueError):
         run_parallel = None
-    why = why_not(tasks, state["agents"], live, cfg, run_parallel)
+    why = why_not(tasks, state["agents"], live, cfg, run_parallel, share=share)
     if why:
         # Said, never dropped: a run held back is readable in the pass report.
         return {"start_deferred": why}
-    out = {"started": wave.start(run, tasks, state.get("repo") or ".",
-                                 wait=False)["started"]}
+    out = {"started": wave.start(run, tasks, state.get("repo") or ".", wait=False,
+                                 **({"share": True} if share else {}))["started"]}
     live.extend(m for m in wave.live_members()
                 if (m["run"], m["id"]) not in {(x["run"], x["id"]) for x in live})
     return out
 
 
 def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict,
-            run_parallel: int | None = None) -> str:
+            run_parallel: int | None = None, share: bool = False) -> str:
     """Why ``wave.start`` for this run would launch nothing, or ``""`` when it
     could (and is therefore worth its cost).
 
@@ -179,7 +215,7 @@ def why_not(tasks: list[dict], agents: dict, live: list[dict], cfg: dict,
         if not _could_start(t):
             continue
         provider = str(t.get("provider") or "")
-        if provider in from_resume:
+        if provider in from_resume and not share:
             continue
         if by_provider.get(provider, 0) >= caps.get(provider, 10 ** 6):
             continue

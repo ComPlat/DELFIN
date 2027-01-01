@@ -26,8 +26,12 @@ from conftest import child_env
 @pytest.fixture()
 def ledger(tmp_path, monkeypatch):
     """A private request-ledger directory (same redirect the store's own
-    tests use)."""
+    tests use), and no process identity: a run adopted by an earlier test
+    in the same worker (``attribution.adopt_process``, a module global)
+    would otherwise stamp every row written here with its workflow id."""
+    from delfin.agent import attribution
     monkeypatch.setattr(tm, "_DIR", tmp_path)
+    monkeypatch.setattr(attribution, "_PROCESS", attribution.EMPTY)
     return tmp_path
 
 

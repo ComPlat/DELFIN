@@ -693,8 +693,6 @@ def write_record(name: str = "", *, root: str = "", kid: str = "") -> str:
     outside a kernel there is no id, and a record without one would send
     the server looking for a kernel that does not exist.
     """
-    import json
-
     global _last_write_error
     who = name or session_name()
     ident = kid or kernel_id()
@@ -733,28 +731,15 @@ def write_record(name: str = "", *, root: str = "", kid: str = "") -> str:
             "updated_at": now,
             "request_url": _request_url(),
         }
-        # mkstemp: 0600 from creation, so the token is never on disk in
-        # a file anyone else could open, not even between write and chmod.
-        import tempfile
-        fd, tmp = tempfile.mkstemp(prefix=f".{who}.", suffix=".tmp",
-                                   dir=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=1)
-            try:
-                # mkstemp already made it 0600; this only narrows a file
-                # system that ignored the request, and a file system
-                # that refuses chmod altogether still keeps the record.
-                os.chmod(tmp, 0o600)
-            except OSError:
-                pass
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        # mkstemp inside the keeper: 0600 from creation, so the token is
+        # never on disk in a file anyone else could open, not even between
+        # write and chmod. mode_best_effort reproduces the belt-and-braces
+        # chmod this did by hand: a filesystem that refuses chmod still
+        # gets the record. ensure_ascii=True: this wrote with json.dump's
+        # own default, so non-ASCII stays escaped on disk exactly as before.
+        from delfin.agent.state_file import write_json_atomic
+        write_json_atomic(path, payload, indent=1, mode_best_effort=True,
+                          ensure_ascii=True)
     except OSError as exc:
         # A record that could not be written used to fail in silence,
         # and the control then announced a return address that led
@@ -784,7 +769,6 @@ def refresh_record(name: str = "", *, root: str = "") -> bool:
     ``updated_at`` stays as written, ``started_at`` included.
     """
     import json
-    import tempfile
 
     who = name or session_name()
     if not who:
@@ -800,18 +784,16 @@ def refresh_record(name: str = "", *, root: str = "") -> bool:
         return False
     payload["updated_at"] = time.time()
     try:
-        fd, tmp = tempfile.mkstemp(prefix=f".{who}.", suffix=".tmp",
-                                   dir=directory)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=1)
-        if not os.path.exists(path):
-            # Dropped while this was being written: leave it dropped.
-            os.unlink(tmp)
-            return False
-        os.replace(tmp, path)
+        from delfin.agent.state_file import write_json_atomic
+        # require_existing is the "dropped while this was being written:
+        # leave it dropped" check this did by hand. mode_best_effort: the
+        # 0600 the keeper sets is what mkstemp already set, and this fork
+        # never chmodded at all. ensure_ascii=True matches json.dump's own
+        # default this wrote with.
+        return write_json_atomic(path, payload, indent=1, mode_best_effort=True,
+                                 require_existing=True, ensure_ascii=True)
     except OSError:
         return False
-    return True
 
 
 def last_write_error() -> str:

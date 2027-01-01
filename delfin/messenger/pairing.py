@@ -52,6 +52,7 @@ import threading
 import time
 from pathlib import Path
 from ..agent.state_paths import state_root
+from ..common.paths import is_within, resolve_links
 
 #: How long an invitation link is valid.
 INVITATION_TTL_S = 600
@@ -221,13 +222,14 @@ def deliver(door: str, root: Path | None, rid: str, fields: dict, *,
     when the door took them."""
     if root is None or not door or not pid:
         return False
+    if not is_within(door, root, include_root=False):
+        return False
     try:
-        real = Path(door).resolve()
-        real.relative_to(Path(root).resolve())
+        real, top = resolve_links(door), resolve_links(root)
         info = os.lstat(door)
     except (OSError, ValueError):
         return False
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or real.parent != Path(root).resolve():
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or real.parent != top:
         return False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
@@ -584,10 +586,10 @@ def _from_an_agent() -> bool:
     """True inside an agent's process tree (approval_guard's marker):
     pairing is the person's act, never an agent's."""
     try:
-        from delfin.agent.approval_guard import ENV_MARKER
+        from delfin.agent.approval_guard import inside_agent_session
     except ImportError:
         return False
-    return bool(os.environ.get(ENV_MARKER))
+    return inside_agent_session()
 
 
 def cli_main(argv: list[str], *, ask=input, out=print, timeout: float = 30.0) -> int:

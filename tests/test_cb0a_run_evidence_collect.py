@@ -112,3 +112,26 @@ def test_collect_ignores_agent_prose_files(tmp_path):
     (ws / "notes.txt").write_text("charge=+7 multiplicity=99")
     ev = collect(ws)
     assert ev.control["charge"] == 0  # from CONTROL.txt, never the notes
+
+
+@pytest.mark.parametrize("end, terminated", [
+    ("          #ERROR! SCF not converged\n"
+     "          abnormal termination of xtb\n", False),
+    ("normal termination of xtb\n", True),
+], ids=["abnormal-end", "normal-end"])
+def test_collect_reads_an_abnormal_xtb_end_as_not_terminated(tmp_path, end, terminated):
+    """"abnormal termination of xtb" contains the normal phrase; read as a
+    substring it marked a failed xtb run (no rc line) as terminated."""
+    from delfin.agent.run_evidence import collect
+
+    ws = make_workspace(tmp_path)
+    stepdir = ws / "calc" / "s0_xtb_opt"
+    stepdir.mkdir(parents=True)
+    (stepdir / "h2.xyz").write_text("2\n\nH 0 0 0\nH 0.74 0 0\n")
+    (stepdir / "xtb_opt.out").write_text(
+        "          program call               : xtb h2.xyz --opt --chrg 0 --uhf 0\n"
+        "          | TOTAL ENERGY               -0.982686139534 Eh   |\n" + end
+    )
+    ev = collect(ws)
+    xtb_steps = [s for s in ev.steps if s["program"] == "xtb"]
+    assert xtb_steps and xtb_steps[0]["terminated_normally"] is terminated
