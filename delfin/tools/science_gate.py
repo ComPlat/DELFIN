@@ -366,19 +366,29 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         steps.append({"step": "esd", "label": "CONTROL/ESD", "kwargs": dict(kwargs)})
     # A keyword:<job>= override that names a level parameter changes the
     # level of THAT job only -- a mid-chain change the chain rules must
-    # see. Each one becomes an orca_sp step at the base level plus its own
-    # delta: an SP at a different level after the optimisation is exactly
-    # the incomparable energy difference Rule 1 exists for. The delta is
+    # see. Each one becomes a step at the base level plus its own delta,
+    # of the kind the job is: a redox step or OCCUPIER candidate is an
+    # Opt+Freq job whose Gibbs energy enters the same energy difference as
+    # the base jobs (orca_opt_freq: Rule 1 (b) compares it with CONTROL/
+    # freq, a warning); an ESD job (S1, T1, ...) is an excited-state energy
+    # on the ground-state geometry (orca_sp: an info against the
+    # optimisation, a warning only against another single point). The delta is
     # never carried into other steps: delfin.orca merges a named override
     # into the job of that name only (orca_overrides.override_groups), so
     # the ESD jobs and any other named job keep the base level. The steps
     # come after the base sequence, ESD included, so the base steps are
     # compared with each other at the level they really run at.
+    from delfin.common.orca_overrides import is_excited_state_job
+
     for delta in _override_level_kwargs(cfg):
         target = delta.pop("_target", "")
+        esd = is_excited_state_job(target)
         over_kwargs = dict(kwargs)
+        if not esd:
+            over_kwargs["freq_temp"] = _text(cfg.get("temperature")) or "298.15"
+            over_kwargs["freq_pressure"] = "1.0"
         over_kwargs.update(delta)
-        steps.append({"step": "orca_sp",
+        steps.append({"step": "orca_sp" if esd else "orca_opt_freq",
                       "label": f"CONTROL/keyword:{target}",
                       "kwargs": over_kwargs})
     if not steps:
@@ -678,12 +688,18 @@ def science_gate(spec: Dict[str, Any]) -> Dict[str, Any]:
         return _gate_unavailable(f"{type(exc).__name__}: {exc}")
 
     errors = [f for f in findings if str(f.get("level")) == "error"]
-    warnings = [f for f in findings if str(f.get("level")) != "error"]
+    # ``info`` names an intended deviation (the composite protocol): it is
+    # reported, never counted as a warning.
+    infos = [f for f in findings if str(f.get("level")) == "info"]
+    warnings = [f for f in findings
+                if str(f.get("level")) not in ("error", "info")]
     return {
         "findings": findings,
         "errors": errors,
         "warnings": warnings,
+        "infos": infos,
         "gate_error": None,
         "error_messages": [format_finding(f) for f in errors],
         "warning_messages": [format_finding(f) for f in warnings],
+        "info_messages": [format_finding(f) for f in infos],
     }

@@ -37,7 +37,7 @@ class ScienceFinding:
     """One scientific-plausibility finding for a step."""
 
     step: str
-    level: str          # "warning" | "error"
+    level: str          # "info" | "warning" | "error"
     rule: str
     message: str
 
