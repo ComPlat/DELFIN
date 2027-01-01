@@ -844,11 +844,12 @@ _CHECKED: dict = {}
 RECHECK_S = 30.0
 
 
-def shared_store_held(repo) -> str:
+def shared_store_held(repo, record_root=None) -> str:
     """Why the shared store of ``repo`` is not to be trusted now ("" when it
     passed :func:`verify_shared`), for the tick before a run's stage reads
     it. Checked at most every ``RECHECK_S`` per repository; the record lies
-    in the waves root. A failure is raised as attention once per finding."""
+    in ``record_root``, the caller's waves root (None: ``wave.root()``).
+    A failure is raised as attention once per finding."""
     if not repo:
         return ""
     from . import wave
@@ -857,7 +858,8 @@ def shared_store_held(repo) -> str:
         last = _CHECKED.get(key)
         if last and time.monotonic() - last[0] < RECHECK_S:
             return last[1]
-        res = verify_shared(repo, wave.root() / "objects-verified.json")
+        home = Path(record_root) if record_root is not None else wave.root()
+        res = verify_shared(repo, home / "objects-verified.json")
         # No repository there: nothing to read from it either (the stage says so).
         why = "" if res["ok"] or res.get("unreadable") else "; ".join(res["bad"][:4])[:600]
     except Exception as exc:  # noqa: BLE001 -- a check that cannot run holds
