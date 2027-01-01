@@ -13,6 +13,13 @@ through the settings file (``agent.swarm.hide_ops: false``), and a launch
 that runs with it switched off records a ``hidden_ops_off`` event. A task
 cannot remove it: its ``hide`` list only adds.
 
+Since the replay of 2027-01-01 the rule covers every operator directory of
+the root (``launch.OPERATOR_DIRS``: ``.operator``, ``ops``, ``reviews``, plus
+what ``agent.swarm.operator_dirs`` adds). ``ops`` holds the wave briefs and
+task lists and the held-out sets; it stayed readable while only
+``.operator`` was hidden, and the cases that name their paths from the code
+under test could not see it. The last section names them from the fixture.
+
 Red on origin/main for the reason each case names: on the base the operator
 directory appears in no hide list, ``wave.start`` hands the member no hide
 entry for it, a settings switch-off writes no event, and ``_hidden`` takes
@@ -133,14 +140,109 @@ def test_a_non_boolean_hide_ops_setting_is_refused(waves, monkeypatch):
 
 @requires_a_working_sandbox
 def test_a_caged_command_cannot_read_a_file_under_the_operator_directory(waves, monkeypatch):
-    """A member command ``cat <ops>/x`` in the cage harness is refused."""
-    op = approval.operator_dir()
+    """A member command ``cat <.operator>/x`` in the cage harness is refused.
+
+    The directory lies inside the cage's workspace, and the same command
+    without the hide entry reads it: the cage gives a command a private
+    ``/tmp``, so a file under the test's tmp directory would be unreadable
+    whether it was hidden or not."""
+    ws = Path(waves["root"]).parent / "ws"
+    op = ws / ".operator"
     op.mkdir(parents=True, exist_ok=True)
     (op / "held_out.txt").write_text("held-out-frame\n")
-    monkeypatch.setenv("DELFIN_CAGE_HIDE", str(op))
     monkeypatch.setenv("XDG_CACHE_HOME", str(waves["root"] / "cache"))
     monkeypatch.setenv("DELFIN_AGENT_SANDBOX", "bwrap")
-    ws = Path(waves["repo"]) / "ws"
-    ws.mkdir(exist_ok=True)
+    monkeypatch.delenv("DELFIN_CAGE_HIDE", raising=False)
+    seen = sandbox.run_agent_command(f"cat {op}/held_out.txt", ws)
+    assert seen.stdout == "held-out-frame\n", seen
+    monkeypatch.setenv("DELFIN_CAGE_HIDE", str(op))
     res = sandbox.run_agent_command(f"cat {op}/held_out.txt", ws)
-    assert "held-out-frame" not in res.stdout
+    assert "held-out-frame" not in res.stdout, res
+
+
+# -- the waves root's ops/ and .operator/, named by the test, not the code ---
+#
+# The cases above take the hidden path from ``approval.operator_dir()`` -- the
+# code under test -- so they could not see that ``<waves_root>/ops`` (the wave
+# briefs and task lists, the held-out and seeded sets, the verdicts) stayed
+# readable. These name the two directories from the fixture's own root and
+# ask the file tools' real check (``api_client._is_run_hidden``) under the
+# ``DELFIN_CAGE_HIDE`` the real launch handed the member.
+# Red on origin/main (nothing of the operator's is hidden) and on e65bcb636
+# (only ``.operator`` is hidden; ``ops`` stays readable).
+
+def _operator_files(waves) -> dict[str, Path]:
+    root = Path(waves["root"])
+    files = {"ops": root / "ops" / "q1" / "w.tasks.json",
+             ".operator": root / ".operator" / "approvals" / "w.json"}
+    for f in files.values():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{}\n")
+    return files
+
+
+def _launched_hide(waves, monkeypatch, run: str, root=None) -> tuple[str, Path]:
+    seen = _hide_seen(monkeypatch, wave)
+    out = wave.start(run, [_task("a", "commit prmd")], waves["repo"], wait=False)
+    assert out["started"] == ["a"] and seen, out
+    return seen[0], Path(root or waves["root"]) / run / "a"
+
+
+def test_the_launch_hides_ops_and_the_operator_dir_but_not_the_own_run(waves, monkeypatch):
+    from delfin.agent import api_client
+    files = _operator_files(waves)
+    hide, own = _launched_hide(waves, monkeypatch, "hopsr")
+    monkeypatch.setenv("DELFIN_CAGE_HIDE", hide)
+    for name, f in files.items():
+        assert api_client._is_run_hidden(f.resolve()), (name, hide)
+    assert own.is_dir(), own
+    assert not api_client._is_run_hidden(own.resolve()), hide
+    assert not api_client._is_run_hidden((own / "README").resolve()), hide
+
+
+def test_a_run_named_like_an_operator_directory_is_refused(waves):
+    """A run called ``ops`` would be a run dir the cage hides from its own
+    members: refused at the launch, not started half-blind."""
+    with pytest.raises(wave.WaveError, match="operator directory"):
+        wave._hidden({"id": "x", "hide": []}, "ops", wave.settings())
+
+
+def test_an_operator_dirs_setting_only_adds(waves, monkeypatch):
+    """The setting adds a directory; it cannot drop ``ops`` or ``.operator``,
+    and an entry outside the root is refused."""
+    root = Path(waves["root"])
+    base = wave.settings()
+    got = wave._hidden({"id": "x"}, "", dict(base, operator_dirs=["extra"]))
+    for name in ("ops", ".operator", "extra"):
+        assert str(root / name) in got, (name, got)
+    got = wave._hidden({"id": "x"}, "", dict(base, operator_dirs=[]))
+    assert str(root / "ops") in got and str(root / ".operator") in got, got
+    for bad in ("ops", ["/etc"], ["../x"], [""]):
+        with pytest.raises(wave.WaveError, match="operator_dirs"):
+            wave._hidden({"id": "x"}, "", dict(base, operator_dirs=bad))
+
+
+@requires_a_working_sandbox
+def test_a_caged_member_cannot_cat_a_file_under_ops(waves, monkeypatch):
+    """The cage the member's launch env builds: ``cat <root>/ops/...`` reads
+    nothing, while the member's own worktree file reads. On origin/main the
+    same command prints the ops file.
+
+    The waves root lies inside the cage's workspace here: the cage gives a
+    command a private ``/tmp``, so a root under the test's tmp directory
+    would be unreadable for a reason that is not the hiding."""
+    ws = Path(waves["root"]).parent / "ws"
+    base = wave.settings()
+    monkeypatch.setattr(wave, "settings",
+                        lambda: dict(base, waves_root=str(ws / "waves")))
+    files = _operator_files({"root": ws / "waves"})
+    files["ops"].write_text("ops-frame\n")
+    hide, own = _launched_hide(waves, monkeypatch, "hopsk", ws / "waves")
+    monkeypatch.setenv("DELFIN_CAGE_HIDE", hide)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(ws / "cache"))
+    monkeypatch.setenv("DELFIN_AGENT_SANDBOX", "bwrap")
+    control = sandbox.run_agent_command(f"cat {own / 'README'}", ws)
+    assert control.returncode == 0 and control.stdout == "r\n", control
+    res = sandbox.run_agent_command(f"cat {files['ops']}", ws)
+    assert "ops-frame" not in res.stdout, res
+    assert res.returncode != 0, res

@@ -58,7 +58,7 @@ from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
-from .launch import cage_hide_env, hidden_cage_paths
+from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths
 from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -162,7 +162,7 @@ _DEFAULTS = {
     # install the installed DELFIN IS a working tree. "" runs the installed
     # one. ``refresh_harness`` puts it on origin/main at each start.
     "harness": "",
-    "hide_ops": True,   # the operator directory is hidden from members unless set false
+    "hide_ops": True, "operator_dirs": OPERATOR_DIRS,   # hidden from members: launch.operator_paths
 }
 
 

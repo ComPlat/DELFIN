@@ -352,25 +352,74 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
     return settings_path
 
 
+#: The waves root's operator-only directories, relative to ``wave.root()``:
+#: ``.operator`` (approvals, ``approval.operator_dir``), ``ops`` (the wave
+#: briefs and task lists, the held-out and seeded evaluation sets, the
+#: landing records, the operator's verdicts) and ``reviews`` (the harness's
+#: review records, ``rework.record_path``). No member reads any of them: the
+#: harness reads them outside the cage and hands a member what it needs (a
+#: review as a fenced note, attachments copied into its worktree). The
+#: settings key ``agent.swarm.operator_dirs`` can only ADD to this list.
+OPERATOR_DIRS = (".operator", "ops", "reviews")
+
+
+def operator_paths(cfg: dict[str, Any]) -> list[Path]:
+    """The absolute operator directories under the waves root: the shipped
+    :data:`OPERATOR_DIRS` plus the entries of ``agent.swarm.operator_dirs``.
+    An entry is a relative path below the root; anything else -- a non-list,
+    an empty, absolute or ``..`` entry -- is refused (``WaveError``) rather
+    than read as "hide less"."""
+    from .wave import WaveError, root
+    own = cfg.get("operator_dirs", OPERATOR_DIRS)
+    if not isinstance(own, (list, tuple)):
+        raise WaveError("agent.swarm.operator_dirs must be a list of paths "
+                        "relative to the waves root")
+    out: list[Path] = []
+    for name in (*OPERATOR_DIRS, *own):
+        rel = Path(str(name)) if isinstance(name, str) and name.strip() else None
+        if rel is None or rel.is_absolute() or ".." in rel.parts:
+            raise WaveError(f"agent.swarm.operator_dirs: {name!r} is not a path "
+                            "relative to the waves root")
+        if root() / rel not in out:
+            out.append(root() / rel)
+    return out
+
+
 def hidden_cage_paths(task: dict[str, Any], cfg: dict[str, Any], *,
                       run: str = "", record=None) -> list[str]:
     """The cage-hide list of a wave member: the task's ``hide`` entries add;
-    the operator directory is hidden by default, off only via settings
-    ``hide_ops: false`` (a bool). A launch that runs with it off records a
-    ``hidden_ops_off`` event. Kept here so ``wave.py`` stays within its
-    module-size ceiling; the behaviour is the one the wave tests prove.
+    every operator directory (:func:`operator_paths`) is hidden by default,
+    off only via settings ``hide_ops: false`` (a bool). A launch that runs
+    with it off records a ``hidden_ops_off`` event.
+
+    The cage masks only paths that exist when it is built
+    (``sandbox.run_hidden_paths``), so a missing operator directory is
+    created here (0700): one the operator makes later, mid-run, would
+    otherwise be readable. A run whose own directory lies inside an
+    operator directory (a run called ``ops``) is refused -- its members
+    could not see their own worktrees, and the mask would be given up.
+    Kept here so ``wave.py`` stays within its module-size ceiling.
     """
-    from .approval import operator_dir
-    from .wave import WaveError
+    from .wave import WaveError, run_dir
     hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
     hide.append(str(Path.home() / ".delfin"))
     if not isinstance(cfg.get("hide_ops", True), bool):
         raise WaveError("agent.swarm.hide_ops must be a boolean")
+    ops = operator_paths(cfg)
     if cfg.get("hide_ops") is False:
         if run:
-            record(run, "hidden_ops_off", "", path=str(operator_dir()))
-    else:
-        hide.append(str(operator_dir()))
+            record(run, "hidden_ops_off", "", path=os.pathsep.join(map(str, ops)))
+        return list(dict.fromkeys(hide))
+    own = run_dir(run) if run else None
+    for op in ops:
+        if own is not None and (own == op or op in own.parents):
+            raise WaveError(f"run {run!r} lies inside the operator directory {op}, "
+                            "which every member's cage hides: choose another run name")
+        try:
+            op.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            pass                       # an entry that cannot exist holds nothing to read
+        hide.append(str(op))
     return list(dict.fromkeys(hide))
 
 
