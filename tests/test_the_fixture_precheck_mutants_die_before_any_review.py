@@ -231,25 +231,42 @@ def test_synthetic_row_on_plain_text_is_clean(repo):
 
 # -- proof round 2: the duty's three surviving mutants ---------------------
 
-def test_hygiene_raise_when_rule_file_is_missing(repo):
-    """Mutant 117 drop_raise: ``_hygiene`` must raise when this tree has no
-    ``.github/ci/pr_hygiene.py`` -- a guard that cannot run refuses, it
-    never returns an empty answer (FAIL CLOSED). The mutant deletes the
-    raise, the load then proceeds (or returns None) and the check silently
-    passes; this assert forbids that. Control: with the rule present the
-    load returns a module and no finding fires for a placeholder home."""
+def test_hygiene_raise_when_rule_file_is_missing(repo, tmp_path, monkeypatch):
+    """Mutant 117 drop_raise: ``_hygiene`` must raise when the tree it runs
+    in has no ``.github/ci/pr_hygiene.py`` -- a guard that cannot run
+    refuses, it never returns an empty answer (FAIL CLOSED). The mutant
+    deletes the raise, so the call returns None and the check silently
+    passes; ``pytest.raises`` forbids that.
+
+    RED on the base: ``precheck_fixtures`` is this bundle's own module --
+    the import there fails and this test errors on ``pf`` being None.
+
+    The kill is real, not simulated: ``_hygiene`` computes the rule path
+    from ``Path(__file__).resolve().parents[3]``; the test points the
+    module's ``__file__`` at a tree that has no ``.github/ci/pr_hygiene.py``
+    (a directory created under tmp_path, four levels deep so ``parents[3]``
+    lands on it), so ``_hygiene`` genuinely reaches the missing-rule branch.
+    Control, first: the real tree carries the rule and the load succeeds.
+    """
     if pf is None:
-        pytest.skip("precheck_fixtures absent on this tree (base)")
-    wt = repo.wt
-    rule = pathlib.Path(pf.__file__).resolve().parents[3] / ".github" / "ci" / "pr_hygiene.py"
-    rule_exists = rule.is_file()
-    if rule_exists:
-        # control: the real tree carries the rule, the guard is idle
-        mod = pf._hygiene(repo)
-        assert mod is not None
-        return
+        pytest.fail("precheck_fixtures absent on the base: the module this "
+                    "bundle adds is missing (red on base)")
+    real_rule = (pathlib.Path(pf.__file__).resolve().parents[3]
+                 / ".github" / "ci" / "pr_hygiene.py")
+    real_mod_file = pathlib.Path(pf.__file__).resolve()
+    assert real_rule.is_file(), "control: the real tree carries the rule"
+    mod = pf._hygiene(repo)
+    assert mod is not None
+    # the kill: a rule-less tree, deep enough that parents[3] is it
+    ruleless = tmp_path / "d" / "1" / "2" / "3"
+    (ruleless / ".github" / "ci").mkdir(parents=True, exist_ok=False)
+    assert not (ruleless / ".github" / "ci" / "pr_hygiene.py").exists()
+    monkeypatch.setattr(pf, "__file__", str(ruleless / "precheck_fixtures.py"))
     with pytest.raises(RuntimeError):
         pf._hygiene(repo)
+    # and the flipped branch's other side: with the rule back, no raise
+    monkeypatch.setattr(pf, "__file__", str(real_mod_file))
+    assert pf._hygiene(repo) is not None
 
 
 def test_account_name_gate_four_char_in_three_char_out(repo):
