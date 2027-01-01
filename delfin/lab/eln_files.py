@@ -159,7 +159,8 @@ def _fetch(client: "eln_api.Client", method: str, path: str, *,
     try:
         status, _headers, raw = client._transport(
             method, url, payload, headers, client._timeout, **more)
-    except (HTTPException, OSError) as exc:     # the line broke mid-answer
+    except (HTTPException, OSError, ValueError) as exc:   # broke mid-answer,
+        # or a header/URL was refused (its text can quote the header)
         raise eln_api.ClientError(f"{route}: {type(exc).__name__}",
                                   route=route) from None
     raw = raw if isinstance(raw, bytes) else str(raw or "").encode("utf-8")

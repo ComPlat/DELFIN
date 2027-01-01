@@ -84,6 +84,20 @@ BASE_URL_SETTING = "lab.eln.base_url"
 BASE_URL_ENV = "DELFIN_ELN_URL"
 
 
+def _configured_url() -> str:
+    """The address as the environment or the settings hold it, unchecked."""
+    env = os.environ.get(BASE_URL_ENV, "").strip()
+    if env:
+        return env
+    try:
+        from delfin.user_settings import load_settings
+        settings = load_settings() or {}
+        got = ((settings.get("lab") or {}).get("eln") or {}).get("base_url")
+        return str(got or "").strip()
+    except Exception:                                   # noqa: BLE001
+        return ""
+
+
 def base_url() -> str:
     """The ELN's address for this installation, or "".
 
@@ -91,16 +105,15 @@ def base_url() -> str:
     server or a throwaway Docker instance), then the user's settings. The
     value is a URL: the credential travels in the Authorization header,
     never in the address, so this is safe to show.
+
+    The configured address is the only host a request goes to, and it is
+    held to :func:`normalize_base_url` on every read, not only when a
+    person saves it: plain http to another machine, a user name or
+    password, or a scheme other than http(s) give "" (nothing is sent).
     """
-    env = os.environ.get(BASE_URL_ENV, "").strip()
-    if env:
-        return env.rstrip("/")
     try:
-        from delfin.user_settings import load_settings
-        settings = load_settings() or {}
-        got = ((settings.get("lab") or {}).get("eln") or {}).get("base_url")
-        return str(got or "").strip().rstrip("/")
-    except Exception:                                   # noqa: BLE001
+        return normalize_base_url(_configured_url())
+    except ValueError:
         return ""
 
 
@@ -213,6 +226,13 @@ def _credential(name: str) -> str:
 
 def _client(transport=None) -> eln_api.Client:
     url = base_url()
+    if not url and _configured_url():
+        try:
+            normalize_base_url(_configured_url())
+        except ValueError as exc:
+            raise eln_api.ClientError(
+                f"the configured ELN address is refused: {exc}; fix "
+                f"{BASE_URL_SETTING} or {BASE_URL_ENV}") from None
     if not url:
         raise eln_api.ClientError(
             f"no ELN address configured; set {BASE_URL_SETTING} (environment "

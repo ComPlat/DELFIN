@@ -99,6 +99,7 @@ new dependency is added at all (stdlib only).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -257,8 +258,9 @@ ELN_ROUTES: tuple = (
                  "query)", source="@main 2026-12-21"),
     # -- writes: everything below changes state. All refused at this gate.
     Route("POST", "/api/v1/authentication/token", writes=True,
+          person_only=True,
           reason="mints an API token for the account (and the token has no "
-                 "scopes, see SERVER_FACTS)",
+                 "scopes, see SERVER_FACTS); no approval may cover it",
           source="exporter"),
     Route("POST", "/api/v1/samples", writes=True,
           reason="creates a sample under a collection (collection_id in the "
@@ -653,7 +655,17 @@ def _path_ok(path: str) -> bool:
     if (not path or path != path.strip() or "?" in path or "//" in path
             or not path.startswith("/api/v1/")):
         return False
-    return ".." not in path.split("/")
+    segments = path.split("/")[3:]
+    if segments and segments[-1] == "":
+        segments.pop()      # a trailing slash: the table decides, by name
+    return ".." not in segments and all(
+        _SEGMENT.fullmatch(seg) for seg in segments)
+
+
+#: One path segment: a route word, an id, a UUID. ``%``, ``;``, ``#``,
+#: whitespace and control characters are refused, so an encoded ``/`` or
+#: ``..`` cannot reach another route through a one-segment wildcard.
+_SEGMENT = re.compile(r"[A-Za-z0-9_.\-]+")
 
 
 def _as_body(body: object) -> tuple:

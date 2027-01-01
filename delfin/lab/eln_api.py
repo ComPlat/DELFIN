@@ -413,6 +413,7 @@ def _urlopen_send(method: str, url: str, body: Optional[bytes],
     ``delfin.lab.chemotion`` makes, for the same measured reason. Neither
     follows a redirect (:func:`_stay_here`).
     """
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -429,16 +430,34 @@ def _urlopen_send(method: str, url: str, body: Optional[bytes],
         # The server answered; its status and body are the answer.
         return int(exc.code), _kept(getattr(exc, "headers", None)), \
             (exc.read() or b"")
-    except OSError as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # A ValueError (a bad header or URL) quotes what it refused, which
+        # can be the Authorization header: only its type is reported.
         raise ClientError(
             f"{method} {display_url(url)}: {type(exc).__name__}",
             route=f"{method} {_path_of(url)}") from None
 
 
+def _token_shape_ok(value: str) -> bool:
+    """A token is one printable word: no whitespace, no control character."""
+    return all(ch.isprintable() and not ch.isspace() for ch in value)
+
+
 def is_loopback(url: str) -> bool:
-    """Is ``url`` this machine? Decides whether a proxy may be used."""
+    """Is ``url`` this machine? Decides whether a proxy may be used.
+
+    Only ``localhost`` or an IP literal in a loopback range counts; a DNS
+    name that merely starts with ``127.`` is another machine.
+    """
+    import ipaddress
+
     host = (urlsplit(str(url or "")).hostname or "").lower().rstrip(".")
-    return host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _path_of(url: str) -> str:
@@ -495,9 +514,16 @@ class Client:
         if self._token is None:
             value = ""
             try:
-                value = str(self._credential_fn(TOKEN_NAME) or "")
+                value = str(self._credential_fn(TOKEN_NAME) or "").strip()
             except Exception:                           # noqa: BLE001
                 value = ""
+            if value and not _token_shape_ok(value):
+                # A header value with a line end or a control character
+                # makes http.client raise an error that quotes the whole
+                # header; refused here by the credential's NAME.
+                raise ClientError(
+                    f"the stored {TOKEN_NAME} holds whitespace or control "
+                    "characters; store it again as one line")
             if not value:
                 raise ClientError(
                     f"no {TOKEN_NAME} in the credential store; store it with "
