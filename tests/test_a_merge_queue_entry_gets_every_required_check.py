@@ -148,5 +148,45 @@ def test_a_queue_entry_runs_the_window_tests(tmp_path):
 
 def test_the_binary_builds_stay_out_of_the_queue():
     binary = _load(WORKFLOWS / "tui.yml")["jobs"]["binary"]
-    assert binary["if"].replace(" ", "") == \
-        "${{github.event_name!='merge_group'}}"
+    # Out of the queue; on a pull request for a batch/* head (the tier term)
+    # or a member whose change reaches the window's sources (`changes`),
+    # evaluated per event in test_a_superseded_or_draft_run_takes_no_runner.
+    assert "github.event_name!='merge_group'&&" in binary["if"].replace(" ", "")
+    assert binary["if"].replace(" ", "").endswith(
+        "&&((github.event_name!='pull_request'||startsWith(github.head_ref,'batch/'))"
+        "||needs.changes.outputs.binary=='true')}}")
+
+
+@pytest.mark.parametrize("path,covered,binary", [
+    ("tui/src/app.tsx", "true", "true"),
+    (".github/workflows/tui.yml", "true", "true"),
+    ("delfin/agent/service/protocol.py", "true", "false"),
+    ("README.md", "false", "false"),
+])
+def test_a_member_pull_request_builds_the_binaries_when_their_sources_change(
+        tmp_path, path, covered, binary):
+    """`binary` on a member pull request reads `changes`: the window's
+    sources and tui.yml build the binaries, a service-only change runs the
+    window tests and builds nothing, every other event builds as before."""
+    step = next(s for s in _load(WORKFLOWS / "tui.yml")["jobs"]["changes"]["steps"]
+                if s.get("id") == "diff")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c",
+           "user.email=t@example.invalid"]
+    subprocess.run(git[:3] + ["init", "-q"], check=True)
+    (repo / "README.md").write_text("a\n")
+    subprocess.run(git + ["add", "README.md"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "x"], check=True)
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("b\n")
+    subprocess.run(git + ["add", path], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "y"], check=True)
+    out = tmp_path / "out"
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(out), "HOME": str(tmp_path)}
+    for event, want in (("pull_request", (covered, binary)), ("push", ("true", "true"))):
+        out.write_text("")
+        subprocess.run(["bash", "-e", "-c", step["run"]], cwd=repo,
+                       env={**env, "EVENT": event}, check=True, capture_output=True)
+        text = out.read_text()
+        assert f"covered={want[0]}" in text and f"binary={want[1]}" in text, (event, text)

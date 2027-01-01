@@ -44,9 +44,10 @@ _STAGE_MARKS = ("asked", "realrun", "realrun_read_pending", "realrun_refused",
                 "dirty", "dirty_resumed", "deliverable_asked", "no_deliverable",
                 "empty_resumed", "integrator_empty", "error_resumes",
                 "start_retried", "start_failed", "endpoint_failed", "undelivered",
-                "held", "claims_resumed", "claims_unsupported",
+                "held", "claims_resumed", "claims_unsupported", "ceiling_resumed",
+                "engine_stop_resumed",
                 "landtest_asked", "landtest_running", "landtest_done",
-                "landtest_failed", "landtest_seen", "proof_held")
+                "landtest_failed", "landtest_seen", "proof_held", "ref_tampered")
 
 #: The ``(kind, id)`` of one run's events, in the order they were written. One
 #: parse per run, shared by every member whose question is "what did the stage
@@ -157,6 +158,8 @@ def _has_next_step(tid: str, d: Path, marks: set, res: dict) -> str:
         # The land stage's own hold (``<tid>.held``, land_hold): a held lander
         # waits on a person, and its hold is a step the stage stopped at.
         return "held on its self-check"
+    if "ref_tampered" in marks:
+        return "held by the ref guard"          # swarm.ref_guard: a person decides
     if "no_deliverable" in marks or "empty_resumed" in marks:
         return "held after its one resume"      # no_deliverable / integrator-empty
     if "dirty_resumed" in marks:

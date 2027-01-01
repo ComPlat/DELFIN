@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from pathlib import Path
 
 from .. import safe_git
@@ -144,6 +145,13 @@ def validate_record(rec: dict) -> dict:
     count is its length. ``findings`` carries the recipe's items: id,
     severity, file, line, failure, fix. ``probes`` (the reviewer's probe code)
     and ``priority`` are optional and carried through untouched.
+
+    One alias is accepted, not repaired: a reviewer that wrote a finding as
+    ``{title, how}`` means the recipe's ``{failure, fix}``, and the mapping
+    is one-to-one -- the canonical key wins when both are present, and a
+    finding still missing either half is refused below. The returned record
+    carries the mapped findings as copies; the caller's dicts are not
+    changed, so use the return value.
     """
     if not isinstance(rec, dict):
         raise RecordError("a review record is a JSON object")
@@ -162,9 +170,24 @@ def validate_record(rec: dict) -> dict:
     findings = rec.get("findings") or []
     if not isinstance(findings, list):
         raise RecordError(f"the findings of the record for PR {pr} are a list")
+    mapped: list[dict] = []
     for f in findings:
         if not isinstance(f, dict):
             raise RecordError(f"a finding in the record for PR {pr} is not an object")
+        f = dict(f)
+        # Reviewers write two spellings of the same two halves: the
+        # recipe's {failure, fix}, and {title, how}. Map the alias onto
+        # the canonical key BEFORE checking, so a finding said in either
+        # shape composes (the package brief reads f['failure'] and
+        # f['fix']). The canonical key wins when both are present, and
+        # then the alias stays as the reviewer wrote it (a title next to
+        # a failure is information, not a second spelling); an alias is
+        # moved only when it fills the canonical half. A mapped non-text
+        # value fails the type check below, so an unparseable half is
+        # refused, never carried.
+        for alias, canonical_key in (("title", "failure"), ("how", "fix")):
+            if alias in f and not str(f.get(canonical_key) or "").strip():
+                f[canonical_key] = f.pop(alias)
         wrong = [k for k in _FINDING_KEYS
                  if f.get(k) is not None and not isinstance(f.get(k), (str, int))]
         if wrong:
@@ -175,7 +198,8 @@ def validate_record(rec: dict) -> dict:
         if missing:
             raise RecordError(
                 f"finding {f.get('id')!r} is missing {', '.join(missing)}")
-    return rec
+        mapped.append(f)
+    return {**rec, "findings": mapped}
 
 
 def write_record(pr: int | str, verdict: str, findings, *, branch: str = "",
@@ -232,7 +256,7 @@ def write_record(pr: int | str, verdict: str, findings, *, branch: str = "",
             rec[key] = body[key]
         elif prior.get(key) is not None:
             rec[key] = prior[key]
-    validate_record(rec)
+    rec = validate_record(rec)
     target.parent.mkdir(parents=True, exist_ok=True)
     _write_private(target, rec)
     return target
@@ -417,7 +441,37 @@ def roster_or_refuse(roster: dict | None = None) -> dict:
     else:
         out["arms"] = default_arms(value)
     _check_independence(out)
+    shadow = _check_yield_floor(out)
+    if shadow:
+        out["yield_floor_shadow"] = shadow
     return out
+
+
+def _check_yield_floor(roster: dict) -> list[str]:
+    """The role models the measured table puts below the yield floor: named
+    (shadow, the default) or refused (``agent.swarm.role_yield_floor_enforce``).
+
+    The one compose-time read of ``swarm/measurement.py``: a wave the tick
+    stages, and a weakness wave alike, pass this on every path (both callers
+    come through here). A model measured below the floor for a role is
+    REMOVED from the role by the refusal -- the fix is the roster, not new
+    rules for the model -- and the refusal text is what ``wave status`` shows.
+
+    The check is best-effort only in the reading: a waves root that cannot be
+    read yields no rows and composes on (an unmeasured model is not a proven
+    bad one -- that is the floor's own semantics, not an escape hatch). A row
+    that IS read and IS below the floor raises.
+
+    The refusal arrives as a RecordError, the type every caller of this
+    function already answers (the CLI verb, the tick's staging, weakness):
+    measurement's own contract is WaveError, and re-raising keeps this
+    function's one documented exception type instead of leaking a broader one.
+    """
+    from . import measurement
+    try:
+        return measurement.check_roster(roster)
+    except wave.WaveError as exc:
+        raise RecordError(str(exc)) from exc
 
 
 def _check_independence(roster: dict) -> None:
@@ -515,6 +569,7 @@ def compose_from_record(run: str, rec: dict, *, repo: str | Path = ".",
         lander=role["lander"], reviewer=role["reviewer"], fixer=role["fixer"],
         base=base, stages=("arms", "integrate", "land", "review", "fix"))
     return {"run": run, "pr": rec["pr"], "base": base, "tasks": tasks,
+            "yield_floor_shadow": role.get("yield_floor_shadow", []),
             "priority": priority_for(rec), "attempts": attempts(rec),
             "models": {k: role[k] for k in
                        ("arms", "integrator", "lander", "reviewer", "fixer")}}
@@ -596,13 +651,31 @@ def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
     out = compose_from_record(run, rec, repo=repo)
     d = wave.run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
+    # An approval left from an earlier run of this name is not this wave's:
+    # removed before anything is staged (a record that cannot be removed
+    # stages nothing), and the fresh staged_id below keeps any copy of it
+    # from digesting this marker.
+    from . import approval
+    try:
+        stale = approval.discard_stale(run)
+    except approval.ApprovalError as exc:
+        raise RecordError(str(exc)) from exc
     wave._write_task_list(d, out["tasks"])
+    # The measured table's below-floor pairs (shadow mode) travel with the
+    # staging: in staged.json, the run's event and the tick's answer -- the
+    # person approving the wave reads them there.
+    shadow = list(out.get("yield_floor_shadow") or [])
     write_json_atomic(d / "staged.json",
                       {"pr": rec["pr"], "repo": str(repo),
-                       "priority": out["priority"], "tasks": len(out["tasks"])},
+                       "priority": out["priority"], "tasks": len(out["tasks"]),
+                       "yield_floor_shadow": shadow,
+                       "staged_id": secrets.token_hex(8)},
                       mode=0o644, ensure_ascii=True)
     try:
+        if stale:
+            wave.record(run, "rework_stale_approval_removed", "", pr=rec["pr"])
         wave.record(run, "rework_staged", "", pr=rec["pr"], tasks=len(out["tasks"]),
+                    yield_floor_shadow=shadow,
                     next_step=f"`delfin-agent swarm wave approve {rec['pr']}`")
     except OSError:
         pass
@@ -611,7 +684,7 @@ def stage_from_record(run: str, rec: dict, *, repo: str | Path = ".",
     return {"run": run, "pr": rec["pr"], "attempts": 1,
             "started": False, "staged": True, "tasks": len(out["tasks"]),
             "priority": out["priority"], "closed": False,
-            "close_recommended": None,
+            "close_recommended": None, "yield_floor_shadow": shadow,
             "awaiting": f"a person's approval: delfin-agent swarm wave approve {rec['pr']}"}
 
 
@@ -654,17 +727,14 @@ def start_approved(run: str, *, repo: str | Path | None = None) -> dict:
     check ``wave._launch`` runs at every member launch.
     """
     from . import approval
-    if not str(run).startswith("rework-"):
-        run = _rework_run(run)
+    run = staged_run_name(run)
     held = approval.hold_reason(run)
     if held:
         raise RecordError(f"run {run} is held: {held}")
-    d = wave.run_dir(run)
     try:
-        tasks = json.loads((d / "tasks.json").read_text())
-        marker = json.loads((d / "staged.json").read_text())
-    except (OSError, ValueError) as exc:
-        raise RecordError(f"the staged wave of {run} cannot be read: {exc}") from exc
+        tasks, marker = approval.approved_wave(run)
+    except approval.ApprovalError as exc:
+        raise RecordError(f"the staged wave of {run} cannot be started: {exc}") from exc
     base = str(repo or marker.get("repo") or ".")
     _start_driven(run, tasks, base, marker.get("priority") or REWORK_PRIORITY)
     return {"run": run, "pr": marker.get("pr"), "started": True,
@@ -767,6 +837,14 @@ def _forge(repo: str | Path) -> str:
 def _rework_run(pr: int | str) -> str:
     """The rework wave's run name for one PR: ``rework-<pr>``."""
     return f"rework-{pr}"
+
+
+def staged_run_name(target: int | str) -> str:
+    """The run a person names to ``swarm wave approve``: a PR number is its
+    rework wave (``rework-<pr>``); any other name is the staged run itself (a
+    from-findings wave has no PR). Validated by ``wave.run_dir`` downstream."""
+    text = str(target if target is not None else "").strip()
+    return _rework_run(text) if re.fullmatch(r"[0-9]+", text) else text
 
 
 def recorded_state(pr: int | str, *, strict: bool = False) -> dict:

@@ -33,7 +33,7 @@ from . import plan_readonly as _plan_ro
 from . import shell_reach as _reach
 from . import pricing
 from . import result_fence as _result_fence
-from . import safe_git
+from . import deliverable_nudge as _dnudge, safe_git, usage as _usage
 # The shell deny list: one leaf module, read by every shell entry point.
 from .shell_deny import BASH_DENY_PATTERNS as _DEFAULT_BASH_DENY_PATTERNS
 from . import text_files as _text_files
@@ -65,7 +65,9 @@ from .shell_sandbox import (  # noqa: F401
     _session_doors,
     _guard_without_cage,
     _landlock_argv,
+    _tmp_binds_for_the_helper,
     _refusal_argv,
+    _lab_read_only_paths,
     _announce_isolation_via_landlock,
     _PROCESS_CAGE_ENV,
     _PROCESS_CAGE_UNSET,
@@ -3382,8 +3384,7 @@ def _bash_write_targets(cmd: str, metadata_only: Optional[set] = None,
                 if len(pos) >= 2:
                     _add(pos[-1])
                 continue
-            if name in ("sed", "perl") and any(
-                    a.startswith("-i") for a in rest):
+            if name in ("sed", "perl") and _reach.in_place_edit(name, rest):
                 for a in _reach.in_place_files(name, rest):
                     _add(a)
                 continue
@@ -3778,6 +3779,7 @@ _AGENT_READ_ONLY_SUBCOMMANDS: tuple = (
     ("gate\\s+explain", _GATE_FLAGS,
      _GATE_VALUED + ("--tool", "--path", "--content"), True),
     ("report", ("--json",), ("--session", "--since", "--name"), False),
+    ("compaction\\s+report", ("--json",), ("--logs", "--sessions"), False),
     # `metrics report|diff` are the quality report: two revisions read out
     # of git, a scan and a print -- proven read-only by
     # tests/test_the_quality_report_is_read_only_for_the_bash_gate.py (tree
@@ -9391,12 +9393,10 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
        a shell-executing MCP tool runs REMOTELY and would otherwise
        bypass the native gate entirely;
     3. the registry call, with the agent session id riding in the
-       request rather than the spawn, and the result wrapped as
-       UNTRUSTED. That wrap stays for DELFIN's own servers too: a tool
-       DESCRIPTION is this repository's text (see
-       ``mcp_client.advertised_description``), and a RESULT is data
-       about the world -- a calculation's output, a file, a search
-       answer -- whoever served it;
+       request rather than the spawn, and the result -- or the error it
+       raised, which may quote the server -- wrapped as UNTRUSTED, for
+       DELFIN's own servers too: a RESULT is data about the world (a
+       calculation's output, a file, a search answer), whoever served it;
     4. the post-tool hooks, audit included, on the base name.
     """
     base = (name.rsplit("__", 1)[-1]
@@ -9435,7 +9435,9 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                     payload = _reg.call(name, arguments, agent_session_id=sid)
                 result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
-            result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
+            from . import untrusted
+            result = json.dumps({"error": "MCP dispatch failed: "
+                                 + untrusted.quoted("MCP dispatch", exc)})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
 
@@ -10450,8 +10452,11 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/watcher_floor.py",
     # The cage a shell command runs in (moved 2026-12-14).
     "delfin/agent/shell_sandbox.py",
+    # The bash IO2 gate verdict (moved 2026-12-27).
+    "delfin/agent/local_tools/write_notes.py",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
+    "delfin/agent/engine_parts/**",
     "delfin/dashboard/tab_agent.py",
     # Also guard the rest of the permission/sandbox layer and the persisted
     # config that decides what runs unattended — so a single edit can't widen
@@ -16711,7 +16716,7 @@ def _baseline_shell_reads(perms: Any, fn_args: Any, result: Any) -> None:
         head = Path(argv[0]).name
         if head == "sed":
             if ("-n" not in argv[1:]
-                    or any(a.startswith(("-i", "--in-place")) for a in argv[1:])):
+                    or _reach.in_place_edit("sed", argv[1:])):
                 continue
         elif head not in _BASH_CONTENT_VIEWERS:
             continue
@@ -16890,7 +16895,7 @@ def _untrusted_json(text: str):
     except Exception:
         return None
     try:
-        return json.loads(inner)
+        return json.loads(untrusted.read_tag_spelling(inner))
     except (TypeError, ValueError):
         return None
 
@@ -17061,19 +17066,14 @@ def _observe_test_evidence(
 # the rounds after it stay warm until the budget is crossed again.
 _ELIDE_TO_FRACTION = 0.6
 
-#: Whole-request compaction cliff (shared with the engine's auto-compact):
-#: when the WHOLE request -- tool output + assistant reasoning + the system
-#: prompt -- reaches this share of the planning window, older rounds are
-#: summarised even if the tool-only budget is far from exhausted. The tool
-#: elider and the in-turn compactor both only measure role=="tool" content;
-#: this is the guard that keeps assistant-heavy turns over a model that
-#: could not hold them before the tool budget ran out.
-_WHOLE_REQUEST_COMPACT_PCT = 0.95
-
-#: Characters per token used to convert the token planning window into a
-#: char budget, kept consistent with _tool_context_char_budget's 4 chars/token
-#: so a whole-request comparison never mixes units (operator finding 1).
-_CHARS_PER_TOKEN = 4
+# The between-rounds compaction lives in round_compaction.py (size
+# ratchet); the names stay importable from here.
+from .round_compaction import (
+    _CHARS_PER_TOKEN as _CHARS_PER_TOKEN,
+    _WHOLE_REQUEST_COMPACT_PCT as _WHOLE_REQUEST_COMPACT_PCT,
+    _compact_between_rounds as _compact_between_rounds,
+    compact_after_overflow as _compact_after_overflow,
+)
 
 
 def _tool_context_char_budget(caps, model: str = "") -> int:
@@ -17127,109 +17127,6 @@ def _planning_window_for_turn(self, caps) -> int:
         return int(w)
     except Exception:
         return int(getattr(caps, "context_window", 0) or 0)
-
-
-def _compact_between_rounds(api_messages: list, budget_chars: int,
-                            turn_rows_base: int, session_id: str,
-                            planning_window: int = 0,
-                            system_chars: int = 0,
-                            schema_chars: int = 0,
-                            workspace=None) -> str:
-    """Compact older rounds of the running turn in place when the tool
-    output is still over budget after the elision; returns a one-line
-    notice when it did, "" otherwise. Never raises: a failed compaction
-    leaves the turn exactly as it was.
-
-    ``planning_window`` (tokens) also guards the WHOLE request: assistant
-    text and tool-call arguments can push a turn over the window while its
-    tool output sits far under the tool budget. The request is summed in
-    chars (``_CHARS_PER_TOKEN`` per token): every row's content and
-    tool-call arguments, ``schema_chars`` (the advertised tool schemas,
-    sent outside the rows) and ``system_chars`` -- the latter only when no
-    system/developer row is in ``api_messages``, since the client carries
-    the prompt as row 0 and would otherwise count it twice. Above
-    ``_WHOLE_REQUEST_COMPACT_PCT`` of the window the tool-only compactor is
-    given ``budget - non_tool`` (at least 1) as its tool-char budget, which
-    lies under the current tool chars, so it summarises old rounds.
-    """
-    try:
-        from . import in_turn_compaction as _itc
-        new, record = _itc.compact(
-            api_messages, budget_chars, turn_rows_base=turn_rows_base,
-            session_id=str(session_id or ""), workspace=workspace)
-    except Exception:
-        return ""
-    if record:
-        api_messages[:] = new
-        try:
-            from .compaction_log import record_compaction
-            record_compaction(
-                session_id, kind="in_turn",
-                messages_compacted=int(record.get("rounds_compacted", 0) or 0),
-                note=str(record.get("note", "") or ""))
-        except Exception:
-            pass
-        _note = (f"\n🗜️ Context compacted within the turn: "
-                 f"{int(record.get('rounds_compacted', 0) or 0)} older "
-                 "round(s) summarised; the working state and your goals are "
-                 "kept.\n")
-    else:
-        # No tool-only compaction fired. Do NOT return: the whole-request
-        # guard below still has to run -- an assistant-heavy turn can exceed
-        # the window with its tool output sitting far under the tool budget,
-        # and the tool compactor being silent is precisely that case.
-        _note = ""
-    try:
-        if planning_window > 0:
-            from . import in_turn_compaction as _itc2
-            whole = 0
-            has_system_row = False
-            for m in api_messages:
-                whole += len(str(m.get("content") or ""))
-                for tc in m.get("tool_calls") or []:
-                    try:
-                        whole += len(str(
-                            (tc.get("function") or {}).get("arguments") or ""))
-                    except Exception:
-                        pass
-                if m.get("role") in ("system", "developer"):
-                    has_system_row = True
-            if not has_system_row:
-                whole += int(system_chars or 0)
-            whole += int(schema_chars or 0)
-            capacity = int(int(planning_window) * _CHARS_PER_TOKEN)
-            budget = int(capacity * _WHOLE_REQUEST_COMPACT_PCT)
-            if whole > budget:
-                tool_chars = sum(
-                    len(str(m.get("content") or ""))
-                    for m in api_messages if (m.get("role") == "tool"))
-                non_tool = whole - tool_chars
-                tool_room = max(int(budget) - int(non_tool), 1)
-                new2, rec2 = _itc2.compact(
-                    api_messages, tool_room, turn_rows_base=turn_rows_base,
-                    session_id=str(session_id or ""), workspace=workspace)
-                if rec2:
-                    api_messages[:] = new2
-                    try:
-                        from .compaction_log import record_compaction
-                        record_compaction(
-                            session_id, kind="in_turn_whole_request",
-                            messages_compacted=(
-                                int(rec2.get("rounds_compacted", 0) or 0)),
-                            note=str(rec2.get("note", "") or ""))
-                    except Exception:
-                        pass
-                    _extra = (f"\n🗜️ Context compacted, the whole request was "
-                              f"over the window: "
-                              f"{int(rec2.get('rounds_compacted', 0) or 0)} older "
-                              "round(s) summarised.\n")
-                else:
-                    _extra = ""
-                _note = ((_note or "") + _extra)
-    except Exception:
-        # Never raises: a guard that broke leaves the turn as it was.
-        pass
-    return _note or ""
 
 
 _PENDING_JOBS_MARK = "\u2699 STILL PENDING"
@@ -17607,286 +17504,50 @@ def _iter_scan_files(search_path: Path, extra_skip_dirs: frozenset[str]):
             yield Path(dirpath) / name
 
 
-# --- Written-code language check --------------------------------------------
-# The shared work cycle requires English INSIDE code — comments, docstrings,
-# identifiers, log/error strings — while the reply to the user is written in
-# the user's own language. Stating that in the system prompt did not bind:
-# generated modules kept arriving with non-English docstrings and comments.
-# The rule is therefore surfaced where the action happens. After a successful
-# write/edit the tool RESULT carries a short note naming the offending lines,
-# exactly like the post-edit test hint (_suggest_test_for_edit). The note is
-# advisory only: the write is never blocked and the file is never modified.
-
-# Source files only. Prose and data formats (.md, .rst, .txt, .json, .csv,
-# .yaml, .html) are excluded on purpose — their content is what the user asked
-# for and may legitimately be written in any language.
-_LANG_CHECK_EXTS = frozenset({
-    ".py", ".pyi", ".pyw", ".ipynb",
-    ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte",
-    ".sh", ".bash", ".zsh", ".ksh",
-    ".c", ".h", ".cc", ".cpp", ".hpp", ".hh", ".cs", ".java", ".go", ".rs",
-    ".kt", ".swift", ".scala", ".php", ".rb", ".pl", ".pm", ".lua", ".r",
-    ".jl", ".sql", ".css", ".scss", ".less",
-})
-
-# suffix -> (line-comment markers, block-comment (open, close) | None,
-#            python-style triple-quoted docstrings)
-_LANG_STYLE_PY = (("#",), None, True)
-_LANG_STYLE_HASH = (("#",), None, False)
-_LANG_STYLE_SLASH = (("//",), ("/*", "*/"), False)
-_LANG_STYLE_DASH = (("--",), ("/*", "*/"), False)
-_LANG_STYLE_BLOCK = ((), ("/*", "*/"), False)
-
-_LANG_STYLES = {
-    **{s: _LANG_STYLE_PY for s in (".py", ".pyi", ".pyw", ".ipynb")},
-    **{s: _LANG_STYLE_HASH for s in (".sh", ".bash", ".zsh", ".ksh", ".rb",
-                                     ".pl", ".pm", ".r", ".jl")},
-    **{s: _LANG_STYLE_SLASH for s in (
-        ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte",
-        ".c", ".h", ".cc", ".cpp", ".hpp", ".hh", ".cs", ".java", ".go",
-        ".rs", ".kt", ".swift", ".scala", ".php")},
-    **{s: _LANG_STYLE_DASH for s in (".sql", ".lua")},
-    **{s: _LANG_STYLE_BLOCK for s in (".css", ".scss", ".less")},
-}
-
-# Non-Latin scripts that cannot occur in English source prose. Greek is
-# deliberately absent: scientific comments legitimately use α, β, ΔE.
-_LANG_NON_LATIN_RANGES = (
-    (0x0400, 0x052F),   # Cyrillic
-    (0x0590, 0x08FF),   # Hebrew / Arabic
-    (0x3040, 0x30FF),   # Kana
-    (0x3400, 0x9FFF),   # CJK
-    (0xAC00, 0xD7AF),   # Hangul
+# The written-code language check lives in
+# delfin.agent.local_tools.code_language (it imports nothing from here);
+# the names stay importable from here.
+from .local_tools.code_language import (
+    _LANG_CHECK_EXTS as _LANG_CHECK_EXTS,
+    _LANG_CHECK_MAX_CELLS as _LANG_CHECK_MAX_CELLS,
+    _LANG_CHECK_MAX_CHARS as _LANG_CHECK_MAX_CHARS,
+    _LANG_CHECK_MAX_FINDINGS as _LANG_CHECK_MAX_FINDINGS,
+    _LANG_CHECK_MAX_LINES as _LANG_CHECK_MAX_LINES,
+    _LANG_CHECK_SNIPPET as _LANG_CHECK_SNIPPET,
+    _LANG_IGNORE_RE as _LANG_IGNORE_RE,
+    _LANG_LOG_CALL_RE as _LANG_LOG_CALL_RE,
+    _LANG_MARKER_WORDS as _LANG_MARKER_WORDS,
+    _LANG_NON_LATIN_RANGES as _LANG_NON_LATIN_RANGES,
+    _LANG_STRING_RE as _LANG_STRING_RE,
+    _LANG_STR_PREFIX_RE as _LANG_STR_PREFIX_RE,
+    _LANG_STYLES as _LANG_STYLES,
+    _LANG_STYLE_BLOCK as _LANG_STYLE_BLOCK,
+    _LANG_STYLE_DASH as _LANG_STYLE_DASH,
+    _LANG_STYLE_HASH as _LANG_STYLE_HASH,
+    _LANG_STYLE_PY as _LANG_STYLE_PY,
+    _LANG_STYLE_SLASH as _LANG_STYLE_SLASH,
+    _LANG_UMLAUTS as _LANG_UMLAUTS,
+    _LANG_WORD_RE as _LANG_WORD_RE,
+    _lang_has_marker as _lang_has_marker,
+    _lang_line_segments as _lang_line_segments,
+    _lang_scan_notebook as _lang_scan_notebook,
+    _lang_scan_text as _lang_scan_text,
+    _lang_snippet as _lang_snippet,
+    _language_hint_for_write as _language_hint_for_write,
 )
-_LANG_UMLAUTS = frozenset("äöüÄÖÜßẞ")
-
-# Whole-word markers. Every entry is a word that does NOT exist in English,
-# so one hit is enough. English homographs (die, war, man, hat, so, in, an,
-# fast, gift, bad, rat, arm, also, halt, herb, bald, rot, tag, ...) are left
-# out on purpose, and ALL-CAPS tokens are ignored so "MIT License" or a "DAS"
-# acronym can never match. Two entries were dropped after measuring the rule
-# against this repository's (English) sources: "falls" collided with "falls
-# back/through", and "der"/"den"/"von" collided with "van der Waals" and with
-# cited author names.
-_LANG_MARKER_WORDS = frozenset({
-    # articles / pronouns / determiners
-    "das", "dem", "des", "dieser", "diese", "dieses", "diesem",
-    "diesen", "ein", "eine", "einen", "einem", "einer", "eines", "kein",
-    "keine", "keinen", "jede", "jeder", "jedes", "jeden", "welche", "welcher",
-    "alle", "aktuell", "aktuelle", "aktuellen", "neue", "neuen",
-    # conjunctions / adverbs / prepositions
-    "aber", "auch", "auf", "aus", "bei", "beim", "bereits", "bzw", "damit", "dann",
-    "dass", "dabei", "dadurch", "denn", "deshalb", "durch", "erst", "etwa",
-    "gegen", "hier", "immer", "jetzt", "nach", "nicht", "nichts",
-    "noch", "nur", "oben", "obwohl", "oder", "ohne", "schon", "sehr", "sobald",
-    "sondern", "sonst", "sowie", "und", "unter", "vom", "vor", "weil",
-    "weitere", "wenn", "wieder", "wobei", "zudem", "zum", "zur", "zwischen",
-    "mit", "nachdem", "seit", "statt", "trotz", "zwar",
-    # verbs / modals
-    "gibt", "ist", "kann", "koennen", "muss", "sind", "soll", "sollte",
-    "wird", "werden", "wurde", "wurden", "erstellt", "erzeugt", "verwendet",
-    "berechnet", "liefert", "setzt", "enthaelt", "benoetigt",
-    # frequent nouns in code comments
-    "datei", "fehler", "wert", "werte", "zeile", "zeilen", "beispiel",
-    "ergebnis", "anzahl", "pfad", "ausgabe", "eingabe", "nachricht",
-    "verzeichnis", "spiel", "abfrage", "schritt",
-})
-_LANG_WORD_RE = re.compile(r"[A-Za-zÄÖÜäöüß]{2,}")
-
-# Lines whose non-English look is expected and harmless: proper names in
-# author/copyright headers, URLs, encoding cookies.
-_LANG_IGNORE_RE = re.compile(
-    r"(https?://|@author|author\s*[:=]|copyright|\(c\)\s*\d|spdx|"
-    r"coding[:=]\s*[-\w.]*utf)", re.IGNORECASE)
-
-# Calls whose string arguments are user-visible text and therefore in scope.
-_LANG_LOG_CALL_RE = re.compile(
-    r"(?:^|[^\w.])(?:print|echo|raise|throw)\s*[\(\s]"
-    r"|(?:logger|logging|log|_log|LOG|console)\s*\.\s*"
-    r"(?:debug|info|warn|warning|error|critical|exception|fatal|trace|log)\s*\("
-    r"|\bwarnings\.warn\s*\("
-    r"|\bst\.(?:write|error|warning|info|success)\s*\(")
-_LANG_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
-# String prefixes that may precede a docstring's triple quotes (r, f, rb, ...).
-_LANG_STR_PREFIX_RE = re.compile(r'^[rRuUbBfF]{0,2}(?=["\'])')
-
-_LANG_CHECK_MAX_LINES = 2000
-_LANG_CHECK_MAX_CHARS = 200_000
-_LANG_CHECK_MAX_CELLS = 200
-_LANG_CHECK_MAX_FINDINGS = 3
-_LANG_CHECK_SNIPPET = 78
 
 
-def _lang_has_marker(segment: str) -> bool:
-    """True when a comment/docstring/message segment carries a high-precision
-    non-English marker (a non-Latin script, a lowercase umlaut/eszett word, or
-    an unambiguous German function word).
-
-    Precision beats recall by design: a check that nags on correct English is
-    worse than one that misses a German line, so no statistical language guess
-    is used and every word marker is a token with no English homograph. An
-    umlaut only counts inside a LOWERCASE word — capitalised umlaut tokens in
-    English source are almost always cited author names (Pyykkö, Hückel,
-    Schrödinger, Löwdin), which measured as the largest false-positive class.
-    The cost is recall on German text whose only marker is a capitalised noun.
-    """
-    if not segment or _LANG_IGNORE_RE.search(segment):
-        return False
-    if not segment.isascii():  # cheap C-level gate for the common case
-        for ch in segment:
-            code = ord(ch)
-            if code > 0x02FF:
-                for lo, hi in _LANG_NON_LATIN_RANGES:
-                    if lo <= code <= hi:
-                        return True
-    for word in _LANG_WORD_RE.findall(segment):
-        if word.isupper():
-            continue  # acronyms: MIT, DAS, VOM ...
-        if word.lower() in _LANG_MARKER_WORDS:
-            return True
-        if word.islower() and not _LANG_UMLAUTS.isdisjoint(word):
-            return True
-    return False
-
-
-def _lang_line_segments(line: str, style: tuple) -> list[str]:
-    """The parts of a single code line that are in scope: its line comment and
-    the string literals of a log/print/raise call. Returns [] for plain code.
-    """
-    markers, _block, _doc = style
-    segments: list[str] = []
-    for marker in markers:
-        idx = line.find(marker)
-        if idx < 0:
-            continue
-        before = line[:idx]
-        # A quote before the marker means it is probably inside a string
-        # ("https://", "#tag"). Skipping there costs recall, not precision.
-        if '"' in before or "'" in before:
-            continue
-        segments.append(line[idx + len(marker):])
-        break
-    # A log/print/raise call always carries a string literal, so the quote
-    # test (C-level) keeps the regex off the vast majority of code lines.
-    if ('"' in line or "'" in line) and _LANG_LOG_CALL_RE.search(line):
-        for match in _LANG_STRING_RE.findall(line)[:8]:
-            segments.append(match[1:-1])
-    return segments
-
-
-def _lang_scan_text(text: str, suffix: str,
-                    max_findings: int = _LANG_CHECK_MAX_FINDINGS
-                    ) -> list[tuple[int, str]]:
-    """Scan source text for non-English comment/docstring/message lines.
-
-    Returns ``[(line_number, line_text), ...]``, capped at ``max_findings``.
-    Work is bounded by _LANG_CHECK_MAX_CHARS / _LANG_CHECK_MAX_LINES so a huge
-    generated file cannot slow the write path down.
-    """
-    style = _LANG_STYLES.get(suffix)
-    if style is None:
-        return []
-    markers, block, docstrings = style
-    if len(text) > _LANG_CHECK_MAX_CHARS:
-        text = text[:_LANG_CHECK_MAX_CHARS]
-    findings: list[tuple[int, str]] = []
-    in_block = False
-    in_doc = ""
-    for lineno, line in enumerate(text.split("\n"), 1):
-        if lineno > _LANG_CHECK_MAX_LINES:
-            break
-        segments: list[str] = []
-        rest = line
-        if in_doc:
-            end = rest.find(in_doc)
-            if end < 0:
-                segments.append(rest)
-                rest = ""
-            else:
-                segments.append(rest[:end])
-                rest = rest[end + 3:]
-                in_doc = ""
-        if in_block and rest:
-            close = block[1] if block else None
-            end = rest.find(close) if close else -1
-            if end < 0:
-                segments.append(rest)
-                rest = ""
-            else:
-                segments.append(rest[:end])
-                rest = rest[end + len(close):]
-                in_block = False
-        if rest and docstrings:
-            stripped = rest.lstrip()
-            prefix = _LANG_STR_PREFIX_RE.match(stripped)
-            body = stripped[prefix.end():] if prefix else stripped
-            # Only a docstring POSITION counts (line starts with the quotes).
-            # `TEMPLATE = """..."""` is data — often prose the user asked for.
-            if body[:3] in ('"""', "'''"):
-                delim = body[:3]
-                after = body[3:]
-                end = after.find(delim)
-                if end < 0:
-                    segments.append(after)
-                    in_doc = delim
-                    rest = ""
-                else:
-                    segments.append(after[:end])
-                    rest = after[end + 3:]
-        if rest and block and not in_block:
-            start = rest.find(block[0])
-            if start >= 0 and '"' not in rest[:start] and "'" not in rest[:start]:
-                after = rest[start + len(block[0]):]
-                end = after.find(block[1])
-                if end < 0:
-                    segments.append(after)
-                    in_block = True
-                    rest = ""
-                else:
-                    segments.append(after[:end])
-                    rest = after[end + len(block[1]):]
-        if rest:
-            segments.extend(_lang_line_segments(rest, style))
-        for segment in segments:
-            if _lang_has_marker(segment):
-                findings.append((lineno, line))
-                break
-        if len(findings) >= max_findings:
-            break
-    return findings
-
-
-def _lang_scan_notebook(text: str) -> list[tuple[str, str]]:
-    """Scan the code cells of a notebook document. Markdown cells are prose
-    and stay untouched. Returns ``[(label, line_text), ...]``."""
-    try:
-        nb = json.loads(text)
-    except Exception:
-        return []
-    cells = nb.get("cells") if isinstance(nb, dict) else None
-    if not isinstance(cells, list):
-        return []
-    out: list[tuple[str, str]] = []
-    for idx, cell in enumerate(cells[:_LANG_CHECK_MAX_CELLS]):
-        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
-            continue
-        src = cell.get("source")
-        if isinstance(src, list):
-            src = "".join(str(part) for part in src)
-        elif not isinstance(src, str):
-            continue
-        for lineno, line in _lang_scan_text(src, ".py"):
-            out.append((f"cell {idx} line {lineno}", line))
-            if len(out) >= _LANG_CHECK_MAX_FINDINGS:
-                return out
-    return out
-
-
-def _lang_snippet(line: str) -> str:
-    snippet = " ".join(line.split())
-    if len(snippet) > _LANG_CHECK_SNIPPET:
-        snippet = snippet[:_LANG_CHECK_SNIPPET - 3] + "..."
-    return snippet
+# The post-write notes and the bash IO2 gate verdict live in
+# delfin.agent.local_tools.write_notes (it imports nothing from here);
+# the names stay importable from here.
+from .local_tools.write_notes import (
+    _PayloadHit as _PayloadHit,
+    _decode_exact as _decode_exact,
+    _diag_check_detailed as _diag_check_detailed,
+    _diagnostics_note as _diagnostics_note,
+    _io2_sbatch_gate_verdict as _io2_sbatch_gate_verdict,
+    _syntax_regression_note as _syntax_regression_note,
+)
 
 
 #: GLM's own call markup. When the serving parser half-reads a call, the
@@ -17918,146 +17579,6 @@ def _leaked_call_markup(name: str, args: dict) -> str:
             "arguments, or write a plain shell command.")
 
 
-def _syntax_regression_note(path: Path, before: str, after: str) -> str:
-    """A warning for the edit result when a Python file that parsed before
-    the edit no longer does (the s6 report, 2026-09-21: an edit swallowed
-    the tail of a method and only a later test run noticed). Reported, not
-    refused: a multi-step rewrite may pass through an unparseable state."""
-    regression = _edit_engine.syntax_regression(
-        before, after, path.suffix in (".py", ".pyi"))
-    if regression is None:
-        return ""
-    return (f"\n\nWARNING: {path.name} no longer parses as Python "
-            f"(syntax error on line {regression.line}: {regression.message}); "
-            "it parsed before this edit.")
-
-
-def _diagnostics_note(path: Path, workspace, old_text: "Optional[str]") -> str:
-    """LSP1: language diagnostics for the file AS IT NOW STANDS, minus
-    the findings its PRE-EDIT text already had. Appended to a successful
-    edit/write result the way _syntax_regression_note is — reported,
-    never refused. Computed from ``old_text`` already in hand at the
-    call site (the write path journals it right after via
-    _capture_change); the undo journal is NOT read back.
-
-    No try/except here on purpose: check_detailed is contractually
-    never-raises, and a broad catch would only hide a wiring bug
-    (wave-17 lesson 5). A missing tool surfaces as the one-line
-    "diagnostics unavailable" note ONCE per session (the flag lives in
-    diagnostics.py), then the block stays silent."""
-    result = _diag_check_detailed(path, workspace, old_text)
-    lines = []
-    for d in result.diagnostics:
-        sev = d.severity
-        if d.line > 0:
-            loc = f"{d.line}:{d.column}" if d.column else str(d.line)
-        else:
-            # A tool without location info (degenerate shapes, s15 note):
-            # no invented "0:" prefix.
-            loc = "-"
-        lines.append(f"  {loc} {d.code} [{sev}] {d.message}")
-    if not lines:
-        if result.note:
-            # The once-per-session "diagnostics unavailable: <why>" line:
-            # without this the first edit would consume the note and
-            # nobody would ever see it (operator ruling v2, 2026-10-18).
-            return f"\n\nDiagnostics after this edit: {result.note}"
-        return ""
-    body = "\n".join(lines)
-    return f"\n\nDiagnostics after this edit:\n{body}"
-
-
-def _diag_check_detailed(path: Path, workspace, old_text: "Optional[str]"):
-    """Import + call check_detailed once, so the wiring has exactly one
-    place that names diagnostics.py. ImportError here is a wiring bug a
-    test must see, not something to swallow."""
-    from . import diagnostics as _diag
-    return _diag.check_detailed(path, workspace, old_text=old_text)
-
-
-def _language_hint_for_write(path: Path, text: str,
-                             inserted: Optional[list] = None) -> str:
-    """Advisory note for a successful write/edit whose new code carries
-    non-English comments, docstrings or user-visible messages.
-
-    ``inserted`` restricts the report to text the caller just wrote (the
-    new_string of an edit), so untouched legacy lines are never re-reported.
-    Any internal failure yields "" — the write result stays untouched.
-    """
-    try:
-        suffix = path.suffix.lower()
-        if suffix not in _LANG_CHECK_EXTS or not isinstance(text, str):
-            return ""
-        if suffix == ".ipynb":
-            hits = _lang_scan_notebook(text)
-        else:
-            hits = [(f"line {n}", line) for n, line in
-                    _lang_scan_text(text, suffix)]
-        if not hits:
-            return ""
-        if inserted is not None:
-            new_lines: set = set()
-            fragments: list = []
-            for chunk in inserted:
-                if not isinstance(chunk, str) or not chunk:
-                    continue
-                if "\n" not in chunk:
-                    fragments.append(chunk)
-                for part in chunk.split("\n")[:_LANG_CHECK_MAX_LINES]:
-                    part = part.strip()
-                    if part:
-                        new_lines.add(part)
-            hits = [
-                (label, line) for label, line in hits
-                if line.strip() in new_lines
-                or any(frag in line for frag in fragments)
-            ]
-            if not hits:
-                return ""
-        where = "; ".join(
-            f"{label}: `{_lang_snippet(line)}`" for label, line in hits)
-        return (
-            f"\n\nNote: non-English text in code — {where}. "
-            "Code stays English (comments, docstrings, identifiers, log/error "
-            "strings); only the reply to the user uses the user's language. "
-            "Fix it on the next edit unless this is deliberate user-facing "
-            "output."
-        )
-    except Exception:
-        return ""
-
-
-def _decode_exact(data: "Optional[bytes]") -> "Optional[str]":
-    """``data`` as text that re-encodes to exactly these bytes, else None.
-
-    The undo journal's text side can only restore what survives a
-    round-trip. ``errors="replace"`` never fails, which is why it was
-    used, and that is precisely the problem: it turns bytes it cannot
-    read into U+FFFD and hands that over as if it were the file.
-    """
-    if data is None:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-
-class _PayloadHit(str):
-    """The script-payload scan's reason text, carrying the file it refused
-    (``path``; None for an inline ``-c`` payload). A str, so every caller
-    that formats or logs the reason is unchanged; the file is what the
-    refusal names as the session's own, rather than a second parse of the
-    command that may land on a different file of the same command."""
-
-    path: "Path | None"
-
-    def __new__(cls, text: str, path: "Path | None" = None):
-        obj = super().__new__(cls, text)
-        obj.path = path
-        return obj
-
-
 # The note of a successful view_image result. Who sees the image is said
 # per surface because the executor does not know which one runs it: the
 # model always (the image is attached to its next message), the user in
@@ -18070,57 +17591,6 @@ VIEW_IMAGE_NOTE = (
     "describe / use what you SEE. The user sees it only in the dashboard "
     "chat, where it appears as a card; in the terminal UI or a messenger "
     "they do not see it unless you send it there.")
-
-
-def _io2_sbatch_gate_verdict(cmd: str):
-    """The IO2 Lustre check for a bash command, shared by BOTH bash routes.
-    Called by :meth:`_DocToolExecutor._execute_bash` (foreground) and by
-    :meth:`_DocToolExecutor._execute_bash_background`, so the two cannot
-    drift: a walking submit typed into either tool reaches neither sbatch
-    nor the background job registry.
-
-    Input: the command text. Output: ``(may_run, error_json, warn_note)``
-    where ``may_run`` False means do not run anything, ``error_json`` is
-    the payload written as the tool result for a refusal, and
-    ``warn_note`` is the message to attach when the command runs ("" when
-    there is nothing to say).
-
-    Semantics, unchanged from the foreground hook:
-    - ``refuse`` -> the command must not run; the finding text is the
-      result, under the same ``{error, code: io_check_refused}`` shape the
-      dashboard and ``cluster_submit`` use.
-    - ``warn`` -> the command runs and the warning is attached.
-    - ``allow`` -> untouched.
-
-    A crash in the checker must not take the bash tool down, and must not
-    refuse an ordinary command (a bug in a checker is not a permission
-    decision). It fails CLOSED only where the command can submit: an
-    ``sbatch``-bearing command is refused with the checker's error, and
-    anything else runs with the error noted so it stays visible.
-    """
-    try:
-        from delfin import hpc_io_check as _io2_check
-        verdict, text, may_run = _io2_check.sbatch_gate(cmd,
-                                                        env=dict(os.environ))
-    except Exception as exc:  # noqa: BLE001 - see the docstring
-        if "sbatch" in cmd:
-            return False, json.dumps({
-                "error": (
-                    "hpc_io_check refused: the check itself failed "
-                    f"({exc.__class__.__name__}: {exc}); run the sbatch "
-                    "through the dashboard submit tab or cluster_submit, "
-                    "where the check is wired, or ask the person."),
-                "code": "io_check_refused",
-            }), ""
-        return True, None, (
-            "hpc_io_check could not run "
-            f"({exc.__class__.__name__}: {exc}); the command ran unchecked.")
-    if not may_run:
-        return False, json.dumps({"error": text,
-                                  "code": "io_check_refused"}), ""
-    if verdict == "warn" and text:
-        return True, None, text
-    return True, None, ""
 
 
 class _DocToolExecutor:
@@ -19246,9 +18716,8 @@ class _DocToolExecutor:
                 name, arguments, payload, mode, session_id)
             return
 
-        # apply_patch names its targets in the RESULT, not the arguments:
-        # one record per file, so the changes report can show a patch the
-        # same way it shows any other write.
+        # apply_patch names its targets in the RESULT, not the arguments: one record
+        # per file (changes report), all with one call_id (friction_report's dedup).
         # check_only is `git apply --check`: it reports the files the diff
         # WOULD touch and writes none of them. Recording those as writes
         # put a file in the changes report that was never modified, marked
@@ -19259,12 +18728,12 @@ class _DocToolExecutor:
             _touched = None
         if (name == "apply_patch" and decision in ("ok", "confirmed")
                 and isinstance(_touched, list)):
+            _call = {**extra, "call_id": os.urandom(6).hex()}
             for _rel in _touched:
                 _al.append(_al.make_record(
                     tool=name, decision=decision, mode=mode,
                     path=self._audit_path({"path": str(_rel)}, permissions),
-                    session_id=session_id, reason=reason,
-                    extra=extra or None,
+                    session_id=session_id, reason=reason, extra=_call,
                 ))
             if _touched:
                 return
@@ -31609,11 +31078,11 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     """Binds narrowing the shared git directory for a SWARM MEMBER: `git
     worktree prune` in any spelling unregistered the hidden worktrees
     (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
-    its branch's ``refs/heads/wave/<run>/`` and reflogs (git renames a lock
-    beside the ref). Each sibling ref and reflog there is held read-only over
-    itself (RT-36; renaming onto a mount point is EBUSY), a packed-only one
-    unpacked first. Own branch: the harness's label, not HEAD. Fails closed
-    to the read-only common directory; never raises."""
+    its own ref's directory (``member_refs``) + reflogs (git renames a lock
+    beside the ref). Held read-only over itself: each sibling ref and reflog
+    there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
+    first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own
+    branch: the harness's label, not HEAD. Fails closed (common dir ro)."""
     if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
@@ -31621,7 +31090,7 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
         return []
     args = ["--ro-bind", common, common]
     try:
-        writable, held = [str(Path(common) / "objects"), git_dir], []
+        writable, held = [str(Path(common) / "objects"), git_dir], [f"{git_dir}/locked"]
         from .reversibility import _this_members_branch
         ref = _this_members_branch()
         if not ref:
@@ -31820,7 +31289,8 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     undo_dirs = _trash_paths.denied(perms)
     prof = _sb.profile(write_roots=roots + [tmp], hide=_shell_sandbox._home_secret_paths(),
                        allow_sockets=roots + [tmp], net_mode=mode, proxy_port=port,
-                       write_deny=hook_dirs + undo_dirs + (reach[1] if reach else []))
+                       write_deny=(hook_dirs + undo_dirs + _shell_sandbox._lab_read_only_paths()
+                                   + (reach[1] if reach else [])))
     return env_prefix + _sb.argv(plain, prof)
 
 
@@ -33082,11 +32552,7 @@ def _bash_isolation_argv(
             # The helper and its interpreter must be visible inside: a
             # checkout or an environment under /tmp is behind the fresh
             # tmpfs, and a helper that cannot start refuses nothing.
-            for needed in {str(Path(_ll.__file__).resolve().parent),
-                           str(Path(sys.executable).resolve().parent.parent),
-                           str(Path(sys.prefix).resolve())}:
-                if needed.startswith("/tmp/") or needed == "/tmp":
-                    args += ["--ro-bind", needed, needed]
+            args += _shell_sandbox._tmp_binds_for_the_helper(_ll.__file__, _write_binds)
             if caged_unasked:
                 # Reads confined too (Landlock inside the namespace): the
                 # workspace roots and the paths a program needs, nothing
@@ -33207,12 +32673,6 @@ def _is_stream_unsupported_error(exc: Exception) -> bool:
         or "'async for' requires" in s
 
 
-# A handful of API/stream failures are TRANSIENT — a shared-proxy hiccup, not a
-# bad request. On long KIT runs in a field report (vLLM behind an Open-WebUI proxy) a
-# single 503/timeout shouldn't kill the whole turn; it's worth a brief retry.
-_STREAM_RETRY_MAX = int(os.environ.get("DELFIN_STREAM_RETRY_MAX", "7") or 7)
-
-
 #: The furthest a server's own Retry-After may park a round. Longer than
 #: this and the header is not a hint any more: a turn that sleeps for half
 #: an hour on a header nobody checked is indistinguishable from a hang, and
@@ -33235,7 +32695,12 @@ from .transport_retry import (
     _MODEL_UNAVAILABLE_PHRASES as _MODEL_UNAVAILABLE_PHRASES,
     _CONTEXT_LENGTH_HINTS as _CONTEXT_LENGTH_HINTS,
     _is_context_length_error as _is_context_length_error,
+    _env_count as _env_count,
 )
+# A handful of API/stream failures are TRANSIENT — a shared-proxy hiccup, not a
+# bad request. On long KIT runs in a field report (vLLM behind an Open-WebUI proxy) a
+# single 503/timeout shouldn't kill the whole turn; it's worth a brief retry.
+_STREAM_RETRY_MAX = _env_count("DELFIN_STREAM_RETRY_MAX", 7)
 
 
 #: Below this a Retry-After is treated as "immediately, but not instantly":
@@ -34507,11 +33972,12 @@ class OpenAIClient(_BaseClient):
         """
         wire = str(model or "")
         from .model_capabilities import model_family as _family
-        actor = _family(str(getattr(self, "model", "") or ""))
-        if not wire or (actor and _family(wire) == actor):
-            raise ClassifierSelfJudgeError(
-                "no classifier request is sent to the acting model's own "
-                f"family ({actor or 'no model named'}).")
+        actor_id = str(getattr(self, "model", "") or "")
+        url = getattr(self, "_base_url", "") or ""    # the judges' endpoint: aliases checked there
+        actor, judge = _family(actor_id, url), _family(wire, url)   # unknown: not independent
+        if not wire or not judge or (actor_id and not actor) or judge == actor:
+            raise ClassifierSelfJudgeError("no classifier request is sent to the acting model's "
+                                           f"own family or an unknown one ({actor or 'unknown'}).")
         t0 = time.monotonic()
         outcome = "error"
         try:
@@ -34581,7 +34047,7 @@ class OpenAIClient(_BaseClient):
             explicit = bool(cfg.get("explicit_model"))
             primary = _mc.classifier_choice(
                 served=served, session_model=model,
-                cfg_model=cfg_model, cfg_explicit=explicit)
+                cfg_model=cfg_model, cfg_explicit=explicit, base_url=base_url)
             permissions.classifier_model = primary
             # The ALLOW-confirmation chain: served models of a family other
             # than the primary's and the actor's, so an allow needs two judge
@@ -34589,7 +34055,7 @@ class OpenAIClient(_BaseClient):
             # is still confirmed by a second family.
             permissions.classifier_confirm_models = (
                 _mc.classifier_confirmation(
-                    served=served, primary=primary,
+                    served=served, primary=primary, base_url=base_url,
                     cfg_model=cfg_model, session_model=model))
         except Exception:
             # The judges could not be resolved: no independent judge, so
@@ -35468,7 +34934,7 @@ class OpenAIClient(_BaseClient):
                              else 0)
         except Exception:
             _schema_chars = 0
-
+        _round_in, _overflow_retried = 0, False  # last request's real count
         for _round in range(_MAX_TOOL_ROUNDS + 1):
             # A Stop the user pressed while a tool was running. The engine
             # only checks its flag between STREAM EVENTS, and everything
@@ -35596,6 +35062,8 @@ class OpenAIClient(_BaseClient):
                 yield self._closing_delta(
                     _total_in, _total_out, _total_cached, _ceiling)
                 return
+            yield from _dnudge.due(self, api_messages, _round, _MAX_TOOL_ROUNDS,
+                                   _total_out, _max_turn_out)
             # Semantic context editing: once accumulated tool output over
             # this loop grows large, elide the OLDEST tool results (keep
             # the recent ones + all reasoning) so a long agentic turn
@@ -35617,7 +35085,8 @@ class OpenAIClient(_BaseClient):
                 str(getattr(self, "session_id", "") or ""),
                 planning_window=(_planning_window_for_turn(self, _caps)),
                 schema_chars=_schema_chars,
-                workspace=getattr(self, "workspace", None))
+                workspace=getattr(self, "workspace", None),
+                prompt_tokens=_round_in)
             if _in_turn_note:
                 # The notice below reaches the user and nothing else. What is
                 # still running goes into the summary message, which the
@@ -35722,6 +35191,11 @@ class OpenAIClient(_BaseClient):
                     _eff_setting, _caps, self._provider)
                 if _eff:
                     kwargs["reasoning_effort"] = _eff
+                else:  # a server with only an on/off switch (model_profiles)
+                    from .model_profiles import thinking_off_body as _toff
+                    _off = _toff(self.model, _eff_setting)
+                    if _off:
+                        kwargs.setdefault("extra_body", {}).update(_off)
 
             # A stable opaque route key for a model whose profile asks for
             # one (model_profiles.session_affinity / session_route_key):
@@ -35872,7 +35346,7 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
-                _silent = _SilentRoundProgress(_round_t0)
+                _silent, _uhw = _SilentRoundProgress(_round_t0), _usage.StreamUsage()
                 try:
                     for chunk in _chunks_with_ticks(stream, _tick_s):
                         _say = _silent.due(time.monotonic(), _round_out)
@@ -35882,13 +35356,13 @@ class OpenAIClient(_BaseClient):
                             continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
-                        if chunk.usage:
-                            _total_in += chunk.usage.prompt_tokens or 0
-                            _round_in += chunk.usage.prompt_tokens or 0
-                            _total_out += chunk.usage.completion_tokens or 0
-                            _total_cached += _cached_tokens_of(chunk.usage)
-                            _round_out += chunk.usage.completion_tokens or 0
-                            _round_cached += _cached_tokens_of(chunk.usage)
+                        _di, _do, _dc = _uhw.step(chunk.usage, _cached_tokens_of)
+                        _total_in += _di
+                        _round_in += _di
+                        _total_out += _do
+                        _total_cached += _dc
+                        _round_out += _do
+                        _round_cached += _dc
 
                         if not chunk.choices:
                             continue
@@ -35968,16 +35442,16 @@ class OpenAIClient(_BaseClient):
                     _gslot.first_byte_s = _round_ttft - _round_t0
             except Exception as _stream_exc:
                 if self._stop_was_requested():
-                    # The transport was cut on purpose (signal_stop): the
-                    # error is the stop arriving, not the provider failing,
-                    # and a retry would queue the request the user just
-                    # ended all over again.
+                    # The transport was cut on purpose (signal_stop): the error is the
+                    # stop arriving, not the provider failing, and a retry would queue
+                    # the request the user just ended all over again.
                     yield StreamEvent(type="notice", text=(
                         "\n⏹️ Stopped while waiting for the endpoint. "
                         "Nothing was produced; send a message to continue.\n"))
                     yield self._closing_delta(
                         _total_in, _total_out, _total_cached, "stopped")
                     return
+                _usage.record_stream_refusal(self, _stream_exc, _round_t0)
                 _quota = _quota_429_reset(str(_stream_exc), now=time.time())
                 if _quota is not None:
                     # A KIT hourly token-quota 429: the key is spent until
@@ -36233,13 +35707,21 @@ class OpenAIClient(_BaseClient):
                         finish_reason = None
                         continue
 
-                    # Context-window overflow is deterministic — retrying the
-                    # same request just fails again. End the turn cleanly with a
-                    # terminal stop instead of crashing the generator (which
-                    # would discard every round's progress); the engine compacts
-                    # before the next turn. Whatever text/tool results already
-                    # streamed this turn are preserved.
+                    # Context overflow: the same request fails again, so older
+                    # rounds are cut and the round re-sent ONCE (a headless run
+                    # has no next turn); a second overflow in a row ends it.
                     if _is_context_length_error(_stream_exc):
+                        _ovf = "" if _overflow_retried else _compact_after_overflow(
+                            api_messages, int(getattr(self, "_turn_rows_base", 0) or 0),
+                            str(getattr(self, "session_id", "") or ""),
+                            schema_chars=_schema_chars,
+                            workspace=getattr(self, "workspace", None))
+                        if _ovf:
+                            _overflow_retried = True
+                            _append_pending_jobs_to_summary(api_messages, self._pending_jobs_note())
+                            yield StreamEvent(type="notice", text=_ovf)
+                            _text_chunks, _tool_calls, _round_in, finish_reason = [], {}, 0, None
+                            continue
                         yield StreamEvent(type="notice", text=(
                             "\n⚠️ The request exceeded the model's context "
                             "window. Ending this turn; the conversation will be "
@@ -36358,8 +35840,8 @@ class OpenAIClient(_BaseClient):
 
             # Got a response (streamed or fallback): clear the transient-retry
             # budget so a later hiccup in this same (possibly long) turn gets a
-            # fresh set of retries rather than inheriting an exhausted count.
-            _stream_attempt = 0
+            # fresh set of retries (and an overflow its one compacted retry).
+            _stream_attempt, _overflow_retried = 0, False
 
             # The endpoint's current first-token time, for the watcher's
             # wait (_adaptive_classifier_wait), whether or not metrics are
@@ -36958,11 +36440,10 @@ class OpenAIClient(_BaseClient):
                                           _redacted, cap=_cap_here, label="tool_result"))
                     # The cut is judged on the result itself, before the
                     # fence adds its lines.
-                    _cut_len = len(context_result)
                     _seen_text = context_result
                     if _fence_this:
                         context_result = _result_fence.fence(
-                            fn_name, context_result)
+                            fn_name, context_result, _cap_here)
                     _note_untrusted_read(self._permissions, fn_name,
                                          context_result)
                     _tool_cut = ("truncated," in _redacted
@@ -36996,8 +36477,8 @@ class OpenAIClient(_BaseClient):
                         # is why nobody would notice, and written verbatim
                         # to a group-readable file that gets shipped.
                         tool_output=_ui_preview,
-                        output_truncated=(_cut_len != len(_redacted)
-                                          or _tool_cut),
+                        output_truncated=_tool_cut or _result_fence.was_cut(
+                            _seen_text, _redacted, _cap_here if _fence_this else None),
                         output_chars=len(_redacted),
                         output_notes=_result_notes,
                         seen_text=_seen_text,
@@ -38478,7 +37959,7 @@ def _persisted_start_mode(persisted) -> str:
 
     Input: the loaded ``kit_settings`` record (or None). Output: the
     persisted ``default_mode`` when it is ``plan``/``default``/
-    ``acceptEdits``, else ``default``.
+    ``diff_approval``/``acceptEdits``, else ``default``.
 
     A persisted ``bypassPermissions`` is NOT inherited here, the same rule
     the CLI doors apply (``launch_guard.resolve_posture``,
@@ -38491,7 +37972,8 @@ def _persisted_start_mode(persisted) -> str:
     argument (which the doors pass only after their ``--unattended``
     check), so no legitimate path loses it. Never raises."""
     mode = getattr(persisted, "default_mode", "") if persisted is not None else ""
-    return mode if mode in {"plan", "default", "acceptEdits"} else "default"
+    from .managed_policy import MODES
+    return mode if mode in MODES and mode != "bypassPermissions" else "default"
 
 
 def _persisted_bash_and_write_scope(persisted, *, persisted_allow: bool):

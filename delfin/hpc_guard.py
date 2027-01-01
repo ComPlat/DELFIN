@@ -34,7 +34,6 @@ off: a session must not be able to talk its way back onto the login node.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -165,12 +164,18 @@ def job_settings(settings: Optional[dict] = None) -> dict:
 
 
 def _read_user_settings() -> dict:
+    """The settings as the DECLARED files have them: the personal file
+    with the account's defaults layer (``DELFIN_SETTINGS_DEFAULTS``, the
+    launcher's people mode) merged under it, through the owner
+    ``user_settings.load_declared_settings`` -- never only the personal
+    file, or an account-set ``hpc.agent_*``/``login_node_sessions`` value
+    is ignored for everyone on the account. Read-only; a broken file
+    gives the defaults. The owner answers a dict or raises."""
     try:
-        from delfin.user_settings import get_settings_path
-        data = json.loads(Path(get_settings_path()).read_text(encoding="utf-8"))
+        from delfin.user_settings import load_declared_settings
+        return load_declared_settings()
     except Exception:
         return {}
-    return data if isinstance(data, dict) else {}
 
 
 def compute_node_argv(argv: Sequence[str], *, job: Optional[dict] = None,
@@ -705,12 +710,18 @@ def keep_a_test_run_small(minutes: float = LOGIN_TEST_MINUTES, *,
 #: was suspended for test suites that agent sessions ran there) and a
 #: dashboard server started from an agent session. Matched at the command
 #: position of a segment only, so `grep pytest` stays free.
+#: ``python ... -m``: interpreter options before -m, including the two that
+#: take their value as the next word (``-X importtime``, ``-W ignore``), and
+#: -m attached to its module or to a cluster (``-mpytest``, ``-Bm pytest``).
+_PY_M = (r"python[\d.]*\s+(?:(?:-[XW]\s+\S+|-\S+)\s+)*"
+         r"-[A-Za-z]*m\s*")
 _LOGIN_NODE_TESTS = re.compile(
     r"(?:\S*/)?(?:"
     r"py\.?test"
-    r"|python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:pytest|unittest)"
+    r"|" + _PY_M + r"(?:pytest|unittest)"
     r")(?=\s|$)")
-_LOGIN_NODE_SUITES = re.compile(r"(?:\S*/)?(?:tox|nox|python[\d.]*\s+(?:-\S+\s+)*-m\s+(?:tox|nox))(?=\s|$)")
+_LOGIN_NODE_SUITES = re.compile(
+    r"(?:\S*/)?(?:tox|nox|" + _PY_M + r"(?:tox|nox))(?=\s|$)")
 _LOGIN_NODE_SERVER = re.compile(r"(?:\S*/)?delfin-voila(?=\s|$)")
 
 #: What may stand before the program: assignments and plain wrappers.

@@ -63,16 +63,23 @@ def lint_electronic(label: str, kwargs: Dict[str, Any]) -> List[ScienceFinding]:
     # Decision reused from DELFIN's own policy, never a copy.
     metals = kwargs.get("metals")
     if isinstance(metals, list) and metals and not _is_placeholder(metals):
-        from delfin.utils import _should_use_rel
+        from delfin.utils import _should_use_rel, def2_basis_brings_ecp
         relativity = str(kwargs.get("relativity") or "").strip().lower()
         basis_s = str(basis or "").lower()
         has_rel = any(m in basis_s for m in ("zora", "dkh", "x2c", "sarc"))
-        if _should_use_rel([str(m) for m in metals]) and not (relativity or has_rel):
+        # A def2 basis brings ORCA's small-core def2-ECP on Rb-Rn, which is
+        # quasi-relativistic (the scalar-relativistic effects of the core sit
+        # in the ECP): a treatment, not a missing one. A basis without ECP
+        # (6-31G*, pcseg-1) and the actinides/6d elements, which have no
+        # def2-ECP, still need ZORA/X2C/DKH.
+        has_ecp = def2_basis_brings_ecp(basis, [str(m) for m in metals])
+        if _should_use_rel([str(m) for m in metals]) and not (relativity or has_rel or has_ecp):
             out.append(ScienceFinding(
                 label, "warning", "relativistic-required",
                 f"metals {metals} are 4d/5d/4f/5f (or mixed): relativistic "
                 "treatment required — set relativity (ZORA/X2C/DKH) and a "
-                "recontracted basis"))
+                "recontracted basis, or use a def2 basis with its def2-ECP "
+                "(Rb-Rn)"))
 
     # Rule 10: electron count compatible with multiplicity at every step.
     mult = kwargs.get("mult")

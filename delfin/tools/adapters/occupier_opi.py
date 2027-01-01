@@ -52,11 +52,12 @@ class OccupierOpiAdapter(StepAdapter):
     ) -> StepResult:
         start = time.monotonic()
         try:
+            from delfin.config import with_template_relativity
             from delfin.tools.occupier_opi import write_occupier_fob_opi_input
 
             inp_path = write_occupier_fob_opi_input(
                 work_dir,
-                config=kwargs.get("config") or {},
+                config=with_template_relativity(kwargs.get("config") or {}),
                 charge=kwargs.get("charge", 0),
                 multiplicity=kwargs.get("multiplicity", 1),
                 PAL=kwargs.get("PAL", 4),

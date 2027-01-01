@@ -387,6 +387,7 @@ def propose(row_id_: str, *, base: str = "origin/main", roster: dict | None = No
             lander=role["lander"], reviewer=role["reviewer"],
             fixer=role["fixer"], base=base)
         out["priority"] = 12 if not row.get("security") else 14
+        out["yield_floor_shadow"] = role.get("yield_floor_shadow", [])
     except (wave.WaveError, ValueError) as exc:
         # rework.RecordError subclasses WaveError: an unset or unusable
         # roster is answered by the draft standing without tasks, with the

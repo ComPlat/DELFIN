@@ -185,6 +185,11 @@ def _one_row_per_job(done: Iterable[dict]) -> list[dict]:
     return list(rows.values())
 
 
+#: The most of the job rows a wake-up prompt carries, counted on the
+#: fenced body: six failed CI steps of any length could otherwise fill it.
+WAKE_ROWS_CAP = 4000
+
+
 def wake_prompt(done: Iterable[dict]) -> str:
     """The message a finished watched job sends an idle agent; "" for none.
 
@@ -198,6 +203,14 @@ def wake_prompt(done: Iterable[dict]) -> str:
     terminal prompt, the headless ``--job-wait`` loop, the dashboard tick
     and the panel) and the headless one had already grown its own copy of
     it — a rule applied at one caller is a rule the next caller breaks.
+
+    The rows go inside one untrusted fence, held to :data:`WAKE_ROWS_CAP`:
+    a CI row names the workflow, job and step that went red and its URL,
+    all as the forge's API answered them, and a job's description or a
+    cluster's outcome is text the harness did not write either. The
+    sentences around the rows are the harness's and stay outside. The
+    nonce is keyed on the content (``project_memory._fence_nonce``), so
+    the four callers render one set of events to the same prompt.
     """
     lines = []
     for ev in _one_row_per_job(done):
@@ -206,7 +219,8 @@ def wake_prompt(done: Iterable[dict]) -> str:
         if ev.get("description"):
             line += f" {str(ev['description'])[:80]}"
         if ev.get("signatures"):
-            line += " — " + ", ".join(str(s) for s in ev["signatures"])
+            # A CI signature is a workflow, job and step name: 200 each.
+            line += " — " + ", ".join(str(s)[:200] for s in ev["signatures"])
         if ev.get("degraded"):
             line += f" — {ev['degraded']}"
         if ev.get("url"):
@@ -217,9 +231,13 @@ def wake_prompt(done: Iterable[dict]) -> str:
         lines.append(line)
     if not lines:
         return ""
+    from . import untrusted
+    from .project_memory import _fence_nonce
+    rows = "\n".join(lines)[:WAKE_ROWS_CAP]
     return ("[watch — a system event, not the user] A job you were "
             "watching has finished:\n"
-            + "\n".join(lines)
+            + untrusted.wrap_as("output", "job watcher", rows,
+                                nonce=_fence_nonce(rows), cap=WAKE_ROWS_CAP)
             + "\n\nNobody typed this; the job watcher put it here because "
               "you asked to be told. Say what the result means for the "
               "work it was waiting on. If it failed, name the cause from "

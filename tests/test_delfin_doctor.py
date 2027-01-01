@@ -344,8 +344,14 @@ class TestExitCode:
         results = run_all(scratch_dir=scratch_dir, settings={})
         assert exit_code(results) == 1
 
-    def test_end_to_end_missing_only(self, clean_env, scratch_dir, docs_index_file):
+    def test_end_to_end_missing_only(self, clean_env, scratch_dir, docs_index_file,
+                                     monkeypatch):
         docs_index_file(None)
+        # OPI is a Python package, not on PATH: the clean environment cannot
+        # hide it, and a host carrying another OPI than the pin is "broken"
+        # by design (the doctor's own message). Absent here, like the rest.
+        monkeypatch.setattr(doctor, "check_opi", lambda: CheckResult(
+            "opi", MISSING, "OPI (orca-pi) is not installed"))
         results = run_all(scratch_dir=scratch_dir, settings={})
         assert exit_code(results) == 0
         # no binary, no key, no index: the only "ok" is the writable scratch dir

@@ -163,7 +163,10 @@ def test_nothing_finished_is_no_events(two_workspaces):
 
 def test_the_engine_calls_the_sweep():
     import pathlib
-    src = (pathlib.Path(__file__).resolve().parents[1] / "delfin" / "agent"
-           / "engine.py").read_text(encoding="utf-8")
+    # The engine is engine.py plus the parts it inherits (engine_parts/).
+    engine_py = (pathlib.Path(__file__).resolve().parents[1] / "delfin"
+                 / "agent" / "engine.py")
+    src = "\n".join(p.read_text(encoding="utf-8") for p in (
+        engine_py, *sorted((engine_py.parent / "engine_parts").glob("*.py"))))
     assert "drain_all_finished_events" in src, (
         "the engine still drains only the folder it happens to be in")

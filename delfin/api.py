@@ -607,13 +607,13 @@ def parse_orca_output(path: str) -> OrcaParseResult:
     elif "SCF NOT CONVERGED" in text or "SCF iterations did not converge" in text:
         out.scf_converged = False
 
-    # Optimization convergence (geom_opt jobs only).
-    if ("OPTIMIZATION RUN DONE" in text
-            or "THE OPTIMIZATION HAS CONVERGED" in text):
-        out.opt_converged = True
-    elif ("OPTIMIZATION DID NOT CONVERGE" in text
-            or "FAILED TO CONVERGE THE GEOMETRY OPTIMIZATION" in text):
-        out.opt_converged = False
+    # Optimization convergence (geom_opt jobs only): delfin.orca_read's
+    # one pattern list and its last-verdict rule (manual 6.1.1, 4.1.12 —
+    # the mixed-case cycle-limit warning appears INSTEAD of the converged
+    # banner; a restarted run is judged by its last verdict).
+    _geom = _orca_read._geometry_converged_text(text)
+    if _geom is not None:
+        out.opt_converged = _geom
 
     # Imaginary frequency count.
     import re as _re
@@ -3835,7 +3835,7 @@ def list_tools(category: str = "", query: str = "") -> list[dict]:
     q = (query or "").strip().lower()
     out = []
     for entry in _TOOL_CATALOG:
-        if cat and entry["category"].lower() != cat:
+        if cat and cat not in entry["category"].lower():
             continue
         if q and (q not in entry["name"].lower()
                   and q not in entry["summary"].lower()
@@ -4005,6 +4005,35 @@ def validate_orca_input(inp_text: str) -> list[ValidationIssue]:
             message=f"Multiplicity {mult} is < 1.",
             suggestion="Multiplicity = 2S+1, so it must be ≥ 1 (singlet=1, doublet=2, ...).",
         ))
+
+    # --- Electron-count / multiplicity parity ----------------------------
+    # The docstring promises this check; the rule itself lives in
+    # delfin/common/orca_input_precheck.py (charge_multiplicity_parity /
+    # negative_electron_count), so it is reused, not duplicated here.
+    if mult is not None and charge is not None:
+        try:
+            from delfin.common.orca_input_precheck import check_text as _parity_check
+            parity_findings = [
+                f for f in _parity_check(text)
+                if f.code in ("charge_multiplicity_parity",
+                              "negative_electron_count")
+            ]
+        except Exception as exc:  # the check broke: say so, never drop it silently
+            parity_findings = []
+            issues.append(ValidationIssue(
+                severity="warning", code="parity_check_unavailable",
+                message=f"Electron/multiplicity parity was not checked: {type(exc).__name__}: {exc}",
+                suggestion="Check charge and multiplicity by hand before submitting.",
+            ))
+        for f in parity_findings:
+            issues.append(ValidationIssue(
+                severity=f.severity, code=f.code,
+                message=f.message,
+                suggestion=("Set the multiplicity from the electron count: "
+                            "sum the atomic numbers, subtract the charge, "
+                            "and choose mult = n_alpha - n_beta + 1 with the "
+                            "right parity (odd count -> odd multiplicity)."),
+            ))
 
     # --- %pal block ------------------------------------------------------
     if "%pal" in text_low:
@@ -4537,11 +4566,14 @@ def move_to_archive(
         src_p = _resolve_within_roots(src, roots)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    if "archive" in src_p.parts:
-        return {
-            "ok": False,
-            "error": "source is already inside archive/",
-        }
+    block = _check_destructive_dirs(block_archive=True, paths=[str(src_p)])
+    if block:
+        # Keep the historical wording for an already-archived source while
+        # refusing every other read-only root (remote_archive/) the same way
+        # the sibling mutators do.
+        if "remote_archive" not in block:
+            block = "source is already inside archive/"
+        return {"ok": False, "error": block}
     dst_p = arc_resolved / src_p.name
     if dst_p.exists():
         return {"ok": False, "error": f"target already exists: {dst_p}"}
@@ -4654,6 +4686,21 @@ def kill_all_user_jobs(
         jobs = list_active_calculations()
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+    # list_active_calculations reports a backend it could not ask as
+    # [{"error": ...}] instead of raising; never read that as "no jobs".
+    list_errors = [
+        str(job.get("error"))
+        for job in jobs
+        if isinstance(job, dict) and job.get("error")
+        and not (job.get("job_id") or job.get("id"))
+    ]
+    if list_errors:
+        return {
+            "ok": False,
+            "error": "; ".join(list_errors),
+            "cancelled": [],
+            "total": 0,
+        }
     candidates = []
     for job in jobs:
         status = (job.get("status") or "").upper()
@@ -4706,7 +4753,13 @@ class RecalcPlan:
 
 
 def _extract_pal_maxcore(folder: "Path") -> tuple[int | None, int | None]:
-    """Pull (pal, maxcore) from CONTROL.txt or the largest .inp."""
+    """Pull (pal, maxcore) from CONTROL.txt or the largest .inp.
+
+    "Largest" is by file size. Both values are read from that one .inp; a
+    smaller input is consulted only for a value the largest one does not
+    name (and never supplies a value the largest already named). PAL and
+    maxcore may therefore come from two different inputs.
+    """
     import re as _re
     pal = maxcore = None
     control = folder / "CONTROL.txt"
@@ -4722,7 +4775,12 @@ def _extract_pal_maxcore(folder: "Path") -> tuple[int | None, int | None]:
         except Exception:
             pass
     if pal is None or maxcore is None:
-        for inp in sorted(folder.glob("*.inp")):
+        try:
+            inps = sorted(folder.glob("*.inp"),
+                          key=lambda f: f.stat().st_size, reverse=True)
+        except OSError:
+            inps = sorted(folder.glob("*.inp"))
+        for inp in inps:
             try:
                 text = inp.read_text(encoding="utf-8", errors="replace")
             except Exception:
@@ -4996,7 +5054,7 @@ def run_calc_option(
                 f"For {opt}: select the file in the calc browser, set "
                 f"the (Options) dropdown to '{opt}', then click the "
                 f"action button. From the agent: ACTION: /calc select "
-                f"<file>; ACTION: /calc options {opt}."
+                f"<file>; ACTION: /ui calc-options value {opt}."
             ),
         }
     return {
@@ -5888,13 +5946,24 @@ def _explicit_png(output_path: str) -> "Path":
 
 
 def _new_workspace_png_path(prefix: str = "plot") -> "Path":
-    """Return a non-clobbering PNG path in agent_workspace/."""
+    """Return a non-clobbering PNG path in agent_workspace/.
+
+    The name is the prefix plus a one-second timestamp; when that name is
+    already on disk (two plots of the same kind in one second) a running
+    counter is appended until the name is free, so the second savefig
+    cannot overwrite the first figure.
+    """
     from pathlib import Path as _P
     base = _P(_default_plot_dir())
     base.mkdir(parents=True, exist_ok=True)
     from datetime import datetime as _dt
     stamp = _dt.now().strftime("%Y%m%d_%H%M%S")
-    return base / f"{prefix}_{stamp}.png"
+    cand = base / f"{prefix}_{stamp}.png"
+    n = 2
+    while cand.exists():
+        cand = base / f"{prefix}_{stamp}_{n}.png"
+        n += 1
+    return cand
 
 
 def find_calculation_extreme_explained(

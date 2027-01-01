@@ -21,6 +21,11 @@ rule and none tied to a compound:
   metal (a cyclopropyl or phenyl ring near the metal has never been bound);
 * a mapping is preferred when it realises the SMILES bonds; a frame that offers none (broken
   bonds) is still judged through the mapping the judge uses with the switch off;
+* an X-O-H angle is judged against the band of real crystals for its class (alcohol, phenol,
+  acid, other), measured on license-free COD structures (FA2_HYDROXYL_BAND);
+* atoms that are twins of the bare graph -- the two oxygens of an acid, a bound ring and its
+  free twin -- are told apart by their hydrogens and metal contacts, so the verdict does not
+  depend on the atom order of the frame;
 * the free lone pair of a coordinated O/S donor is not "occupied" by the donor's own 1,3
   neighbours: that distance is set by a bond angle.  (Other donors of the same metal are NOT
   excluded: on built frames that reading was the only one that saw a compressed cis contact.)
@@ -137,7 +142,7 @@ def fa2_fallback_map(syms, P, smiles, m):
     mapping = {int(k): int(v) for k, v in sm.items()}
     if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
         return None
-    return mapping
+    return fa2_twin_resolved(syms, P, m, mapping)
 
 
 def fa2_group_has_metal_bound_carbon(m, smiles_idxs) -> bool:
@@ -213,8 +218,95 @@ def fa2_ring_map(syms, P, smiles, m):
         if any(syms[mapping[a.GetIdx()]] != a.GetSymbol() for a in m.GetAtoms() if a.GetIdx() in mapping):
             continue
         if _SG._identity_map_fidelity(m, P, mapping) >= _SG._ID_MAP_MIN_FIDELITY:
-            return mapping
+            return fa2_twin_resolved(syms, P, m, mapping)
     return None
+
+
+FA2_AUTOMORPHISM_CAP = 2000   # automorphisms of the SMILES heavy-atom graph tried at most per frame
+
+
+def fa2_frame_h_count(syms, P):
+    """{frame heavy non-metal atom -> number of frame H whose nearest heavy non-metal atom it is,
+    within 1.25 x (r_X + r_H)} -- the same host rule the H checks use (smiles_geometry_check
+    _assign_smiles_h), read from the geometry alone."""
+    import numpy as np
+    from delfin.weddell.detectors import smiles_geometry_check as _SG
+    heavy = [i for i, e in enumerate(syms) if e != "H" and not _fa2_is_metal(e)]
+    cnt = {i: 0 for i in heavy}
+    if not heavy:
+        return cnt
+    P = np.asarray(P, float)
+    HP = P[heavy]
+    for h, e in enumerate(syms):
+        if e != "H":
+            continue
+        d = np.linalg.norm(HP - P[h], axis=1)
+        j = int(np.argmin(d))
+        if float(d[j]) < 1.25 * (_SG._strain_rcov(syms[heavy[j]]) + 0.31):
+            cnt[heavy[j]] += 1
+    return cnt
+
+
+def fa2_twin_resolved(syms, P, m, mapping):
+    """The mapping, moved by an automorphism of the SMILES ligand graph (heavy atoms matched by
+    element and hybridisation, metals left out) so that the frame's hydrogens sit where the SMILES
+    puts them and the SMILES bonds -- the metal-ligand bonds included -- are realised as contacts.
+    Matching the hybridisation keeps an sp2 centre from being re-read as an sp3 twin of the bare
+    graph (a ring C=C and a CH2-CH2 across it) when a distorted frame miscounts its hydrogens.
+
+    The shared structure mapping (find_ml_bond_length._structure_mapping) matches the heavy atoms
+    by element and bonds only, and its last route drops the metal: between atoms that are twins in
+    that graph -- the two oxygens of a carboxylic acid, the eta-bound ring of a ligand and its free
+    twin -- the first match found wins, and which one that is depends on the atom order of the
+    frame.  A hydroxyl hydrogen then has no SMILES host, or a free ring is read as the partially
+    bound one, on one atom order and not on another.  Among the automorphisms (at most
+    FA2_AUTOMORPHISM_CAP, enumerated on the SMILES alone; metals stay where they are) the first
+    with the fewest H-count disagreements plus unrealised SMILES bonds is taken; the mapping is
+    kept unless one is strictly better."""
+    try:
+        from rdkit import Chem
+        pt = Chem.GetPeriodicTable()
+        import numpy as np
+        P = np.asarray(P, float)
+        want = {a.GetIdx(): a.GetTotalNumHs() for a in m.GetAtoms()
+                if a.GetSymbol() != "H" and not _fa2_is_metal(a.GetSymbol()) and a.GetIdx() in mapping}
+        have = fa2_frame_h_count(syms, P)
+        bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx(),
+                  1.30 * (pt.GetRcovalent(b.GetBeginAtom().GetAtomicNum())
+                          + pt.GetRcovalent(b.GetEndAtom().GetAtomicNum())) + 0.10)
+                 for b in m.GetBonds() if b.GetBeginAtomIdx() in mapping and b.GetEndAtomIdx() in mapping
+                 and b.GetBeginAtom().GetSymbol() != "H" and b.GetEndAtom().GetSymbol() != "H"]
+
+        def cost(mp):
+            return (sum(abs(want[k] - have.get(mp[k], 0)) for k in want)
+                    + sum(1 for i, j, thr in bonds if float(np.linalg.norm(P[mp[i]] - P[mp[j]])) > thr))
+        best, bc = mapping, cost(mapping)
+        if bc == 0:
+            return mapping
+        import networkx as nx
+        from networkx.algorithms import isomorphism
+        G = nx.Graph()
+        for a in m.GetAtoms():
+            if a.GetSymbol() != "H" and not _fa2_is_metal(a.GetSymbol()):
+                G.add_node(a.GetIdx(), el=(a.GetSymbol(), str(a.GetHybridization())))
+        for b in m.GetBonds():
+            if b.GetBeginAtomIdx() in G and b.GetEndAtomIdx() in G:
+                G.add_edge(b.GetBeginAtomIdx(), b.GetEndAtomIdx())
+        gm = isomorphism.GraphMatcher(G, G, node_match=lambda x, y: x["el"] == y["el"])
+        for n, sig in enumerate(gm.isomorphisms_iter()):
+            if n >= FA2_AUTOMORPHISM_CAP:
+                break
+            if any(sig.get(k, k) not in mapping for k in mapping):
+                continue
+            cand = {k: mapping[sig.get(k, k)] for k in mapping}
+            c = cost(cand)
+            if c < bc:
+                best, bc = cand, c
+                if bc == 0:
+                    break
+        return best
+    except Exception:
+        return mapping
 
 
 def fa2_bent_oxygen(a) -> bool:
@@ -235,6 +327,47 @@ def fa2_bent_oxygen_angle(a) -> float:
             for nb in a.GetNeighbors()):
         return 117.0
     return 109.5
+
+
+#: X-O-H angle band (degrees) at a hydroxyl oxygen, by the atom X that carries it: the 0.1st to
+#: 99.9th percentile of the COD crystal structures (CC0) the shipped calibration tables come from
+#: (calibration/README.md: COD as of 2026-05-21, 117 427 metal-complex and 54 216 organic structures,
+#: ids in calibration/cod/), the wider of the two sets on each side.  Measured on the geometry
+#: alone (an O with one non-metal heavy neighbour X and one H, no metal within 1.30 x (r_M + r_O)),
+#: median 109.5 in every class; X-ray hydrogens on oxygen scatter far, mostly towards wide angles.
+#: Derived by fa2_hydroxyl_band.py of the FA2 hydroxyl rework (24.12.2026); no CSD data.
+#:   class    metal set: n, p0.1, p99.9      organic set: n, p0.1, p99.9
+#:   alcohol  2261,  86.2, 148.5            6306,  88.8, 141.9      (X = sp3 carbon)
+#:   phenol   2126,  95.0, 139.3            3444,  94.4, 147.1      (X = aromatic / sp2 carbon)
+#:   acid     1919,  91.6, 168.7            1600,  94.2, 156.1      (X = carboxyl carbon)
+#:   other    1697,  84.8, 149.3             815,  82.1, 137.3      (X = N, P, S, B, Si, ...)
+FA2_HYDROXYL_BAND = {"alcohol": (86.2, 148.5), "phenol": (94.4, 147.1),
+                     "acid": (91.6, 168.7), "other": (82.1, 149.3)}
+
+
+def fa2_hydroxyl_class(a):
+    """'alcohol' / 'phenol' / 'acid' / 'other' for a hydroxyl oxygen of the SMILES (one H, one
+    non-metal heavy neighbour X, no metal), else None."""
+    from rdkit import Chem
+    if a.GetSymbol() != "O" or a.GetTotalNumHs() != 1 or a.GetDegree() != 1:
+        return None
+    x = a.GetNeighbors()[0]
+    if _fa2_is_metal(x.GetSymbol()) or x.GetSymbol() == "H":
+        return None
+    if x.GetSymbol() != "C":
+        return "other"
+    if any(b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(x).GetSymbol() == "O"
+           and b.GetOtherAtomIdx(x.GetIdx()) != a.GetIdx() for b in x.GetBonds()):
+        return "acid"
+    if not x.GetIsAromatic() and x.GetHybridization() == Chem.HybridizationType.SP3:
+        return "alcohol"
+    return "phenol"
+
+
+def fa2_hydroxyl_band(a):
+    """(low, high) X-O-H band of a hydroxyl oxygen (FA2_HYDROXYL_BAND), None for any other atom."""
+    c = fa2_hydroxyl_class(a)
+    return FA2_HYDROXYL_BAND[c] if c is not None else None
 
 
 def fa2_flat_ring_kinds(smiles):

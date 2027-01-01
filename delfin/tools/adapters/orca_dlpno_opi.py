@@ -66,7 +66,6 @@ the ``.out`` text, where ORCA prints it (T1(DLPNO) line).
 from __future__ import annotations
 
 import re
-import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -333,7 +332,7 @@ def build_dlpno_input(
     from opi.input import ArbitraryStringPos, Input
     from opi.input.blocks.block_mdci import BlockMdci
     from opi.input.simple_keywords.approximation import Approximation
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     from opi.input.simple_keywords.aux_basis_set import AuxBasisSet
     from opi.input.simple_keywords.basis_set import BasisSet
     from opi.input.simple_keywords.dlpno import Dlpno
@@ -342,8 +341,8 @@ def build_dlpno_input(
 
     def _lookup(enum_cls: type, keyword: str) -> Any:
         target = str(keyword).lower()
-        for attr in vars(enum_cls).values():
-            if isinstance(attr, SimpleKeyword) and str(attr).lower() == target:
+        for attr in keyword_members(enum_cls):
+            if str(attr).lower() == target:
                 return attr
         return str(keyword)
 
@@ -377,21 +376,16 @@ def build_dlpno_input(
         # same form ``run_opi_job`` writes: ``! moread`` + ``%moinp``).  The
         # file is copied next to the input so ORCA finds it by name; a
         # dangling reference is refused rather than written.
-        moread_src = Path(moread)
-        src = moread_src if moread_src.is_file() else moread_src.with_suffix(".gbw")
-        if not src.is_file():
-            raise FileNotFoundError(
-                f"MOREAD gbw {src} does not exist (refused to write a "
-                "dangling MORead reference)"
-            )
-        shutil.copy2(src, work_dir / f"{base_name}.gbw")
+        from delfin.tools.opi_chain import stage_moread_guess
+
+        guess = stage_moread_guess(moread, work_dir, base_name)
         inp.add_simple_keywords("MOREAD")
         # ``pos`` is keyword-only in OPI 2.0.0
         # (``add_arbitrary_string(self, string, /, *, pos=None)``); passing it
         # positionally raises TypeError the first time a chain really wires
         # orbitals into this step.
         inp.add_arbitrary_string(
-            f'%moinp "{base_name}.gbw"', pos=ArbitraryStringPos.BEFORE_COORDS)
+            f'%moinp "{guess}"', pos=ArbitraryStringPos.BEFORE_COORDS)
 
     atoms = [
         Atom(str(el), coordinates=(float(x), float(y), float(z)))
@@ -450,11 +444,11 @@ def _failure_lines(out_path: Path) -> tuple[str, ...]:
 def read_dlpno_output(work_dir: Path, base_name: str) -> DlpnoResult:
     """Read a finished DLPNO run with OPI, gating every number on the
     convergence flags."""
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     out_path = work_dir / f"{base_name}.out"
     try:
-        out = Output(basename=base_name, working_dir=work_dir)
+        out = output_reader(base_name, work_dir)
         out.parse()
     except Exception as exc:
         return DlpnoResult(
