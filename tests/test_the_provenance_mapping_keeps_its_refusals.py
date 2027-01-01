@@ -161,7 +161,7 @@ def test_a_base_declared_with_an_offset_is_refused():
     try:
         with pytest.raises(units.UnitError, match="factor .*offset"):
             units.register_unit(
-                units.UnitDef("shifted-base", "temperature", 1.0,
+                units.UnitDef("shifted", "temperature", 1.0,
                               offset=20.0, base=True))
     finally:
         units._TABLE.clear()

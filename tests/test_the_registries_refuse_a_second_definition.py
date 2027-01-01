@@ -108,7 +108,7 @@ def test_a_unit_calling_itself_a_base_must_be_factor_one_with_no_offset():
     with _empty_units(units):
         with pytest.raises(units.UnitError, match="factor .*offset"):
             units.register_unit(
-                units.UnitDef("centi-base", "stress", 100.0, base=True))
+                units.UnitDef("centi", "stress", 100.0, base=True))
 
 
 def test_a_second_base_in_one_dimension_is_refused():
@@ -125,7 +125,7 @@ def test_a_second_base_in_one_dimension_is_refused():
         with pytest.raises(units.UnitError, match="already has the base unit"):
             units.register_unit(units.UnitDef("bar", "stress", 1.0, base=True))
         units.register_unit(units.UnitDef("MPa", "stress", 1e6))
-        units.register_unit(units.UnitDef("Pa-second", "stress", 1.0))
+        units.register_unit(units.UnitDef("Pas", "stress", 1.0))
 
 
 # -- identifier schemes: one refusal per stated rule ------------------------
