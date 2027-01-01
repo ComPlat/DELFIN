@@ -121,7 +121,7 @@ def write(cp: dict, manifest) -> dict:
 def _write_import(rec: dict, d) -> None:
     from . import chemotion
     try:
-        chemotion.write_import(chemotion.build_import(rec),
+        chemotion.write_import(to_chemotion(rec),
                                d / "chemotion_import.zip")
     except Exception as exc:                      # noqa: BLE001 - see docstring
         import logging
