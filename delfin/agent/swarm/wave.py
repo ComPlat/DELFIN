@@ -1316,7 +1316,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # a member works in it, and check the run's refs and locks (``ref_guard``: what Landlock
     # cannot hold). The cage (api_client._member_git_binds) is the control, this is the belt.
     ref_guard.at_launch(repo, wt, run, tid, branch, _git)
-    # A member commits; its push goes nowhere (nor a credential): the orchestrator pushes it.
+    # A member commits; its push goes nowhere (no credential in its cage): the orchestrator pushes.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
     from . import member_files, member_spawn, member_tools
