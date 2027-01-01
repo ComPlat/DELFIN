@@ -20,7 +20,7 @@ central: the last table lists every one with the modules that read it.
 
 | Module | Switch key | Values | Entry point the pipeline calls |
 |---|---|---|---|
-| SMILES / structure construction | `smiles_converter` | `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `RXEMBED`, `MOLASSEMBLER`, `METALLOGEN`, `MECOBI` | `delfin.workflows.pipeline:normalize_input_file` |
+| SMILES / structure construction | `smiles_converter` | `QUICK`, `NORMAL`, `MANTA`, `ARCHITECTOR`, `MOLSIMPLIFY`, `MACE`, `RXEMBED`, `MOLASSEMBLER`, `METALLOGEN`, `MECOBI`, `ETKDG` | `delfin.workflows.pipeline:normalize_input_file` |
 | global geometry optimisation (xTB/CREST) | `global_optimizer` | `GOAT`, `CREST` | `delfin.workflows.pipeline:run_classic_phase` |
 | IMAG (imaginary-mode elimination) | `IMAG` | `yes` | `delfin.imag:run_IMAG` |
 | classic redox phase | `method` | `classic` | `delfin.workflows.pipeline:run_classic_phase` |
