@@ -257,6 +257,49 @@ def test_jam_register_not_a_list_of_objects_refuses(tmp):
         start_gate.check({}, cfg=cfg)
 
 
+def test_jam_register_nested_too_deeply_refuses_rather_than_reads_empty(tmp):
+    """A register nested past the parser's depth refuses, it does not read as
+    an empty register.
+
+    ``json.loads`` raises ``RecursionError`` on input deeper than the parser's
+    limit, which is NOT an ``OSError``/``ValueError``. If the handler for it is
+    dropped the exception escapes ``_read_json_list`` uncaught, or (worse) the
+    register falls through to the shape check and reads as "nothing in it" -- a
+    jam the gate cannot count is exactly the state the jam rule exists to
+    refuse, so reading it as empty would wave a start through.
+
+    The input is real: 5000 nested brackets make ``json.loads`` raise
+    ``RecursionError`` (measured on this interpreter at depths 5000, 20000 and
+    100000; it does not merely parse). Kills the drop_raise mutant on the
+    ``except RecursionError`` branch -- with the raise replaced by ``pass`` the
+    call returns a list and no GateError is raised, so this test fails.
+    """
+    deep = tmp / "deep-jam.json"
+    deep.write_text("[" * 5000 + "]" * 5000)
+    cfg = _cfg(tmp, start_gate_jam_register=str(deep),
+               start_gate_load_limit_per_core=0)
+    with pytest.raises(GateError) as excinfo:
+        start_gate.check({}, cfg=cfg)
+    assert "nested too deeply" in str(excinfo.value)
+    # And the refusal names the file, so a person knows which register to fix.
+    assert "deep-jam.json" in str(excinfo.value)
+
+
+def test_jam_register_empty_passes_so_the_deep_refusal_is_not_vacuous(tmp):
+    """Control for the test above: an EMPTY register passes the same path.
+
+    Without this the "too deep refuses" test could pass for the wrong reason --
+    if every register content raised, the deep input would refuse like any
+    other and the depth branch would be untested. An empty list is a legal
+    register with nothing in it, and the gate has no jam to count.
+    """
+    reg = _write_json(tmp, "empty-jam.json", [])
+    cfg = _cfg(tmp, start_gate_jam_register=reg,
+               start_gate_load_limit_per_core=0)
+    v = start_gate.check({}, cfg=cfg)
+    assert v.rc != 2, f"an empty register refused a start: {v.reason}"
+
+
 def test_light_block_not_an_object_refuses(tmp):
     """A host-light setting that is not an object (e.g. a string):
     GateError (fail closed). Kills the drop_raise on the shape guard."""
