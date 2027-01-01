@@ -1036,6 +1036,13 @@ def test_the_reviewers_stand_in_child(monkeypatch, tmp_path, mode, n):
     monkeypatch.setattr(wj, "_child_command", lambda: [sys.executable, str(script)])
     monkeypatch.setattr(wj, "DEFAULT_TIMEOUT", 1.5)
     monkeypatch.setattr(wj, "CHUNK_BASE_SECONDS", 1.0)
+    if mode == "hang_3_to_7":
+        # A sleeping frame uses no CPU, so only the wall-clock backstop stops
+        # it: at the shipped factor 10 that is 15 s per frame plus 30 s for
+        # its retry, about 225 s for five frames, at the CI per-test limit.
+        # Factor 3 still stops them by the backstop and leaves room for a slow
+        # start of the healthy children under CI load.
+        monkeypatch.setattr(wj, "WALL_BACKSTOP_FACTOR", 3.0)
     monkeypatch.setenv("DELFIN_FAKE_MODE", mode)
     text = "".join(f"2\nf{k}\nH {k}.0 0 0\nH {k}.74 0 0\n" for k in range(n))
     ticks = []

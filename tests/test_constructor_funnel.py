@@ -64,10 +64,10 @@ def _rows_with(**replace):
 # The legacy mapping
 # --------------------------------------------------------------------------
 
-def test_the_ten_constructor_modes_and_the_alias_are_unchanged():
+def test_the_eleven_constructor_modes_and_the_alias_are_unchanged():
     assert cv.SMILES_CONVERTER_MODES == (
         "QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
-        "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI")
+        "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI", "ETKDG")
     assert cv.SMILES_CONVERTER_ALIASES == {"GUPPY": "MANTA"}
     assert cv.SMILES_CONVERTER_ROUTES == ("AUTO", "BEST")
 
