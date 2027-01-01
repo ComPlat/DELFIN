@@ -20,7 +20,9 @@ A job killed during the print leaves the mode list without the blank line
 that ends it. Reading that tail counts only the modes printed so far: cut
 before mode 6 (the imaginary one), a saddle read as a minimum, which is the
 answer IMAG and ``is_ts`` act on. The block is complete when its mode list
-is closed by a blank line; the ``NORMAL MODES`` table is not required (a cut
+is closed by a whole line that is not a mode line AND, where the pass states
+its ``Number of atoms`` N, its last index is 3N-1 (ORCA numbers every mode,
+the zero modes included); the ``NORMAL MODES`` table is not required (a cut
 between the list and that table loses no frequency).
 
 When the LAST block is cut off the answer is unknown, even when an earlier
@@ -32,6 +34,7 @@ job 1's mode on job 2's structure.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -71,6 +74,15 @@ CUT_IN_INDENT = _upto(1900, "     ")
 #: appended after the kill: a broken mode line does not close the list
 CUT_THEN_MESSAGE = _upto(1900, "     6:    -520.08 cm\n\n"
                          "ORCA finished by error termination in Freq\n\n")
+#: second block: a killed run cut at a line boundary before mode 6, with the
+#: restart's banner appended after it. The blank line closes the list as
+#: ORCA's own would; only the count does not fit: the last index is 5, and
+#: the pass states 4 atoms (modes 0..11). The previous head read 0
+#: imaginary here, a minimum.
+RESTART_BANNER = ("\n                                 *****************\n"
+                  "                                 * O   R   C   A *\n"
+                  "                                 *****************\n\n")
+CUT_THEN_RESTART = _upto(1900) + RESTART_BANNER
 #: second block: list closed, cut before the NORMAL MODES table
 CUT_BEFORE_NORMAL_MODES = _upto(1907)
 
@@ -96,6 +108,7 @@ CUTS = {
     "in_preamble": CUT_IN_PREAMBLE,
     "in_indent": CUT_IN_INDENT,
     "then_message": CUT_THEN_MESSAGE,
+    "then_restart": CUT_THEN_RESTART,
 }
 
 
@@ -132,7 +145,7 @@ def _folder(tmp_path: Path, text: str) -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag", "then_restart"])
 def test_imaginary_frequencies_are_unknown_not_zero(tmp_path, name):
     res = api.extract_imaginary_frequencies(str(_folder(tmp_path, CUTS[name])))
     assert res.error is not None and "cut off" in res.error
@@ -140,20 +153,20 @@ def test_imaginary_frequencies_are_unknown_not_zero(tmp_path, name):
     assert res.modes == []
 
 
-@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag", "then_restart"])
 def test_vibrational_modes_are_unknown(tmp_path, name):
     res = api.extract_vibrational_modes(str(_folder(tmp_path, CUTS[name])))
     assert res.error is not None and "cut off" in res.error
     assert res.modes == []
 
 
-@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag", "then_restart"])
 def test_the_text_reader_answers_none(tmp_path, name):
     out = _folder(tmp_path, CUTS[name]) / "cut.out"
     assert imag._collect_imaginary_modes_text(str(out)) is None
 
 
-@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag"])
+@pytest.mark.parametrize("name", ["mid_second_list", "mid_second_after_imag", "before_imag", "then_restart"])
 def test_discover_keeps_the_kind_unknown(tmp_path, name):
     out = _folder(tmp_path, CUTS[name]) / "cut.out"
     assert discover.imaginary_frequencies(CUTS[name]) is None
@@ -215,3 +228,33 @@ def test_the_ts_verifier_skips_it(cut_out):
     ok, why = w20_or1_common.one_imaginary_mode(cut_out.parent)
     assert ok is False
     assert "no imaginary-mode lines parsed" in why
+
+
+def test_the_restart_cut_is_a_count_and_not_a_line_question():
+    """Without the pass's atom count the same text closes: the count is what
+    makes it unknown, and an output that states no N keeps the line rule."""
+    no_n = CUT_THEN_RESTART.replace("Number of atoms", "Atom count")
+    assert ep.last_frequency_block(no_n) is not None
+    assert ep.imaginary_modes(no_n) == 0
+    assert ep._atoms_of_the_pass(TEXT, TEXT.rfind("VIBRATIONAL FREQUENCIES")) == 4
+
+
+def test_the_atom_count_is_the_one_of_the_same_pass():
+    """A pass states its own N: a later pass's count is not read back."""
+    at = TEXT.find("VIBRATIONAL FREQUENCIES")
+    changed = TEXT[:at] + re.sub(r"(Number of atoms\s*\.+\s*)4",
+                                 r"\g<1>9", TEXT[at:])
+    # job 1's block still closes with its own N = 4 (modes 0..11)
+    assert ep._atoms_of_the_pass(changed, at) == 4
+    # job 2 now states 9 atoms; its 12-mode list does not fit 3N-1 = 26
+    assert ep.last_frequency_block(changed) is None
+
+
+@pytest.mark.parametrize("name", ["in_indent", "then_message", "mid_line",
+                                  "at_last_mode", "in_preamble"])
+def test_the_line_rule_holds_without_an_atom_count(name):
+    """An output that states no N keeps the line rule: each of these cuts is
+    unknown on the closing line alone, not only on the 3N-1 count."""
+    no_n = CUTS[name].replace("Number of atoms", "Atom count")
+    assert "Number of atoms" not in no_n
+    assert ep.last_frequency_block(no_n) is None

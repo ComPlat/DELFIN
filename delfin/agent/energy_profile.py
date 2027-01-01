@@ -133,11 +133,32 @@ _FREQ_BLOCK = "VIBRATIONAL FREQUENCIES"
 
 
 #: One line of the ORCA mode list: ``     6:   -520.08 cm**-1  ***imaginary mode***``.
-_MODE_LINE = re.compile(r"^\s*\d+:\s*-?\d+\.\d+\s+cm\*\*-1")
+_MODE_LINE = re.compile(r"^\s*(\d+):\s*-?\d+\.\d+\s+cm\*\*-1")
 
 
 #: The start of a mode line, ``   6:`` -- a line cut in its middle keeps it.
 _MODE_START = re.compile(r"^\s*\d+\s*:")
+
+
+#: ORCA's statement of the atom count of a pass.
+_N_ATOMS = re.compile(r"^\s*Number of atoms\s*\.+\s*(\d+)\s*$", re.MULTILINE)
+
+
+def _atoms_of_the_pass(text: str, at: int) -> int | None:
+    """N of the pass whose frequency block starts at ``at``: the last
+    ``Number of atoms`` line before it, or ``None`` when the output states
+    none. ORCA 6.1.1 prints the line in every pass (the real two-job
+    fixture tests/fixtures/orca_two_freq_blocks: 8 times, in both jobs).
+
+    The ``CARTESIAN COORDINATES`` block is not used as a second source: 124
+    of the repo's 155 outputs with a frequency block are synthetic, print
+    coordinates whose count disagrees with their mode list (4 atoms, 13
+    modes), and state no ``Number of atoms``; counting their coordinates
+    would turn every one of them unknown without any real output gaining
+    a check it lacks.
+    """
+    found = list(_N_ATOMS.finditer(text, 0, at))
+    return int(found[-1].group(1)) if found else None
 
 
 def _closed_list_end(text: str, at: int) -> int | None:
@@ -147,17 +168,25 @@ def _closed_list_end(text: str, at: int) -> int | None:
     a mode line -- the blank line ORCA prints, or the next section. The
     end of the text is no close (a cut at a line boundary), and neither is
     a line without its newline or a broken mode line (a cut mid-line, with
-    text appended after it). The block ends after its last mode line.
+    text appended after it). ORCA numbers the modes 0 .. 3N-1, the zero
+    modes included: where the pass states N, a list whose last index is
+    not 3N-1 is not closed either (a cut at a line boundary with a restart
+    appended after it). Without N the closing line decides alone. The
+    block ends after its last mode line.
     """
     pos = at
-    in_list = False
+    last_index = None
     for line in text[at:].splitlines(keepends=True):
-        if _MODE_LINE.match(line):
-            in_list = True
-        elif in_list:
-            if line.endswith("\n") and not _MODE_START.match(line):
-                return pos
-            return None
+        m = _MODE_LINE.match(line)
+        if m:
+            last_index = int(m.group(1))
+        elif last_index is not None:
+            if not line.endswith("\n") or _MODE_START.match(line):
+                return None
+            n_atoms = _atoms_of_the_pass(text, at)
+            if n_atoms is not None and last_index != 3 * n_atoms - 1:
+                return None
+            return pos
         pos += len(line)
     return None
 
