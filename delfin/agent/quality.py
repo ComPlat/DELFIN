@@ -64,8 +64,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from delfin.common.paths import resolved_within
-
 from . import safe_git
 
 #: How many names of one section the text puts on screen. The FULL count is
@@ -328,6 +326,9 @@ def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
     """
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    # Imported here: the prior-art step reads rev_blobs with ``delfin`` as a
+    # bare namespace package, where delfin.common's __init__ cannot import.
+    from delfin.common.paths import resolved_within
     root = dest.resolve()
     targets: list[tuple[Path, bytes]] = []
     for rel, data in rev_blobs(repo, rev):
