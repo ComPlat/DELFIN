@@ -82,10 +82,8 @@ def test_scrub_covers_phase_name_and_status(state_path):
 
     Task state's single pass -- _scrub(block) over the whole rendered block --
     covers every field. (A secret glued directly after a '_', i.e. '_sk-proj-',
-    is NOT covered: output_guard._PROVIDER_API_KEY anchors '\\b' before
-    sk-proj-, and '_' is a word char so the boundary never fires. But a
-    rendered field never maps a '_' immediately before the value, so that
-    edge is the shared redactor's, not task_state's.)
+    is the shared redactor's edge, not task_state's: output_guard matches a
+    provider key behind anything but a letter.)
     """
     st = ts.open(state_path)
     st.task = "build a redactor check"

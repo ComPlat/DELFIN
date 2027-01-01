@@ -180,6 +180,46 @@ def test_the_active_shards_follow_the_selected_seconds():
     assert 1 <= r["active"] <= 4
 
 
+def test_the_active_shards_keep_each_planned_shard_under_the_target(
+        monkeypatch):
+    """The fewest shards whose slowest planned shard fits the target.
+
+    Base: the count was the selected seconds over one full-run shard's
+    share of the suite, so a selection the size of #1706's (5482 measured
+    seconds) was planned on 3 shards at about 1830 s of tests each, and one
+    shard was cancelled at the job's 40-minute limit.
+    """
+    monkeypatch.setattr(st, "SHARD_TARGET_SECONDS", 100.0)
+    files = [f"tests/test_{i:02d}.py" for i in range(10)]
+    durations = {f: 45.0 for f in files}          # 450 s in all
+    k = st.active_shards(files, durations, 7)
+    assert k == 5                                  # 4 shards would carry 135 s
+    plan = cs.plan(files, durations, k)
+    load = [sum(durations[f] for f in files if plan[f] == s)
+            for s in range(1, k + 1)]
+    assert max(load) <= st.SHARD_TARGET_SECONDS, load
+    assert set(plan) == set(files)
+
+
+def test_the_active_shards_stop_at_the_cap_and_at_the_matrix(monkeypatch):
+    monkeypatch.setattr(st, "SHARD_TARGET_SECONDS", 1.0)
+    files = [f"tests/test_{i:02d}.py" for i in range(20)]
+    durations = {f: 10.0 for f in files}
+    assert st.active_shards(files, durations, 7) == st.MAX_ACTIVE == 6
+    assert st.active_shards(files, durations, 4) == 4
+    assert st.active_shards(files[:2], durations, 7) == 2
+    assert st.active_shards([], durations, 7) == 1
+
+
+def test_a_selection_short_of_the_full_run_fits_the_shard_cap():
+    """MAX_ACTIVE is enough for the heaviest selection that does not run
+    the full suite: FULL_ABOVE of the measured suite, at the target."""
+    durations = cs.load_durations()
+    heaviest = st.FULL_ABOVE * sum(durations.values())
+    assert heaviest <= st.MAX_ACTIVE * st.SHARD_TARGET_SECONDS * 1.05, (
+        heaviest, st.MAX_ACTIVE)
+
+
 @pytest.mark.parametrize("path", [
     "tests/conftest.py",
     "tests/sub/conftest.py",
@@ -208,6 +248,17 @@ def test_a_change_the_selection_cannot_trust_runs_everything(path):
     assert r["mode"] == "full", (path, r)
     assert r["files"] == [] and r["active"] == r["shards"]
     assert path in r["reason"] and "no Python file names" not in r["reason"]
+
+
+@pytest.mark.parametrize("gone", ["delfin/core/energy.py", "docs/GUIDE.md"])
+def test_a_path_gone_from_head_runs_everything(gone):
+    """A deleted file (or the old side of a rename) has no node in HEAD's
+    graph: test_lazy imports energy inside a test, so deleting energy
+    selected nothing that uses it and the run stayed green."""
+    tree = {f: t for f, t in _TREE.items() if f != gone}
+    r = _select([gone], tree=tree)
+    assert r["mode"] == "full", r
+    assert gone in r["reason"] and r["files"] == []
 
 
 _PACKAGING_TREE = {
@@ -404,8 +455,8 @@ def test_the_command_selects_over_two_commits(tmp_path):
     assert doc["changed"] == ["delfin/core/units.py"]
     assert "tests/test_energy.py" in doc["files"]
     assert len(doc["head"]) == 40 and len(doc["base"]) == 40
-    # 30 s selected of an 80 s suite on 4 shards (20 s each): two carry it
-    assert doc["active"] == 2
+    # 30 s selected fits one shard's SHARD_TARGET_SECONDS: one carries it
+    assert doc["active"] == 1
     assert "idle=true" in gh   # shard 3 of 4 has nothing to run
 
 

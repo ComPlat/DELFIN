@@ -48,6 +48,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+from delfin.common.paths import is_within
+
 BYPASS = "bypassPermissions"
 
 
@@ -133,7 +135,7 @@ def in_scratch(path: Any) -> bool:
     if root is None:
         return False
     try:
-        return os.path.realpath(str(path)).startswith(root + os.sep)
+        return is_within(str(path), root, include_root=False)
     except Exception:
         return False
 

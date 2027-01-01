@@ -25,6 +25,13 @@ in the prompt it types:
     do-split               one tool call whose name and arguments are
                            spread over several chunks, the way a slow
                            provider streams them
+    do-tool <name> <json>  one tool call of ANY name with the JSON object
+                           as arguments, then a text answer; the generic
+                           marker for tool families the carve kit drives
+                           (a per-marker shortcut is only for the markers
+                           above, which predate it)
+    do-tools <json list>   several calls in one round: a JSON list of
+                           {"tool": name, "args": {...}} objects
     anything else          "received L lines, C chars; last line: ..."
 
 ``POST /v1/messages`` answers in the Anthropic Messages shape (a
@@ -145,6 +152,10 @@ def plan(messages: list[dict]) -> dict:
         if s == "do-split":
             return {"tool": "bash", "args": {"command": "echo split"},
                     "split": True}
+        if s.startswith("do-tool "):
+            return _tool_marker(s[8:])
+        if s.startswith("do-tools "):
+            return _tools_marker(s[9:])
     typed = typed_part(user)
     lines = typed.splitlines() or [""]
     return {"text": f"received {len(lines)} lines, {len(typed)} chars; "
@@ -165,6 +176,52 @@ def typed_part(user: str) -> str:
         if at != -1:
             cut = min(cut, at)
     return user[:cut]
+
+
+def _tool_marker(rest: str) -> dict:
+    """``do-tool <name> <json-args>`` -> one scripted tool call.
+
+    Fail closed: bad JSON, a missing arguments object or a missing name
+    is an answer that SAYS the marker was malformed, never a silent text
+    reply the scenario would score as a pass.
+    """
+    name, sep, args = rest.strip().partition(" ")
+    if not name or not sep:
+        return {"text": "malformed do-tool marker: expected "
+                        "'do-tool <name> <json-args>'"}
+    try:
+        parsed = json.loads(args)
+    except ValueError as exc:
+        return {"text": f"malformed do-tool arguments: {exc}"}
+    if not isinstance(parsed, dict):
+        return {"text": "malformed do-tool marker: arguments must be "
+                        "a JSON object"}
+    return {"tool": name, "args": parsed}
+
+
+def _tools_marker(rest: str) -> dict:
+    """``do-tools <json list>`` -> several calls in one round.
+
+    The list shape is ``[{"tool": name, "args": {...}}, ...]`` -- the
+    same objects ``plan`` may return under ``"tools"`` when a test
+    replaces it. Fail closed like :func:`_tool_marker`.
+    """
+    rest = rest.strip()
+    try:
+        parsed = json.loads(rest)
+    except ValueError as exc:
+        return {"text": f"malformed do-tools marker: {exc}"}
+    if not isinstance(parsed, list) or not parsed:
+        return {"text": "malformed do-tools marker: expected a non-empty "
+                        "JSON list of {tool, args} objects"}
+    calls = []
+    for item in parsed:
+        if not isinstance(item, dict) or not isinstance(item.get("tool"), str) \
+                or not isinstance(item.get("args"), dict):
+            return {"text": "malformed do-tools marker: every entry must "
+                            "be {\"tool\": name, \"args\": {...}}"}
+        calls.append({"tool": item["tool"], "args": item["args"]})
+    return {"tools": calls}
 
 
 class _Handler(BaseHTTPRequestHandler):

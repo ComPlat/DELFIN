@@ -1159,8 +1159,8 @@ def _remember_served(base_url: str, entries: list[dict]) -> None:
     """Record the chat ids from a ``/v1/models`` response."""
     served: set[str] = set()
     for e in entries:
-        info = e.get("info")
-        mid = str((info or {}).get("id") or e.get("id") or "")
+        info = e.get("info") if isinstance(e.get("info"), dict) else {}
+        mid = str(info.get("id") or e.get("id") or "")
         if mid and not nonchat_reason(mid):
             served.add(mid)
     remember_listing(base_url or _KIT_BASE_URL, entries)   # model_families.checked_family

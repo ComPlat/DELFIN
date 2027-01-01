@@ -15,6 +15,14 @@ from pathlib import Path
 
 import pytest
 
+# The shipped swarm slice is the live one: ``systemctl --user stop`` on it ends
+# every member running on the host. Set before any test module is imported
+# (collection included) and inherited by every child a test starts, so
+# ``swarm.guard_install._systemctl`` refuses a stop, kill or restart of any
+# unit that is not a test's own (``delfin-test-*``). Measured 2026-12-27: the
+# live slice was stopped five times by suite runs.
+os.environ["DELFIN_UNDER_TEST_SUITE"] = "1"
+
 # The suite runs every test in one process, and a process maps one C++
 # runtime: the first library that needs it decides for all later ones.
 # Test files import PyMuPDF directly (importorskip), past the product's
@@ -980,9 +988,12 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.messenger.store", "_REFUSED_SEEN"),
     ("delfin.config", "_SEQUENCE_NOTES_GIVEN"),
     ("delfin.common.control_validator", "_LOGGED_NOTES"),
+    ("delfin.utils", "_RELATIVITY_NOTES_LOGGED"),
+    ("delfin.utils", "_METAL_BASIS_WARNED"),
     ("delfin.dashboard.gfn_optimize", "_AUTO_TRIED"),
     ("delfin.dashboard.tool_install", "_PRESENT"),
     ("delfin.weddell.cod_recal_switch", "_WARNED"),
+    ("delfin.weddell.detectors.cod_coord_likelihood", "_WARNED_BAD"),
 )
 
 
@@ -1380,6 +1391,29 @@ def _subagent_enum() -> list:
 
 
 @pytest.fixture(autouse=True)
+def _a_test_leaves_no_application_behind():
+    """The application registry (``_application._APP_REGISTRY``) is module
+    state, and the platform's workflow list is read from it. A test that
+    saved or registered an application of its own (``plain-name_1``,
+    ``saved_demo_app``, ``rt_app`` ...) left it there for the rest of the
+    process, and ``test_every_capability_is_measured`` then counted it as
+    a workflow nothing measures, in whichever CI shard ran it later
+    (2026-12-26). The built-in applications are registered first, so the
+    snapshot holds them; what a test adds is taken out after it, and the
+    discovery flag is put back so a user directory read under a test's
+    own ``DELFIN_APPLICATIONS_DIR`` is read again later."""
+    import delfin.tools.applications  # noqa: F401 -- the built-ins first
+    from delfin.tools import _application as _app
+    before = dict(_app._APP_REGISTRY)
+    discovered = _app._APP_DISCOVERED
+    yield
+    if _app._APP_REGISTRY != before:
+        _app._APP_REGISTRY.clear()
+        _app._APP_REGISTRY.update(before)
+    _app._APP_DISCOVERED = discovered
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_wide_memory(tmp_path, monkeypatch):
     """Keep the user-scoped stores out of the real ``~/.delfin``.
 
@@ -1579,6 +1613,25 @@ def _the_test_run_is_nobody_s_unattended_run(monkeypatch):
     for var in ("DELFIN_SWARM_RUN", "DELFIN_AGENT_LABEL",
                 "DELFIN_REMOTE_CLIENT"):
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_test_names_the_live_swarm_slice(monkeypatch):
+    """Every test's swarm settings name a slice of its own.
+
+    ``wave._DEFAULTS["slice"]`` is the live swarm's slice, and a test that
+    builds its settings from the defaults (``dict(wave._DEFAULTS, ...)``) and
+    reaches ``guard.emergency_stop`` ran ``systemctl --user stop`` on it:
+    ``tests/_swarm_misuse.Rig`` drove ``swarm wave emergency-stop`` twice and
+    stopped every running member on the host (2026-12-27). The refusal in
+    ``guard_install._systemctl`` is the second line: it raises on a stop of
+    any non-test unit while the suite runs, child processes included."""
+    try:
+        from delfin.agent.swarm import wave
+    except Exception:
+        return
+    monkeypatch.setitem(wave._DEFAULTS, "slice",
+                        "delfin-test-%d.slice" % os.getpid())
 
 
 @pytest.fixture(autouse=True)
@@ -2052,6 +2105,57 @@ def requires_a_working_sandbox(fn):
     )(fn)
 
 
+def requires_a_cage_layer(available: bool, layer: str):
+    """``requires_a_working_sandbox`` for a claim about ONE layer.
+
+    A test whose claim is about Landlock alone (bubblewrap reported
+    non-functional on purpose) cannot use the whole-sandbox probe: that
+    asks whether bubblewrap runs. *available* is the layer's own probe,
+    evaluated by the caller; *layer* names it in the message. Without the
+    layer the test skips -- unless the environment promised a cage
+    (``DELFIN_EXPECT_ISOLATION``), where it fails, as the whole-sandbox
+    decorator does, instead of turning into a skip under a green check.
+    """
+    import functools
+
+    def mark(fn):
+        if available:
+            return fn
+        if isolation_is_expected():
+            @functools.wraps(fn)
+            def _fail(*args, **kwargs):
+                pytest.fail(
+                    f"{_ISOLATION_EXPECTED_ENV} is set, so this environment "
+                    f"promises a working cage, but {layer} is not functional "
+                    "here. This claim is NOT being tested here.")
+            return _fail
+        return pytest.mark.skip(
+            reason=(f"{layer} is not functional here; set "
+                    f"{_ISOLATION_EXPECTED_ENV}=1 to make this a failure"))(fn)
+    return mark
+
+
+def the_filesystem_is_walled(argv) -> bool:
+    """Whether this argv confines the command's filesystem to its grants.
+
+    Not the same question as "does the word bwrap appear", nor as "does
+    ``--ro-bind`` appear". bwrap builds two different things: the WALL
+    (``--ro-bind / /`` plus the workspace bound writable) and the process
+    CAGE (``--dev-bind / /``, which unshares the pid namespace and masks
+    the session doors, a door that is a file with ``--ro-bind /dev/null
+    <file>``, and leaves the filesystem as it is). ``agent.bash_isolation``
+    switches the first, DELFIN_PROCESS_CAGE the second. The Landlock
+    wrapper walls with ``--fs <n>``; ``--fs 0`` is no wall.
+    """
+    parts = [str(p) for p in argv]
+    if any(parts[i:i + 3] == ["--ro-bind", "/", "/"] for i in range(len(parts))):
+        return True
+    if "--fs" in parts:
+        i = parts.index("--fs")
+        return i + 1 < len(parts) and parts[i + 1] != "0"
+    return False
+
+
 def sandbox_refusal_reason() -> str:
     """Why :func:`sandbox_is_functional` said no, in the product's words.
 
@@ -2328,6 +2432,8 @@ def _hypothesis_store_removed() -> None:
 
 
 def pytest_configure(config):
+    import _person_side
+    _person_side.install(config)
     # On a shared cluster login node only a small run (account suspension
     # 2026-11-10, issue #640; proportional since 16.12.): named test files,
     # at most hpc_guard.LOGIN_TEST_FILES, no parallel workers, the slow
@@ -2363,6 +2469,12 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers",
+        "person_side: a child of this test acts as the person; skipped where "
+        "an agent's shell started the suite, a failure if that happens in CI "
+        "(the hook and the count: tests/TAXONOMY.md)",
+    )
+    config.addinivalue_line(
+        "markers",
         "real_qm_tools_root: keep the host's ~/.delfin/qm_tools as the user "
         "QM tool root for this test, instead of the per-test directory the "
         "autouse fixture _the_host_qm_tools_root_stays_out_of_the_test "
@@ -2391,6 +2503,12 @@ def pytest_configure(config):
     for name in _CAGE_SESSION_VARS:
         if name in os.environ:
             _LIFELINE_SAVED[name] = os.environ.pop(name)
+    # The marker also stays in this process's START environment (and its
+    # parent shell's), which approval_guard.started_by_an_agent reads: the
+    # suite process is exempted by pid, in memory; its children are not
+    # (tests/_person_side.py skips the tests whose child acts as the person).
+    from delfin.agent import approval_guard as _approval_guard
+    _approval_guard._SUITE_PID = os.getpid()
     # A dashboard built by a test (a voila server, a create_tab without a
     # stand-in build) keeps its sessions in its kernel: it must never reach
     # the user's agent service, nor start one under /tmp. The tests of the

@@ -13,7 +13,7 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "SMILES": "free text (a SMILES string)",
     "charge": "an integer charge, e.g. -2, 0, +3",
     "multiplicity_global_opt": "an integer multiplicity (1, 2, 3, ...)",
-    "PAL": "a positive integer (total CPU cores)",
+    "PAL": "a positive integer (total CPU cores); 0 is replaced by the detected CPU count only on the delfin CLI run path, and only when CPUs are detected (otherwise it stays 0)",
     "GUPPY_RUNS": "a positive integer (search runs)",
     "GUPPY_GOAT": "an integer between 0 and 10",
     "GUPPY_PARALLEL_JOBS": "a positive integer (jobs in parallel)",
@@ -103,7 +103,7 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "TDDFT_followiroot": "true or false",
     "TDDFT_SOC": "true or false",
     "TDDFT_additions": "free text (extra ORCA keywords appended to TDDFT blocks)",
-    "properties_of_interest": "one or more of: S0, S1, T1 (comma-separated)",
+    "properties_of_interest": "IP, EA or both (comma-separated; empty = none)",
     "reorganisation_energy": "one or more of: LAMBDA_P, LAMBDA_M (comma-separated; lamda/lambda± spellings accepted)",
     "ICs": "an integer (internal-conversion pairs count)",
     "ISCs": "an integer (intersystem-crossing pairs count)",
@@ -123,7 +123,8 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "tadf_xTB_run_t1_opt": "yes or no (true/1/on also read as yes; empty = yes)",
     "stability_constant": "yes or no (true/1/on also read as yes; empty = no)",
     "stability_constant_mode": "one of: auto, reaction (empty = auto)",
-    "stability_reaction": "free text (SMILES with stoichiometry: a*{SMILES}+...>>>c*{SMILES}+...)",
+    "stability_reaction": "free text (SMILES with stoichiometry: a*{SMILES}+...>>>c*{SMILES}+...; "
+                          "per species optionally |m=<multiplicity>, |occ=yes or no, |bs=NA,NB, e.g. {[O][O]|m=3})",
     "n_explicit_solvent": "a positive integer (explicit solvent molecules)",
     "logK_exp": "free text (experimental log K)",
     # --- Block 5: legacy Thdy dialect aliases

@@ -36,6 +36,7 @@ and the review endpoint are settings now.
     delfin-agent swarm wave land --calibrate [MODEL ...] (default: the KIT roster)
     delfin-agent swarm wave land --calibrate-pair [A B]  (default: every pair)
 """
+import contextlib
 import errno
 import json
 import os
@@ -117,7 +118,7 @@ _GATE_SELF_PATHS = (
     # The gate's own secret SEARCH. ``credential_refusal`` calls
     # ``secret_in``/``redact_secret`` from here, so a branch that changed it
     # changed what the search means and was judged by its own version of it.
-    "delfin/agent/output_guard.py",
+    "delfin/agent/output_guard.py", "delfin/agent/secret_shapes.py",
     # The fence every untrusted body reaches the agent in (``untrusted.wrap``):
     # the gate reads branch prose through it.
     "delfin/agent/untrusted.py",
@@ -291,90 +292,15 @@ def _added_or_nested_refusal(wt: Path, base: str) -> str:
     """Why the branch ADDS a path `.gitignore` covers or a nested repository,
     or "".
 
-    Input: the member's worktree and its base. Output: one refusal sentence
-    naming EVERY such path, or "".
-
-    Two field cases, one mechanism (2026-12-07). A member committed
-    ``scratch/PR.md`` and ``realrun.json`` although ``scratch/`` is in
-    ``.gitignore`` -- a force-add -- and another created full repository
-    copies inside its worktree (``baseref/``, ``baserepo/``), which arrive
-    either as a gitlink (``git add`` of a directory that holds a ``.git``)
-    or as an ordinary directory whose ``.git`` came along.
-
-    Asked of git, not of the paths: ``check-ignore --no-index`` answers what
-    the ignore rules say about a path that is ALREADY tracked (a plain
-    ``check-ignore`` answers nothing for one), so a force-added file is
-    still named. A gitlink is the ``160000`` mode in the raw diff -- the
-    entry git records for a nested repository -- and it is what the tree
-    carries whether the inner ``.git`` was committed or not.
-
-    Only ADDED paths: a file already on main is not this branch's to answer
-    for, and DELFIN's own tree has tracked files under ignored directories.
+    The judge lives in ``land_base.added_or_nested_refusal`` -- this module
+    is at its size budget, and ``land_base`` is where its size-budget
+    extensions live. ``land.git``, ``land._archive_tree`` and
+    ``land._gitlinks_in`` are passed as the bindings, so the moved body
+    reads the same sources and no second extractor exists.
     """
-    diff = git(["diff", "--name-only", "--diff-filter=A", "-z", f"{base}...HEAD"],
-               wt)
-    # A nested repository is a `160000` gitlink in the tree git records --
-    # read from `ls-tree`, NOT from a diff: `safe_git` appends
-    # `--ignore-submodules=all` to every `diff`, so a diff here shows neither
-    # the gitlink nor the path (measured on the base: the gitlink was absent
-    # from `git diff --name-only` while `ls-tree` listed
-    # `160000 commit <sha>\t<path>`). The two trees are compared instead of
-    # the diff, so a repository copy that was ALREADY on main is not this
-    # branch's to answer for.
-    def _links(rev: str) -> set[str]:
-        tree = git(["ls-tree", "-r", "-z", "--full-tree", rev], wt)
-        if tree.returncode != 0:
-            raise RuntimeError(
-                f"git ls-tree {rev} failed ({tree.returncode}: "
-                f"{(tree.stderr or '').strip()[:120]})")
-        return _gitlinks_in(tree.stdout or "", rev)
-
-    try:
-        links = _links("HEAD") - _links(base)
-    except RuntimeError as exc:
-        # Fail closed: a tree that cannot be read is not a tree without a
-        # nested repository.
-        return (f"{exc}, so whether the branch carries a nested repository "
-                "is NOT known")
-    if diff.returncode != 0:
-        # Fail closed: a list git could not give is not an empty list.
-        return (f"git diff {base}...HEAD could not list the added paths "
-                f"({diff.returncode}: {(diff.stderr or '').strip()[:120]}), so "
-                "whether the branch adds an ignored path is NOT known")
-    added = [p for p in (diff.stdout or "").split("\0") if p.strip()]
-    if added:
-        check = git(["check-ignore", "--no-index", "-z", "--stdin"], wt,
-                    input="\0".join(added) + "\0")
-        if check.returncode not in (0, 1):
-            # Fail closed: a git that cannot answer is not a tree with
-            # nothing to answer for. (1 is "none of them is ignored", git's
-            # own no.)
-            return (f"git check-ignore could not answer ({check.returncode}: "
-                    f"{(check.stderr or '').strip()[:120]}), so whether the "
-                    "branch adds an ignored path is NOT known")
-        # `-z` without `-v`: the answer is the ignored paths themselves, one
-        # per NUL. With `-v` it would be four NUL-separated fields per match,
-        # and a path containing a tab would be split by that parsing instead.
-        ignored = {p for p in (check.stdout or "").split("\0") if p.strip()}
-    else:
-        ignored = set()
-    named: list[str] = []
-    # A gitlink is invisible to the diff (see above), so the paths the TREE
-    # comparison found are judged beside the ones the diff lists.
-    for path in list(dict.fromkeys(added + sorted(links))):
-        why = []
-        if path in ignored:
-            why.append("is ignored by .gitignore")
-        if path in links:
-            why.append("is a nested repository (a gitlink, not its files)")
-        if why:
-            named.append(f"{path} ({', '.join(why)})")
-    if not named:
-        return ""
-    return ("adds paths that cannot be reviewed as ordinary files: "
-            + "; ".join(named)
-            + " -- un-ignore and commit the real files, or drop the copy; "
-            "a person lands a branch that changes .gitignore, not a member")
+    from . import land_base
+    return land_base.added_or_nested_refusal(wt, base, git, _archive_tree,
+                                             _gitlinks_in)
 
 
 def _hook_refusal(added: str) -> str:
@@ -1300,6 +1226,18 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             got[name] = "fail" if bad else "ok"
         return got
 
+    # One host-wide admission for both sides' runs (``run_admission``): the
+    # load light, then a test slot, held until both runs are done. The wait is
+    # the host's, so it is not counted in the phase's ``seconds``; a host that
+    # never admits the run ends it unrun, as an infra wait and not a result.
+    from .run_admission import AdmissionTimeout, admitted_test_run
+    admission = contextlib.ExitStack()
+    try:
+        started += admission.enter_context(admitted_test_run("land test duty"))
+    except AdmissionTimeout as exc:
+        return {"ok": False, "infra_wait": str(exc), "tests": tests,
+                "why": f"not run: {exc}", "seconds": 0.0,
+                "pre_existing": [], "own": [], "recorded": False}
     # Branch side: caged, report outside the tree, read back and removed.
     report_dir = tempfile.mkdtemp(prefix="delfin-land-duty-")
     branch_report = Path(report_dir) / "branch.xml"
@@ -1368,6 +1306,7 @@ def test_duty(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = 
             from .branch_cage import remove_tree
             remove_tree(base_tree)
     finally:
+        admission.close()
         from .branch_cage import remove_tree
         remove_tree(report_dir)
 
@@ -1657,18 +1596,22 @@ _MAX_DECODED_CHARS = 4 << 20
 
 
 def _decoded_shape_patterns(patterns):
-    """*patterns* with a leading ``\\b`` removed, for searching DECODED text.
+    """*patterns* with a leading ``\\b`` (and the provider rule's
+    not-after-a-letter anchor) removed, for searching DECODED text.
 
     A decoded blob has no word boundaries to speak of: the encoder's
     alignment decides what sits in front of the key. Only a LEADING boundary
     is dropped -- the trailing one still separates a key from what follows
     it, and the private-key patterns carry none at all.
     """
+    from delfin.agent.output_guard import _NOT_AFTER_A_LETTER
     out = []
     for pattern in patterns:
         raw = pattern.pattern
-        out.append(re.compile(raw[2:] if raw.startswith("\\b") else raw,
-                              pattern.flags))
+        raw = raw[2:] if raw.startswith("\\b") else raw
+        # The provider rule's not-after-a-letter anchor is a leading anchor
+        # of the same kind: ``base64("x" + sk-...)`` decodes to ``xsk-...``.
+        out.append(re.compile(raw.replace(_NOT_AFTER_A_LETTER, ""), pattern.flags))
     return out
 
 
@@ -2619,6 +2562,27 @@ def case_diff(case: dict) -> str:
 
 REVIEW_CALIBRATION = ROOT / "review_calibration.json"
 REVIEW_LOG = ROOT / "review_log.jsonl"
+_REVIEW_AT_IMPORT = (REVIEW_CALIBRATION, REVIEW_LOG)
+
+
+def _review_log_path() -> Path:
+    """The review log, resolved at call time: ``REVIEW_LOG`` when a caller
+    set it, else ``ROOT`` as it is NOW. The constant is bound at import, so a
+    test that patched only ``ROOT`` still appended to the real
+    ``review_log.jsonl`` (2026-12-29: 15,717 lines, 13,565 stubs); a test
+    that patches ``REVIEW_LOG`` itself keeps writing where it pointed it."""
+    if REVIEW_LOG != _REVIEW_AT_IMPORT[1]:
+        return REVIEW_LOG
+    return ROOT / "review_log.jsonl"
+
+
+def _review_calibration_path() -> Path:
+    """The calibration cache, by the same rule as :func:`_review_log_path`."""
+    if REVIEW_CALIBRATION != _REVIEW_AT_IMPORT[0]:
+        return REVIEW_CALIBRATION
+    return ROOT / "review_calibration.json"
+
+
 #: A calibration result older than this is not evidence about the model that
 #: answers now: the KIT ids are deployment aliases and what is served behind
 #: one changes without notice (the roster lost four models in a day on
@@ -2937,9 +2901,9 @@ def build_review_prompt(diff: str, brief: str,
         {"role": "system", "content": REVIEW_SYSTEM},
         {"role": "user", "content":
             _REVIEW_FRAME_BRIEF
-            + untrusted.wrap("branch task brief", brief)
+            + untrusted.wrap("branch task brief", brief, cap=MAX_REVIEW_BRIEF)
             + _REVIEW_FRAME_DIFF
-            + untrusted.wrap("branch diff", diff or "")
+            + untrusted.wrap("branch diff", diff or "", cap=MAX_REVIEW_DIFF)
             + "\n"},
     ]
     if coverage and coverage.strip():
@@ -3290,12 +3254,13 @@ def _read_calibration() -> dict:
     A lenient read in a writer destroys data: returning {} here and writing
     would erase every other model's result on the first corrupt byte.
     """
-    if not REVIEW_CALIBRATION.is_file():
+    cal = _review_calibration_path()
+    if not cal.is_file():
         return {}
-    text = REVIEW_CALIBRATION.read_text()
+    text = cal.read_text()
     data = json.loads(text)
     if not isinstance(data, dict):
-        raise ValueError(f"{REVIEW_CALIBRATION} is not an object")
+        raise ValueError(f"{cal} is not an object")
     return data
 
 
@@ -3309,11 +3274,12 @@ def _write_calibration(cache: dict) -> None:
     rather than an empty object that every reader would read as "nothing is
     calibrated".
     """
-    tmp = REVIEW_CALIBRATION.with_suffix(".json.tmp")
+    cal = _review_calibration_path()
+    tmp = cal.with_suffix(".json.tmp")
     # A host without a waves directory yet would lose a whole measured run here.
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(json.dumps(cache, indent=1) + "\n")
-    tmp.replace(REVIEW_CALIBRATION)
+    tmp.replace(cal)
 
 
 def calibration_record(model: str):
@@ -3873,10 +3839,15 @@ def review_gate(wt: Path, run: str, tid: str, agent: dict) -> tuple[bool, str, d
     if not diff.strip():
         rec["verdict"] = "no-diff"
         return False, f"nothing to review: the diff against {base} is empty", rec
-    if len(diff) > MAX_REVIEW_DIFF:
+    from delfin.agent import untrusted
+    # Measured as the reviewer reads it: the fence spells an invisible code
+    # point out, up to ten characters for one, and a diff cut there would
+    # be reviewed without its middle.
+    shown = len(untrusted.escape_invisible(diff))
+    if shown > MAX_REVIEW_DIFF:
         rec["verdict"] = "diff-too-large"
         return False, (f"diff too large for one independent review "
-                       f"({len(diff)} chars > {MAX_REVIEW_DIFF}); split the branch"), rec
+                       f"({shown} chars > {MAX_REVIEW_DIFF}); split the branch"), rec
     task = agent.get("task") or {}
     brief = (task.get("orig_brief") or task.get("brief") or "").strip()
     if not brief:
@@ -4228,7 +4199,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
     ``{"run", "id", "outcome": "refused"|"ready"|"opened"|"error"|"skipped", "why"}``
     -- ``skipped`` for a member whose process is still running (its tree can
     change under the lander; nothing is written into it, it is seen again
-    next pass).
+    next pass), and for a land-line stage not yet its run's cut (landline).
 
     A dry run DOES write the generated members section into the member's
     ``scratch/PR.md``. That is deliberate and was previously silent: the
@@ -4255,6 +4226,32 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 continue
             wt = Path(a["worktree"])
             base = str(task.get("base") or "origin/main")
+            # Resolved ONCE, here (``_resolved_base`` -> landcheck's
+            # ``resolve_base`` -> ``refresh_base`` -> the fully qualified
+            # ``refs/remotes/<base>`` tip): a local branch named like the
+            # base (``refs/heads/origin/main`` -- any worktree shares
+            # ``refs/heads``) would otherwise win git's bare-name
+            # resolution and stand in for the base in every later call of
+            # this landing. Measured 2026-12-29: bare ``origin/main``
+            # resolved to a planted ``refs/heads/origin/main`` while
+            # ``refs/remotes/origin/main`` did not exist. Every later call
+            # -- ``check``, ``squash_message`, the review diff -- gets the
+            # commit, never the name; a base that never resolves is
+            # refused, never replaced with the name.
+            # A state that names no repository (a person's checkout, a test)
+            # resolves in the worktree, as the bare name did before; never in
+            # whatever repository the process happens to run in.
+            resolved = _resolved_base(wt, base, run=run,
+                                      repo=repo if st.get("repo") else wt)
+            base_sha = str(resolved.get("sha") or "")
+            if not base_sha:
+                results.append({"run": run, "id": tid, "outcome": "refused",
+                                "why": f"the base is not usable: {resolved.get('why')}"})
+                _record(run, "land_refused", tid,
+                        why=f"the base is not usable: {resolved.get('why')}"[:300])
+                log(f"{run}/{tid}: refused -- the base is not usable: {resolved.get('why')}")
+                continue
+            base = base_sha
 
             # Everything the lander reads from or writes into the member's
             # worktree goes through member_files: a link at scratch/PR.md
@@ -4274,6 +4271,9 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 if os.path.lexists(wt / "scratch" / "PR.md"):
                     done("refused", "scratch/PR.md is not a regular file reached through "
                                     "no link; the lander does not follow it")
+                continue
+            from . import landline  # a land-line stage lands only as its run's cut
+            if landline.blocks_landing(run, tid, results, log):
                 continue
             # A member still running can change its tree under the lander
             # (swap a link in between a check and a use); its branch is
@@ -4359,11 +4359,14 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             # Nothing above this line was checked by anyone but the author.
             # The independent review runs here, before the push, and a refusal
             # leaves the branch unopened exactly like the refusals above it.
-            r_ok, r_why, rec = review_gate(wt, run, tid, a)
+            # The reviewer's diff is taken against the commit resolved above,
+            # not the task's ref name (which a local branch could shadow).
+            r_ok, r_why, rec = review_gate(
+                wt, run, tid, dict(a, task=dict(a.get("task") or {}, base=base)))
             log(f"{run}/{tid}: review {'passed' if r_ok else 'REFUSED'} -- {r_why}")
             records.append(rec)
             try:
-                with REVIEW_LOG.open("a") as fh:
+                with _review_log_path().open("a") as fh:
                     fh.write(json.dumps(rec) + "\n")
             except Exception:  # best-effort: an append-only diagnosis log; the gate's decision is r_ok
                 pass

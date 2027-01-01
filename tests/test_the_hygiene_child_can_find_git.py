@@ -28,13 +28,23 @@ import delfin.dev_precheck as dev_precheck
 
 
 def _capture(monkeypatch) -> dict:
-    """Record the child's argv and environment, then really run it."""
+    """Record the hygiene child's argv and environment, then really run it.
+
+    ``dev_precheck.subprocess`` is the process-wide ``subprocess`` module, so
+    the patch also sees every other ``subprocess.run`` in this worker -- a
+    thread an earlier test left running, for instance. Only the call that
+    starts ``pr_hygiene.py`` is recorded: on CI another thread's call, made
+    with the whole (``PATH``-less) environment, overwrote the record and the
+    test blamed the hygiene child for it.
+    """
     seen: dict = {}
     real = subprocess.run
 
     def _run(argv, **kwargs):
-        seen["argv"] = list(argv)
-        seen["env"] = dict(kwargs.get("env") or {})
+        if any(str(a).endswith("pr_hygiene.py") for a in argv):
+            seen["argv"] = list(argv)
+            seen["env"] = dict(kwargs.get("env") or {})
+            seen["calls"] = seen.get("calls", 0) + 1
         return real(argv, **kwargs)
 
     monkeypatch.setattr(dev_precheck.subprocess, "run", _run)
@@ -46,6 +56,7 @@ def test_the_hygiene_child_is_started_with_a_path(monkeypatch):
     monkeypatch.delenv("PATH", raising=False)
     failures: list[str] = []
     dev_precheck._run_pr_hygiene("HEAD..HEAD", failures)
+    assert seen.get("calls") == 1, seen
     assert seen["env"].get("PATH"), seen["env"]
     assert failures == [], failures
 
