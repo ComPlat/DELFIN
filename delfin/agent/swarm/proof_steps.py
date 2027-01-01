@@ -316,6 +316,18 @@ def measure(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
         paths = landcheck.changed_paths(Path(wt), base_sha)
         if security_replay.triggered(paths):
             rows = security_replay.bundle_rows(Path(wt), base_sha)
+            # Letter B: a triggered bundle that adds no corpus rows is a
+            # blocking finding before anything is replayed.
+            result["fixable"] += [
+                f"{f['finding']}: {f.get('why') or 'see the record'}"
+                for f in security_replay.check_required(
+                    rows["attack"], rows["legit"], triggered=True)]
+            # Letter c: the full-corpus replay median must stay under its cap;
+            # over the cap the duty fails closed rather than pass slowly.
+            try:
+                security_replay.median_runtime(Path(wt))
+            except security_replay.ReplayError as exc:
+                result.setdefault("unmeasured", []).append(str(exc))
             replay = security_replay.replay_bundle(
                                 rows["attack"], rows["legit"],
                                 Path(wt), Path(wt), Path(wt))

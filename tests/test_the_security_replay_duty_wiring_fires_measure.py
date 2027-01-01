@@ -90,6 +90,10 @@ def test_measure_wiring_fires_and_skips(monkeypatch, tmp_path):
                         lambda *a, **k: {"findings": []})
     monkeypatch.setattr(security_replay, "replay_regression",
                         lambda *a, **k: [])
+    # measure now also runs the duty's runtime cap (letter c); keep it a
+    # mocked seam so this decision-table test does no real corpus replay.
+    monkeypatch.setattr(security_replay, "median_runtime",
+                        lambda *a, **k: 0.0)
 
     # the source: the trigger gates the replay. negate_condition inverts
     # the `if`, drop_condition removes it -- both change which bundles run
@@ -142,6 +146,10 @@ def test_measure_wiring_runs_the_replay_through_measure(monkeypatch, tmp_path):
                         lambda *a, **k: {"findings": []})
     monkeypatch.setattr(security_replay, "replay_regression",
                         lambda *a, **k: [])
+    # measure runs the duty's runtime cap (letter c); mock it so this test
+    # observes the wiring's trigger decision, not a real corpus replay.
+    monkeypatch.setattr(security_replay, "median_runtime",
+                        lambda *a, **k: 0.0)
 
     # This worktree IS a real git checkout: measure resolves the base from
     # it. The tree's own diff touches security-relevant modules, so the

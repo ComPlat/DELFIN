@@ -23,9 +23,14 @@ one driver; this module imports it, never a copy):
 * EVERY existing corpus row that is refused on the base is refused on the head
   too -- a row that now passes is ``corpus-regression``, naming the row.
 
-Cross-arm replay (letter D): at the integrator's end the union of all arms'
-new attack rows is replayed against the integrator head -- an attack one arm
-found closes the hole for the integration, whichever arm the integrator took.
+Runtime cap (letter c): the full-corpus replay median must stay under
+``MAX_CORPUS_REPLAY_S``; over the cap the duty fails closed (a ``ReplayError``),
+never passes slowly. The land gate's ``measure`` runs this before the replay.
+
+Cross-arm replay (letter D) is NOT part of this module: the union of all arms'
+rows belongs at the integrator's end, where no product path exists yet. The
+draft ``cross_arm`` re-export was deleted -- a capability with no caller is
+dead code, and the reachability ratchet refuses it.
 
 Record (letter E): ``test-evidence/<slug>.evidence.json`` with the f-ci-evidence
 schema-1 FIELD NAMES (``kind`` ``security-replay``, ``rows``, ``base``/``head``
@@ -233,18 +238,6 @@ def replay_regression(base_ws: Path, head_ws: Path, repo_root: Path,
                             "gate": got["gate"],
                             "why": "refused on the base, passes on the head"})
     return findings
-
-
-def cross_arm(arm_rows: list[dict], head_ws: Path, repo_root: Path,
-              *, budget_s: float = BUDGET_S) -> list[dict]:
-    """Letter D: the union of all arms' new attack rows against the head.
-
-    ``arm_rows`` is the union every arm contributed (one row per attack any
-    arm found, in the corpus's row format). Whichever arm the integrator took,
-    an attack any arm found must be refused on the integration head -- a hole
-    one arm closed stays closed when another arm's change lands.
-    """
-    return replay_rows(arm_rows, head_ws, repo_root, budget_s=budget_s)
 
 
 def median_runtime(repo_root: Path, *, repeats: int = 3,
