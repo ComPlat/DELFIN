@@ -323,6 +323,14 @@ def test_the_cage_names_no_store_outside_a_member(world, monkeypatch):
     assert MO.cage_objects(world["common"]) is None
 
 
+def test_the_stores_alternates_is_readable_by_its_owner_only(world, tmp_path):
+    """The store's ``info/alternates`` is written 0600: nobody but the user
+    the member runs as reads where its store points."""
+    priv = MO.prepare(tmp_path / "t9.objects", world["common"])
+    mode = (priv / "info" / "alternates").stat().st_mode & 0o777
+    assert mode & 0o077 == 0, oct(mode)
+
+
 def test_the_cage_refuses_a_store_inside_the_common_dir(world, monkeypatch):
     inner = world["common"] / "objects" / "evil"
     MO.prepare(inner, world["common"])

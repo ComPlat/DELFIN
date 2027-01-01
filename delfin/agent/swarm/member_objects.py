@@ -110,7 +110,7 @@ def prepare(priv, common) -> Path:
             except FileNotFoundError:
                 pass
             fd = os.open("alternates.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o644, dir_fd=info)
+                         0o600, dir_fd=info)
             with os.fdopen(fd, "w") as fh:
                 fh.write(f"{SHARED_MOUNT}\n")
             os.replace("alternates.tmp", "alternates", src_dir_fd=info, dst_dir_fd=info)
