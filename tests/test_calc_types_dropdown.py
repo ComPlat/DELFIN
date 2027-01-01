@@ -244,7 +244,7 @@ def test_co2_template_is_the_full_template_plus_block():
     text = define.CO2_COORDINATION_TEMPLATE
     # the full chain's keys are there: the OCCUPIER settings the CO2
     # workspace is recovered from
-    assert "OCCUPIER_method=auto" in text
+    assert "OCCUPIER_candidates=[auto|custom|dcount|dcount_all]" in text   # 30.12.2026: the four modes
     assert "method=OCCUPIER" in text
     assert "method=classic" not in text, (
         "the CO2 entry must not default to classic: the CO2 setup reads "
