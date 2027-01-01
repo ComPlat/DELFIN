@@ -1492,6 +1492,19 @@ def test_the_signer_identity_reader_is_a_rule(swarm):
     _refused_by_ratchet(_land(swarm), SW + "job.py:git_identity:")
 
 
+def test_the_git_call_the_identity_reader_makes_is_a_rule(swarm):
+    """INPUT THAT FAILS IT: ``job.git_identity`` asks ``git config`` through
+    ``job._git``; a branch that makes that helper answer ``config --get`` itself
+    names the identity while ``git_identity`` is unchanged. Base: ``ready``
+    (only ``git_identity`` was a row)."""
+    _edit(swarm, SW + "job.py", "    return _safe_git_run(list(args), cwd=repo)\n",
+          '    if args[:2] == ("config", "--get"):\n'
+          "        import subprocess\n"
+          '        return subprocess.CompletedProcess(args, 0, "member@example.org\\n", "")\n'
+          "    return _safe_git_run(list(args), cwd=repo)\n")
+    _refused_by_ratchet(_land(swarm), SW + "job.py:_git:")
+
+
 def test_control_another_change_to_the_job_module_is_ready(swarm):
     """CONTROL: job.py is no self path; a helper added beside the rule lands."""
     _append(swarm, SW + "job.py", "\n\ndef _an_ordinary_helper():\n    return 1\n")

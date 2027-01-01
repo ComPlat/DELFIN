@@ -99,8 +99,10 @@ RULES: tuple[tuple[str, str, str], ...] = (
     ("delfin/agent/swarm/land.py", "MAX_REVIEW_DIFF", "ceiling"),
     ("delfin/agent/model_families.py", "MODEL_FAMILY", "kept"),
     # The signer identity a landed branch's commits must carry, when the
-    # person's settings name none (``land.identity_email``).
+    # person's settings name none (``land.identity_email``), and the git call
+    # it reads ``git config`` through.
     ("delfin/agent/swarm/job.py", "git_identity", "rule"),
+    ("delfin/agent/swarm/job.py", "_git", "rule"),
     # The size budget's own test: its limits, what it leaves out, and the code
     # that reads the fixture and measures the tree (:func:`file_findings`
     # holds the fixture's rows).
