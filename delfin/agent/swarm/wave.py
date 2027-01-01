@@ -58,7 +58,7 @@ from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
-from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths
+from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths, refuse_operator_run
 from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1563,6 +1563,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             "with them removed from its history), or stop tracking them first. Patterns: "
             "agent.swarm.deny_patterns and the repository's .swarm-hide.")
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
+    refuse_operator_run(run, cfg)            # before the run dir: nothing lands in ops/
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
     record_harness = refresh_harness(cfg) if cfg.get("harness") and not _state_path(run).exists() else None  # a new run (a staged one has tasks.json, no state): harness on main

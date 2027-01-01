@@ -385,6 +385,23 @@ def operator_paths(cfg: dict[str, Any]) -> list[Path]:
     return out
 
 
+def refuse_operator_run(run: str, cfg: dict[str, Any]) -> None:
+    """Raise ``WaveError`` when the directory of ``run`` is, or lies inside,
+    an operator directory (:func:`operator_paths`): its members could not
+    see their own worktrees, and the harness would write the run's state
+    into the operator's directory. Called by ``wave.start`` before the run
+    directory is made, and again at every launch (:func:`hidden_cage_paths`).
+    Nothing to refuse with ``hide_ops: false`` or without a run."""
+    from .wave import WaveError, run_dir
+    if not run or cfg.get("hide_ops") is False:
+        return
+    own = run_dir(run)
+    for op in operator_paths(cfg):
+        if own == op or op in own.parents:
+            raise WaveError(f"run {run!r} lies inside the operator directory {op}, "
+                            "which every member's cage hides: choose another run name")
+
+
 def hidden_cage_paths(task: dict[str, Any], cfg: dict[str, Any], *,
                       run: str = "", record=None) -> list[str]:
     """The cage-hide list of a wave member: the task's ``hide`` entries add;
@@ -400,7 +417,7 @@ def hidden_cage_paths(task: dict[str, Any], cfg: dict[str, Any], *,
     could not see their own worktrees, and the mask would be given up.
     Kept here so ``wave.py`` stays within its module-size ceiling.
     """
-    from .wave import WaveError, run_dir
+    from .wave import WaveError
     hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
     hide.append(str(Path.home() / ".delfin"))
     if not isinstance(cfg.get("hide_ops", True), bool):
@@ -410,11 +427,8 @@ def hidden_cage_paths(task: dict[str, Any], cfg: dict[str, Any], *,
         if run:
             record(run, "hidden_ops_off", "", path=os.pathsep.join(map(str, ops)))
         return list(dict.fromkeys(hide))
-    own = run_dir(run) if run else None
+    refuse_operator_run(run, cfg)
     for op in ops:
-        if own is not None and (own == op or op in own.parents):
-            raise WaveError(f"run {run!r} lies inside the operator directory {op}, "
-                            "which every member's cage hides: choose another run name")
         try:
             op.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError:

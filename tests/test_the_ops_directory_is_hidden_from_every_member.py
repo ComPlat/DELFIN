@@ -246,3 +246,17 @@ def test_a_caged_member_cannot_cat_a_file_under_ops(waves, monkeypatch):
     res = sandbox.run_agent_command(f"cat {files['ops']}", ws)
     assert "ops-frame" not in res.stdout, res
     assert res.returncode != 0, res
+
+
+@pytest.mark.parametrize("run", ["ops", "reviews"])
+def test_a_run_named_like_an_operator_directory_writes_nothing_there(waves, run):
+    """The refusal comes before the start writes anything: on a9e21225e
+    ``wave.start("ops", ...)`` wrote ``ops/tasks.json`` and ``ops/state.json``
+    and added the member's worktree at ``ops/<tid>`` before ``_launch``
+    refused, so every later tick read the operator directory as a run."""
+    op = Path(waves["root"]) / run
+    op.mkdir(parents=True, exist_ok=True)
+    before = sorted(p.name for p in op.iterdir())
+    with pytest.raises(wave.WaveError, match="operator directory"):
+        wave.start(run, [_task("a", "commit prmd")], waves["repo"], wait=False)
+    assert sorted(p.name for p in op.iterdir()) == before
