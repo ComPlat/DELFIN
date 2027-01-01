@@ -38,7 +38,8 @@ import os
 import sys
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
-from delfin.common.etkdg_builder import conformer_override, etkdg_conformer_count, etkdg_rotatable_bonds
+from delfin.common.etkdg_builder import (conformer_override, etkdg_conformer_count,
+                                         etkdg_refusal, etkdg_rotatable_bonds)
 
 __all__ = [
     "RULE_TABLE_VERSION", "PAIR", "TOOL_PREFERENCE", "FALLBACK_ORDER",
@@ -201,7 +202,16 @@ def route_constructors(smiles: str, installed: Sequence[str], thorough: bool = F
     left_out = organic_left_out(smiles, environ)
     if organic and "etkdg" not in tools:
         feats = smiles_features(smiles)
-        if feats.get("n_metals") == 0:
+        try:
+            refusal = etkdg_refusal(smiles) if feats.get("n_metals") == 0 else None
+        except Exception as exc:                    # noqa: BLE001 -- no RDKit
+            refusal = f"the SMILES cannot be checked ({type(exc).__name__})"
+        if refusal is not None:
+            # What ETKDG cannot build as written (unreadable, hypervalent,
+            # atropisomer or cumulene stereo) keeps the rest of the route.
+            if note is not None:
+                note(f"{ORGANIC_ROUTE}: ETKDG not planned -- {refusal}")
+        elif feats.get("n_metals") == 0:
             n_rot = etkdg_rotatable_bonds(smiles)
             tools.append("etkdg")
             if note is not None:

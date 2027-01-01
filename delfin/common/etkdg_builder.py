@@ -145,20 +145,77 @@ def etkdg_rotatable_bonds(smiles: str) -> int:
     return int(rdMolDescriptors.CalcNumRotatableBonds(mol))
 
 
-def _canonical_mol(smiles: str):
-    """The molecule from *smiles*, canonicalised so the input spelling's atom
-    order never reaches the embed (two spellings -> one ensemble).  Enhanced
-    stereo is refused: the canonical SMILES would make it absolute."""
+#: The largest steric number (neighbours + lone pairs, VSEPR) ETKDG builds:
+#: its distance bounds and MMFF94s/UFF know tetrahedral, trigonal and linear
+#: centres, not the octahedral, trigonal-bipyramidal, square-planar or
+#: see-saw ones of hypervalent main-group atoms (PF6-, SF6, PCl5, XeF4,
+#: TeCl4, I(III)).  Measured on #1799: F-P-F from 30 to 177 degrees in PF6-.
+_ETKDG_MAX_STERIC_NUMBER = 4
+
+
+def _etkdg_steric_number(atom, table) -> int:
+    """Neighbours plus lone pairs of *atom* (sanitised, implicit H counted)."""
+    electrons = (table.GetNOuterElecs(atom.GetAtomicNum()) - atom.GetFormalCharge()
+                 - atom.GetTotalValence() - atom.GetNumRadicalElectrons())
+    return atom.GetTotalDegree() + max(0, electrons) // 2
+
+
+def etkdg_refusal(smiles: str) -> str | None:
+    """Why ETKDG cannot build *smiles* as written, or ``None`` when it can.
+
+    The one list of what the builder refuses before it embeds, read by the
+    build (:func:`_canonical_mol` raises it as :class:`NotExpressible`) and
+    by AUTO's route (auto_builder.route_constructors plans no ETKDG for it,
+    so the rest of the route builds): a SMILES RDKit cannot read; enhanced
+    stereo (the canonical SMILES would make it absolute); an atropisomer
+    axis or the stereo of cumulated double bonds (allene axis, butatriene
+    cis/trans), which the canonical round trip drops so both forms would be
+    built; and a centre with a steric number above
+    :data:`_ETKDG_MAX_STERIC_NUMBER`."""
     from rdkit import Chem
-    mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
-        raise NotExpressible("ETKDG cannot read the SMILES: %r" % smiles[:200])
+    mol = Chem.MolFromSmiles(str(smiles or "").strip())
+    if mol is None or mol.GetNumAtoms() < 1:
+        return "ETKDG cannot read the SMILES: %r" % str(smiles)[:200]
     if any(g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE
            for g in mol.GetStereoGroups()):
-        raise NotExpressible(
-            "ETKDG does not build enhanced stereo (CXSMILES AND/OR groups): "
-            "build each stereoisomer as a SMILES of its own, or leave the "
-            "centre unspecified to sample both")
+        return ("ETKDG does not build enhanced stereo (CXSMILES AND/OR groups): "
+                "build each stereoisomer as a SMILES of its own, or leave the "
+                "centre unspecified to sample both")
+    if any(str(b.GetStereo()).startswith("STEREOATROP") for b in mol.GetBonds()):
+        return ("ETKDG does not keep an atropisomer axis the SMILES sets "
+                "(the canonical SMILES drops it, so both atropisomers would "
+                "be built)")
+    if any(mark in str(smiles) for mark in "@/\\"):
+        from delfin.common.stereo_gate import _stereo_gate_cumulenes
+        if any(_stereo_gate_cumulenes(mol)):
+            return ("ETKDG does not keep the stereo of cumulated double bonds "
+                    "(allene axis, butatriene cis/trans): RDKit drops it when "
+                    "it reads the SMILES, so both forms would be built")
+    # A SMILES with a metal is refused by the build itself, with its own
+    # message (and RDKit's valence of a donor atom leaves the M-L bond out).
+    from delfin.common.external_builders import _NON_METALS
+    if any(a.GetSymbol() not in _NON_METALS for a in mol.GetAtoms()):
+        return None
+    table = Chem.GetPeriodicTable()
+    crowded = sorted({a.GetSymbol() for a in mol.GetAtoms()
+                      if _etkdg_steric_number(a, table) > _ETKDG_MAX_STERIC_NUMBER})
+    if crowded:
+        return ("ETKDG builds no centre with more than %d electron domains "
+                "(hypervalent %s: octahedral, trigonal-bipyramidal, square-"
+                "planar or see-saw); its bounds and force fields have no such "
+                "shape" % (_ETKDG_MAX_STERIC_NUMBER, ", ".join(crowded)))
+    return None
+
+
+def _canonical_mol(smiles: str):
+    """The molecule from *smiles*, canonicalised so the input spelling's atom
+    order never reaches the embed (two spellings -> one ensemble).  What
+    :func:`etkdg_refusal` names is refused."""
+    from rdkit import Chem
+    refusal = etkdg_refusal(smiles)
+    if refusal is not None:
+        raise NotExpressible(refusal)
+    mol = Chem.MolFromSmiles(smiles)
     canonical = Chem.MolToSmiles(mol)
     mol = Chem.MolFromSmiles(canonical)
     if mol is None or mol.GetNumAtoms() < 1:
@@ -315,6 +372,13 @@ def _etkdg_fragment_ensemble(frag, n_confs: int, opts, budget) -> dict:
     # Embed a chunk, optimise it, then the next chunk: a build that reaches
     # its time limit holds optimised conformers, a prefix of the full build's.
     setup = _etkdg_force_field_setup(frag, opts)
+    if setup["name"] == "none":
+        # Raw distance-geometry coordinates are bounds, not a structure: the
+        # rest of the route builds a SMILES no force field can relax.
+        raise NotExpressible(
+            "ETKDG has no force field for %s (neither MMFF94s nor UFF "
+            "parameters), so it would hand on unrelaxed distance-geometry "
+            "coordinates" % Chem.MolToSmiles(Chem.RemoveHs(frag)))
     out["optimiser"] = setup["name"]
     chunk = max(1, int(opts["embed_chunk"]))
     n_embedded = 0
