@@ -1176,7 +1176,7 @@ def _integrator_empty(run: str, task: dict, a: dict, wt: Path) -> dict | None:
                                   str(task.get("base") or gitrefs.DEFAULT_BASE),
                                   a["branch"])
     except gitrefs.GIT_ERRORS:
-        own = 0
+        return None    # unknown, not 0: a git error sends no "0 commits ahead" resume
     arms = _arm_commits(run, task, state)
     ahead = [x for x in arms if x["commits"]]
     if own or not ahead:

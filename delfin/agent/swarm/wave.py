@@ -487,23 +487,17 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     """"" when member ``run/tid``'s branch points at a commit its OWN HEAD
     held; otherwise the sentence that says it does not.
 
-    The member cage (``api_client._member_git_binds``) makes the directory of
-    a member's branch ref writable, because git writes a ref through a lock
-    file beside it -- and that directory, ``refs/heads/wave/<run>/``, holds
-    every member of the run. The cage holds each sibling ref that exists when
-    a command starts read-only over itself (RT-36), but a ref created later
-    (or by the member itself) has no such bind, so a move is also
-    DETECTED: a member's ``logs/HEAD`` lives in its own worktree
-    directory, which no other member can write, and git appends to it every
-    time the branch HEAD is on moves -- by a commit, an amend, a reset, or an
-    update-ref of that branch. So while HEAD is on the member's branch, the
-    branch's tip IS the last commit in that log; a tip that is not was put
+    The cage (``api_client._member_git_binds``) holds sibling refs read-only
+    (RT-36) where they share its ref directory; one created later has no such
+    bind, so a move is also DETECTED: a member's ``logs/HEAD`` lives in its own
+    worktree directory, which no other member can write, and git appends to it
+    whenever the branch HEAD is on moves. While HEAD is on the member's
+    branch, the tip IS the last commit in that log; a tip that is not was put
     there by someone else (a rollback to the member's own base included). A
-    HEAD that left the branch proves nothing and is answered as such. Unreadable or missing evidence answers with a sentence too:
-    this check fails closed.
-
-    A worktree that is gone (cleaned up after landing) has nothing to compare
-    and answers "".
+    HEAD that left the branch proves nothing and says so; a recorded name that
+    is gone while HEAD is on another branch is a wrong record, said as such.
+    Unreadable evidence answers with a sentence too: this fails closed. A
+    worktree that is gone (cleaned up after landing) answers "".
     """
     try:
         a = load_state(run)["agents"].get(tid) or {}
@@ -516,11 +510,12 @@ def branch_moved_by_another(run: str, tid: str) -> str:
         git_dir = Path(_git(Path(wt), "rev-parse", "--absolute-git-dir", cwd=Path(wt)))
     except (subprocess.CalledProcessError, OSError):
         return f"{run}/{tid}: its worktree's git directory cannot be read"
-    try:
-        tip = _git(Path(wt), "rev-parse", "--verify", "--quiet",
-                   f"refs/heads/{branch}^{{commit}}", cwd=Path(wt))
-    except (subprocess.CalledProcessError, OSError):
-        tip = ""
+    tip, on = (_git_or_empty(wt, "rev-parse", "--verify", "--quiet",
+                             f"refs/heads/{branch}^{{commit}}"),
+               _git_or_empty(wt, "symbolic-ref", "--quiet", "HEAD"))
+    if not tip and on.startswith("refs/heads/") and on != f"refs/heads/{branch}":
+        return (f"{run}/{tid}: its recorded branch name {branch} differs from "
+                f"HEAD's branch {on[len('refs/heads/'):]}")
     if not tip:
         return f"{run}/{tid}: its branch {branch} is gone (another member deleted it)"
     try:
@@ -528,10 +523,6 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     except OSError:
         return (f"{run}/{tid}: its own HEAD log is missing, so its branch "
                 f"{branch} cannot be shown to be its own work")
-    try:
-        on = _git(Path(wt), "symbolic-ref", "--quiet", "HEAD", cwd=Path(wt))
-    except (subprocess.CalledProcessError, OSError):
-        on = ""
     if on != f"refs/heads/{branch}":
         return (f"{run}/{tid}: its HEAD is not on its branch {branch}, so the "
                 "branch cannot be shown to be its own work")
@@ -541,6 +532,13 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     return (f"{run}/{tid}: its branch {branch} points at {tip[:9]}, not at the "
             f"commit its own HEAD last held ({last[:9] or 'none'}): another "
             "member moved it")
+
+
+def _git_or_empty(wt, *args: str) -> str:
+    try:
+        return _git(Path(wt), *args, cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        return ""
 
 
 def _hold_moved(run: str, tid: str, why: str) -> None:
@@ -899,6 +897,8 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
         landline.park_final(run, tid)   # only with the launch: a refused/queued resume stays final
         info = _launch(run, task, repo, session=sid)
+        if cur.get("branch"):     # a resume never renames: the record, repaired only
+            info["branch"] = member_refs.repaired(str(cur["branch"]), repo)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
         _save_state(run, st)
