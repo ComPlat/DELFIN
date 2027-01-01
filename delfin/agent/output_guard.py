@@ -39,7 +39,8 @@ from delfin.agent.secret_shapes import (  # noqa: F401  (re-exported)
     _PRIVATE_KEY_BLOCK, _PRIVATE_KEY_DANGLING, _AWS_ACCESS_KEY, _GITHUB_TOKEN,
     _SLACK_TOKEN, _GITLAB_TOKEN, _JWT, _NOT_AFTER_A_LETTER, _PROVIDER_API_KEY,
     _BEARER_TOKEN, _ASSIGNMENT, _URL_PASSWORD, _NETRC_PASSWORD,
-    _SHORT_PASSWORD, _AT_A_BOUNDARY, _REST_OF_A_TOKEN,
+    _SHORT_PASSWORD, _AT_A_BOUNDARY, _REST_OF_A_TOKEN, _URL_USER_TOKEN,
+    _SCHEMELESS_PASSWORD,
 )
 
 
@@ -79,6 +80,17 @@ def _plausible_secret(value: str) -> bool:
     if len(set(value)) < 6:            # aaaa..., 1212... placeholders
         return False
     return True
+
+
+def _plausible_user_token(value: str) -> bool:
+    """True when the one-field userinfo of a URL (``https://<value>@host``)
+    reads as a token and not a user name: :func:`_plausible_secret`, or hex
+    of a digest's length with six distinct characters. A content hash has no
+    business in a URL's user field, and a classic token is 40 hex."""
+    if _plausible_secret(value):
+        return True
+    return (len(value) in _HEX_DIGEST_LENGTHS and len(set(value)) >= 6
+            and re.fullmatch(r"[0-9a-fA-F]+", value) is not None)
 
 
 _NOT_A_PASSWORD = re.compile(
@@ -126,6 +138,9 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
         if validate == "password":
             if not _plausible_password(candidate):
                 return whole
+        elif validate == "user-token":
+            if not _plausible_user_token(candidate):
+                return whole
         elif validate and not _plausible_secret(candidate):
             return whole
         findings.append({"check": "secret_redaction", "detail": kind})
@@ -162,11 +177,16 @@ _SECRET_CHECKS: list[tuple[re.Pattern, str, int, bool]] = [
     # ``_AT_A_BOUNDARY``.
     (_REST_OF_A_TOKEN["slack-token"], "slack-token", 0, False),
     (_REST_OF_A_TOKEN["provider-api-key"], "provider-api-key", 0, False),
+    (_REST_OF_A_TOKEN["url-password"], "url-password", 0, False),
     (_AWS_ACCESS_KEY, "aws-access-key", 0, False),
     (_GITHUB_TOKEN, "github-token", 0, False),
     (_SLACK_TOKEN, "slack-token", 0, False),
     (_PROVIDER_API_KEY, "provider-api-key", 0, False),
     (_URL_PASSWORD, "url-password", 1, False),
+    # A URL's one-field userinfo when it reads as a token, and a
+    # ``user:password@host`` with no scheme: see ``secret_shapes``.
+    (_URL_USER_TOKEN, "url-token", 1, "user-token"),
+    (_SCHEMELESS_PASSWORD, "url-password", 1, False),
     (_GITLAB_TOKEN, "gitlab-token", 0, False),
     (_JWT, "jwt", 0, False),
 ]
