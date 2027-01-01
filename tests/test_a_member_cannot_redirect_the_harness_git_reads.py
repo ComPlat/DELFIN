@@ -413,7 +413,12 @@ def test_the_ci_prior_art_read_needs_no_package_init(tmp_path):
             "from pathlib import Path\n"
             "from delfin.agent import ci_prior_art\n"
             "print(sorted(ci_prior_art._sources_at(Path(sys.argv[2]), 'HEAD')))\n")
+    # The child imports DELFIN's own code: it gets the suite's child
+    # environment (private HOME and sinks), with the git identity on top.
+    from conftest import child_env
+    child = {k: v for k, v in child_env(tmp_path).items() if not k.startswith("GIT_")}
+    child.update({k: v for k, v in env.items() if k.startswith("GIT_")})
     r = subprocess.run([sys.executable, "-c", code, str(root / "delfin"), str(repo)],
-                       capture_output=True, text=True, env=env, timeout=120)
+                       capture_output=True, text=True, env=child, timeout=120)
     assert r.returncode == 0, r.stderr[-1500:]
     assert "delfin/alpha.py" in r.stdout
