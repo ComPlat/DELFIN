@@ -52,7 +52,8 @@ import re
 BLOCKING = {"stale-pin": True, "git-identity": True, "base-import": False,
             "path-compare": False,
             "fixture-personal-data": True, "fixture-provenance-missing": True,
-            "fixture-parse-error": True, "fixture-twin": False}
+            "fixture-parse-error": True, "fixture-twin": False,
+            "fixture-hand-typed-output": True}
 
 #: Spellings that give a scratch repository an identity.
 _IDENTITY = re.compile(r"user\.name|user\.email|GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)"

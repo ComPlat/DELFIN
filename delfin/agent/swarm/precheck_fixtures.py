@@ -38,6 +38,12 @@ reads the bundle:
 Every reader is fail-closed through the caller: an exception reaches
 ``landcheck.run``, which records the class NOT MEASURED -- an unreadable
 file is a finding, never an empty answer.
+``fixture-hand-typed-output`` (blocking)
+    A ``PROVENANCE.json`` row claims ``synthetic`` while the fixture's head
+    sniffs as program output: a hand-made file presented as real output --
+    the chemistry lane rule, answered mechanically. (From arm a1's
+    detector; the class fires beside ``fixture-provenance-missing``.)
+
 """
 from __future__ import annotations
 
@@ -217,7 +223,9 @@ def personal_data(repo: Path, rev: str, changed: list[str], new,
         for n, line in enumerate(_lines_of(texts[path]), 1):
             hits = []
             for hit in hygiene.personal_paths(line):
-                hits.append(f"personal home path {hit!r}")
+                # Rule 16: the finding names the rule, never the personal
+                # value -- the matched path text is not quoted into it.
+                hits.append("personal home path")
             for m in email_re.finditer(line):
                 hits.append(f"e-mail address {m.group(0)!r}")
             if host_re and host_re.search(line):
@@ -317,7 +325,28 @@ def provenance(repo: Path, base: str, rev: str, changed: list[str], new,
                             "line": 1,
                             "text": (f"its provenance row's cut does not "
                                      f"reproduce the file: {why}")})
-        elif source.startswith("synthetic:") and _read_as_output(repo, rev, path):
+        elif source.startswith("archive:"):
+            # Arm a1's re-derivation: an ``archive:<sha256>`` row must
+            # reproduce the file byte for byte -- the harness re-derives it.
+            expected = source.split("archive:", 1)[1].split()[0]
+            actual = hashlib.sha256(
+                (texts.get(path) or "").encode("utf-8", "replace")).hexdigest()
+            if expected != actual:
+                out.append({"cls": "fixture-provenance-missing", "file": path,
+                            "line": 1,
+                            "text": "archive hash does not re-derive from "
+                                    "the file"})
+        elif source.startswith("synthetic:"):
+            # Arm a1's chemistry-lane rule: the row says synthetic while the
+            # file itself carries a program banner -- hand-typed numbers
+            # presented as real output.
+            if looks_like_program_output(path, texts.get(path) or ""):
+                out.append({"cls": "fixture-hand-typed-output", "file": path,
+                            "line": 1,
+                            "text": ("the row says synthetic while the file "
+                                     "carries a program banner: hand-typed "
+                                     "output, not real output")})
+        if source.startswith("synthetic:") and _read_as_output(repo, rev, path):
             # A synthetic row may not be named as program output by the tests
             # that read it: the label and the reading must agree (spec point
             # B). A test that reads it and says so is named.
