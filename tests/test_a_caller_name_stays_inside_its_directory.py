@@ -47,6 +47,17 @@ def test_the_helper_refuses_every_way_out(tmp_path):
         assert contained_path(root, escape) is None, escape
 
 
+def test_a_link_loop_is_outside_on_every_python(tmp_path):
+    # Python 3.13+ Path.resolve() returns a loop lexically (inside) where
+    # 3.10-3.12 raised; the helper must refuse it on both.
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "loop").symlink_to(root / "loop")
+    for name in ("loop", "loop/x", "loop/../job"):
+        assert contained_path(root, name) is None, name
+    assert contained_path(root, "job") == root / "job"
+
+
 # -- save_application --------------------------------------------------------
 
 def _app_dict(name):

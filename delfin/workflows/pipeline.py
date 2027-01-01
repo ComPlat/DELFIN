@@ -19,7 +19,7 @@ from delfin.workflows.scheduling.manager import get_global_manager
 from delfin.workflows.engine.scheduler import GlobalOrcaScheduler
 from delfin.workflows.engine.occupier import OccupierExecutionContext, _parse_step_list, run_occupier_orca_jobs
 from delfin.workflows.engine.classic import execute_classic_workflows, execute_manually_workflows, normalize_parallel_token, WorkflowRunResult
-from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, run_crest_workflow
+from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, crest_result_unfinished, run_crest_workflow
 from delfin.workflows import gpu_stage
 from delfin.cli_calculations import calculate_redox_potentials, select_final_potentials
 from delfin.energies import find_gibbs_energy
@@ -296,7 +296,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
+        _run_crest_stage(ctx, charge, multiplicity, _override_skip)
 
     metals_list = list(ctx.metals) if isinstance(ctx.metals, (list, tuple, set)) else ([ctx.metals] if ctx.metals else [])
 
@@ -687,7 +687,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
+        _run_crest_stage(ctx, charge, multiplicity, _override_skip)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -841,7 +841,7 @@ def run_manual_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
+        _run_crest_stage(ctx, ctx.charge, multiplicity, _override_skip)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -1692,6 +1692,28 @@ def _keep_built_structure(config: Dict[str, Any], workdir: Path) -> str:
     if _skip_preprocessing_for_override(config, workdir):
         return "--occupier-override active, upstream geometry reused."
     return ""
+
+
+def _run_crest_stage(ctx: "PipelineContext", charge, multiplicity, keep_reason: str) -> None:
+    """The CREST stage (CREST=yes), guarded like XTB_OPT and XTB_GOAT.
+
+    Under a recalc that keeps the structure the finished jobs were computed
+    from (*keep_reason*), an earlier CREST run that did not end normally but
+    left a crest_best.xyz is not started again: a new search would overwrite
+    start.txt, and the recalc would then compute the finished steps again from
+    another geometry.  The stage is skipped with a warning instead.  Every
+    other case runs :func:`run_crest_workflow` as before (it skips a run that
+    ended normally under recalc itself).
+    """
+    from delfin import smart_recalc
+
+    input_file = ctx.config.get('input_file')
+    if keep_reason and smart_recalc.recalc_enabled() and crest_result_unfinished(input_file or "start.txt"):
+        logger.warning(
+            "[recalc] Skipping CREST: %s CREST/CREST.out has no normal end (the earlier run was killed or "
+            "crashed); CREST is not run again, start.txt stays.", keep_reason)
+        return
+    run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, input_file, config=ctx.config)
 
 
 def _manta_run_settings(config: Dict[str, Any]) -> Dict[str, Any]:
