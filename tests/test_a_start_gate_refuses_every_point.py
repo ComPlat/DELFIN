@@ -279,30 +279,62 @@ def test_load_limit_not_a_number_refuses(tmp):
 # -- point 4: orphans (rc 6) ---------------------------------------------------------
 
 def test_orphan_run_refuses_rc6(tmp, monkeypatch):
-    """An orphan run (run_orphans.classify says 'orphan'): rc 6.
+    """THE run about to start is an orphan (run_orphans.classify says
+    'orphan'): rc 6.
 
     The orphan rule is consumed, not re-derived: this test stubs
-    ``run_orphans.classify`` to answer 'orphan' for the one run, so the
-    gate's consumption of the rule is what is measured, not the rule itself.
+    ``run_orphans.classify`` to answer 'orphan', so the gate's consumption of
+    the rule is what is measured, not the rule itself. The run name is passed
+    because the rule judges the run being started.
     """
-    from delfin.agent.swarm import run_orphans, wave
+    from delfin.agent.swarm import run_orphans
     monkeypatch.setattr(run_orphans, "classify",
                         lambda run: {"verdict": "orphan", "why": "stopped, no final"})
-    monkeypatch.setattr(wave, "runs", lambda: ["orphan-run"])
     cfg = _cfg(tmp, start_gate_load_limit_per_core=0)
-    v = start_gate.check({}, cfg=cfg)
+    v = start_gate.check({}, run="orphan-run", cfg=cfg)
     assert v.rc == start_gate.RC_ORPHAN == 6
     assert "orphan-run" in v.reason
 
 
+def test_an_unrelated_orphan_run_does_not_refuse_this_start(tmp, monkeypatch):
+    """An orphan run that is NOT the one being started does not refuse it.
+
+    This is the measured defect the earlier version of the file above could
+    not see: the gate scanned every run under the waves root, so a stopped
+    run left behind by an unrelated test refused a start of a different run
+    -- two wave-infrastructure suites that call ``wave start`` twice on the
+    same root were refused rc 6 before reaching their own assertions. The
+    rule is about the run being started (the per-run reading ``mcp_server``
+    reports), so a run that is not this one never speaks here.
+
+    Red on the previous code for the reason it names: the old rule walked
+    ``wave.runs()`` and returned a refusal for ANY orphan it found.
+    """
+    from delfin.agent.swarm import run_orphans
+    asked: list[str] = []
+
+    def classify(run: str) -> dict:
+        asked.append(run)
+        # A DIFFERENT run is the orphan; the run being started is fine.
+        return ({"verdict": "orphan", "why": "stopped, no final"} if run == "old-run"
+                else {"verdict": "waiting-slot", "why": ""})
+
+    monkeypatch.setattr(run_orphans, "classify", classify)
+    cfg = _cfg(tmp, start_gate_load_limit_per_core=0)
+    v = start_gate.check({}, run="new-run", cfg=cfg)
+    assert v.rc != 6, f"an unrelated orphan refused this start: {v.reason}"
+    assert asked == ["new-run"], (
+        f"the rule judged runs it should not: {asked} -- it must ask only "
+        f"about the run being started")
+
+
 def test_no_orphans_passes(tmp, monkeypatch):
-    """No orphan runs: no refusal from point 4 (control case)."""
-    from delfin.agent.swarm import run_orphans, wave
+    """The run being started is not an orphan: no refusal (control case)."""
+    from delfin.agent.swarm import run_orphans
     monkeypatch.setattr(run_orphans, "classify",
                         lambda run: {"verdict": "waiting-slot", "why": ""})
-    monkeypatch.setattr(wave, "runs", lambda: [])
     cfg = _cfg(tmp, start_gate_load_limit_per_core=0)
-    v = start_gate.check({}, cfg=cfg)
+    v = start_gate.check({}, run="live-run", cfg=cfg)
     assert v.rc != 6
 
 

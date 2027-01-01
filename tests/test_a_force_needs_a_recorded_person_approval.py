@@ -133,7 +133,18 @@ def test_force_logged_in_the_run(waves, capsys, monkeypatch):
 
 
 def test_no_force_needs_no_approval(waves, monkeypatch):
-    """Without ``--force`` no approval is read (the normal path)."""
+    """Without ``--force`` no approval is read (the normal path).
+
+    The run being started must be startable. The gate judges the run it is
+    about to start (``run_orphans.classify`` per run, the reading
+    ``mcp_server`` reports), and the fixture's bare ``r1``/``r2`` directories
+    are a run stopped with no final -- an orphan, which refuses a start of
+    that run at rc 6. A run nobody has driven yet answers ``waiting-start``,
+    which passes, so one event is recorded here rather than asking the gate
+    to wave an orphan through.
+    """
+    from delfin.agent.swarm import wave
+    wave.record("r1", "start_started")
     monkeypatch.setattr(start_gate, "settings", lambda cfg=None: _clean_cfg())
     rc = start_gate.gate_wave_start(_args("r1", force=False), [])
     assert rc is None

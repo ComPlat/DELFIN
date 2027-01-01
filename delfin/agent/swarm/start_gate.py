@@ -268,24 +268,32 @@ def _jam_refusal(cfg: dict, spec: dict, now: float | None = None) -> str:
     return ""
 
 
-def _orphan_refusal(cfg: dict) -> str:
-    """Point 4: orphan runs -- through ``run_orphans.classify``, the one
-    place the orphan rule lives (PR #1655). A run whose classification
-    raises is NOT an orphan (no verdict reached; ``run_orphans.main``
-    answers the same) -- but the failure is named, fail closed: the gate
-    refuses rather than wave through on an error it cannot read."""
-    from . import run_orphans, wave
-    orphans: list[str] = []
-    for run in wave.runs():
-        try:
-            verdict = run_orphans.classify(run)
-        except Exception as exc:
-            raise GateError(f"the orphan rule cannot read run {run} "
-                            f"({type(exc).__name__}: {str(exc)[:160]})") from exc
-        if verdict.get("verdict") == "orphan":
-            orphans.append(f"{run} ({verdict.get('why', '')})")
-    if orphans:
-        return f"{len(orphans)} orphan run(s): " + ", ".join(orphans[:5])
+def _orphan_refusal(cfg: dict, run: str = "") -> str:
+    """Point 4: the run ABOUT TO START must not be an orphan -- through
+    ``run_orphans.classify``, the one place the orphan rule lives (PR
+    #1655). A run whose classification raises is NOT an orphan (no verdict
+    reached; ``run_orphans.main`` answers the same) -- but the failure is
+    named, fail closed: the gate refuses rather than wave through on an
+    error it cannot read.
+
+    Only THIS run is judged, not every run under the waves root. ``classify``
+    is a report verb (``run_orphans.main`` prints one line per run under the
+    root and returns the count) and the jam/status readers call it per run --
+    ``mcp_server`` reports ``classify(run)["verdict"]`` for each run it lists.
+    Scanning the whole root here made an unrelated stopped run refuse this
+    start, which is not the rule: the gate decides whether THIS run may
+    start. A run that is not an orphan (``""``, or a name that cannot name a
+    directory) passes."""
+    from . import run_orphans
+    if not run:
+        return ""
+    try:
+        verdict = run_orphans.classify(run)
+    except Exception as exc:
+        raise GateError(f"the orphan rule cannot read run {run} "
+                        f"({type(exc).__name__}: {str(exc)[:160]})") from exc
+    if verdict.get("verdict") == "orphan":
+        return f"1 orphan run(s): {run} ({verdict.get('why', '')})"
     return ""
 
 
@@ -409,7 +417,7 @@ def check(spec: dict, run: str = "", *, force_approval: dict | None = None,
         # they all run, in the script's order.
         for rc, why in (
             (RC_JAM, lambda: _jam_refusal(cfg, spec, now)),
-            (RC_ORPHAN, lambda: _orphan_refusal(cfg)),
+            (RC_ORPHAN, lambda: _orphan_refusal(cfg, run)),
             (RC_SWARM_OPS, lambda: _swarm_ops_refusal(cfg, spec)),
             (RC_CLAIM, lambda: _claim_refusal(cfg, spec, session)),
             (RC_RULES, lambda: _rules_refusal(cfg, spec)),
