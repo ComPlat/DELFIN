@@ -237,7 +237,8 @@ def _override_level_kwargs(cfg: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
 
 def control_config_to_spec(config: Mapping[str, Any], *,
-                           input_text: Optional[str] = None) -> Dict[str, Any]:
+                           input_text: Optional[str] = None,
+                           job_lines: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """Adapt a parsed CONTROL configuration to a pipeline-spec-shaped dict.
 
     The mapping is deliberately conservative: a CONTROL file states ONE
@@ -367,30 +368,24 @@ def control_config_to_spec(config: Mapping[str, Any], *,
     # A keyword:<job>= override that names a level parameter changes the
     # level of THAT job only -- a mid-chain change the chain rules must
     # see. Each one becomes a step at the base level plus its own delta,
-    # of the kind the job is: a redox step or OCCUPIER candidate is an
-    # Opt+Freq job whose Gibbs energy enters the same energy difference as
-    # the base jobs (orca_opt_freq: Rule 1 (b) compares it with CONTROL/
-    # freq, a warning); an ESD job (S1, T1, ...) is an excited-state energy
-    # on the ground-state geometry (orca_sp: an info against the
-    # optimisation, a warning only against another single point). The delta is
+    # of the kind the job is (delfin/tools/_override_jobs.py): a redox
+    # step, OCCUPIER candidate or ESD state job is an optimised energy
+    # term (a warning against CONTROL/freq or ESD's S0), an ESD rate job
+    # pairs with the states whose Hessians it reads, and only a vertical
+    # TD-DFT check is an info. ``job_lines`` holds the jobs' own simple
+    # lines where the run folder has their inputs already. The delta is
     # never carried into other steps: delfin.orca merges a named override
     # into the job of that name only (orca_overrides.override_groups), so
     # the ESD jobs and any other named job keep the base level. The steps
     # come after the base sequence, ESD included, so the base steps are
     # compared with each other at the level they really run at.
-    from delfin.common.orca_overrides import is_excited_state_job
+    from delfin.tools._override_jobs import override_steps
 
-    for delta in _override_level_kwargs(cfg):
-        target = delta.pop("_target", "")
-        esd = is_excited_state_job(target)
-        over_kwargs = dict(kwargs)
-        if not esd:
-            over_kwargs["freq_temp"] = _text(cfg.get("temperature")) or "298.15"
-            over_kwargs["freq_pressure"] = "1.0"
-        over_kwargs.update(delta)
-        steps.append({"step": "orca_sp" if esd else "orca_opt_freq",
-                      "label": f"CONTROL/keyword:{target}",
-                      "kwargs": over_kwargs})
+    over_freq_kwargs = dict(kwargs)
+    over_freq_kwargs["freq_temp"] = _text(cfg.get("temperature")) or "298.15"
+    over_freq_kwargs["freq_pressure"] = "1.0"
+    steps.extend(override_steps(cfg, kwargs, over_freq_kwargs,
+                                _override_level_kwargs(cfg), job_lines))
     if not steps:
         # xTB-only or module-only runs still carry a level of theory worth
         # checking; one anonymous step keeps the rules reachable.
@@ -592,14 +587,20 @@ def chain_verdict_lines(text: str, base_dir=None,
                     encoding="utf-8", errors="replace")
             except OSError:
                 input_text = ""
-        return list(control_chain_findings(parse_control_text(text),
-                                           input_text=input_text))
+        cfg = parse_control_text(text)
+        from delfin.tools._override_jobs import job_simple_lines
+        targets = [d["_target"] for d in _override_level_kwargs(cfg)]
+        job_lines = job_simple_lines(
+            Path(base_dir) if base_dir is not None else None, targets)
+        return list(control_chain_findings(cfg, input_text=input_text,
+                                           job_lines=job_lines))
     except Exception:  # noqa: BLE001 - verdict decoration never blocks
         return []
 
 
 def control_chain_findings(config: Mapping[str, Any],
-                           input_text: str = "") -> List[str]:
+                           input_text: str = "",
+                           job_lines: Optional[Mapping[str, str]] = None) -> List[str]:
     """Verdict lines naming the CHAIN findings of a parsed CONTROL config.
 
     One line per finding, in ``format_finding``'s shape (rule, level, the
@@ -622,7 +623,8 @@ def control_chain_findings(config: Mapping[str, Any],
 
     try:
         gate = science_gate(control_config_to_spec(config or {},
-                                                  input_text=input_text))
+                                                  input_text=input_text,
+                                                  job_lines=job_lines))
     except Exception:  # noqa: BLE001 - see the fail-closed note above
         return []
     if gate.get("gate_error"):

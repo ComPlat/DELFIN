@@ -200,11 +200,3 @@ def test_an_override_on_an_energy_job_is_an_opt_freq_term():
         BASE + 'keyword:ox_step_1=["def2-TZVP"]\n'))
     assert ("level-consistency", "CONTROL/keyword:ox_step_1", "warning") \
         in _found(spec)
-
-
-def test_an_override_on_an_esd_job_is_a_single_point_info():
-    steps = _steps(BASE + 'keyword:S1=["def2-TZVP"]\n')
-    assert steps["CONTROL/keyword:s1"]["step"] == "orca_sp"
-    spec = control_config_to_spec(parse_control_text(
-        BASE + 'keyword:S1=["def2-TZVP"]\n'))
-    assert _found(spec) == {("level-consistency", "CONTROL/keyword:s1", "info")}

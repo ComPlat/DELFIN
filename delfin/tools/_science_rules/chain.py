@@ -109,10 +109,19 @@ def _solvent(kw: Dict[str, Any]) -> str:
 
 
 def _references(name: str, last: Dict[str, tuple],
-                term_seen: Dict[str, tuple]) -> List[tuple]:
+                term_seen: Dict[str, tuple], st: Dict[str, Any],
+                by_label: Dict[str, tuple]) -> List[tuple]:
     """``(severity, why, label, kwargs)`` of every earlier step this one
-    must be compared with (Rules 1 and 8 share the pairing)."""
+    must be compared with (Rules 1 and 8 share the pairing).
+
+    A step that names its partners (``pairs_with``: the adapter knows an
+    ESD state job pairs with ESD's S0, a rate job with the states whose
+    Hessians it reads) is compared with those instead of its group."""
     refs: List[tuple] = []
+    named = [by_label[lab] for lab in st.get("pairs_with") or () if lab in by_label]
+    if named:
+        why = str(st.get("pairs_why") or "depends on")
+        return [("warning", why, e[1], e[2]) for e in named]
     wanted = _GEOMETRY_OF.get(name)
     if wanted:
         geo = max((last[k] for k in wanted if k in last),
@@ -143,6 +152,7 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
     out: List[ScienceFinding] = []
     last: Dict[str, tuple] = {}       # step name -> (index, label, kwargs)
     term_seen: Dict[str, tuple] = {}  # energy-term group -> (index, label, kwargs)
+    by_label: Dict[str, tuple] = {}   # label -> (index, label, kwargs)
     opt_pending: List[str] = []       # labels of orca_opt without a freq yet
     ts_pending: List[str] = []        # labels of orca_ts_opt
     await_irc: List[str] = []         # TS labels frequency-checked, IRC owed
@@ -154,7 +164,7 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
         name = _norm(st.get("step") or st.get("name") or "")
         label = str(st.get("label") or name or "?")
         kw = st.get("kwargs", {}) or {}
-        refs = _references(name, last, term_seen)
+        refs = _references(name, last, term_seen, st, by_label)
 
         # ── Rule 1: one level of theory where the physics needs one ──
         # (a) a step at the level of the geometry it uses, (b) the terms of
@@ -210,6 +220,7 @@ def lint_chain(steps: List[Dict[str, Any]]) -> List[ScienceFinding]:
 
         if any(lv) or _solvent(kw) or _norm(kw.get("solvent_model")):
             entry = (index, label, kw)
+            by_label[label] = entry
             if name in _GEOMETRY_STEPS:
                 last[name] = entry
             group = _ENERGY_TERM.get(name)
