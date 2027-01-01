@@ -87,7 +87,7 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "IMAG_max_rounds": "a positive integer",
     "allow_imaginary_freq": "a negative number in cm-1, e.g. -50 (0 is read as -50)",
     "deltaSCF_SOSCFHESSUP": "one of: LSR1, LBFGS, LPOWELL, LBOFILL (empty = LSR1)",
-    "OCCUPIER_method": "one of: auto, manually (empty = auto)",
+    "OCCUPIER_method": "one of: auto, manually (empty = auto; older name of OCCUPIER_candidates, manually = custom)",
     "OWN_progressive_from": "yes or no (true/1/on also read as yes; empty = no)",
     "OWN_TREE_PURE_WINDOW": "an integer (energy window), or empty",
     "approximate_spin_projection_APMethod": "one of: 1 (Noodlemann), 2 (Yamaguchi/Ruiz-style); default 2",

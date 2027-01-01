@@ -165,7 +165,11 @@ def completed_for_the_run(calculation: str, field_text: str) -> str:
     if template is None:
         return text
     named = _keys_named_in(text)
-    left_out = set() if named & _new_head_only_keys() else _new_head_only_keys()
+    # OCCUPIER_candidates is a new-head key but no funnel key (the head writes it
+    # in place of OCCUPIER_method, 30.12.2026): a text that names it gets no
+    # funnel for it, and an older text does not get its choice list.
+    funnel = _new_head_only_keys() - {"OCCUPIER_candidates"}
+    left_out = set() if named & funnel else _new_head_only_keys()
     pairs = [(key, value) for key, value in _KEY_VALUE_LINE.findall(control_for_the_field(template))
              if key not in left_out]
     if is_a_control_of_its_own(calculation, text):
