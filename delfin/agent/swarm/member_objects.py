@@ -145,7 +145,8 @@ def cage_objects(common) -> str | None:
     directory ``common``, or None: no swarm member, no store named, or a
     store that is not a separate prepared directory. Read by the cage."""
     raw = os.environ.get(ENV) or ""
-    if not raw or not os.environ.get("DELFIN_SWARM_RUN"):
+    from delfin.agent.bypass_scope import _swarm_member   # the one reader of the run flag
+    if not raw or not _swarm_member():
         return None
     try:
         priv, com = os.path.realpath(raw), os.path.realpath(str(common))

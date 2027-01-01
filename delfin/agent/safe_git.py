@@ -170,7 +170,8 @@ def member_object_env(cwd) -> dict:
     priv = os.environ.get(MEMBER_OBJECTS_ENV) or ""
     shared = os.environ.get(MEMBER_SHARED_ENV) or ""
     wt = os.environ.get(MEMBER_WORKTREE_ENV) or ""
-    if not (priv and shared and wt and os.environ.get("DELFIN_SWARM_RUN")):
+    from delfin.agent.bypass_scope import _swarm_member   # the one reader of the run flag
+    if not (priv and shared and wt and _swarm_member()):
         return {}
     try:
         if not _inside(os.path.realpath(str(cwd)), os.path.realpath(wt)):
