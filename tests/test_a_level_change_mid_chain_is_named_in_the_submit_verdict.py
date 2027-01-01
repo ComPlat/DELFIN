@@ -361,6 +361,13 @@ def test_the_shipped_demo_folders_reach_the_verdict_through_the_ops_route(
     import delfin.user_settings as us
     monkeypatch.delenv("DELFIN_CHAIN_STRICT", raising=False)
     monkeypatch.setattr(us, "load_settings", lambda: {})
+    # The host is pinned as in test_a_checked_delfin_pipeline_runs_without_
+    # a_dialog: a workstation with 8 cores and 32 GB, so the demo's PAL 4 is
+    # inside the local limit on every machine (a 4-core runner halves to 2,
+    # and the CPU limit, not the chain verdict, would answer).
+    monkeypatch.setattr(C, "host_kind", lambda env=None: "workstation")
+    monkeypatch.setattr(C, "_available_cpus", lambda: 8)
+    monkeypatch.setattr(C, "_memory_mb", lambda: 32000)
     for folder, needle in (
             ("examples/c1_chain_verdict_demo/basis_change",
              "basis def2-svp -> def2-tzvp"),
