@@ -220,6 +220,20 @@ def _normalized(value: Any) -> str:
         return repr(value)
 
 
+def _resolve_occupier_mode(values: Dict[str, Any], defaults: Dict[str, Any]) -> None:
+    """Compare the OCCUPIER mode a CONTROL runs, not how it is written (review N8).
+
+    The untouched choice list and auto, the older OCCUPIER_method=auto and the
+    new key, custom and manually name the same run: a wording-only change must
+    not count as a change that reaches the configurations.
+    """
+    from delfin.common.control_validator import resolve_occupier_candidates
+    seen = {key: values.get(key, defaults.get(key)) for key in ("OCCUPIER_candidates", "OCCUPIER_method")}
+    mode = resolve_occupier_candidates({k: v for k, v in seen.items() if v is not None})
+    values["OCCUPIER_candidates"] = mode
+    values["OCCUPIER_method"] = "manually" if mode == "custom" else "auto"
+
+
 def changed_keys(previous_text: str, current_text: str) -> FrozenSet[str]:
     """Keys whose value differs; a key one file lacks counts with the template's default."""
     from delfin.common.control_validator import occupier_compare_from_legacy_key
@@ -230,6 +244,7 @@ def changed_keys(previous_text: str, current_text: str) -> FrozenSet[str]:
         derived = occupier_compare_from_legacy_key(values)
         if derived is not None:
             values["OCCUPIER_compare"] = derived
+        _resolve_occupier_mode(values, defaults)
     changed = set()
     for key in set(before) | set(after):
         a = before.get(key, defaults.get(key))

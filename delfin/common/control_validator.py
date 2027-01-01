@@ -2335,6 +2335,222 @@ def _as_occupier_method(value: Any) -> str:
         return "auto"
     raise ValueError("must be auto or manually")
 
+OCCUPIER_CANDIDATES_HELP = (
+    "Where OCCUPIER's spin candidates come from; one switch, four modes. "
+    "auto (default): the start takes the CONTROL's own ladder (OCCUPIER_sequence_profiles; without "
+    "one, the template's), each oxidation and "
+    "reduction follows the winner rules. "
+    "custom: the CONTROL ladder for every step (manually is read as custom). "
+    "dcount: the start takes the full d-count list (the spin ladder of the metal's d count read "
+    "from the SMILES, metal- and ligand-centred states, see OCCUPIER_initial_bs), each oxidation "
+    "and reduction keeps every pure m of the d-count list, the metal spin coupled to one ligand radical "
+    "in broken symmetry (at an oxidation only after an open-shell winner), the ligand radicals a "
+    "closed-shell drawing hides, and the other broken-symmetry states the winner rules give around the "
+    "preceding winner (OWN_TREE_PURE_WINDOW and OWN_BS_IN_OXIDATION shape only these); OCCUPIER.txt "
+    "names what was left out (the full list where no winner is recorded). "
+    "dcount_all: the full d-count list at every step. "
+    "Both d-count modes need no ladder of their own and fall back to it, with the reason in "
+    "OCCUPIER.txt, without a SMILES (and without metal_oxidation_state), with several metals, an "
+    "implausible oxidation state or a high one without an oxo, imido, nitrido or fluoride donor. "
+    "The older key OCCUPIER_method=auto|manually (manually = custom) is still read; where both are set and disagree, "
+    "OCCUPIER_candidates wins. A bracket with one mode ([dcount]) is that mode; a list of several "
+    "runs as auto (with a warning unless it is the template's four). An unknown value warns, says so "
+    "in OCCUPIER.txt and runs as auto."
+)
+METAL_OXIDATION_STATE_HELP = (
+    "With OCCUPIER_candidates=dcount or dcount_all: the oxidation state of the metal in the starting structure "
+    "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES. With a "
+    "start geometry and no SMILES, setting it lets dcount run (the metal is taken from the geometry)."
+)
+OCCUPIER_INITIAL_BS_HELP = (
+    "Expert key, read only with OCCUPIER_candidates=dcount or dcount_all: whether the starting structure (initial "
+    "stage, no charge change) also gets ligand-radical and broken-symmetry candidates. auto (default, "
+    "nothing to set): only with redox-active ligand units on the metal (catecholate, iminosemiquinone, "
+    "phenylenediamide, dithiolene, formazanate, an N^N diimine such as bpy, phen, terpy, bipyrimidine, "
+    "pyridyl-imine, pyridyl-triazole or pyrazolylpyridine, porphyrin, phthalocyanine, corrole), one ligand "
+    "radical per unit (two chelating units in one molecule count twice, terpy or a porphyrin once) and "
+    "three in all, the ligand-to-ligand states with two or three units only; a complex without one (aqua, "
+    "ammine, halide, phosphine, CO, acac) gets its metal spins only. yes: one, two and three ligand "
+    "radicals for every complex. no: metal spins "
+    "only. The log and OCCUPIER.txt say in one line what auto chose and why."
+)
+_INITIAL_BS_WARNED: set = set()
+
+
+def _as_occupier_initial_bs(value: Any) -> str:
+    """auto, yes or no; an unknown value warns and runs as auto (a typo never stops a run)."""
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("", "auto"):
+        return "auto"
+    if text in ("yes", "true", "on", "1"):
+        return "yes"
+    if text in ("no", "false", "off", "0"):
+        return "no"
+    if text not in _INITIAL_BS_WARNED:
+        _INITIAL_BS_WARNED.add(text)
+        logger.warning("OCCUPIER_initial_bs=%s is not auto, yes or no; running as auto", value)
+    return "auto"
+
+
+#: The two d-count sub-modes (user decision 30.12.2026): dcount derives each
+#: oxidation and reduction from the preceding step's winner, dcount_all takes
+#: the full d-count list at every step.
+DCOUNT_CANDIDATES = ("dcount", "dcount_all")
+#: The four modes the template's choice list offers, in its order.
+TEMPLATE_CANDIDATE_CHOICES = ("auto", "custom", *DCOUNT_CANDIDATES)
+#: Where validation keeps an unknown OCCUPIER_candidates value that runs as
+#: auto, so OCCUPIER.txt can name it (review N4).
+UNKNOWN_CANDIDATES_KEY = "_occupier_candidates_unknown"
+
+
+def unknown_candidates_note(config) -> str:
+    """The OCCUPIER.txt line for an unknown OCCUPIER_candidates value that ran as auto, else ""."""
+    written = str((config or {}).get(UNKNOWN_CANDIDATES_KEY) or "").strip()
+    if not written:
+        return ""
+    return (f"Sequence source: OCCUPIER_candidates={written} is not auto, custom, dcount or dcount_all; "
+            f"ran as {resolve_occupier_candidates(config)} (see the log for a did-you-mean)")
+
+
+def _choice_list_options(text: str):
+    """The modes a bracket [a|b|...] names, or None when one is not a mode (or none is named)."""
+    options = [t.strip() for t in str(text).strip()[1:-1].lower().split("|") if t.strip()]
+    if options and all(o in {"auto", "custom", "manually", *DCOUNT_CANDIDATES} for o in options):
+        return options
+    return None
+
+
+def occupier_candidates_choice_list(value: Any) -> bool:
+    """Whether a written OCCUPIER_candidates is a choice list (two or more modes, or no mode), so not set.
+
+    The template's untouched [auto|custom|dcount|dcount_all] and any other
+    list of two or more modes are not a choice; a bracket with exactly one
+    mode is (review I2).  An empty value is not set either.
+    """
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return True
+    if not (text.startswith("[") and text.endswith("]")):
+        return False
+    options = _choice_list_options(text)
+    return options is None or len(options) != 1
+
+
+def _note_choice_list(value: Any) -> None:
+    """Warn once when a bracket is not the template's four modes (a narrowed list, or no mode in it)."""
+    text = str(value).strip()
+    options = _choice_list_options(text)
+    if options is not None and set(options) == set(TEMPLATE_CANDIDATE_CHOICES) and len(options) == 4:
+        return
+    if text.lower() in _CANDIDATES_WARNED:
+        return
+    _CANDIDATES_WARNED.add(text.lower())
+    what = "a list of several modes, not one" if options is not None else "not a list of the four modes"
+    logger.warning("OCCUPIER_candidates=%s is %s; running as the untouched choice list (auto, or what "
+                   "OCCUPIER_method says). Write one of auto, custom, dcount, dcount_all to choose.",
+                   value, what)
+
+
+def _occupier_candidates_token(value: Any) -> str:
+    """auto, custom, dcount or dcount_all for a written value, "" for anything else.
+
+    manually (the older name, as in OCCUPIER_method=manually) is custom, read
+    without a warning (user decision 30.12.2026: "manually" already names a
+    method=[classic|manually|OCCUPIER] value).
+
+    The template's untouched choice list ([auto|custom|dcount|dcount_all],
+    NEW_TEMPLATE since 30.12.2026) is auto, read without a warning; so is any
+    list of two or more modes (with a warning, :func:`_note_choice_list`).  A
+    bracket with exactly one mode is that mode ([dcount] is dcount: a user who
+    picks by deleting the other options, review I2).
+    """
+    text = str(value or "auto").strip().lower() or "auto"
+    if text.startswith("[") and text.endswith("]"):
+        options = _choice_list_options(text)
+        if options is None:
+            return ""
+        if len(options) >= 2:
+            return "auto"
+        text = options[0]
+    if text in {"custom", "manually"}:
+        return "custom"
+    if text in {"auto", *DCOUNT_CANDIDATES}:
+        return text
+    return ""
+
+
+def _as_occupier_candidates(value: Any) -> str:
+    """One of the four modes; an unknown value warns (with a did-you-mean) and runs as auto."""
+    token = _occupier_candidates_token(value)
+    if token:
+        return token
+    text = str(value).strip().lower()
+    near = text.replace("-", "_").replace(" ", "_")
+    if near in {"dcount_all", "dcountall", "dcount_full", "dcountfull", "dcount_every"}:
+        guess = ["dcount_all"]
+    elif near in {"manual", "own"}:
+        guess = ["custom"]
+    else:
+        guess = difflib.get_close_matches(near, ["auto", "custom", *DCOUNT_CANDIDATES], n=1, cutoff=0.6)
+    if text not in _CANDIDATES_WARNED:
+        _CANDIDATES_WARNED.add(text)
+        logger.warning("OCCUPIER_candidates=%s is not auto, custom, dcount or dcount_all%s; running as auto",
+                       value, f" (did you mean {guess[0]}?)" if guess else "")
+    return "auto"
+
+
+_CANDIDATES_WARNED: set = set()
+
+
+def _from_method(method: str) -> str:
+    """The mode the older OCCUPIER_method names: manually is custom, anything else auto."""
+    return "custom" if method == "manually" else "auto"
+
+
+def resolve_occupier_candidates(config) -> str:
+    """auto, custom, dcount or dcount_all: OCCUPIER_candidates, else the older OCCUPIER_method.
+
+    OCCUPIER_candidates replaced OCCUPIER_method (auto|manually; manually is custom) and adds
+    dcount.  A CONTROL with only the older key reads as before.  Where both
+    are set and disagree, the new key wins and the run says so (dcount and
+    auto agree: dcount builds on the auto workflow).
+    """
+    method_raw = str(config.get("OCCUPIER_method", "") or "").strip()
+    try:
+        method = _as_occupier_method(method_raw) if method_raw else ""
+    except ValueError:
+        method = ""
+    explicit = str(config.get("OCCUPIER_candidates", "") or "").strip()
+    if occupier_candidates_choice_list(explicit):   # empty, or a choice list (review I2): not set
+        if explicit:
+            _note_choice_list(explicit)
+        return _from_method(method)
+    resolved = _occupier_candidates_token(explicit)
+    if not resolved:
+        return _from_method(method)
+    implied = "manually" if resolved == "custom" else "auto"
+    if method and method != implied and (resolved, method_raw) not in _CANDIDATES_WARNED:
+        _CANDIDATES_WARNED.add((resolved, method_raw))
+        logger.warning(
+            "CONTROL sets OCCUPIER_candidates=%s and OCCUPIER_method=%s, which disagree. "
+            "Using OCCUPIER_candidates=%s; drop OCCUPIER_method to settle it.",
+            resolved, method_raw, resolved,
+        )
+    return resolved
+
+
+def _as_metal_oxidation_state(value: Any) -> str:
+    from delfin.occupier_dcount import parse_oxidation_state
+
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ""
+    try:
+        parse_oxidation_state(text)
+    except ValueError as exc:
+        raise ValueError(f"must be {exc}") from None
+    return text
+
 
 def _as_ap_method(value: Any) -> int | None:
     """Coerce APMethod tokens into ORCA-compatible integers."""
@@ -3122,7 +3338,16 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("deltaSCF_SOSCFHESSUP", _as_soscfhessup, default="LSR1",
              help="Hessian update for the SOSCF optimiser in deltaSCF excited-state jobs: LSR1 (default), LBFGS, LPOWELL, or LBOFILL."),
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
-             help="How OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures)."),
+             help="Older name of OCCUPIER_candidates, still read: auto, or manually (OCCUPIER_candidates=custom: the CONTROL ladder for every step). OCCUPIER_candidates wins where both are set."),
+    FieldSpec("OCCUPIER_candidates", _as_occupier_candidates, default="auto",
+             help=OCCUPIER_CANDIDATES_HELP,
+             allowed="one of: auto, custom, dcount, dcount_all (empty or a choice list of several modes = auto, or what OCCUPIER_method says; a bracket with one mode = that mode; manually = custom)"),
+    FieldSpec("metal_oxidation_state", _as_metal_oxidation_state, default="",
+             help=METAL_OXIDATION_STATE_HELP,
+             allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
+    FieldSpec("OCCUPIER_initial_bs", _as_occupier_initial_bs, default="auto",
+             help=OCCUPIER_INITIAL_BS_HELP,
+             allowed="one of: auto, yes, no (empty = auto; anything else warns and runs as auto)"),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
              help="MANUALLY mode: multiplicity of the neutral state. Empty lets the spin from the input structure stand. Also the ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),
@@ -3444,7 +3669,7 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
     knowingly or carry defaults, and warning about them would be noise
     (QS ruling, CT1 wave 24).
 
-    The four findings, each traced to where its contradiction bites:
+    The five findings, each traced to where its contradiction bites:
 
     1. ``solvent`` without ``implicit_solvation_model`` -- the solvation
        keyword builder returns "" with no word (delfin/common/solvation.py:31-32)
@@ -3462,6 +3687,9 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
        those keys are read by the OCCUPIER workflow only, so with
        method=classic/manually they are inert in a way the writer probably
        did not intend.
+    5. ``OCCUPIER_initial_bs`` set to yes or no without
+       OCCUPIER_candidates=dcount -- only the d-count candidates read it
+       (delfin/occupier_dcount_source.py, initial_ligand_radicals).
     """
     notes: list[str] = []
 
@@ -3575,6 +3803,14 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
             f"determine multiplicity\" (delfin/co2/chain_setup.py:371-375, "
             f"delfin/occupier_auto.py:135, delfin/workflows/pipeline.py:327-331). "
             f"Set method=OCCUPIER to feed the CO2 setup."
+        )
+
+    # 5. OCCUPIER_initial_bs only shapes the d-count candidates.
+    initial_bs = str(config.get("OCCUPIER_initial_bs", "") or "").strip().lower()
+    if initial_bs in ("yes", "no") and resolve_occupier_candidates(config) not in DCOUNT_CANDIDATES:
+        notes.append(
+            f"OCCUPIER_initial_bs={initial_bs} is read only with OCCUPIER_candidates=dcount or dcount_all; "
+            f"ignored here (OCCUPIER_candidates={resolve_occupier_candidates(config)})."
         )
 
     return notes
@@ -4156,6 +4392,33 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
             fills = dict(validated.get("_alias_fills") or {})
             fills["OCCUPIER_compare"] = derived
             validated["_alias_fills"] = fills
+
+    # OCCUPIER_candidates replaced OCCUPIER_method.  Without the new key the
+    # older one decides, as before, and OCCUPIER_candidates mirrors it; with
+    # it, OCCUPIER_method follows (dcount builds on the auto workflow), so
+    # every reader of OCCUPIER_method sees the same choice.
+    # The derived key is an alias fill: the template defaults merged in by
+    # read_control_file / OCCUPIER_parser must not put "auto" back over it.
+    candidates = resolve_occupier_candidates(config)
+    derived: dict[str, Any] = {}
+    written = config.get("OCCUPIER_candidates")
+    if not occupier_candidates_choice_list(written) and not _occupier_candidates_token(written):
+        # an unknown value runs as auto; OCCUPIER.txt says so as well as the log (review N4)
+        validated[UNKNOWN_CANDIDATES_KEY] = str(written).strip()
+    if not occupier_candidates_choice_list(written):
+        validated["OCCUPIER_candidates"] = candidates
+        method = "manually" if candidates == "custom" else "auto"
+        validated["OCCUPIER_method"] = method
+        if _unset_control_value(config.get("OCCUPIER_method")) and method != "auto":
+            derived["OCCUPIER_method"] = method
+    else:
+        validated["OCCUPIER_candidates"] = candidates
+        if candidates != "auto":
+            derived["OCCUPIER_candidates"] = candidates
+    if derived:
+        fills = dict(validated.get("_alias_fills") or {})
+        fills.update(derived)
+        validated["_alias_fills"] = fills
 
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)

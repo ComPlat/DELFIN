@@ -646,12 +646,22 @@ class OrcaBsOpiAdapter(StepAdapter):
             work_dir=work_dir,
             timeout=kwargs.get("timeout"),
         )
+        # What contract().produces declares is what a converged run hands on
+        # (orca_sp_opi.py's rule): the .gbw, the structured .property.json and
+        # the run log.  The shared chain collector fills every declared port
+        # whose file the run left and reports the missing ones, never silently
+        # absent.
+        base_name = kwargs.get("base_name", "calc")
+        from delfin.tools.opi_chain import collect_declared_artifacts
+        artifacts, missing = collect_declared_artifacts(
+            Path(work_dir), base_name, self.produces)
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if res.ok else StepStatus.FAILED,
             work_dir,
             start,
             output_file=res.output_file,
+            artifacts=artifacts,
             data={
                 "meaningful": res.meaningful,
                 "hs_energy_Eh": res.hs_energy_Eh,
@@ -669,6 +679,7 @@ class OrcaBsOpiAdapter(StepAdapter):
                 "hamiltonian": "H = -2J S_A.S_B",
                 "findings": list(res.findings),
                 "failure_lines": list(res.failure_lines),
+                "missing_artifacts": missing,
             },
             error=res.error,
             error_kind=(ErrorKind.NONE if res.ok

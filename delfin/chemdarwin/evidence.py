@@ -238,7 +238,10 @@ def write_evidence(record: dict, work_root: Path,
     * ``<stem>/candidate.json`` -- one occupied cell's full record, all
       four statements, every path it names resolving;
     * ``<stem>/conformer_<n>.xyz`` -- every conformer outcome, not only
-      the winner;
+      the winner. An ensemble run writes them one directory deeper in the
+      work tree (``<stem>/conformer_<n>/<stem>.xyz``, one directory per
+      conformer because the programs write their restart files where they
+      run) and they are copied from there too;
     * ``superseded/<stem>.json`` -- a displaced elite, with the reason.
 
     Prior art: ``run.Run`` (run.py:158) and ``Run.record`` (run.py:376)
@@ -513,11 +516,24 @@ def _write_start_coordinates(cell_dir: Path, seed_smiles: str,
 
 
 def _find_geometry(work_root: Path, smiles: str) -> Optional[Path]:
-    """The oracle's xyz for *smiles*, written under ``work_root/<stem>/``."""
+    """The oracle's xyz for *smiles*, written under ``work_root/<stem>/``.
+
+    An ensemble run writes no geometry directly under the structure
+    directory: every conformer has its own subdirectory, because the
+    programs write their restart files where they run. Then the first
+    conformer -- the relaxed, lowest-force-field-energy member, which is not
+    necessarily the one the score was combined from -- stands for the
+    molecule here, and ``conformer_outcomes`` carries all of them.
+    """
     stem = _stem(smiles)
-    candidate = Path(work_root) / stem / f"{stem}.xyz"
+    root = Path(work_root) / stem
+    candidate = root / f"{stem}.xyz"
     if candidate.is_file():
         return candidate
+    for folder in sorted(root.glob("conformer_*")):
+        member = folder / f"{stem}.xyz"
+        if member.is_file():
+            return member
     return None
 
 
@@ -542,6 +558,19 @@ def _copy_conformer_outcomes(cell_dir: Path, work_root: Path,
         target = cell_dir / f"conformer_{extra.stem.split('_')[-1]}.xyz"
         shutil.copyfile(extra, target)
         copied.append(target)
+    # The ensemble's own layout: one directory per conformer, because the
+    # programs write their restart files into the directory they run in.
+    # Measured before this was read: an eight-conformer run exported an
+    # EMPTY conformer_outcomes list and the record then said "conformer
+    # sensitivity unknown from one outcome" about a run that had measured
+    # eight of them.
+    for folder in sorted(root.glob("conformer_*")):
+        member = folder / f"{stem}.xyz"
+        if not member.is_file():
+            continue
+        target = cell_dir / f"{folder.name}.xyz"
+        shutil.copyfile(member, target)
+        copied.append(target)
     return copied
 
 
@@ -562,6 +591,12 @@ def _find_raw_output(work_root: Path, smiles: str) -> Optional[Path]:
     # behind the score was the already-parsed score.
     for suffix in (".out", ".txt", ".log"):
         for candidate in sorted(root.glob(f"*{suffix}")):
+            if candidate.is_file():
+                return candidate
+    # An ensemble runs its programs one directory deeper, so the raw output
+    # of a run that measured conformers is under conformer_NN/.
+    for suffix in (".out", ".txt", ".log"):
+        for candidate in sorted(root.glob(f"conformer_*/*{suffix}")):
             if candidate.is_file():
                 return candidate
     return None
