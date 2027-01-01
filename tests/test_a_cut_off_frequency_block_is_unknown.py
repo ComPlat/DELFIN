@@ -258,3 +258,21 @@ def test_the_line_rule_holds_without_an_atom_count(name):
     no_n = CUTS[name].replace("Number of atoms", "Atom count")
     assert "Number of atoms" not in no_n
     assert ep.last_frequency_block(no_n) is None
+
+
+def test_a_list_past_3n_minus_1_is_read_and_named_by_the_count_critic(tmp_path):
+    """Only a list that stops SHORT of 3N-1 is a cut. One that runs past it
+    is read, so result_critic's freq-count-mismatch still names it as an
+    error instead of a cut-off warning."""
+    from delfin.agent import result_critic as rc
+    at = TEXT.rfind("VIBRATIONAL FREQUENCIES")
+    last = "    11:    3857.37 cm**-1\n"
+    assert TEXT[at:].count(last) == 1
+    long_ = TEXT[:at] + TEXT[at:].replace(last, last + "    12:    3900.00 cm**-1\n")
+    assert ep.last_frequency_block(long_) is not None
+    assert ep.imaginary_modes(long_) == 1
+    out = tmp_path / "long.out"
+    out.write_text(long_, encoding="utf-8")
+    rules = {c.rule: rc.finding_level(c) for c in rc.critique_output(out)}
+    assert rules.get("freq-count-mismatch") == "error"
+    assert "freq-cut-off" not in rules

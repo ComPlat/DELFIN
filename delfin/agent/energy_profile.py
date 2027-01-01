@@ -169,10 +169,13 @@ def _closed_list_end(text: str, at: int) -> int | None:
     end of the text is no close (a cut at a line boundary), and neither is
     a line without its newline or a broken mode line (a cut mid-line, with
     text appended after it). ORCA numbers the modes 0 .. 3N-1, the zero
-    modes included: where the pass states N, a list whose last index is
-    not 3N-1 is not closed either (a cut at a line boundary with a restart
-    appended after it). Without N the closing line decides alone. The
-    block ends after its last mode line.
+    modes included: where the pass states N, a list that stops before
+    index 3N-1 is not closed either (a cut at a line boundary with a
+    restart appended after it). A list that runs PAST 3N-1 is no cut: it
+    is read, and ``result_critic``'s freq-count-mismatch names it as an
+    error (unknown would turn that error into a cut-off warning). Without
+    N the closing line decides alone. The block ends after its last mode
+    line.
     """
     pos = at
     last_index = None
@@ -184,7 +187,7 @@ def _closed_list_end(text: str, at: int) -> int | None:
             if not line.endswith("\n") or _MODE_START.match(line):
                 return None
             n_atoms = _atoms_of_the_pass(text, at)
-            if n_atoms is not None and last_index != 3 * n_atoms - 1:
+            if n_atoms is not None and last_index < 3 * n_atoms - 1:
                 return None
             return pos
         pos += len(line)
