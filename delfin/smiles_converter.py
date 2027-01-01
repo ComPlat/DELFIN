@@ -4930,23 +4930,45 @@ CONSTRUCTOR_BUILDS = {
     'MOLASSEMBLER': 'smiles_to_xyz_molassembler',
     'METALLOGEN': 'smiles_to_xyz_metallogen',
     'MECOBI': 'smiles_to_xyz_mecobi',
+    'ETKDG': 'smiles_to_xyz_etkdg',
 }
+
+
+def smiles_to_xyz_etkdg(smiles: str, conformers: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Convert a metal-free organic SMILES to XYZ with the ETKDG ensemble (first frame).
+
+    Same shared build as the dashboard's ETKDG button (``delfin.common.etkdg_builder``,
+    in this interpreter): ETKDGv3 with a fixed seed, MMFF94s relaxation, frames
+    ordered by force-field energy, so the first frame is the lowest-energy
+    conformer -- the first frame the editor shows.  *conformers* is CONTROL's
+    ``ETKDG_CONFORMERS`` (the size rule when unset).  A metal SMILES is refused.
+    """
+    from delfin.common.external_builders import build_first_xyz
+    if conformers:
+        return build_first_xyz('etkdg', smiles, options={'conformers': conformers})
+    return build_first_xyz('etkdg', smiles)
 
 
 def smiles_to_xyz_with(mode: str, smiles: str,
                        config: Optional[Dict[str, Any]] = None) -> Tuple[Optional[str], Optional[str]]:
     """Build *smiles* with the external constructor of converter *mode* (first frame).
 
-    *config* is the run's CONTROL; the one constructor option it carries is
+    *config* is the run's CONTROL; the constructor options it carries are
     ``MECOBI_RELAX`` (yes, the default: MeCoBi as shipped; no: without its
-    relaxation).  The function is looked up when called, so a test that
-    replaces one of them is seen.
+    relaxation) and ``ETKDG_CONFORMERS`` (the ETKDG ensemble size, as the
+    constructor funnel passes it).  The function is looked up when called, so
+    a test that replaces one of them is seen.
     """
     build = globals()[CONSTRUCTOR_BUILDS[mode]]
     if mode == 'MECOBI':
         relax = str((config or {}).get('MECOBI_RELAX', 'yes') or 'yes').strip().lower()
         if relax in ('no', 'false', '0', 'off'):
             return build(smiles, relax=False)
+    if mode == 'ETKDG':
+        value = (config or {}).get('ETKDG_CONFORMERS')
+        text = '' if value is None else str(value).strip()
+        if text and not (text.startswith('[') and text.endswith(']')):
+            return build(smiles, conformers=text)
     return build(smiles)
 
 

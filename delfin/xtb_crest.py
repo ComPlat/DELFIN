@@ -45,6 +45,67 @@ def _resolve_global_job_limits(requested_cores: int, requested_maxcore: int | No
 
 OK_MARKER = "ORCA TERMINATED NORMALLY"
 
+#: The line CREST writes as it ends by itself (CREST 2.x and 3.x, the last line
+#: of its output).  A run that was killed or crashed never writes it, but it has
+#: already written an intermediate crest_best.xyz -- so that file alone does not
+#: say a run finished.
+CREST_NORMAL_END = "CREST terminated normally."
+#: How much of the end of CREST.out is read for it (the line is the last one;
+#: the output of a long search runs to megabytes).
+_CREST_TAIL_BYTES = 64 * 1024
+
+
+def _crest_ended_normally(crest_out: Path) -> bool:
+    """True when the end of *crest_out* carries CREST's normal-termination line.
+
+    A CREST version (or a run type) that ends without this line reads as not
+    finished, so a recalc runs it again: the safe side -- it costs a search,
+    it never takes an unfinished result as the stage's result.
+    """
+    try:
+        with Path(crest_out).open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _CREST_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    return CREST_NORMAL_END in tail
+
+
+#: The files of a CREST run that are its result; a run that did not end
+#: normally leaves intermediate ones, set aside before CREST runs again.
+_CREST_RESULT_FILES = ("crest_best.xyz", "crest_conformers.xyz", "CREST.out")
+
+
+def _set_aside_unfinished_crest(work: Path) -> list:
+    """Rename the result files of an unfinished CREST run in *work* to
+    ``<stem>_aborted_<n><suffix>`` (n the first number free for all of them)
+    so a second run that also fails leaves no foreign crest_best.xyz behind.
+    Nothing is deleted.  Returns the new paths."""
+    present = [work / name for name in _CREST_RESULT_FILES if (work / name).exists()]
+    if not present:
+        return []
+    n = 1
+    while any((work / f"{p.stem}_aborted_{n}{p.suffix}").exists() for p in present):
+        n += 1
+    moved = []
+    for p in present:
+        target = work / f"{p.stem}_aborted_{n}{p.suffix}"
+        p.rename(target)
+        moved.append(target)
+    return moved
+
+
+def crest_result_unfinished(input_file="start.txt", crest_dir="CREST") -> bool:
+    """True when the CREST folder next to *input_file* holds a crest_best.xyz
+    but its CREST.out has no normal end (the run was killed or crashed).
+    Paths resolve as in :func:`run_crest_workflow`."""
+    input_path = Path(input_file)
+    if not input_path.is_absolute():
+        input_path = Path.cwd() / input_path
+    work = input_path.parent / crest_dir
+    return (work / "crest_best.xyz").exists() and not _crest_ended_normally(work / "CREST.out")
+
 _XYZ_COORD_LINE_RE = re.compile(
     r"^\s*[A-Za-z]{1,2}[A-Za-z0-9()]*\s+"      # Atom label, optional index
     r"[-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?\s+"  # X coordinate
@@ -594,10 +655,19 @@ def run_crest_workflow(PAL, solvent, charge, multiplicity, input_file="start.txt
     crest_out = work / "CREST.out"
     crest_best = work / "crest_best.xyz"
 
-    # recalc skip: reuse existing result if it finished normally
-    if _recalc_on() and crest_best.exists() and crest_out.exists() and crest_terminated_normally(crest_out):
-        logging.info("[recalc] skipping CREST; crest_best.xyz already present.")
+    # recalc skip: reuse a result only when CREST finished it.  CREST.out is
+    # opened before the run and crest_best.xyz is written during it, so after a
+    # killed run both are there; the normal-termination line is not.
+    if _recalc_on() and crest_best.exists() and _crest_ended_normally(crest_out):
+        logging.info("[recalc] skipping CREST; CREST.out ended normally and crest_best.xyz is present.")
     else:
+        if _recalc_on() and crest_best.exists():
+            logging.info("[recalc] CREST.out has no normal end (%s); running CREST again.",
+                         CREST_NORMAL_END)
+        if crest_best.exists() and not _crest_ended_normally(crest_out):
+            moved = _set_aside_unfinished_crest(work)
+            logging.info("CREST: the files of the unfinished earlier run are kept as %s.",
+                         ", ".join(p.name for p in moved))
         # run CREST
         env = os.environ.copy()
         env["OMP_NUM_THREADS"] = str(crest_cores)
