@@ -227,7 +227,18 @@ def _run_response(
             engine,
             args,
             cwd=workdir,
-            env=_tool_env(cores),
+            # ONE THREAD, whatever the caller asked for. Measured
+            # 2026-12-26 on 4-dimethylamino-4'-nitrostilbene, identical
+            # geometry and an identical wfn.xtb in every run: with
+            # OMP_NUM_THREADS=1 four runs answered beta_HRS(1064 nm) =
+            # 232.16e-30 esu four times; with 2 threads the same four runs
+            # answered 207.21, 0.38, 1.33 and 0.64, and the depolarisation
+            # ratio fell from 5.2 (a dipolar chromophore) to 1.07 (which
+            # that molecule is not). The sTDA stage is unaffected -- its
+            # output and wfn.xtb are byte-identical at both widths -- so
+            # only the response is pinned, and the preceding xtb4stda and
+            # xtb stages keep the caller's cores.
+            env=_tool_env(1),
             stdout=log_file,
             stderr=subprocess.STDOUT,
             check=False,
@@ -819,6 +830,8 @@ def run_cli(argv: list[str]) -> int:
         pool = manager.get_pool()
         lock = threading.Lock()
         order = {entry.label: idx for idx, entry in enumerate(entries)}
+        batch_job_ids: list[str] = []
+        batch_labels: dict[str, str] = {}
 
         for entry in entries:
             workdir = base_workdir / _safe_label(entry.label, entry.label)
@@ -860,8 +873,19 @@ def run_cli(argv: list[str]) -> int:
                 working_dir=workdir,
             )
             pool.submit_job(pool_job)
+            batch_job_ids.append(pool_job.job_id)
+            batch_labels[pool_job.job_id] = entry.label
 
-        pool.wait_for_completion()
+        # Wait for this batch, not for every job on the shared pool.
+        if not pool.wait_for_completion(job_ids=batch_job_ids):
+            # An entry the pool cancelled (shutdown, interrupt) never ran: it is
+            # an error of the batch, never silently missing from the results.
+            finished = {item.label for item in results}
+            for label in batch_labels.values():
+                if label not in finished and label not in errors:
+                    errors[label] = "never ran: cancelled by the job pool"
+                    logger.error("%s never ran (cancelled by the job pool); the results "
+                                 "are PARTIAL", label)
         results.sort(key=lambda item: order.get(item.label, 10**9))
         for result in results:
             _print_result(result)

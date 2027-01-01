@@ -25,6 +25,7 @@ import matplotlib.pyplot as plt
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from delfin import smart_recalc
+from delfin.utils import def2_ecp_tag_for_keywords
 from delfin.common.units import (
     HARTREE_TO_KCAL_MOL,
     HARTREE_TO_KJ_MOL,
@@ -478,13 +479,18 @@ def _build_newgto_assignments(atoms, keywords: str, metal_basis: Optional[str],
     first_scale = _parse_float(config.get("first_coordination_sphere_scale"), 1.20)
     second_scale = _parse_float(config.get("second_coordination_sphere_scale"), 1.30)
 
-    # RELATIVISTIC GUARD: in relativistic mode (ZORA/X2C/DKH) the metal_basis
+    # RELATIVISTIC GUARD: when the job carries ZORA/X2C/DKH the metal_basis
     # is typically a SARC-family set which is only defined for heavy elements.
     # Attaching it to light sphere atoms (C/N/O/H) crashes ORCA with
-    # "no main basis functions on atom N (C)". Shared helper is the single
-    # source of truth across every per-atom basis assignment path.
-    from delfin.xyz_io import is_relativistic_mode
-    is_relativistic = is_relativistic_mode(control_args or {})
+    # "no main basis functions on atom N (C)". The job carries a Hamiltonian
+    # when its own "!" line names one, or, as in every DELFIN writer, when a
+    # 4d/5d/4f metal is present under a relativistic relativity line
+    # (utils.first_sphere_takes_the_metal_basis). A 3d-only system without one
+    # on its line has none whatever relativity says; its spheres follow CONTROL.
+    from delfin.utils import first_sphere_takes_the_metal_basis, hamiltonian_of_job
+    is_relativistic = bool(hamiltonian_of_job("! " + str(keywords or ""))) or \
+        not first_sphere_takes_the_metal_basis(
+            [atoms[idx].symbol.capitalize() for idx in metal_indices], config)
 
     assignments: Dict[int, str] = {}
     if not skip_metals:
@@ -530,6 +536,12 @@ def _format_geometry_lines(atoms, keywords: str, metal_basis: Optional[str], con
         line = f"{atom.symbol:<3} {x:>14.8f} {y:>14.8f} {z:>14.8f}"
         if (qm_last is None or idx <= qm_last) and idx in assignments:
             line += f'   NewGTO "{assignments[idx]}" end'
+            # NewGTO loads no ECP: under a main basis that brings none
+            # (6-31G*, pcseg-1) a def2 basis on Rb-Rn needs its def2-ECP
+            # written (utils.def2_ecp_tag_for_keywords); under def2 nothing.
+            ecp = def2_ecp_tag_for_keywords(atom.symbol, assignments[idx], keywords)
+            if ecp:
+                line += f"   {ecp}"
         lines.append(line + "\n")
     return lines
 
@@ -867,6 +879,37 @@ def _clean_str(value, default=""):
     return text
 
 
+def _def2_bases_without_a_hamiltonian(args, metal_symbol, metal_basis):
+    """The bases of a CO2 run that writes no Hamiltonian, by DELFIN's policy.
+
+    With relativity=none (or no relativity line, which writes no Hamiltonian
+    on the "!" line either) on a 4d/5d/4f metal, every DELFIN writer uses the
+    def2 family with the def2-ECP (utils.relativity_none_uses_def2_ecp). A
+    relativistic contraction in main_basisset, aux_jk or metal_basisset
+    (ZORA-def2-SVP, SARC/J, SARC-ZORA-TZVP) would run without its
+    Hamiltonian, so it is replaced by the def2 basis the classic writer
+    takes; any other basis is kept. Under ZORA/X2C/DKH nothing changes.
+    Updates ``args`` in place and returns the metal basis.
+    """
+    from delfin.utils import (_is_relativistic_basis, hamiltonian_on_bang_lines,
+                              relativity_none_uses_def2_ecp, select_rel_and_aux,
+                              set_main_basisset)
+
+    # a Hamiltonian build_orca_keywords writes (IORA, DKH1 too) keeps the bases
+    if hamiltonian_on_bang_lines("! " + _clean_str(args.get("relativity"))):
+        return metal_basis
+    if not metal_symbol or not relativity_none_uses_def2_ecp([metal_symbol], args):
+        return metal_basis
+    main, metal = set_main_basisset([metal_symbol], args)
+    aux = select_rel_and_aux([metal_symbol], args)[1]
+    for key, value in (("main_basisset", main), ("aux_jk", aux)):
+        if _is_relativistic_basis(args.get(key)):
+            args[key] = value
+    if _is_relativistic_basis(metal_basis):
+        metal_basis = metal
+    return metal_basis
+
+
 def build_orca_keywords(config, job_spec):
     """Construct ORCA keyword string from control-style settings."""
     job = _clean_str(job_spec)
@@ -910,7 +953,10 @@ def build_orca_keywords(config, job_spec):
     if ri_jkx:
         tokens.append(ri_jkx)
     relativity = _clean_str(config.get("relativity"))
-    if relativity:
+    # a Hamiltonian only: none/no/off is no ORCA keyword (ORCA 6.1.1 stops
+    # with "UNRECOGNIZED OR DUPLICATED KEYWORD(S) IN SIMPLE INPUT LINE: NONE")
+    from delfin.utils import hamiltonian_on_bang_lines
+    if relativity and hamiltonian_on_bang_lines("! " + relativity):
         tokens.append(relativity)
     ri_soc = _clean_str(config.get("ri_soc"))
     if ri_soc:
@@ -1406,6 +1452,7 @@ def main():
 
     args["metal"] = metal_symbol
     metal_basis = _clean_str(args.get("metal_basisset", "def2-TZVP")) or None
+    metal_basis = _def2_bases_without_a_hamiltonian(args, metal_symbol, metal_basis)
 
     def _apply_metal_placeholder(value):
         if isinstance(value, str) and metal_symbol:

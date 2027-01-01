@@ -29,9 +29,14 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .versions import banner_text
+
 __all__ = [
     "extract", "link", "dir_hash", "system_class", "main",
     "MAX_FILE_BYTES",
+    "class_similarity", "read_record_store", "lookup", "lookup_for_input",
+    "advice_text", "advice_for_input", "outcome_label",
+    "DEFAULT_MIN_SIMILARITY", "RECORD_LIMIT",
 ]
 
 MAX_FILE_BYTES = 200 * 1024 * 1024  # skip files over 200 MB
@@ -358,7 +363,6 @@ _OPT_FAIL = re.compile(r"THE OPTIMIZATION DID NOT CONVERGE")
 _NATOMS = re.compile(r"Number of atoms\s+\.+\s+(\d+)")
 _CHARGE = re.compile(r"Total Charge\s+Charge\s+\.+\s+(-?\d+)")
 _MULT = re.compile(r"Multiplicity\s+Mult\s+\.+\s+(\d+)")
-_VERSION = re.compile(r"Program Version\s+([\d.]+)")
 _NIMAG = re.compile(
     r"(?:imaginary modes?|imaginary frequencies?)\s*[:=|]?\s*(\d+)",
     re.IGNORECASE)
@@ -387,9 +391,9 @@ def _parse_out(text: str) -> dict:
         "charge": None,
         "multiplicity": None,
     }
-    m = _VERSION.search(text)
-    if m:
-        out["orca_version"] = m.group(1)
+    stated = banner_text(text)
+    if stated:
+        out["orca_version"] = stated
     m = _NATOMS.search(text)
     if m:
         out["atom_count"] = int(m.group(1))
@@ -605,6 +609,213 @@ def link(records: list[dict]) -> list[dict]:
                     })
                     break
     return heals
+
+
+# --------------------------------------------------------------------------
+# Lookup: which recorded runs were a similar system class
+# --------------------------------------------------------------------------
+
+#: Records below this class-similarity are not advice for this system.
+DEFAULT_MIN_SIMILARITY = 0.6
+#: Records read before ranking (the store can hold tens of thousands).
+RECORD_LIMIT = 2000
+#: Advice lines a caller may show at once.
+MAX_ADVICE_RECORDS = 3
+
+_SIZE_VETO_RATIO = 10.0
+
+
+def class_similarity(a: dict, b: dict) -> float:
+    """Similarity of two ``system_class`` summaries, 0.0 (unrelated) to 1.0.
+
+    Weighted parts: metal identity 0.4, element-set overlap 0.25, charge
+    0.1, multiplicity 0.1, size ratio 0.15. Two vetoes: a system with
+    metals and one without share no failure modes worth carrying over,
+    and a size ratio over 10 makes the smaller system's experience about
+    a different problem.
+    """
+    ma = {m["element"] for m in (a.get("metals") or [])}
+    mb = {m["element"] for m in (b.get("metals") or [])}
+    if bool(ma) != bool(mb):
+        return 0.0
+    if ma:
+        metals = len(ma & mb) / len(ma | mb)
+    else:
+        metals = 0.5  # both main-group: agree on the axis, weakly
+    ea = set(a.get("element_counts") or {})
+    eb = set(b.get("element_counts") or {})
+    elements = len(ea & eb) / len(ea | eb) if (ea or eb) else 0.0
+
+    def _agree(x, y):
+        if x is None or y is None:
+            return 0.5
+        return 1.0 if x == y else 0.0
+
+    na = a.get("total_atoms") or 0
+    nb = b.get("total_atoms") or 0
+    if na and nb and max(na, nb) / min(na, nb) > _SIZE_VETO_RATIO:
+        return 0.0
+    size = min(na, nb) / max(na, nb) if na and nb else 0.0
+    return (0.4 * metals + 0.25 * elements
+            + 0.1 * _agree(a.get("total_charge"), b.get("total_charge"))
+            + 0.1 * _agree(a.get("multiplicity"), b.get("multiplicity"))
+            + 0.15 * size)
+
+
+def outcome_label(record: dict) -> str:
+    """'succeeded' or 'FAILED' with ORCA's own signatures -- never euphemised.
+
+    The joined signature string is capped through ``_clean``: signatures
+    come from ``extract``'s fixed patterns, but the store jsonl is user
+    data, so a hand-edited record's oversized signature cannot bloat the
+    prompt line. Real signatures are far under the cap, so every label
+    ``extract`` produces is reproduced byte-for-byte.
+    """
+    if record.get("normal_termination") and not record.get("error_signatures"):
+        return "succeeded"
+    sigs = ", ".join((record.get("error_signatures") or [])[:3])
+    if not sigs:
+        return "FAILED (no normal termination)"
+    return f"FAILED ({_clean(sigs)})"
+
+
+def read_record_store(path: str | os.PathLike,
+                      limit: int = RECORD_LIMIT) -> list[dict]:
+    """Read a records .jsonl written by :func:`main`; bounded, never raises.
+
+    The summary line and malformed lines are skipped; at most ``limit``
+    records and at most MAX_FILE_BYTES are read. (Not
+    ``delfin.agent.paired_compare.load_records``, the unbounded bench-arms
+    reader: this one is the prompt path's -- size-bounded, OSError-safe.)
+    """
+    records: list[dict] = []
+    try:
+        p = Path(path)
+        if not p.is_file() or p.stat().st_size > MAX_FILE_BYTES:
+            return records
+        with open(p, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if len(records) >= limit:
+                    break
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and "system_class" in obj:
+                    records.append(obj)
+    except OSError:
+        return records
+    return records
+
+
+def lookup(query_class: dict, records: list[dict], *,
+           min_similarity: float = DEFAULT_MIN_SIMILARITY,
+           limit: int = MAX_ADVICE_RECORDS) -> list[dict]:
+    """The ``limit`` best records for ``query_class``, each with similarity.
+
+    Ranked by :func:`class_similarity`; below ``min_similarity`` nothing
+    is advice. Ties keep store order (stable, reproducible). A record
+    whose class summary is malformed is skipped.
+    """
+    scored = []
+    for i, r in enumerate(records):
+        try:
+            sim = class_similarity(query_class, r.get("system_class") or {})
+        except (AttributeError, KeyError, TypeError, ValueError,
+                ZeroDivisionError):
+            # The store jsonl is user data: a record that is not shaped
+            # like extract's output is not advice, and it must not
+            # silence the well-formed records after it.
+            continue
+        if sim >= min_similarity:
+            scored.append((-sim, i, r, sim))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    out = []
+    for _, _, r, sim in scored[:limit]:
+        out.append({
+            "run_hash": str(r.get("run_hash") or "")[:16],
+            "dir_hash": str(r.get("dir_hash") or "")[:16],
+            "similarity": round(sim, 3),
+            "outcome": outcome_label(r),
+            "keywords": list(r.get("simple_input_keywords") or []),
+            "job_types": list(r.get("job_types") or []),
+        })
+    return out
+
+
+def lookup_for_input(inp_text: str, records: list[dict], **kw) -> list[dict]:
+    """Same as :func:`lookup` with the query built from input-file text."""
+    parsed = parse_input(inp_text)
+    if not parsed["element_counts"]:
+        return []
+    query = system_class({
+        "element_counts": parsed["element_counts"],
+        "charge": parsed["charge"],
+        "multiplicity": parsed["multiplicity"],
+    })
+    return lookup(query, records, **kw)
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x09\x0b\x0c\x0e-\x1f\x7f\u2028\u2029]")
+
+
+def _clean(text: str, cap: int = 160) -> str:
+    """One line, control characters stripped (store text is user data)."""
+    return _CONTROL_CHARS.sub("", str(text)).replace("\n", " ").replace(
+        "\r", " ")[:cap]
+
+
+def advice_text(inp_text: str, records: list[dict]) -> str:
+    """The prompt block for one drafted input, or '' when there is no advice.
+
+    At most MAX_ADVICE_RECORDS lines; failed runs are labelled FAILED
+    with ORCA's signatures, never shown as successes.
+    """
+    hits = lookup_for_input(inp_text, records)
+    if not hits:
+        return ""
+    lines = ["Recorded ORCA experience for similar system classes "
+             "(from this machine's run history; runs are named by hash):"]
+    for h in hits:
+        kw = " ".join(_CONTROL_CHARS.sub("", str(k))[:40]
+                      for k in h["keywords"][:12])
+        # The WHOLE line is cleaned, not just the keywords: outcome_label
+        # carries ORCA's captured regex-group text and the hashes come from
+        # the store jsonl (user data) -- ESC/BEL/OSC bytes in a record must
+        # not ride into the prompt block. No new length cap: each part is
+        # already bounded (keywords at 40 chars each, 3 signatures), so the
+        # 160-char _clean cap would only truncate advice content.
+        line = (f"- {h['outcome']}; similarity {h['similarity']}; "
+                f"run {h['run_hash']} in dir {h['dir_hash']}: ! {kw}")
+        lines.append(_CONTROL_CHARS.sub("", line)
+                     .replace("\n", " ").replace("\r", " "))
+    return "\n".join(lines)
+
+
+def advice_for_input(inp_text: str, store_path: str | os.PathLike) -> str:
+    """Read the store, then :func:`advice_text`; '' when no advice applies."""
+    records = read_record_store(store_path)
+    if not records:
+        return ""
+    return advice_text(inp_text, records)
+
+
+def store_path() -> str:
+    """``orca.experience_records`` from the user settings ('' when unset).
+
+    Read with ``load_declared_settings``, which never writes -- the same
+    pattern as the ``orca.input_check`` switch. Unset means the feature
+    is off: no store, no advice, nothing to look up.
+    """
+    try:
+        from delfin.user_settings import load_declared_settings
+
+        settings = load_declared_settings()
+        raw = str((settings.get("orca") or {}).get(
+            "experience_records") or "").strip()
+        return os.path.expanduser(raw) if raw else ""
+    except Exception:  # noqa: BLE001 - settings unreadable: off
+        return ""
 
 
 # --------------------------------------------------------------------------

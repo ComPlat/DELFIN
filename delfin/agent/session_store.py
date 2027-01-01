@@ -117,33 +117,25 @@ def tasks_as_todo_payload(workspace: Any, session_id: Any) -> list[dict]:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically (temp file + ``os.replace``).
+    """Write ``text`` to ``path`` atomically, through the one keeper
+    (``state_file.write_bytes_atomic``).
 
-    Same pattern as ``memory_store._atomic_write``: a plain ``write_text``
-    truncates the file first, so a crash mid-write (or a reader racing the
-    writer — two dashboards can share one sessions dir) leaves a torn or
-    empty session file. With replace, the file on disk is always either
-    the complete old version or the complete new one.
+    A plain ``write_text`` truncates the file first, so a crash mid-write
+    (or a reader racing the writer — two dashboards can share one sessions
+    dir) leaves a torn or empty session file. With replace, the file on disk
+    is always either the complete old version or the complete new one.
+    ``mode_best_effort`` + ``chmod_after`` reproduce what this did by hand:
+    mkstemp's own 0600 with a tolerant re-request (a filesystem that refuses
+    chmod still gets the session), then the best-effort 0600 on the
+    destination after the rename.
 
     The transcript archive (``*.jsonl``) intentionally stays append-mode:
     appends can't be replaced atomically without rewriting the whole file,
     and its reader already skips a torn last line.
     """
-    import tempfile
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-        _chmod_user_only(path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    _state_file.write_bytes_atomic(path, text.encode("utf-8"),
+                                   mode_best_effort=True,
+                                   chmod_after=0o600)
 
 # Legacy mode name migration
 # Kept identical to the engine's table on purpose: when the two disagreed,

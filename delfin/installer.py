@@ -108,6 +108,11 @@ TOOLS: Tuple[Tool, ...] = (
          aliases=("morfeus-ml",)),
     Tool("nglview", "analysis", "nglview", switch="INSTALL_NGLVIEW", modules=("nglview",)),
     Tool("packmol", "analysis", "Packmol", switch="INSTALL_PACKMOL"),
+    # GFN2/GFN1 energies and gradients in process (PyPI wheels for every
+    # current Python); the viewer's live hand, the coordinate drive and the
+    # pull under load take their gradients from it where xtb's own Python
+    # module is missing.  The climb keeps xtb's own program.
+    Tool("tblite", "analysis", "tblite", switch="INSTALL_TBLITE", modules=("tblite",)),
     Tool("multiwfn", "analysis", "Multiwfn", switch="INSTALL_MULTIWFN", licensed=True),
     # Machine-learning potentials: install_mlp_tools.sh.
     Tool("ani2x", "mlp", "TorchANI", switch="INSTALL_ANI2X", modules=("torchani",),
@@ -464,9 +469,11 @@ def gnu_build_env(env: Dict[str, str]) -> Tuple[Dict[str, str], str]:
         out.update(MPICC=os.path.join(ompi, "bin", "mpicc"), MPICXX=os.path.join(ompi, "bin", "mpicxx"),
                    MPIFC=os.path.join(ompi, "bin", "mpifort"), MPIRUN=os.path.join(ompi, "bin", "mpirun"),
                    MPI_ROOT=ompi)
-        out["PATH"] = os.path.join(ompi, "bin") + os.pathsep + out.get("PATH", "")
-        lib = os.path.join(ompi, "lib")
-        out["LD_LIBRARY_PATH"] = lib + (os.pathsep + out["LD_LIBRARY_PATH"] if out.get("LD_LIBRARY_PATH") else "")
+        from delfin.common.paths import search_path
+
+        out["PATH"] = search_path(os.path.join(ompi, "bin"), inherited=out.get("PATH"))
+        out["LD_LIBRARY_PATH"] = search_path(os.path.join(ompi, "lib"),
+                                             inherited=out.get("LD_LIBRARY_PATH"))
     return out, ("builds use the system GNU compilers; set aside from this shell: " + " ".join(changed)
                  + " (DELFIN_KEEP_COMPILER_ENV=1 keeps them)")
 
@@ -484,7 +491,9 @@ def _install_family(group: str, tools: List[Tool], *, on_line, env, timeout) -> 
     # c2anmr into the venv looked for it on the PATH and said it was missing.
     scripts = sysconfig.get_path("scripts")
     if scripts:
-        run_env["PATH"] = scripts + os.pathsep + run_env.get("PATH", "")
+        from delfin.common.paths import search_path
+
+        run_env["PATH"] = search_path(scripts, inherited=run_env.get("PATH"))
     for variable in _SCRIPTS[group][2]:
         run_env[variable] = str(root)
     constraints = _core_constraints(root)

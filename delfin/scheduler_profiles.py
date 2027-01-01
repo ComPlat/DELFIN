@@ -110,16 +110,26 @@ def infer_stage_key(job_id: str = "", description: str = "") -> str:
         return "isc"
     if "single_point" in text or "sp " in text or text.endswith(" sp"):
         return "single_point"
-    if "red_step_3" in text or "red_3" in text:
-        return "red_step_3"
-    if "red_step_2" in text or "red_2" in text:
-        return "red_step_2"
-    if "red_step_1" in text or "red_1" in text:
-        return "red_step_1"
-    if "ox_step_1" in text or "ox_1" in text:
-        return "ox_step_1"
+    match = re.search(
+        r"(?<![a-z])red(?:uction)?(?:[\s_]*step)?[^a-z0-9]*(\d+)", text)
+    if match:
+        return f"red_step_{int(match.group(1))}"
+    match = re.search(
+        r"(?<![a-z])ox(?:idation)?(?:[\s_]*step)?[^a-z0-9]*(\d+)", text)
+    if match:
+        return f"ox_step_{int(match.group(1))}"
+    if "oxidation" in text or re.search(r"(?<![a-z])ox(?![a-z])", text):
+        return "oxidation"
+    if "reduction" in text or re.search(r"(?<![a-z])red(?![a-z])", text):
+        return "reduction"
     if "initial" in text or "s0 optimization" in text:
         return "initial"
+    if "frequency" in text or "freq" in text:
+        return "frequency"
+    if "occupier" in text:
+        return "occupier"
+    if "optimization" in text or re.search(r"(?<![a-z])opt(?![a-z])", text):
+        return "optimization"
     return "other"
 
 

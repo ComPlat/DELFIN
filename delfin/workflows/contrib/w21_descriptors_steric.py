@@ -11,10 +11,11 @@ the workflow-level requirement that a metal complex geometry exists.
 
 Usage::
 
-    from delfin.workflows.contrib.w21_descriptors_steric import steric_screening
+    from delfin.workflows.registry import get
 
+    steric_screening = get("steric_screening")
     result = steric_screening.run(
-        geometry="complex.xyz", metal_index=0, cores=1,
+        config={}, geometry="complex.xyz", metal_index=0, cores=1,
     )
 """
 from __future__ import annotations

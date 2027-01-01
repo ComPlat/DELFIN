@@ -111,7 +111,10 @@ class _LocalWorkflowPool:
         future.add_done_callback(_done)
         return job.job_id
 
-    def wait_for_completion(self, timeout: Optional[float] = None) -> bool:
+    def wait_for_completion(self, timeout: Optional[float] = None,
+                            job_ids: Optional[Iterable[str]] = None) -> bool:
+        # job_ids: accepted for the DynamicCorePool interface; this pool runs
+        # only the jobs of the one manager that owns it, so it waits for all.
         deadline = time.time() + timeout if timeout else None
         with self._condition:
             while self._running_jobs or self._queued_jobs or self._futures:
@@ -159,6 +162,9 @@ class WorkflowJob:
     preserve_cores_optimal: bool = False  # Skip auto-tuning for explicit core allocations
     working_dir: Optional[Path] = None  # Working directory for job-specific process tracking
     precomplete_check: Optional[Callable[[], bool]] = None  # Recalc-aware pre-scheduler completion shortcut
+    # What the job computes, for its timeout: 'opt', 'freq', 'sp', or None
+    # (job_timeout_hours). Declared here; the pool never guesses it from job_id.
+    kind: Optional[str] = None
 
     # Cache original core preferences so dynamic scheduling can adjust per run.
     base_cores_min: int = field(init=False, repr=False)
@@ -202,7 +208,19 @@ class _WorkflowManager:
         parent_job_cores = get_current_job_cores()
         nested_mode = parent_job_id is not None and parent_job_cores is not None
 
-        self.total_cores = max(1, int(parent_job_cores if nested_mode else global_mgr.total_cores))
+        # The single accounting seam: the docstring of
+        # get_effective_cores_for_workflow names this the place where
+        # parallel-workflow sharing will be accounted. The nested branch
+        # reads the parent job's cores directly (a nested job is not a
+        # workflow sharing the global pool); the non-nested branch goes
+        # through the method, so the sharing logic has ONE seam to land
+        # in instead of each workflow reading the counter directly.
+        if nested_mode:
+            self.total_cores = max(1, int(parent_job_cores))
+        else:
+            self.total_cores = max(
+                1, int(global_mgr.get_effective_cores_for_workflow(
+                                f"{label}: non-nested workflow cores")))
         self.maxcore_mb = max(256, _parse_int(config.get('maxcore'), fallback=1000))
 
         if max_jobs_override is not None and max_jobs_override > 0:
@@ -249,6 +267,9 @@ class _WorkflowManager:
         self._failed: Dict[str, str] = {}
         self._skipped: Dict[str, List[str]] = {}
         self._inflight: Set[str] = set()
+        # Ids this manager handed to the pool: the jobs run() waits for at
+        # the end (not every job of every workflow on the shared pool).
+        self._submitted_pool_ids: Set[str] = set()
         self._job_start_times: Dict[str, float] = {}  # Track when jobs started
         self._lock = threading.RLock()
         self._event = threading.Event()
@@ -687,7 +708,13 @@ class _WorkflowManager:
                 pending[job_id] = job
 
             if not pending:
-                any_running = bool(self._inflight)
+                with self._lock:
+                    # A finished job is never in flight (defensive: such an
+                    # entry would keep this loop waiting forever).
+                    self._inflight.difference_update(
+                        self._completed | set(self._failed) | set(self._skipped)
+                    )
+                    any_running = bool(self._inflight)
                 if not any_running:
                     try:
                         status = self.pool.get_status()
@@ -892,7 +919,9 @@ class _WorkflowManager:
                 self._event.wait(timeout=0.1)
                 self._event.clear()
 
-        self.pool.wait_for_completion()
+        with self._lock:
+            own_jobs = sorted(self._submitted_pool_ids)
+        self.pool.wait_for_completion(job_ids=own_jobs)
 
         # Summary logging
         total_jobs = len(self._jobs)
@@ -1018,7 +1047,10 @@ class _WorkflowManager:
 
             try:
                 job.work(cores)
-            except Exception as exc:  # noqa: BLE001
+            except BaseException as exc:  # noqa: BLE001
+                # SystemExit/KeyboardInterrupt too: a job that is neither
+                # completed nor failed stays in _inflight and run() waits
+                # for it forever.
                 self._mark_failed(job.job_id, exc)
                 raise
             else:
@@ -1046,13 +1078,26 @@ class _WorkflowManager:
             kwargs={},
             estimated_duration=job.estimated_duration,
             working_dir=job.working_dir,
+            kind=job.kind,
         )
         pool_job.suppress_pool_logs = True
 
-        self.pool.submit_job(pool_job)
+        # In flight BEFORE the pool can run it: a job that fails fast (missing
+        # input file) may finish before submit_job returns, and a job marked
+        # finished first and in flight second never leaves _inflight -- run()
+        # then waits for it forever at 0 % CPU.
         with self._lock:
             self._inflight.add(job.job_id)
             self._job_start_times[job.job_id] = time.time()
+        try:
+            self.pool.submit_job(pool_job)
+        except BaseException:
+            with self._lock:
+                self._inflight.discard(job.job_id)
+                self._job_start_times.pop(job.job_id, None)
+            raise
+        with self._lock:
+            self._submitted_pool_ids.add(job.job_id)
 
     @staticmethod
     def _job_order_key(job: WorkflowJob):
@@ -2071,6 +2116,30 @@ def execute_manually_workflows(
         manager.shutdown()
 
 
+def _flag_step_minimum(step_name: str, inp_name: str, out_name: str,
+                       config: Dict[str, Any], imag_result: Any = None) -> None:
+    """After a step's ORCA+IMAG: record whether its structure is a verified minimum.
+
+    The ImagResult IMAG returned is the record when IMAG ran; when it returned
+    None (IMAG=no, IMAG_scope, or no .hess) the step's own .hess is read
+    instead -- the check runs either way (ESD's saddle guard,
+    ``delfin/esd_module.py:_refuse_rates_on_a_saddle``, is the precedent).  A
+    step left without frequencies by a skip_freq recovery gets one forced
+    NumFreq job at its final geometry first; its numbers are never withheld,
+    only flagged, and downstream stages inherit the note
+    (delfin/workflows/engine/verified_minimum.py).
+    """
+    from delfin.workflows.engine.verified_minimum import (
+        flag_step, force_frequency_after_skip)
+
+    out_path = Path(out_name)
+    if imag_result is None:
+        imag_result = force_frequency_after_skip(
+            step_name, Path(inp_name), out_path, config,
+            run_orca_with_intelligent_recovery)
+    flag_step(step_name, out_path, config, Path.cwd(), imag_result=imag_result)
+
+
 def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwargs: Dict[str, Any]) -> None:
     solvents = kwargs['solvent']
     metals = kwargs['metals']
@@ -2158,7 +2227,8 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 )
             if not run_orca_with_intelligent_recovery(output_initial, 'initial.out', isolate=True, config=config):
                 raise RuntimeError('ORCA terminated abnormally for initial.out')
-            run_IMAG(
+            _flag_step_minimum('initial', 'initial.inp', 'initial.out', config,
+                               run_IMAG(
                 'initial.out',
                 'initial',
                 base_charge,
@@ -2170,7 +2240,7 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 metal_basis,
                 broken_sym,
                 source_input='initial.inp',
-            )
+            ))
 
         initial_job_id = 'classic_initial'
         _add_job(initial_job_id, 'initial frequency & geometry optimization', run_initial)
@@ -2271,7 +2341,8 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 if not run_orca_with_intelligent_recovery(ox_inputs[idx], ox_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {ox_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"ox_step_{idx}", ox_inputs[idx], ox_outputs[idx], config,
+                    run_IMAG(
                     ox_outputs[idx],
                     f"ox_step_{idx}",
                     charge,
@@ -2284,7 +2355,7 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                     broken_sym,
                     step_name=f"ox_step_{idx}",
                     source_input=ox_inputs[idx],
-                )
+                ))
 
             return _work
 
@@ -2369,7 +2440,8 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                 if not run_orca_with_intelligent_recovery(red_inputs[idx], red_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {red_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"red_step_{idx}", red_inputs[idx], red_outputs[idx], config,
+                    run_IMAG(
                     red_outputs[idx],
                     f"red_step_{idx}",
                     charge,
@@ -2382,7 +2454,7 @@ def _populate_classic_jobs(manager: _WorkflowManager, config: Dict[str, Any], kw
                     broken_sym,
                     step_name=f"red_step_{idx}",
                     source_input=red_inputs[idx],
-                )
+                ))
 
             return _work
 
@@ -2410,7 +2482,10 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
     base_charge = _parse_int(config.get('charge'))
     base_multiplicity = _parse_int(kwargs.get('ground_multiplicity'), fallback=1)
     esd_enabled = str(config.get('ESD_modul', 'no')).strip().lower() == 'yes'
-    ground_broken_sym = kwargs.get('ground_broken_sym', '')
+    # The initial job takes CONTROL BrokenSym_0, as the ox/red steps take
+    # BrokenSym_oxN/redN; an OCCUPIER result handed in by the caller wins.
+    ground_broken_sym = (kwargs.get('ground_broken_sym', '')
+                         or _extract_manual_broken_sym(config.get('BrokenSym_0', '')))
     initial_job_id: Optional[str] = None
 
     def _filtered_neutral_properties() -> str:
@@ -2485,7 +2560,8 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                 )
             if not run_orca_with_intelligent_recovery(output_initial, 'initial.out', isolate=True, config=config):
                 raise RuntimeError('ORCA terminated abnormally for initial.out')
-            run_IMAG(
+            _flag_step_minimum('initial', output_initial, 'initial.out', config,
+                run_IMAG(
                 'initial.out',
                 'initial',
                 base_charge,
@@ -2497,7 +2573,7 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                 metal_basis,
                 ground_broken_sym,
                 source_input=output_initial,
-            )
+            ))
 
         initial_job_id = 'manual_initial'
         _add_job(initial_job_id, 'manual initial frequency job', run_initial)
@@ -2593,12 +2669,15 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                             main_basisset=main_basis,
                             metal_basisset=metal_basis,
                             mode='lambda_p',
+                            # the neutral SP is in the state of initial.out (four-point scheme)
+                            neutral_broken_sym=ground_broken_sym,
                         )
 
                 if not run_orca_with_intelligent_recovery(ox_inputs[idx], ox_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {ox_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"ox_step_{idx}", ox_inputs[idx], ox_outputs[idx], config,
+                    run_IMAG(
                     ox_outputs[idx],
                     f"ox_step_{idx}",
                     charge,
@@ -2611,7 +2690,7 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                     broken_sym,
                     step_name=f"ox_step_{idx}",
                     source_input=ox_inputs[idx],
-                )
+                ))
 
             return _work
 
@@ -2691,12 +2770,15 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                             main_basisset=main_basis,
                             metal_basisset=metal_basis,
                             mode='lambda_m',
+                            # the neutral SP is in the state of initial.out (four-point scheme)
+                            neutral_broken_sym=ground_broken_sym,
                         )
 
                 if not run_orca_with_intelligent_recovery(red_inputs[idx], red_outputs[idx], isolate=True,
                                                           config=config):
                     raise RuntimeError(f"ORCA terminated abnormally for {red_outputs[idx]}")
-                run_IMAG(
+                _flag_step_minimum(f"red_step_{idx}", red_inputs[idx], red_outputs[idx], config,
+                    run_IMAG(
                     red_outputs[idx],
                     f"red_step_{idx}",
                     charge,
@@ -2709,7 +2791,7 @@ def _populate_manual_jobs(manager: _WorkflowManager, config: Dict[str, Any], kwa
                     broken_sym,
                     step_name=f"red_step_{idx}",
                     source_input=red_inputs[idx],
-                )
+                ))
 
             return _work
 

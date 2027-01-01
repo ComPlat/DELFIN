@@ -9,11 +9,15 @@ pull request runs a selection:
 
 - a test is selected when it changed, imports (through any chain) a changed
   module, names a changed data file, or is always-run;
-- every full-suite fallback (conftest.py, build and dependency files,
-  .github/, tests/support/, a file a conftest loads or names, an unmapped
+- every full-suite fallback (conftest.py, build and dependency files, the
+  workflow that runs the suite and the files it names, .github/ci/, a file
+  a conftest loads or names, an unmapped
   non-Python file, a selection carrying most of the suite, any error) runs
   the full suite -- each one is a case below, so removing a fallback fails a
   test;
+- MANIFEST.in, another workflow and tests/support/ are mapped, not a
+  fallback: MANIFEST.in reaches the tests that name it or build a
+  distribution, the others the tests that import or name them;
 - verify passes a selected run only for a pull request, only when the
   shards ran exactly the selected tests of the collected suite, the same
   selection everywhere and nothing past its active shards, and its summary
@@ -176,6 +180,46 @@ def test_the_active_shards_follow_the_selected_seconds():
     assert 1 <= r["active"] <= 4
 
 
+def test_the_active_shards_keep_each_planned_shard_under_the_target(
+        monkeypatch):
+    """The fewest shards whose slowest planned shard fits the target.
+
+    Base: the count was the selected seconds over one full-run shard's
+    share of the suite, so a selection the size of #1706's (5482 measured
+    seconds) was planned on 3 shards at about 1830 s of tests each, and one
+    shard was cancelled at the job's 40-minute limit.
+    """
+    monkeypatch.setattr(st, "SHARD_TARGET_SECONDS", 100.0)
+    files = [f"tests/test_{i:02d}.py" for i in range(10)]
+    durations = {f: 45.0 for f in files}          # 450 s in all
+    k = st.active_shards(files, durations, 7)
+    assert k == 5                                  # 4 shards would carry 135 s
+    plan = cs.plan(files, durations, k)
+    load = [sum(durations[f] for f in files if plan[f] == s)
+            for s in range(1, k + 1)]
+    assert max(load) <= st.SHARD_TARGET_SECONDS, load
+    assert set(plan) == set(files)
+
+
+def test_the_active_shards_stop_at_the_cap_and_at_the_matrix(monkeypatch):
+    monkeypatch.setattr(st, "SHARD_TARGET_SECONDS", 1.0)
+    files = [f"tests/test_{i:02d}.py" for i in range(20)]
+    durations = {f: 10.0 for f in files}
+    assert st.active_shards(files, durations, 7) == st.MAX_ACTIVE == 6
+    assert st.active_shards(files, durations, 4) == 4
+    assert st.active_shards(files[:2], durations, 7) == 2
+    assert st.active_shards([], durations, 7) == 1
+
+
+def test_a_selection_short_of_the_full_run_fits_the_shard_cap():
+    """MAX_ACTIVE is enough for the heaviest selection that does not run
+    the full suite: FULL_ABOVE of the measured suite, at the target."""
+    durations = cs.load_durations()
+    heaviest = st.FULL_ABOVE * sum(durations.values())
+    assert heaviest <= st.MAX_ACTIVE * st.SHARD_TARGET_SECONDS * 1.05, (
+        heaviest, st.MAX_ACTIVE)
+
+
 @pytest.mark.parametrize("path", [
     "tests/conftest.py",
     "tests/sub/conftest.py",
@@ -186,14 +230,15 @@ def test_the_active_shards_follow_the_selected_seconds():
     "pyproject.toml",
     "setup.py",
     "setup.cfg",
-    "MANIFEST.in",
     "pytest.ini",
     "tox.ini",
     "requirements-dev.txt",
     "constraints.txt",
     "tui/bun.lock",
     "env/reference-environment.yml",
-    "tests/support/render_equality.py",
+    ".github/ci/shard_plugin.py",
+    ".github/ci/always-run.txt",
+    ".github/actions/setup/action.yml",
 ])
 def test_a_change_the_selection_cannot_trust_runs_everything(path):
     # A test that names the file, so it is not merely unmapped: the full
@@ -203,6 +248,123 @@ def test_a_change_the_selection_cannot_trust_runs_everything(path):
     assert r["mode"] == "full", (path, r)
     assert r["files"] == [] and r["active"] == r["shards"]
     assert path in r["reason"] and "no Python file names" not in r["reason"]
+
+
+@pytest.mark.parametrize("gone", ["delfin/core/energy.py", "docs/GUIDE.md"])
+def test_a_path_gone_from_head_runs_everything(gone):
+    """A deleted file (or the old side of a rename) has no node in HEAD's
+    graph: test_lazy imports energy inside a test, so deleting energy
+    selected nothing that uses it and the run stayed green."""
+    tree = {f: t for f, t in _TREE.items() if f != gone}
+    r = _select([gone], tree=tree)
+    assert r["mode"] == "full", r
+    assert gone in r["reason"] and r["files"] == []
+
+
+_PACKAGING_TREE = {
+    **_TREE,
+    "MANIFEST.in": "include delfin/prompts/*.md\n",
+    "tests/test_manifest_lists.py":
+        "from pathlib import Path\nTEXT = Path('MANIFEST.in').read_text()\n",
+    "tests/test_wheel_carries.py":
+        "import subprocess, sys\n"
+        "def test_w(tmp_path):\n"
+        "    subprocess.run([sys.executable, '-m', 'pip', 'wheel', '.'])\n",
+}
+
+
+def test_a_manifest_change_runs_its_readers_and_the_builds_not_everything():
+    r = _select(["MANIFEST.in"], tree=_PACKAGING_TREE)
+    assert r["mode"] == "selected", r["reason"]
+    assert {"tests/test_manifest_lists.py", "tests/test_wheel_carries.py",
+            "tests/test_secret_guard.py"} <= set(r["files"])
+    assert "tests/test_energy.py" not in r["files"]
+    assert "tests/test_alone.py" not in r["files"]
+
+
+def test_a_manifest_a_conftest_names_runs_everything():
+    tree = {**_PACKAGING_TREE, "tests/conftest.py": "M = 'MANIFEST.in'\n"}
+    r = _select(["MANIFEST.in"], tree=tree)
+    assert r["mode"] == "full" and "conftest" in r["reason"]
+
+
+def test_a_manifest_change_keeps_the_rest_of_the_change_s_selection():
+    r = _select(["MANIFEST.in", "delfin/core/units.py"], tree=_PACKAGING_TREE)
+    assert r["mode"] == "selected"
+    assert {"tests/test_energy.py", "tests/test_wheel_carries.py"} <= set(
+        r["files"])
+
+
+_PYPROJECT = (
+    '[project]\nname = "x"\ndependencies = ["numpy"]\n\n'
+    '[tool.setuptools.package-data]\n"delfin" = ["*.md"]\n')
+
+
+@pytest.mark.parametrize("after, packaging_only", [
+    (_PYPROJECT.replace('["*.md"]', '["*.md", "rules/*.txt"]'), True),
+    (_PYPROJECT + '\n[tool.setuptools.exclude-package-data]\n"delfin" = ["*.bin"]\n', True),
+    ("# a comment\n" + _PYPROJECT, True),
+    (_PYPROJECT.replace('["numpy"]', '["numpy", "scipy"]'), False),
+    (_PYPROJECT.replace('["*.md"]', '["*.md"]\n[tool.pytest.ini_options]\naddopts = "-x"'), False),
+    (_PYPROJECT + "[broken\n", False),
+], ids=["package-data", "exclude-package-data", "comment", "dependency",
+        "pytest-options", "unparsable"])
+def test_only_a_package_data_change_to_pyproject_is_packaging(after, packaging_only):
+    assert st.packaging_only_change(_PYPROJECT, after) is packaging_only
+    assert st.packaging_only_change(None, after) is False
+
+
+def test_a_package_data_only_pyproject_change_is_mapped_like_the_manifest():
+    tree = {**_PACKAGING_TREE, "pyproject.toml": _PYPROJECT}
+    texts = {f: t for f, t in tree.items() if f.endswith(".py")}
+    r = st.select(["pyproject.toml"], sorted(tree), texts, _DUR, 4,
+                  ["tests/*guard*"], "", frozenset({"pyproject.toml"}))
+    assert r["mode"] == "selected", r["reason"]
+    assert "tests/test_wheel_carries.py" in r["files"]
+    assert "tests/test_energy.py" not in r["files"]
+    r = st.select(["pyproject.toml"], sorted(tree), texts, _DUR, 4,
+                  ["tests/*guard*"], "")
+    assert r["mode"] == "full" and "pyproject.toml" in r["reason"]
+
+
+def test_another_workflow_runs_the_tests_that_read_workflows():
+    tree = {**_TREE,
+            ".github/workflows/pages.yml": "on: push\n",
+            "tests/test_workflows_pin.py":
+                "ROOT = None\nW = ROOT / '.github' / 'workflows'\n"}
+    r = _select([".github/workflows/pages.yml"], tree=tree)
+    assert r["mode"] == "selected", r["reason"]
+    assert "tests/test_workflows_pin.py" in r["files"]
+    assert "tests/test_energy.py" not in r["files"]
+
+
+def test_a_github_file_no_test_names_still_runs_everything():
+    tree = {**_TREE, ".github/CODEOWNERS": "* @x\n"}
+    r = _select([".github/CODEOWNERS"], tree=tree)
+    assert r["mode"] == "full"
+    assert "no Python file names" in r["reason"]
+
+
+def test_a_file_the_suite_workflow_names_runs_everything():
+    tree = {**_TREE, ".github/workflows/shared.yml": "on: workflow_call\n",
+            "tests/test_names_it.py": "P = '.github/workflows/shared.yml'\n"}
+    r = st.select([".github/workflows/shared.yml"], sorted(tree),
+                  {f: t for f, t in tree.items() if f.endswith(".py")}, _DUR,
+                  4, [], "jobs:\n  x:\n    uses: ./.github/workflows/shared.yml\n")
+    assert r["mode"] == "full"
+    assert "named by .github/workflows/ci.yml" in r["reason"]
+
+
+def test_shared_test_support_runs_the_tests_that_import_it():
+    tree = {**_TREE,
+            "tests/support/__init__.py": "",
+            "tests/support/render_equality.py": "def same(a, b):\n    return a == b\n",
+            "tests/test_render.py":
+                "from tests.support.render_equality import same\n"}
+    r = _select(["tests/support/render_equality.py"], tree=tree)
+    assert r["mode"] == "selected", r["reason"]
+    assert "tests/test_render.py" in r["files"]
+    assert "tests/test_energy.py" not in r["files"]
 
 
 def test_an_unmapped_non_python_file_runs_everything():
@@ -293,9 +455,51 @@ def test_the_command_selects_over_two_commits(tmp_path):
     assert doc["changed"] == ["delfin/core/units.py"]
     assert "tests/test_energy.py" in doc["files"]
     assert len(doc["head"]) == 40 and len(doc["base"]) == 40
-    # 30 s selected of an 80 s suite on 4 shards (20 s each): two carry it
-    assert doc["active"] == 2
+    # 30 s selected fits one shard's SHARD_TARGET_SECONDS: one carries it
+    assert doc["active"] == 1
     assert "idle=true" in gh   # shard 3 of 4 has nothing to run
+
+
+def test_the_command_reads_a_pyproject_change_from_both_commits(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "pyproject.toml").write_text(_PYPROJECT)
+    (repo / "tests/test_wheel_carries.py").write_text(
+        _PACKAGING_TREE["tests/test_wheel_carries.py"])
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "pyproject")
+    (repo / "pyproject.toml").write_text(
+        _PYPROJECT.replace('["*.md"]', '["*.md", "rules/*.txt"]'))
+    _git(repo, "commit", "-qam", "package data")
+    proc, doc, _ = _run_select(repo, tmp_path, "--base", "HEAD^1",
+                               "--head", "HEAD")
+    assert proc.returncode == 0, proc.stderr
+    assert doc["mode"] == "selected", doc["reason"]
+    assert "tests/test_wheel_carries.py" in doc["files"]
+    (repo / "pyproject.toml").write_text(
+        _PYPROJECT.replace('["numpy"]', '["numpy", "scipy"]'))
+    _git(repo, "commit", "-qam", "a dependency")
+    proc, doc, _ = _run_select(repo, tmp_path, "--base", "HEAD^1",
+                               "--head", "HEAD")
+    assert doc["mode"] == "full" and "pyproject.toml" in doc["reason"]
+
+
+def test_the_command_reads_the_suite_workflow_of_the_head(tmp_path):
+    repo = _repo(tmp_path)
+    wf = repo / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text(
+        "jobs:\n  x:\n    uses: ./.github/workflows/shared.yml\n")
+    (wf / "shared.yml").write_text("on: workflow_call\n")
+    (repo / "tests/test_names_it.py").write_text(
+        "P = '.github/workflows/shared.yml'\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "workflows")
+    (wf / "shared.yml").write_text("on: workflow_call # changed\n")
+    _git(repo, "commit", "-qam", "shared")
+    proc, doc, _ = _run_select(repo, tmp_path, "--base", "HEAD^1",
+                               "--head", "HEAD")
+    assert doc["mode"] == "full", doc["reason"]
+    assert "named by .github/workflows/ci.yml" in doc["reason"]
 
 
 def test_an_error_while_selecting_is_the_full_suite_not_a_failure(tmp_path):

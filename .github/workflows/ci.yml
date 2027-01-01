@@ -90,6 +90,25 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
 
+# Tiers. A normal ready pull request runs what has failed there: the test
+# shards with their aggregate `tests (py3.11)`, and lint. The side jobs
+# (container, opi, toolchains, reference-env here; codeql analyze,
+# dependency review, packaging and the tui binaries in their workflows)
+# failed on none of the last 100 pull-request runs each, and run only where
+# a merge is decided: a push to main, a merge-queue entry, the nightly, a
+# dispatch, and a batch/* pull request (the merge train's combination). Each
+# of them carries this term after the draft term, in identical text:
+#   (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+# Since 2026-12-31 a member pull request also runs each of them that its
+# change reaches (.github/ci/side_jobs.py: in ci.yml through the side-jobs
+# job, in the other workflows through a first step of the job itself). In
+# train 17a two of eleven pull requests failed a side job that had not run
+# on their own pull request, and each cost a bisect round of 40 minutes.
+# A job skipped by its `if:` counts as passed for a required check; the
+# CodeQL matrix is the exception (its checks stay "Expected"), so a normal
+# pull request lands through a batch. tests/test_a_superseded_or_draft_run_takes_no_runner.py
+# evaluates every condition for each event and holds the gate-only set.
+
 permissions:
   contents: read
 
@@ -121,9 +140,11 @@ jobs:
     # files it names, the tests that read the repository's own tree, and
     # the always-run set in .github/ci/always-run.txt). Anything the
     # selection cannot trust runs the full suite instead: a conftest.py,
-    # a build or dependency file, .github/, tests/support/, a non-Python
-    # file no Python file names, a selection that would carry most of the
-    # suite anyway, or any error while selecting. The selected files are
+    # a build or dependency file, this workflow or a file it names,
+    # .github/ci/, a non-Python file no Python file names, a selection that
+    # would carry most of the suite anyway, or any error while selecting
+    # (MANIFEST.in and a package-data-only pyproject.toml change select
+    # the tests that name them or build a distribution). The selected files are
     # planned over as few shards as their measured seconds need; the rest
     # write an idle report after the checkout and release their runner.
     # Measured on the 30 pull requests merged before 2026-12-22, see the
@@ -154,7 +175,9 @@ jobs:
     # 35 since 2026-12-22: shard 5 was cancelled at 30 min at 89-94 %
     # three times that day (collection alone took 146 s, the plan assumes
     # 52 s), until the shard plan is re-weighted.
-    timeout-minutes: 35
+    # 40 since 2026-12-24: re-weighted shards measured 22-29 min; 40 gives
+    # the slowest one the same 1.3x margin plus collection.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -207,9 +230,23 @@ jobs:
         # admits (1.26). The other end, numpy 2.2 on Python 3.12, is the
         # reference-environment job below; without the pin both would test
         # numpy 2 and nothing would notice a break of the 1.x line.
+        #
+        # --no-compile, then compileall on every core: the same .pyc files
+        # pip writes, in less time. pip compiles the ~16,000 .py files of
+        # the ~200 installed packages one after another, about half of this
+        # step (2026-12-24: the step took a median 65 s over 53 shard jobs,
+        # 37 s of it after "Installing collected packages"; 16,129 files
+        # took 24 s on one core and 6.3 s on four). The bytecode must exist
+        # before the tests: a caged test sees site-packages read-only and
+        # would compile every module it imports again on each start.
+        # compileall failing on a file is reported, not fatal, as pip
+        # skips such a file without a word.
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
-          pip install -e ".[full,dev]" "numpy<2"
+          pip install -e ".[full,dev]" "numpy<2" --no-compile
+          site="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          python -m compileall -q -j 0 "$site" ||
+            echo "::warning::compileall could not compile a file in $site"
 
       # A real xtb for the tests that read its results (conftest.real_xtb;
       # without one they skip). The conda-forge build, pinned to version and
@@ -341,7 +378,11 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/ci
+          # pr_hygiene reads the placeholder home names from output_guard.
+          sparse-checkout: |
+            /.github/ci/
+            /delfin/agent/output_guard.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
           # The whole history without file contents: the pull request's
           # commits are read below, and their messages are all it needs.
@@ -374,12 +415,58 @@ jobs:
           EVENT: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'batch/') && 'batch_pull_request' || github.event_name }}
         run: python3 .github/ci/ci_shards.py verify shard-reports --shards 7 --sha "$SHA" --event "$EVENT"
 
+  side-jobs:
+    # Which gate-only jobs below this member pull request's change reaches
+    # (.github/ci/side_jobs.py, the BASE commit's copy beside the base
+    # commit's selector). A reached job runs here, so a failure the change
+    # causes shows on its own pull request and never first in the merge
+    # train's batch. Only on a ready member pull request: everywhere else
+    # the gate-only jobs run without asking. A failure here runs every one
+    # of them (their condition reads `result != 'success'`), so it can only
+    # ever add runs.
+    name: side jobs the change reaches
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      container: ${{ steps.plan.outputs.container }}
+      opi: ${{ steps.plan.outputs.opi }}
+      toolchains: ${{ steps.plan.outputs.toolchains }}
+      reference-env: ${{ steps.plan.outputs.reference-env }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its base: the diff and HEAD's tree.
+          fetch-depth: 2
+
+      - name: Plan
+        id: plan
+        # The base has no planner (the pull request that adds it): every
+        # job runs.
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" plan --workflow ci.yml --base HEAD^1 --head HEAD
+          else
+            echo "the base commit has no planner: every side job runs"
+            printf '%s\n' container=true opi=true toolchains=true reference-env=true >> "$GITHUB_OUTPUT"
+          fi
+
   container:
     # agent.bash_isolation = "container", driven for real. The fast suite
     # skips the real run where no runtime exists; here Docker and Podman
     # are installed, and DELFIN_CONTAINER_REAL turns a missing runtime or
     # image into a failure instead of a skip. One small image, pulled once.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.container != 'false') }}
     name: container isolation (docker, podman)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -420,7 +507,11 @@ jobs:
     # installed and DELFIN_OPI_REQUIRED=1 turns a skip for a missing OPI into
     # a failure (tests/conftest.py), so the job cannot pass by not having it.
     # No ORCA binary: the tests parse committed fixtures.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.opi != 'false') }}
     name: OPI tests (py3.12, delfin[orca])
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -460,7 +551,11 @@ jobs:
     # env), and DELFIN_TOOLCHAIN_REQUIRED turns a missing toolchain into
     # a failure, so the job cannot pass by not having the tools. Every
     # fixture is dependency-free and runs offline.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.toolchains != 'false') }}
     name: generalist toolchains (node, cargo, go)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -515,7 +610,11 @@ jobs:
           tests/test_generalist_tasks_score_the_end_state.py
 
   reference-env:
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.reference-env != 'false') }}
     name: reference environment (py3.12, numpy 2.2)
     # Pinned: ubuntu-latest became Ubuntu 26.04, which has no CPython
     # 3.12.11 build for actions/setup-python (2026-11-15).
@@ -610,12 +709,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge ref and its first parent (the base): the prior-art
+          # step below compares the two.
+          fetch-depth: 2
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
+
+      - name: Prior art and twin flags of the pull request
+        # A public definition the pull request adds that delfin/ already has,
+        # or a new DELFIN_*/WEDDELL_*/LOOP_* flag that is a twin of an
+        # existing one, fails unless the description names it under
+        # '## Prior art' (or .github/ci/prior-art-allow.txt accepts it).
+        # Needs only pyyaml (the delfin.agent.swarm package imports it); a
+        # step here, not a job, for the runners the organisation shares. The
+        # description and the title reach the script through the environment
+        # only: they are anyone's text. A merge-train batch ("Batch: #a #b")
+        # carries each member's '## Prior art' section in its description.
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pip install -c .github/ci/constraints-ci.txt pyyaml
+          python .github/ci/prior_art_check.py --range "HEAD^1..HEAD"
 
       - name: Install ruff
         run: |
@@ -639,6 +759,18 @@ jobs:
         run: |
           pip install -c .github/ci/constraints-ci.txt pyyaml
           python scripts/claims.py --check
+
+      - name: No licensed program output and no CCDC material in the tree
+        # scripts/license_guard.py over every tracked file of the checked-out
+        # commit (on a pull request the merge with its base, so the files the
+        # change adds are in it). The pre-commit hook runs the same guard on
+        # staged files only where it is installed; this step holds where it
+        # is not. A step here rather than a job: standard library only, under
+        # a minute, and this job also runs on a draft. Exit 1 (a refusal: an
+        # ORCA output, a .gbw/.hess, a CCDC import or data file) fails the
+        # job; single-signature advisories are printed and exit 0.
+        # tests/test_license_guard_runs_on_every_pull_request.py holds the step.
+        run: python scripts/license_guard.py --package
 
   coverage-shard:
     # Nightly and on demand, never on a push. The question it answers --

@@ -237,8 +237,8 @@ def setup_recalc_mode(force_outputs: Optional[Set[Path]] = None):
         return _XTB_GOAT_real(multiplicity, charge, config)
 
     def _crest_wrapper(PAL, solvent, charge, multiplicity, input_file="start.txt",
-                       crest_dir="CREST"):
-        return _CREST_real(PAL, solvent, charge, multiplicity, input_file, crest_dir)
+                       crest_dir="CREST", config=None):
+        return _CREST_real(PAL, solvent, charge, multiplicity, input_file, crest_dir, config)
 
     def _solv_wrapper(input_path, multiplicity, charge, solvent, n_solv, config):
         return _SOLV_real(input_path, multiplicity, charge, solvent, n_solv, config)

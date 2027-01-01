@@ -139,6 +139,11 @@ CCDC_MEDIAN_REF = _ct_table("find_coord_angle_rmsd.CCDC_MEDIAN_REF", CCDC_MEDIAN
 CCDC_P95_REF = _ct_table("find_coord_angle_rmsd.CCDC_P95_REF", CCDC_P95_REF,
                          generator=None, source="CSD-legacy",
                          what="CCDC ALL p95 reference (deg)")
+# WEDDELL_COD_RECAL (family "ml"): the same per-shape p95 (rounded up to 0.5) measured on the COD (slot
+# cod_recal.coord_angle_flag); a shape the COD table lacks keeps its flag (soft/gated check: not limited
+# to looser values).
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402
+PER_SHAPE_FLAG = _CR.recal_dict("coord_angle_flag", "ml", PER_SHAPE_FLAG) or PER_SHAPE_FLAG
 
 
 def _flag_threshold(shape: Optional[str]) -> float:

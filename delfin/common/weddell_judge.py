@@ -25,9 +25,13 @@ the serial run's, frame for frame. What needs every frame together -- the
 isomer count of ``coverage`` -- stays one child over the whole ensemble. A
 geometry that repeats is judged once; with a :class:`JudgeCache` a frame
 judged before is not judged again. A child that gives no answer on a frame
-within its limit (never under 600 s) is stopped, that frame is reported and
-the rest of its chunk goes on in a fresh child; a chunk that fails costs its
-own frames only.
+within its limit (never under 600 s of CPU time -- a child that only waits,
+for a disk or a core, uses none, so the machine's load decides nothing; ten
+times that in wall-clock seconds stops a child blocked for good) is stopped,
+that frame is reported and the rest of its chunk goes on in a fresh child; a
+chunk that fails costs its own frames only. Every frame not judged gets one
+more try at the end, alone in a fresh child with twice the limit; a frame a
+limit still leaves unjudged makes the record carry ``deadline_cut``.
 How many workers: :func:`worker_policy` (at most two, under ``nice``, on a
 cluster login node).
 """
@@ -117,6 +121,21 @@ MAX_SILENT_CHILDREN = 4
 NOT_TRIED = "not judged (the judge stopped answering)"
 #: Seconds a child may take to end after it said it is done.
 DONE_GRACE_SECONDS = 5.0
+#: The idle limit of a child (and its limit to start) counts the CPU seconds
+#: its process tree used since its last word
+#: (:func:`delfin.common.manta_build.process_tree_cpu_seconds`), not seconds
+#: of the wall clock: a child that waits -- for a disk that stalls, for a core
+#: on a loaded machine -- uses none, so whether a frame is judged no longer
+#: depends on the machine's load.  A child that uses no CPU at all for this
+#: many times the limit in wall-clock seconds (blocked in I/O, deadlocked) is
+#: stopped too, and its error says it was this backstop.  Without ``/proc``
+#: the limit is the wall clock, as before.
+WALL_BACKSTOP_FACTOR = 10.0
+#: Seconds between two readings of a child's CPU time.
+CPU_POLL_SECONDS = 1.0
+#: A frame not judged gets one more try at the end of the run, alone in a
+#: fresh child, with this many times the limit.
+RETRY_LIMIT_FACTOR = 2.0
 #: Readings a :class:`JudgeCache` keeps in memory, and on disk, by default.
 CACHE_ENTRIES = 20000
 DISK_CACHE_ENTRIES = 200000
@@ -166,15 +185,21 @@ def best_config() -> str:
     keeps the judge as installed.
 
     Today it is ``best_2026_12``: the judge the MANTA/WEDDELL paper validated
-    (``paper_2026``) plus the three checks after the paper that were measured
+    (``paper_2026``) plus the five checks after the paper that were measured
     better than it on crystal structures and built frames -- the polyhedron of a
     four-coordinate d8/d10 centre against its d-electron count
     (``WEDDELL2_DCOUNT_POLY``), methyl groups read from the SMILES graph
-    (``WEDDELL_METHYL_BY_GRAPH``) and the readings a chemist makes before calling
-    a real structure broken (``WEDDELL2_FALSEALARM2``) -- and two switches that leave every crystal
+    (``WEDDELL_METHYL_BY_GRAPH``), the readings a chemist makes before calling
+    a real structure broken (``WEDDELL2_FALSEALARM2``), the pyramidality ceiling of a
+    nitrogen from its chemical class (``WEDDELL2_SP2N``) and the detectors' embedded
+    statistics read from the shipped COD table (``WEDDELL_COD_RECAL``) -- and three switches that leave every crystal
     finding as it is: one bond graph per frame shared by the checks
-    (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster) and plane fits that do
-    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``).
+    (``WEDDELL2_FAST_PREFILTER``, same verdicts, faster), plane fits that do
+    not depend on the frame's orientation (``WEDDELL2_ORIENT_INVARIANT``), and the per-coordinate
+    COD crystal likelihood (``WEDDELL2_COD_LIKELIHOOD``, the shipped COD table), a score that orders
+    SORT FRAMES and the funnel after the hard verdict and changes no verdict; and
+    the stereo check reading a frame through its bond graph instead of its file
+    order (``WEDDELL_STEREO_GRAPHMAP``, measured better on crystal structures).
     ``default`` leaves most of its checks off,
     only so that an unconfigured run stays byte-identical to the historical
     defaults; on the shipped examples ``paper_2026`` finds defects ``default``
@@ -336,6 +361,8 @@ def compact_record(raw: Dict[str, Any], mode: str, symbols: Sequence[str] = (),
         "findings": findings,
         "isomers": _isomer_axis(raw.get("group_theoretic")),
     }
+    if "cod_coord_score" in raw:             # only with WEDDELL2_COD_LIKELIHOOD=1 (full_verdict)
+        out["cod_coord_score"] = raw["cod_coord_score"]
     if max_findings is not None and len(findings) > max_findings:
         out["findings"] = findings[:max(0, int(max_findings))]
         out["findings_not_shown"] = len(findings) - len(out["findings"])
@@ -441,7 +468,7 @@ def worker_policy(n_frames: int, requested: Optional[int] = None,
 
 
 def frame_timeout(seconds_per_frame: Optional[float] = None) -> float:
-    """How long a child may go without an answer before its frame counts as stuck."""
+    """CPU seconds a child may use without an answer before its frame counts as stuck."""
     per = SECONDS_PER_FRAME if seconds_per_frame is None else float(seconds_per_frame)
     return max(float(DEFAULT_TIMEOUT), CHUNK_BASE_SECONDS + per)
 
@@ -608,7 +635,9 @@ _JUDGE_TREES = ("weddell", "manta", "fffree")
 _JUDGE_FILES = ("__init__.py", "smiles_converter.py", "common/__init__.py",
                 "common/units.py", "common/weddell_judge.py", "common/logging.py",
                 "common/banners.py", "common/progress_display.py",
-                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py")
+                "crystaltables/__init__.py", "crystaltables/_embedded_slots.py",
+                "crystaltables/cod_coord_build.py", "opi_environ.py", "common/paths.py",
+                "common/control_chars.py")
 #: The libraries whose version counts.
 _JUDGE_LIBRARIES = ("rdkit", "numpy", "scipy", "molbar", "networkx")
 _IMPORT_RE = re.compile(r"^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n#;]+)"
@@ -783,9 +812,14 @@ class _Stuck(str):
     """The error of a child stopped because it gave no answer in time.
 
     ``at_startup``: it had not even imported the judge, so no frame is to blame.
+    ``limit``: the clock that stopped it -- ``cpu`` (it used the limit in CPU
+    time without a word: a real hang), ``wall_backstop`` (it used no CPU for
+    :data:`WALL_BACKSTOP_FACTOR` times the limit: blocked or deadlocked) or
+    ``wall`` (no ``/proc`` to read CPU time from).
     """
 
     at_startup = False
+    limit = "cpu"
 
 
 class _EitherStop:
@@ -796,6 +830,18 @@ class _EitherStop:
 
     def is_set(self) -> bool:
         return any(event.is_set() for event in self.events)
+
+
+def _stuck_text(limit: str, idle: float, *, started: bool) -> str:
+    """The error of a child the idle limit stopped (``_Stuck.limit`` *limit*)."""
+    what = "gave no answer on this frame for" if started else "did not start within"
+    if limit == "cpu":
+        return f"the judge {what} {idle:g} s of CPU time and was stopped"
+    if limit == "wall_backstop":
+        return (f"the judge {what} {idle * WALL_BACKSTOP_FACTOR:g} s while using less "
+                f"than {idle:g} s of CPU time (blocked or deadlocked) and was stopped "
+                "by the wall-clock backstop")
+    return f"the judge {what} {idle:g} s and was stopped"
 
 
 def _child_command() -> List[str]:
@@ -813,14 +859,16 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
     The child says when it has imported the judge, then writes each answer
     as soon as it has it; *on_answer* hears the count so far. The child and
     everything it started are stopped at the time limit *timeout* (the whole
-    run), after *idle* seconds without an answer -- or, before it said it
-    started, without that word (the error is then a :class:`_Stuck`, marked
-    ``at_startup``) --, when *cancel* is set or when this thread is
-    interrupted; the answers it had already written still come back, with
-    the error. A child that said it is done but does not end is stopped after
-    :data:`DONE_GRACE_SECONDS`.
+    run, wall clock), after *idle* seconds of CPU time without an answer --
+    or, before it said it started, without that word (the error is then a
+    :class:`_Stuck`, marked ``at_startup``) --, after :data:`WALL_BACKSTOP_FACTOR`
+    times *idle* wall-clock seconds without a word whatever CPU it used (the
+    backstop for a child blocked in I/O or deadlocked), when *cancel* is set
+    or when this thread is interrupted; the answers it had already written
+    still come back, with the error. A child that said it is done but does
+    not end is stopped after :data:`DONE_GRACE_SECONDS`.
     """
-    from delfin.common.manta_build import kill_process_group
+    from delfin.common.manta_build import kill_process_group, process_tree_cpu_seconds
     proc = subprocess.Popen(
         _child_command(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -880,11 +928,30 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
     except OSError:
         pass                                   # the child ended early; said below
     start = last = time.monotonic()
+    # The idle limit's clock: the CPU time of the child's process tree since
+    # its last word (WALL_BACKSTOP_FACTOR); None without /proc -> wall clock.
+    cpu_now = cpu_at_last = process_tree_cpu_seconds(proc.pid) if idle is not None else None
+    cpu_read_at = start
     done_at: Optional[float] = None
+
+    def _idle_over(now: float) -> str:
+        """Which clock ran out of the idle limit (``_Stuck.limit``), or ''."""
+        if cpu_now is None or cpu_at_last is None:
+            return "wall" if now - last >= float(idle) else ""
+        if cpu_now - cpu_at_last >= float(idle):
+            return "cpu"
+        if now - last >= float(idle) * WALL_BACKSTOP_FACTOR:
+            return "wall_backstop"
+        return ""
+
     try:
         while True:
             now = time.monotonic()
             wait = 0.2
+            if cpu_now is not None and now - cpu_read_at >= CPU_POLL_SECONDS:
+                cpu_read_at = now
+                cpu_now = max(cpu_now, process_tree_cpu_seconds(proc.pid) or 0.0)
+            over = _idle_over(now) if idle is not None and not finished[0] else ""
             if finished[0]:
                 # Every answer is in: end of file is a formality, not worth a limit.
                 done_at = now if done_at is None else done_at
@@ -897,18 +964,16 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
             elif timeout is not None and now - start >= float(timeout):
                 _stop_and_drain()
                 return answers, f"the judge was stopped after {timeout:g} s"
-            elif idle is not None and now - last >= float(idle):
+            elif over:
                 _stop_and_drain()
-                if not ready[0]:
-                    stuck = _Stuck(f"the judge did not start within {idle:g} s and was stopped")
-                    stuck.at_startup = True
-                    return answers, stuck
-                return answers, _Stuck(f"the judge gave no answer on this frame for "
-                                       f"{idle:g} s and was stopped")
+                stuck = _Stuck(_stuck_text(over, float(idle), started=ready[0]))
+                stuck.limit = over
+                stuck.at_startup = not ready[0]
+                return answers, stuck
             else:
                 if timeout is not None:
                     wait = min(wait, float(timeout) - (now - start))
-                if idle is not None:
+                if idle is not None and cpu_now is None:
                     wait = min(wait, float(idle) - (now - last))
             try:
                 line = lines.get(timeout=max(0.01, wait))
@@ -920,6 +985,9 @@ def _run_judge_child(request: Dict[str, Any], env: Dict[str, str],
             _take(line)
             if (len(answers), ready[0]) != before:
                 last = time.monotonic()     # the idle limit counts from the last word
+                if cpu_now is not None:
+                    cpu_at_last = cpu_now = max(cpu_now, process_tree_cpu_seconds(proc.pid) or 0.0)
+                    cpu_read_at = last
     except BaseException:
         # Ctrl-C or anything else: the child is in a session of its own and
         # would judge on, unseen, after this process has gone.
@@ -1099,6 +1167,12 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
     copies = collections.Counter(keys)
     readings: Dict[str, Dict[str, Any]] = {}
     failed: Dict[str, str] = {}
+    # Frames a limit, not the frame, left unjudged (deadline_cut): the clock
+    # that stopped the child on them (_Stuck.limit), or "not_started".
+    at_limit: Dict[str, str] = {}
+    # Frames the wall-clock backstop stopped a child on, at either try.
+    backstopped: set = set()
+    retried: List[str] = []
     if cache is not None:
         for key in first_of:
             hit = cache.get(_reading_cache_key(fingerprint, "full", geometry[first_of[key]]))
@@ -1159,6 +1233,8 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                     if gave_up.is_set() or cancel.is_set():
                         rest = NOT_TRIED if gave_up.is_set() else STOPPED
                         lost.update({key: rest for key in chunk[pos:]})
+                        if rest == NOT_TRIED:
+                            at_limit.update({key: "not_started" for key in chunk[pos:]})
                         break
                     part = chunk[pos:pos + 1] if one_by_one else chunk[pos:]
                     base = pos
@@ -1195,6 +1271,9 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                             # (An answer that came in late, while the child was
                             # being stopped, already moved pos past it.)
                             lost[chunk[pos]] = str(error)
+                            at_limit[chunk[pos]] = error.limit
+                            if error.limit == "wall_backstop":
+                                backstopped.add(chunk[pos])
                             pos += 1
                             _tick_to(pos)
                         continue
@@ -1228,6 +1307,74 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                     raise
                 finally:
                     pool.shutdown(wait=True)
+
+            # One more try for every frame not judged (a stop on request
+            # aside): alone, in a fresh child, with RETRY_LIMIT_FACTOR times the
+            # limit.  A frame that failed because of the moment it was judged
+            # at -- a disk that stalled, a child that broke -- is judged now; one
+            # that fails again keeps its error and says it was tried twice.
+            # After MAX_SILENT_CHILDREN retry children that do not start, the
+            # frames not yet retried keep their first error.
+            where = {key: (got, lost) for chunk, got, lost in outcomes for key in chunk}
+            again = [key for chunk, got, lost in outcomes for key in chunk
+                     if key not in got and lost.get(key) != STOPPED]
+            retry_silent = [0]
+            retry_gave_up = threading.Event()
+            retry_idle = None if idle is None else idle * RETRY_LIMIT_FACTOR
+            retry_timeout = None if timeout is None else timeout * RETRY_LIMIT_FACTOR
+
+            def _retry_one(key: str) -> None:
+                got, lost = where[key]
+                if cancel.is_set() or retry_gave_up.is_set():
+                    return
+                retried.append(key)
+                request = {"mode": "full", "smiles": token, "files": [paths[key]],
+                           "nice": policy["nice"]}
+                try:
+                    answers, error = _run_judge_child(request, env, retry_timeout,
+                                                      cancel=cancel, idle=retry_idle)
+                    answers = list(answers or [])[:1]
+                except Exception:                      # noqa: BLE001 - first error stays
+                    return
+                if answers:
+                    got[key] = answers[0]
+                    lost.pop(key, None)
+                    at_limit.pop(key, None)
+                    return
+                if error == STOPPED:
+                    lost[key] = STOPPED
+                    at_limit.pop(key, None)
+                    return
+                if isinstance(error, _Stuck) and error.at_startup:
+                    # The retry child did not even start: it says nothing about
+                    # the frame, which keeps its first error.
+                    with silent_lock:
+                        retry_silent[0] += 1
+                        if retry_silent[0] >= MAX_SILENT_CHILDREN:
+                            retry_gave_up.set()
+                    return
+                lost[key] = (f"{error or 'the judge gave no answer for this frame'}; "
+                             f"tried twice, the second time alone with "
+                             f"{RETRY_LIMIT_FACTOR:g} times the limit")
+                if isinstance(error, _Stuck):
+                    at_limit[key] = error.limit
+                    if error.limit == "wall_backstop":
+                        backstopped.add(key)
+                else:
+                    at_limit.pop(key, None)
+
+            if again and not cancel.is_set():
+                if len(again) == 1:
+                    _retry_one(again[0])
+                else:
+                    pool = ThreadPoolExecutor(max_workers=max(1, min(n_workers, len(again))))
+                    try:
+                        list(pool.map(_retry_one, again))
+                    except BaseException:
+                        cancel.set()
+                        raise
+                    finally:
+                        pool.shutdown(wait=True)
         for chunk, got, lost in outcomes:
             for key in chunk:
                 if key in got:
@@ -1249,12 +1396,47 @@ def _judge_frames(record, chosen, smiles, env, *, timeout, cache, fingerprint, c
                "were never tried")
     else:
         why = next(iter(failed.values()), "")
+    retry_notes: List[str] = []
+    if retried:
+        n_again = sum(copies[key] for key in retried)
+        n_saved = sum(copies[key] for key in retried if key not in failed)
+        retry_notes.append(
+            f"{n_again} frame(s) not judged at first were tried once more, each alone in a "
+            f"fresh child with {RETRY_LIMIT_FACTOR:g} times the limit: {n_saved} judged then")
+    if backstopped:
+        retry_notes.append(
+            f"{sum(copies[key] for key in backstopped)} frame(s): a judge child gave no "
+            f"answer for {WALL_BACKSTOP_FACTOR:g} times the limit in wall-clock seconds while "
+            "using less CPU time than the limit (blocked in I/O or deadlocked); the "
+            "wall-clock backstop stopped it")
+    # A limit, not the frame, left these unjudged, after the retry: the ones a
+    # child hung on until it was stopped, and the ones never tried because the
+    # judge processes did not start.  Only a run with such frames carries the
+    # key (deadline_cut, the schema of the builders' time-limit cuts).
+    n_cut = sum(copies[key] for key in failed if key in at_limit or failed[key] == NOT_TRIED)
+    if n_cut:
+        limit_s = frame_timeout(seconds_per_frame)
+        record["deadline_cut"] = {
+            "unit": "frames", "deadline_s": int(limit_s),
+            "frames_judged": len(chosen) - n_failed,
+            "frames_not_judged_at_time_limit": n_cut,
+            "frames_total": len(chosen),
+            # What this limit counts and what the retry was given.
+            "clock": ("wall" if any(at_limit.get(key) == "wall" for key in failed)
+                      else "cpu_time"),
+            "retry_deadline_s": int(limit_s * RETRY_LIMIT_FACTOR),
+            "wall_backstop_s": int(limit_s * WALL_BACKSTOP_FACTOR),
+            "frames_stopped_by_wall_backstop": sum(
+                copies[key] for key in failed if at_limit.get(key) == "wall_backstop"),
+        }
     if failed and not readings:
         record["error"] = (f"no frame was judged: {why}" if stopped_answering
                            else next(iter(failed.values())))
+        record["notes"].extend(retry_notes)
         return record
     if failed:
         record["notes"].append(f"{n_failed} of {len(chosen)} frames were not judged: {why}")
+    record["notes"].extend(retry_notes)
     # w33 hook: the frame's why-summary, behind WEDDELL2_EXPLAIN (bench/explain).
     from delfin.weddell.bench.explain import explain_enabled, why_summary
     explain_on = explain_enabled()

@@ -578,6 +578,10 @@ def _parse_override_step_list(raw_steps) -> list[int]:
         return []
     if isinstance(raw_steps, int):
         return [raw_steps] if raw_steps > 0 else []
+    if isinstance(raw_steps, (list, tuple, set)):
+        # The validated run config carries the lists as lists (['1', '2']);
+        # their text form "['1', '2']" would parse as no step at all.
+        raw_steps = ",".join(str(x) for x in raw_steps)
     tokens = str(raw_steps).replace(";", ",").split(",")
     result: list[int] = []
     for tok in tokens:
@@ -600,6 +604,10 @@ def _invalidate_stage_files(base_name: str, workspace_root: Path) -> None:
     force set, not because its output is missing, and deleting a finished
     ``.out`` is what left junk in its place whenever the rerun failed. The
     recalc wrapper moves it aside and restores it unless the rerun is complete.
+    The run's ``minimum_flags.json`` goes with the inputs: the rerun rebuilds
+    the record from its own results (``delfin/workflows/engine/verified_minimum.py``),
+    so no stage inherits a note from a run whose inputs are gone -- stale
+    flags never survive into a rerun's first stage.
     """
     for suffix in (".inp", ".inp.fprint"):
         path = workspace_root / f"{base_name}{suffix}"
@@ -609,6 +617,32 @@ def _invalidate_stage_files(base_name: str, workspace_root: Path) -> None:
                 logger.info("[recalc] Removed downstream %s (override cascade)", path.name)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[recalc] Could not remove %s: %s", path.name, exc)
+    record = workspace_root / "minimum_flags.json"
+    if record.exists():
+        try:
+            record.unlink()
+            logger.info("[recalc] Removed minimum_flags.json (override cascade: "
+                        "the rerun rebuilds the record)")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[recalc] Could not remove minimum_flags.json: %s", exc)
+
+
+def _write_occuper_or_classic_failure_line(workspace_root: Path, failed_desc: str) -> None:
+    """One line in DELFIN.txt naming why the run had no result.
+
+    A classic ORCA job that failed (or an OCCUPIER stage without a finished
+    FoB) leaves nothing to report; without this line the report of the run
+    reads as a finished one.
+    """
+    line = f"Run failed: no result; first error: {failed_desc}"
+    logger.error(line)
+    target = Path(workspace_root) / "DELFIN.txt"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError as exc:  # noqa: BLE001 - the report is written, not the failure
+        logger.warning("Could not write failure line to DELFIN.txt: %s", exc)
 
 
 def _parse_occupier_overrides(raw_tokens: list[str]) -> dict[str, int]:
@@ -1692,6 +1726,18 @@ def main(argv: list[str] | None = None) -> int:
         from delfin.provenance_record import main as _provenance_main
 
         return _provenance_main(arg_list[1:])
+    if arg_list and arg_list[0] == "repro":
+        # One reproducibility bundle per result: export / run / scan
+        # (delfin/repro_bundle.py).
+        from delfin.repro_bundle import main as _repro_main
+
+        return _repro_main(arg_list[1:])
+    if arg_list[:2] == ["weddell", "pick"]:
+        # The frames of an ensemble that satisfy every condition of --where, in
+        # fine order (the frame query, delfin/weddell/pick.py).
+        from delfin.cli_weddell_pick import main as _weddell_pick_main
+
+        return int(_weddell_pick_main(arg_list[2:]) or 0)
     if arg_list[:2] == ["weddell", "judge"]:
         # Every frame of an ensemble, judged in parallel with progress on stderr
         # (the dashboard's SORT FRAMES wrapper, delfin/common/weddell_judge.py).
@@ -2330,7 +2376,28 @@ def main(argv: list[str] | None = None) -> int:
     
         # ------------------- classic --------------------
         if method_token == "classic":
-            run_classic_phase(pipeline_ctx)
+            classic_outcome = run_classic_phase(pipeline_ctx)
+            classic_result = classic_outcome.get("result") if isinstance(classic_outcome, dict) else None
+            failed_jobs = getattr(classic_result, "failed", None) or {}
+            # Item (3) is about a classic run whose SINGLE ORCA job failed: the
+            # main result is then gone and the run must exit non-zero. The
+            # gate fires on any failed scheduler job except the auxiliary ESD
+            # side-jobs (esd_*), because the scheduler also injects
+            # 'scheduler_error' itself when the whole scheduler crashes
+            # (engine/classic.py) — that must not exit 0 either. The main
+            # job is 'classic_initial'.
+            main_failed = {
+                job_id: reason
+                for job_id, reason in failed_jobs.items()
+                if not job_id.startswith("esd_")
+            }
+            if main_failed:
+                failed_desc = ", ".join(
+                    f"{job_id} ({reason})" for job_id, reason in main_failed.items()
+                )
+                logger.error("ORCA job failed: %s", failed_desc)
+                _write_occuper_or_classic_failure_line(workspace_root, failed_desc)
+                return _finalize(1)
     
     
         # ------------------- manually --------------------

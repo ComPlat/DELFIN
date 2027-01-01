@@ -154,16 +154,22 @@ class _HostSlot:
         return False
 
 
-def _fallback_fetch(url: str, *, timeout_s: int = 30) -> bytes:
+def _fallback_fetch(url: str, *, timeout_s: "float | None" = None,
+                    headers: "dict | None" = None) -> bytes:
     """Body bytes from web_tools' guarded stack (the pre-hook path).
 
     Used only while the operator has not yet built the public
-    ``web_tools.fetch_json`` hook; same deny-list, same opener.
+    ``web_tools.fetch_json`` hook; same deny-list, same opener. With no
+    explicit timeout it waits ``web_tools._DEFAULT_TIMEOUT_S`` — the one
+    generic-web default, read at call time so the owner stays the single
+    place that value lives.
     """
+    if timeout_s is None:
+        timeout_s = float(web_tools._DEFAULT_TIMEOUT_S)
     why = web_tools._check_url(url)
     if why:
         raise ValueError(f"refused to send this request: {why}")
-    body, _ctype = web_tools._fetch_bytes(url, timeout_s)
+    body, _ctype = web_tools._fetch_bytes(url, timeout_s, headers=headers)
     return body
 
 
@@ -174,21 +180,41 @@ def _fallback_fetch(url: str, *, timeout_s: int = 30) -> bytes:
 _GUARDED_FETCH = getattr(web_tools, "fetch_json", None) or _fallback_fetch
 
 
-def fetch_json(url: str, *, timeout_s: int = 30) -> dict:
+def _default_timeout_s() -> float:
+    """The one default timeout: web_tools' generic-web value, read live."""
+    return float(web_tools._DEFAULT_TIMEOUT_S)
+
+
+def fetch_json(url: str, *, timeout_s: "float | None" = None,
+               headers: "dict | None" = None) -> dict:
     """GET ``url`` through the guarded stack and parse the JSON.
+
+    With no explicit ``timeout_s`` the call waits
+    ``web_tools._DEFAULT_TIMEOUT_S`` — the one generic-web default, the
+    same value :func:`fetch_bytes` waits by default (they used to disagree,
+    30 s and 15 s). ``headers`` are added to the request for a service that
+    wants one (an ``Accept`` line, an optional API key); it travels in a
+    header, never in a URL.
 
     Raises ValueError with a clear message on a non-JSON body (a
     challenge page must never come back as an empty record).
     """
+    timeout_s = _default_timeout_s() if timeout_s is None else float(timeout_s)
     parsed = urllib.parse.urlsplit(url)
     host = parsed.hostname or ""
     why = web_tools._check_url(url)
     if why:
         raise ValueError(f"refused to ask {host!r}: {why}")
+    kwargs = {"timeout_s": timeout_s}
+    if headers:
+        # Only forwarded when set: the hook (and every recorded double of
+        # it) is asked with the timeout alone, and a bare None must not
+        # turn a working call into a TypeError.
+        kwargs["headers"] = headers
     try:
         with _HostSlot(host, timeout_s):
             _rate_limit(host)
-            data = _GUARDED_FETCH(url, timeout_s=timeout_s)
+            data = _GUARDED_FETCH(url, **kwargs)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise
@@ -205,17 +231,27 @@ def fetch_json(url: str, *, timeout_s: int = 30) -> dict:
         raise ValueError(f"{host} answered with non-JSON body: {exc}") from exc
 
 
-def fetch_bytes(url: str, *, timeout_s: float = 15,
-                headers: "dict | None" = None) -> bytes:
+class ReplyTooLarge(ValueError):
+    """The service answered with more than the caller's byte cap."""
+
+
+def fetch_bytes(url: str, *, timeout_s: "float | None" = None,
+                headers: "dict | None" = None,
+                max_bytes: "int | None" = None) -> bytes:
     """GET ``url`` through web_tools' guarded stack; the raw body.
 
     The same deny-list, SSRF checks, per-host rate limit and connection
     cap as :func:`fetch_json`, for the services that answer in another
     format (arXiv's Atom) or need a request header (an optional API key
-    travels in a header, never in a URL). An HTTP error is re-raised as
+    travels in a header, never in a URL). With no explicit ``timeout_s``
+    the same :func:`_default_timeout_s` applies as for fetch_json — one
+    default, not one per function. An HTTP error is re-raised as
     ``urllib.error.HTTPError`` so a caller can tell 404 from 429; a body
-    larger than web_tools' cap is an error, never a silently cut record.
+    larger than the cap is :class:`ReplyTooLarge`, never a silently cut
+    record. The cap is web_tools' page cap unless ``max_bytes`` names a
+    larger one (an API listing that outgrows a page).
     """
+    timeout_s = _default_timeout_s() if timeout_s is None else float(timeout_s)
     parsed = urllib.parse.urlsplit(url)
     host = parsed.hostname or ""
     why = web_tools._check_url(url)
@@ -223,11 +259,15 @@ def fetch_bytes(url: str, *, timeout_s: float = 15,
         raise ValueError(f"refused to ask {host!r}: {why}")
     with _HostSlot(host, timeout_s):
         _rate_limit(host)
-        got = web_tools._fetch_bytes(url, timeout_s, headers=headers)
+        if max_bytes is None:
+            got = web_tools._fetch_bytes(url, timeout_s, headers=headers)
+        else:
+            got = web_tools._fetch_bytes(url, timeout_s, headers=headers,
+                                         max_bytes=max_bytes)
+    cap = web_tools._MAX_BYTES if max_bytes is None else int(max_bytes)
     body = got[0]
-    if len(body) > web_tools._MAX_BYTES:
-        raise ValueError(f"{host} answered with more than "
-                         f"{web_tools._MAX_BYTES} bytes")
+    if len(body) > cap:
+        raise ReplyTooLarge(f"{host} answered with more than {cap} bytes")
     return body
 
 
@@ -403,7 +443,10 @@ def _pubchem_lookup(route: str, value: str) -> dict:
     path = urllib.parse.quote(value, safe="")
     url = (f"https://{_PUBCHEM_HOST}/rest/pug/compound/{route}/{path}"
            f"/property/{_PUBCHEM_PROPS}/JSON")
-    key = "pubchem:" + route + ":" + value.lower()
+    # A SMILES is case-sensitive (c aromatic, C aliphatic), so it keys on
+    # its exact spelling; names and InChIKeys are case-insensitive.
+    ident = value if route == "smiles" else value.lower()
+    key = "pubchem:" + route + ":" + ident
     hit = _cached(key)
     if hit is not None:
         return dict(hit)
@@ -424,24 +467,130 @@ def _pubchem_lookup(route: str, value: str) -> dict:
     return dict(rec)
 
 
+#: Every character a SMILES written for PubChem is made of: a bracket atom,
+#: a ring closure, the organic-subset element symbols and the bond/branch or
+#: stereo marks.  A tokenizer over this alphabet is the fallback when no
+#: SMILES parser is installed (the agent can be installed without chemistry).
+_SMILES_TOKEN_RE = re.compile(
+    r"\[[^\[\]]*\]"            # bracket atom: element, charge, isotope, class
+    r"|%\d\d"                  # two-digit ring closure
+    r"|\d"                     # ring closure
+    r"|Br|Cl"                  # the two-letter organic subset
+    r"|[BCNOPSFIbcnops]"       # one-letter organic subset (lower = aromatic)
+    r"|[=#$:.()\-@/\\~*]")     # bond, branch, stereo, dummy atom
+#: SMILES syntax marks a chemical name does not carry (the old character
+#: class): kept only for a string the parser read and refused -- an open ring
+#: is still SMILES syntax, never a name.
+_SMILES_MARK_RE = re.compile(r"[=\[\]()#/\\@]")
+_AROMATIC = frozenset("bcnops")
+
+
+def _smiles_tokens(text: str) -> Optional[list]:
+    """The SMILES tokens covering *text* exactly, or None."""
+    tokens, pos = [], 0
+    for m in _SMILES_TOKEN_RE.finditer(text):
+        if m.start() != pos:
+            return None
+        tokens.append(m.group(0))
+        pos = m.end()
+    if not tokens or pos != len(text):
+        return None
+    return tokens
+
+
+def _smiles_grammar(text: str) -> bool:
+    """Whether *text* has SMILES grammar (no parser needed).
+
+    Only reached when RDKit is not installed and *text* carries no SMILES
+    syntax mark: a text with ``(``, ``)``, ``=`` or another mark already
+    took the broken-SMILES branch of :func:`_is_smiles_identifier` (or
+    failed it and then failed to tokenize).  So the tokens here are atoms
+    and ring labels only: they must cover the whole string, ring labels
+    must pair, there must be an atom, and an aromatic letter needs a ring
+    (an unringed ``o`` is a name's letter, not a molecule's: ``Co``,
+    ``In``, ``Sn`` are element names).
+    """
+    tokens = _smiles_tokens(text)
+    if tokens is None:
+        return False
+    open_rings, rings, atoms, aromatic = set(), 0, 0, False
+    for tok in tokens:
+        if tok.isdigit() or tok.startswith("%"):
+            rings += 1
+            if tok in open_rings:
+                open_rings.discard(tok)
+            else:
+                open_rings.add(tok)
+        elif tok in _AROMATIC:
+            aromatic = True
+            atoms += 1
+        elif tok.startswith("[") or tok.isalpha():
+            atoms += 1
+    if open_rings or not atoms:
+        return False
+    return not aromatic or rings > 0
+
+
+def _is_smiles_identifier(text: str) -> bool:
+    """Whether *text* is a SMILES identifier -- grammar, not punctuation.
+
+    RDKit is the parser DELFIN already decides molecules with
+    (``search_sources._parses_as_molecule``, reused here).  A string RDKit
+    reads is a SMILES.  A string RDKit read and refused keeps the smiles
+    route only when it carries SMILES syntax marks and tokenizes as SMILES
+    (an open ring is a broken SMILES, not a compound name); a name never
+    tokenizes.  Without RDKit installed the token grammar decides.
+    """
+    if not text or any(ch.isspace() for ch in text):
+        return False                    # no SMILES carries whitespace
+    from .search_sources import _parses_as_molecule
+    if _parses_as_molecule(text):
+        return True
+    if _SMILES_MARK_RE.search(text) and _smiles_tokens(text):
+        # A parser read it and refused: an open ring is broken SMILES
+        # syntax, not a compound name.  Identical with or without RDKit.
+        return True
+    try:
+        import rdkit  # noqa: F401  -- a parser installed at all?
+    except ImportError:
+        return _smiles_grammar(text)
+    return False
+
+
 def lookup_compound(value: str) -> dict:
     """Look a compound up in PubChem by name, SMILES or InChIKey.
 
     The three identifier kinds are separate PUG-REST routes
     (``/compound/name``, ``/compound/smiles``, ``/compound/inchikey``);
-    the route is chosen from the identifier's shape, and a SMILES is
-    percent-quoted, never sent raw.
+    the route is chosen from the identifier's grammar (a SMILES is parsed,
+    never guessed from punctuation), and a SMILES is percent-quoted, never
+    sent raw. A SMILES made only of upper-case element letters (``CO``,
+    ``NBS``) is tried as a name first and as a SMILES when no name matches.
     """
     text = str(value or "").strip()
     if not text:
         return {"status": "invalid_input", "error": "empty identifier"}
     if _INCHIKEY_RE.match(text):
         return _pubchem_lookup("inchikey", text)
-    # A SMILES carries bond/stereo/ring marks a bare name never has:
-    # slashes, brackets, parentheses, ring closures, chirality.
-    if re.search(r"[=\[\]()#/\\@]", text):
+    if _is_smiles_identifier(text):
+        if _reads_as_a_name_too(text):
+            # "CO", "NO", "NBS", "BOP": valid SMILES letters, but also a
+            # formula or an abbreviation. The name route answers for what
+            # a chemist means (carbon monoxide, not methanol); a string
+            # PubChem knows by no name (CCO, CCN) falls back to SMILES.
+            got = _pubchem_lookup("name", text)
+            if got.get("status") != "not_found":
+                return got
         return _pubchem_lookup("smiles", text)
     return _pubchem_lookup("name", text)
+
+
+def _reads_as_a_name_too(text: str) -> bool:
+    """A SMILES with no syntax mark, no ring label and no aromatic atom --
+    only upper-case element letters -- is also a formula or abbreviation."""
+    return (not _SMILES_MARK_RE.search(text)
+            and not any(ch.isdigit() or ch == "%" for ch in text)
+            and not any(ch in _AROMATIC for ch in text))
 
 
 # --- OpenAlex: scholarly search ------------------------------------------------
