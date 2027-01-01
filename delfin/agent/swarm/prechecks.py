@@ -43,6 +43,8 @@ from __future__ import annotations
 import ast
 import re
 
+from .precheck_fixtures import CLASSES as FIXTURE_CLASSES, fixture_findings
+
 #: Which classes block a landing. A class downgraded to a note is still
 #: reported in ``result["prechecks"]`` with ``blocking`` False, never dropped.
 #: ``base-import`` is a note: the land check itself decides such a file --
@@ -50,7 +52,7 @@ import re
 #: the base (``land_base.absent_on_base``), and before that it was reported
 #: NOT MEASURED -- so the early hint must not refuse the landing a second time.
 BLOCKING = {"stale-pin": True, "git-identity": True, "base-import": False,
-            "path-compare": False}
+            "path-compare": False, **FIXTURE_CLASSES}
 
 #: Spellings that give a scratch repository an identity.
 _IDENTITY = re.compile(r"user\.name|user\.email|GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL)"
@@ -76,7 +78,8 @@ def run(wt, base: str, rev: str = "HEAD") -> list[dict]:
     out = (stale_pins(wt, base, rev, changed)
            + missing_identity(wt, base, rev, changed)
            + base_imports(wt, base, rev)
-           + unnormalised_compares(wt, base, rev, changed))
+           + unnormalised_compares(wt, base, rev, changed)
+           + fixture_findings(wt, base, rev, changed))
     for f in out:
         f["blocking"] = BLOCKING[f["cls"]]
     return sorted(out, key=lambda f: (f["file"], f["line"], f["cls"]))
