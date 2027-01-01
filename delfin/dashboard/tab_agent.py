@@ -22,6 +22,7 @@ from delfin.agent import pricing as _pricing
 # The turn composition shared with the terminal paths; stdlib-only at import.
 from delfin.agent import turn_context
 from delfin.agent.harness_rows import HarnessText
+from delfin.common.paths import is_within
 # The chat's stylesheet; also read as tab_agent._AGENT_CSS by other pages.
 from delfin.dashboard.agent_tab.style import _AGENT_CSS  # noqa: F401
 from delfin.dashboard.chat_markdown import render as _render_markdown
@@ -3813,11 +3814,9 @@ def _command_tier(cmd: str) -> int:
         if len(_ui_sub) >= 2 and _ui_sub[1] in ("show", "options"):
             return 0
         if len(_ui_sub) >= 2 and _ui_sub[1] == "click":
-            # Clicking submit/recalc/transfer buttons = Tier 3
-            _btn = _ui_sub[0] if _ui_sub else ""
-            if any(k in _btn for k in ("submit", "recalc", "ssh", "archive", "transfer", "cancel", "override")):
-                return 3
-            return 2  # other button clicks = Tier 2
+            # Per-alias risk table (delfin.dashboard.ui_click_policy).
+            from delfin.dashboard.ui_click_policy import click_tier
+            return click_tier(_ui_sub[0])
         if len(_ui_sub) >= 2 and _ui_sub[1] in ("value", "replace"):
             return 2
         return 1  # style, text, visible, width, height, disabled
@@ -7610,17 +7609,11 @@ def create_tab(ctx):
 
     # Widgets that require user confirmation before the agent can click them.
     # The agent CAN click these, but only after the user confirms.
-    _CONFIRM_WIDGETS = frozenset({
-        "calc-delete-btn", "remote-delete-btn",
-        "submit-btn",              # submits real job
-        "orca-submit-btn",         # submits real ORCA job
-        "calc-recalc-btn",         # triggers recalculation
-        "calc-submit-recalc-btn",  # submits recalc
-    })
+    # Both sets come from the per-alias table in ui_click_policy.
+    from delfin.dashboard import ui_click_policy as _ui_policy
+    _CONFIRM_WIDGETS = _ui_policy.confirm_aliases()
     # Hard-blocked: agent can NEVER click these, even with confirmation
-    _BLOCKED_WIDGETS = frozenset({
-        "calc-delete-btn", "remote-delete-btn",
-    })
+    _BLOCKED_WIDGETS = _ui_policy.blocked_aliases()
 
     def _build_full_widget_registry() -> dict[str, widgets.Widget]:
         """Build the registry including widgets from all dashboard tabs.
@@ -15540,30 +15533,18 @@ def create_tab(ctx):
                     f"Available: {', '.join(sorted(_all_w))}"
                 )
                 return True
+            # The Perms/Mode selectors are the person's; Send must not
+            # carry a command only the person may run.
+            _ui_refused = _ui_policy.refusal(
+                _ui_wname, _ui_prop, input_textarea.value, _slash_is_user_only)
+            if _ui_refused:
+                _append_system_message(_ui_refused)
+                return True
 
             # show — display current properties
             if _ui_prop == "show":
-                _props = []
-                if hasattr(_ui_w, "value"):
-                    v = str(_ui_w.value)
-                    _props.append(f"value: {v[:200]}{'...' if len(v) > 200 else ''}")
-                if hasattr(_ui_w, "description"):
-                    _props.append(f"text: {_ui_w.description}")
-                if hasattr(_ui_w, "button_style"):
-                    _props.append(f"style: {_ui_w.button_style}")
-                if hasattr(_ui_w, "options"):
-                    opts = list(_ui_w.options) if _ui_w.options else []
-                    _props.append(f"options: {opts[:20]}{'...' if len(opts) > 20 else ''}")
-                if hasattr(_ui_w, "disabled"):
-                    _props.append(f"disabled: {_ui_w.disabled}")
-                if hasattr(_ui_w, "layout"):
-                    _props.append(f"width: {_ui_w.layout.width}")
-                    _props.append(f"height: {_ui_w.layout.height}")
-                _props.append(f"visible: {getattr(_ui_w.layout, 'display', '') != 'none'}")
-                _props.append(f"type: {type(_ui_w).__name__}")
-                _append_system_message(
-                    f"Widget '{_ui_wname}':\n" + "\n".join(f"  {p}" for p in _props)
-                )
+                from delfin.dashboard.ui_widget_show import describe
+                _append_system_message(describe(_ui_wname, _ui_w))
                 return True
 
             # options — show dropdown options
@@ -16085,12 +16066,8 @@ def create_tab(ctx):
                 target = base / subpath
             else:
                 target = base
-            # Security: don't escape calc_dir
-            try:
-                target.resolve().relative_to(ctx.calc_dir.resolve())
-            except ValueError:
-                return ctx.calc_dir
-            return target
+            # Security: don't escape calc_dir (a loop counts as escaping)
+            return target if is_within(target, ctx.calc_dir) else ctx.calc_dir
 
         def _file_not_found_hint(filepath: str, target: Path) -> str:
             # Delegate to the module-level pure helper (testable). The
@@ -17356,33 +17333,24 @@ def create_tab(ctx):
 
         raw = parts[2]
 
-        # Resolve to absolute path for reliable comparison
+        # Links are followed by the one containment check (a loop or an
+        # unreadable component is in no zone, so it is blocked).
         agent_rel = state.get("_agent_calc_path", "")
         base = ctx.calc_dir / agent_rel if agent_rel else ctx.calc_dir
-        target = (base / raw).resolve()
+        target = base / raw
 
         # Check zones in specificity order (most specific first)
-        try:
-            target.relative_to(ctx.agent_dir.resolve())
+        if is_within(target, ctx.agent_dir):
             return "workspace"
-        except (ValueError, RuntimeError):
-            pass
 
         # Remote archive (check before regular archive — may be a subdir)
         _remote = ctx.runtime_settings.get("remote_archive_dir", "")
-        if _remote:
-            try:
-                target.relative_to(Path(_remote).resolve())
-                return "remote_archive"
-            except (ValueError, RuntimeError):
-                pass
+        if _remote and is_within(target, _remote):
+            return "remote_archive"
 
         # Archive
-        try:
-            target.relative_to(ctx.archive_dir.resolve())
+        if is_within(target, ctx.archive_dir):
             return "archive"
-        except (ValueError, RuntimeError):
-            pass
 
         # Fallback: check keywords in the raw path for commands like
         # "/calc ls archive/" that may not resolve cleanly
@@ -17395,19 +17363,12 @@ def create_tab(ctx):
                 return "archive"
 
         # Calculations dir
-        try:
-            target.relative_to(ctx.calc_dir.resolve())
+        if is_within(target, ctx.calc_dir):
             return "calc"
-        except (ValueError, RuntimeError):
-            pass
 
         # Repo dir (for code agents)
-        if ctx.repo_dir:
-            try:
-                target.relative_to(Path(ctx.repo_dir).resolve())
-                return "repo"
-            except (ValueError, RuntimeError):
-                pass
+        if ctx.repo_dir and is_within(target, ctx.repo_dir):
+            return "repo"
 
         return "unknown"
 

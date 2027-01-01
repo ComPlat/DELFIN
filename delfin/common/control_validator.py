@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import difflib
 import math
+import functools
 import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
@@ -1015,6 +1016,33 @@ def _as_positive_int(value: Any) -> int:
     return parsed
 
 
+def _as_pal(value: Any) -> int:
+    """PAL: the total CPU cores, a positive integer.
+
+    0 stays accepted because a CONTROL file may rely on one path: the
+    ``delfin`` CLI run calls delfin/cluster_utils.py
+    auto_configure_resources, which replaces a falsy PAL with the detected
+    CPU count (capped at the local-run limit outside a scheduler job) --
+    but only when it detects available CPUs.  Every other path keeps
+    PAL=0.  validate_control_config logs it once per process.  A negative
+    PAL was never a core count: it went verbatim into ``%pal nprocs -4``.
+    """
+    parsed = _as_int(value)
+    if parsed < 0:
+        raise ValueError("must be a positive integer (total CPU cores)")
+    return parsed
+
+
+@functools.lru_cache(maxsize=1)
+def _warn_pal_zero_once() -> None:
+    """Log the PAL=0 note once per process, not on every validation."""
+    logger.warning(
+        "CONTROL validation: PAL=0 is not a core count. Only the delfin CLI "
+        "run replaces it (auto_configure_resources), and only when it "
+        "detects available CPUs; otherwise PAL stays 0. Set PAL to the "
+        "cores the run may use.")
+
+
 def _as_etkdg_conformer_count(value: Any) -> int:
     """ETKDG_CONFORMERS: 1 .. etkdg_builder.ETKDG_CONFORMERS_MAX (2000)."""
     from delfin.common.etkdg_builder import ETKDG_CONFORMERS_MAX
@@ -1089,6 +1117,20 @@ def _as_str(value: Any) -> str:
     if value is None:
         return ""
     return str(value)
+
+
+def _as_sequence_profile(value: Any) -> Any:
+    """An OCCUPIER sequence (even_seq/odd_seq) exactly as the parser read it.
+
+    The parser turns ``even_seq = [ {...}, ... ]`` into a list of mappings, and
+    every reader (delfin/occupier_sequences.py, delfin/thread_safe_helpers.py,
+    delfin/occupier.py) iterates that list.  ``_as_str`` made it its ``str()``:
+    the auto tree lost its baseline and a redox stage that fell back to the
+    top-level sequence stopped on ``'str' object has no attribute 'get'``.
+    The structure is checked once, in ``_validate_sequence_list`` of
+    validate_control_config, which refuses anything but a list of mappings.
+    """
+    return value
 
 
 def _as_comma_text(value: Any) -> str:
@@ -1812,16 +1854,14 @@ def _as_ri_jkx(value: Any) -> str:
     if text.upper().replace("-", "").replace("_", "") == "NOSPLITRIJK":
         raise ValueError("NoSplitRIJK is a keyword ORCA 6.1.1 stops on (UNRECOGNIZED); "
                          "write NoSplitRIJ, which it reads")
-    # Case blind, '-' and '_' out: RI-JK, rijcosx, Split-RI-J.  The pattern
-    # used to be r"[-_\\s]", which in a raw string removes '-', '_', a
-    # backslash and the LETTER s (not whitespace), so every lower-case
-    # spelling with an s (rijcosx, nosfitting, splitrij) was refused; what
-    # that reading accepted is still accepted.  A space inside the word is
-    # not removed: ORCA reads "RIJ COSX" as two words and stops.
-    candidates = {re.sub(r"[-_\\s]", "", text).upper()}
-    if not re.search(r"\s", text):
-        candidates.add(re.sub(r"[-_]", "", text).upper())
-    if candidates & _RI_JKX_KEYWORDS:
+    # Case blind, '-' and '_' out: RI-JK, rijcosx, Split-RI-J.  A space
+    # inside the word is not removed: ORCA reads "RIJ COSX" as two words and
+    # stops.  The pattern used to be r"[-_\\s]", which in a raw string
+    # removes '-', '_', a backslash and the LETTER s; a candidate built with
+    # it let words that are no keyword through (sri, rijks, nosri -> RI,
+    # RIJK, NORI), and the value goes verbatim into the ORCA '!' line
+    # (delfin/xyz_io.py _build_bang_line), where ORCA stops on it.
+    if not re.search(r"\s", text) and re.sub(r"[-_]", "", text).upper() in _RI_JKX_KEYWORDS:
         return text
     raise ValueError(
         "must be one of: RI, NORI, SplitRIJ, NoSplitRIJ, RIJONX, RIJDX, "
@@ -1951,7 +1991,10 @@ def _as_properties_of_interest(value: Any) -> list[str] | str:
             return ""
         text = text.strip("[]").replace("'", "").replace('"', '')
         items = [item.strip() for item in text.split(",") if item.strip()]
-    normalized = [item.upper() for item in items]
+    normalized: list[str] = []
+    for item in (item.upper() for item in items):
+        # "both" is what the help and the error message name: IP and EA.
+        normalized.extend(("IP", "EA") if item == "BOTH" else (item,))
     for item in normalized:
         if item not in {"IP", "EA"}:
             raise ValueError("must be IP, EA, both, or empty")
@@ -1985,7 +2028,10 @@ def _as_reorganisation_energy(value: Any) -> list[str] | str:
         "LAMDA+": "LAMBDA_P",
         "LAMDA-": "LAMBDA_M",
     }
-    normalized = [aliases.get(item.upper(), item.upper()) for item in items]
+    normalized: list[str] = []
+    for item in (aliases.get(item.upper(), item.upper()) for item in items):
+        # "both" is what the help and the error message name.
+        normalized.extend(("LAMBDA_P", "LAMBDA_M") if item == "BOTH" else (item,))
     for item in normalized:
         if item not in {"LAMBDA_P", "LAMBDA_M"}:
             raise ValueError("must be lambda_p, lambda_m, both, or empty")
@@ -2173,6 +2219,21 @@ def _as_occupier_compare(value: Any) -> str:
     raise ValueError("must be FSPE or G")
 
 
+def occupier_compare_from_legacy_key(config) -> str | None:
+    """OCCUPIER_compare as a file without the key says it through the older one.
+
+    None when the file names OCCUPIER_compare itself or carries no value for
+    frequency_calculation_OCCUPIER; otherwise G for yes (true, 1, on) and FSPE
+    for anything else, the reading resolve_occupier_compare gives it.
+    """
+    if "OCCUPIER_compare" in config:
+        return None
+    legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
+    if not legacy:
+        return None
+    return "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
+
+
 def resolve_occupier_compare(config) -> str:
     """The energy OCCUPIER compares by, honouring the key that was set.
 
@@ -2204,6 +2265,47 @@ def resolve_occupier_compare(config) -> str:
             resolved, legacy_raw, resolved,
         )
     return resolved
+
+
+#: The occupier_selection words the OCCUPIER selection knows, per mode
+#: (delfin/reporting/occupier_reports.py, generate_summary_report_OCCUPIER).
+_OCCUPIER_SELECTION_WORDS = {
+    "rounding": frozenset({"rounding", "round", "gerundet", "runden"}),
+    "tolerance": frozenset({"tolerance", "toleranz", "toleranzband", "epsilon"}),
+    "truncation": frozenset({"truncation", "truncate"}),
+}
+
+
+def resolve_occupier_selection(value: Any) -> tuple[str, bool]:
+    """The selection mode an occupier_selection value runs, and whether the word is known.
+
+    Only the text before the first ``|`` is read, so the old template list
+    ``tolerance|truncation|rounding`` runs as tolerance. Every word that is not
+    a rounding or tolerance word has always run as truncation, and still does:
+    an old CONTROL file has to reproduce. A word that is not a truncation word
+    either (a typo such as ``tolerence``) returns ``known=False`` so the caller
+    can say that the run fell back to truncation.
+    """
+    word = str(value).lower().split("|")[0].strip()
+    for method, words in _OCCUPIER_SELECTION_WORDS.items():
+        if word in words:
+            return method, True
+    return "truncation", False
+
+
+def occupier_selection_note(value: Any) -> str:
+    """The warning for an occupier_selection word the selection does not know, else ""."""
+    if value is None or str(value).strip() == "":
+        return ""
+    _method, known = resolve_occupier_selection(value)
+    if known:
+        return ""
+    return (
+        f"occupier_selection={value} is not a known mode (tolerance, rounding, "
+        f"truncation): the OCCUPIER selection falls back to truncation at "
+        f"occupier_precision decimals, as it always has. Write tolerance for the "
+        f"default tie band."
+    )
 
 
 def _as_occupier_method(value: Any) -> str:
@@ -2278,8 +2380,11 @@ _SMILES_CONVERTER_PLACEHOLDERS = (
 #: offers a choice of builder: the CONTROL key, the Submit Job tab, the
 #: construction batch and the pipeline block.  ``GUPPY`` is not a mode on
 #: its own; it is an accepted spelling of ``MANTA`` (see the alias map).
+#: ``ETKDG`` is the metal-free organic conformer ensemble
+#: (delfin.common.etkdg_builder): the same build as the editor's ETKDG button,
+#: so a job sent with it builds what the preview showed.  It refuses a metal.
 SMILES_CONVERTER_MODES = ("QUICK", "NORMAL", "MANTA", "ARCHITECTOR", "MOLSIMPLIFY", "MACE",
-                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI")
+                          "RXEMBED", "MOLASSEMBLER", "METALLOGEN", "MECOBI", "ETKDG")
 
 #: One source of truth for the accepted alias spellings of a mode.
 SMILES_CONVERTER_ALIASES = {"GUPPY": "MANTA"}
@@ -2715,13 +2820,13 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="System charge, required: an integer like -2, 0, or +3. In OCCUPIER workflows it is the redox state the walk starts from."),
     FieldSpec("multiplicity_global_opt", _as_int, allow_none=True,
              help="Override the multiplicity used for the pre-optimisation / global-optimisation stage."),
-    FieldSpec("PAL", _as_int, default=6,
+    FieldSpec("PAL", _as_pal, default=6,
              help="Total CPU cores for ORCA across the whole run. One pool hands them out: a job that can use more gets more when nothing else is waiting. pal_jobs caps how many jobs run at once."),
     FieldSpec("maxcore", _as_optional_positive_int, default=4500,
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
              allowed="positive integer, MB per core (e.g. 1000-6000; must satisfy PAL x maxcore <= node memory)"),
     FieldSpec("smiles_converter", _as_smiles_converter, default="",
-             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + ". AUTO builds with MANTA2 and Molassembler and lets WEDDELL pick (the measured pair; AUTO_THOROUGH adds rxembed for CN 7+ and hapto); BEST builds what the best-version resolver names (today MANTA2). Both run the selection and funnel (docs/CONSTRUCTOR_FUNNEL.md). Required for a SMILES run.",
+             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + " (ETKDG builds metal-free SMILES only and refuses a metal). AUTO builds with MANTA2 and Molassembler and lets WEDDELL pick (the measured pair; AUTO_THOROUGH adds rxembed for CN 7+ and hapto); BEST builds what the best-version resolver names (today MANTA2). Both run the selection and funnel (docs/CONSTRUCTOR_FUNNEL.md). Required for a SMILES run.",
              allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES + SMILES_CONVERTER_ROUTES) + " (empty = no SMILES input)"),
     FieldSpec("MECOBI_RELAX", _as_yes_no, default="yes",
              help="smiles_converter=MECOBI only: yes (default) delivers MeCoBi's end product as shipped, every structure relaxed with its own GFN2-xTB; no builds without that relaxation, for construction-only comparisons.",
@@ -2847,7 +2952,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     # docs/CONSTRUCTOR_FUNNEL.md).  Every key below is new; absent, each one
     # means what the run did before it existed.
     FieldSpec("PRESET", _as_preset, default="",
-             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined. STANDARD: AUTO, WEDDELL keeps the best 10 isomers, gfn2 screen in WEDDELL order, held-shell xTB optimisation, GOAT on the best 3, an advisory order of 3 spin states in the report. THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, 2 branches. smiles_converter stays a required key for a SMILES run.",
+             help="FAST, STANDARD or THOROUGH: writes its values into every funnel key this file leaves unset (a key you set keeps your value). FAST: AUTO, WEDDELL picks one frame, nothing is screened, optimised or refined inside MANTA. STANDARD: AUTO, WEDDELL ranks against the crystal statistics and keeps the best 10 isomers (1 conformer each), gfn2 screen in WEDDELL order keeping 10, held-shell xTB optimisation, one spin state (MANTA_MULTIPLICITIES=auto), no GOAT (global_optimizer=none; GOAT on the funnel winner measured +4 pt crystal isomer, p 0.62, for about 14 core-hours per run). THOROUGH: STANDARD with AUTO_THOROUGH, 20 isomers x 3 conformers, keep 20, 2 branches. smiles_converter stays a required key for a SMILES run.",
              allowed="FAST, STANDARD or THOROUGH (empty = no preset)"),
     FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
              help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
@@ -2856,7 +2961,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="smiles_converter=AUTO only: yes builds a metal-free SMILES's first frame with the ETKDG ensemble (RDKit ETKDGv3 + MMFF94s, seed-fixed, delfin/common/etkdg_builder.py) before the measured MANTA2 + Molassembler pair, which stays as the comparison arm; a metal builds exactly as before. The ensemble size is min(300, 10 + 20 * rotatable bonds); ETKDG_CONFORMERS overrides it.",
              allowed="yes or no (empty = no)"),
     FieldSpec("ETKDG_CONFORMERS", _as_etkdg_conformer_count, default="",
-              help="AUTO_ORGANIC_ROUTE=yes only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
+              help="smiles_converter=ETKDG or AUTO_ORGANIC_ROUTE=yes only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
               allowed="integer 1 to 2000 (empty = the size rule)"),
     FieldSpec("SELECTION", _as_selection, default="",
              help="WEDDELL judges every built frame, puts them in WEDDELL's order, drops frames with a hard finding (never all of them) and keeps the frames SELECTION_SCOPE asks for; that is the ensemble MANTA_SCREEN sees. Every decision is written to SELECT/selection_report.json. NONE (or empty) keeps the old path. AUTO and BEST select with WEDDELL unless this says NONE.",
@@ -3066,10 +3171,13 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("pass_wavefunction", _as_yes_no, default="no",
              help="OCCUPIER: hand the converged wavefunction of each stage on to the next (moinp/moinp-like restart) instead of starting every job from scratch.",
              allowed="yes or no"),
-    FieldSpec("even_seq", _as_str, default="",
+    # Check only (advisory): the list stays the list the parser read and an
+    # unset key stays unset, as before these two keys had a spec.  The
+    # structure is refused in _validate_sequence_list, not here.
+    FieldSpec("even_seq", _as_sequence_profile, default="", advisory=True,
              help="OCCUPIER sequence profile for even-electron systems: a JSON list of mappings, each {\"index\": n, \"m\": multiplicity, \"BS\": \"a,b\" or \"\", \"from\": index} -- the configuration ladder OCCUPIER walks for even electron counts. Shipped template shows the standard 7-step ladder.",
              allowed="JSON list of mappings {index, m, BS, from}"),
-    FieldSpec("odd_seq", _as_str, default="",
+    FieldSpec("odd_seq", _as_sequence_profile, default="", advisory=True,
              help="OCCUPIER sequence profile for odd-electron systems: same format as even_seq.",
              allowed="JSON list of mappings {index, m, BS, from}"),
     FieldSpec("OWN_progressive_from", _as_yes_no, default="no",
@@ -3513,7 +3621,9 @@ def _manta_funnel_notes(validated: Mapping[str, Any]) -> list[str]:
             "and largely tied, so nothing measured which frames those should "
             "be. Set MANTA_SCREEN=gfn2 so the kept frames are the lowest ones.")
 
-    if optimise == 'none' and funnel['refine'] != 'none':
+    # MANTA refines only with MANTA_REFINE_TOPK > 0 (default 0: the winner
+    # goes to start.txt and global_optimizer refines it downstream).
+    if optimise == 'none' and funnel['refine'] != 'none' and funnel['refine_topk'] > 0:
         notes.append(
             "MANTA_OPT=none hands unoptimised builder geometries straight to "
             f"{funnel['refine'].upper()}. That is allowed, but the frames "
@@ -3583,6 +3693,155 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     return errors, notes
 
 
+# --- consistency checks between keys: warnings only, the run is unchanged ---
+
+def brokensym_ladder_multiplicity(na: int, nb: int) -> int:
+    """The multiplicity DELFIN's ladder pairs with ``BrokenSym NA,NB``: m = NA - NB + 1.
+
+    ORCA 7.0 manual 5.28: NA spin-up electrons on site A, NB spin-down
+    electrons on site B, M_S = (NA - NB)/2 for the broken-symmetry state. The
+    OCCUPIER template ladder (delfin/define.py, even_seq/odd_seq) writes the
+    multiplicity of that M_S next to the pair (m=1 with 1,1; m=3 with 3,1).
+    Which multiplicity belongs in the ORCA xyz line together with BrokenSym is
+    not settled: the manual's 5.28 example writes the high-spin one
+    (``BrokenSym 1,1`` with ``* xyz 0 3``), its 5.1.10 examples the
+    broken-symmetry one (``brokensym 3,3`` with ``* xyz 0 1``). Every check of a
+    multiplicity against a BrokenSym pair reads it from here, so a change of
+    convention is this one line.
+    """
+    return na - nb + 1
+
+
+def brokensym_pair_problems(m: Any, bs: Any, parity: str | None = None) -> list[str]:
+    """What contradicts itself in a multiplicity / BrokenSym pair; [] when nothing does.
+
+    ``parity`` ("even"/"odd", the electron count) adds the check that NA+NB
+    unpaired electrons fit the electron count; without it that is not checked.
+    """
+    text = _pair_text(bs)
+    if not text:
+        return []
+    try:
+        na, nb = (int(x) for x in text.split(","))
+    except ValueError:
+        return [f"BS {text!r} is not two numbers NA,NB"]
+    problems: list[str] = []
+    if parity is not None and ((na + nb) % 2 == 0) != (parity == "even"):
+        problems.append(
+            f"BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
+            f"{parity} number of electrons; ORCA stops this run ('multiplicity ... -> impossible')"
+        )
+    else:
+        try:
+            m_val = int(m)
+        except (TypeError, ValueError):
+            m_val = None
+        expected = brokensym_ladder_multiplicity(max(na, nb), min(na, nb))
+        if m_val is not None and m_val != expected:
+            problems.append(
+                f"multiplicity {m_val} does not match BrokenSym {na},{nb} under DELFIN's "
+                f"ladder convention m=NA-NB+1 (= {expected})"
+            )
+    if na < nb:
+        problems.append(
+            f"BrokenSym {na},{nb}: ORCA wants site A to carry the larger number of unpaired "
+            f"electrons (NA >= NB, ORCA 7.0 manual 5.28)"
+        )
+    return problems
+
+
+def _pair_text(bs: Any) -> str:
+    """A BrokenSym value as text: the CONTROL parser reads "3,1" as the list [3, 1]."""
+    if isinstance(bs, (list, tuple)):
+        return ",".join(str(x).strip() for x in bs)
+    return str(bs or "").strip()
+
+
+#: The MANUALLY spin slots: multiplicity_<slot> with BrokenSym_<slot>.
+_SPIN_SLOTS = ("0", "ox1", "ox2", "ox3", "red1", "red2", "red3")
+
+
+def manual_spin_pair_notes(config: Mapping[str, Any]) -> list[str]:
+    """A note per MANUALLY slot whose multiplicity and BrokenSym pair contradict each other.
+
+    Only a slot that sets both is checked: an empty multiplicity leaves the
+    spin to the run, an empty BrokenSym is a plain spin state.
+    """
+    notes = []
+    for slot in _SPIN_SLOTS:
+        m = config.get(f"multiplicity_{slot}")
+        bs = config.get(f"BrokenSym_{slot}")
+        pair = _pair_text(bs)
+        if m is None or str(m).strip() == "" or not pair:
+            continue
+        if _is_placeholder_text(m) or _is_placeholder_text(pair):
+            continue
+        for problem in brokensym_pair_problems(m, pair):
+            notes.append(f"multiplicity_{slot}={m}, BrokenSym_{slot}={pair}: {problem}")
+    return notes
+
+
+def _is_placeholder_text(value: Any) -> bool:
+    text = str(value).strip()
+    return text.startswith("[") and text.endswith("]")
+
+
+def esd_list_notes(config: Mapping[str, Any]) -> list[str]:
+    """ESD lists that contradict each other (ESD_modul=yes only); warnings, nothing is changed.
+
+    An ISC couples states of different spin through spin-orbit coupling, an
+    IC two states of the same spin (ORCA 7.0 manual, ESD module). Both start
+    from the optimised geometry and Hessian of their two states, which only a
+    state named in ``states`` (or S0, always computed) gets.
+    """
+    if str(config.get("ESD_modul", "no")).strip().lower() != "yes":
+        return []
+    states = {"S0"} | {s.strip().upper() for s in esd_list_items(config.get("states"))}
+    notes: list[str] = []
+    for key, must_change in (("ISCs", True), ("ICs", False)):
+        for item in esd_list_items(config.get(key)):
+            match = re.match(r"^([ST])(\d+)>([ST])(\d+)$", normalized_transition(item))
+            if not match:
+                continue
+            a, b = f"{match.group(1)}{match.group(2)}", f"{match.group(3)}{match.group(4)}"
+            changes = match.group(1) != match.group(3)
+            if must_change and not changes:
+                notes.append(f"ISCs={item}: keeps its spin; an ISC changes it (S<->T), "
+                             f"did you mean ICs={item}?")
+            elif not must_change and changes:
+                notes.append(f"ICs={item}: changes its spin; an IC keeps it (S->S, T->T), "
+                             f"did you mean ISCs={item}?")
+            missing = [s for s in (a, b) if s not in states]
+            if missing:
+                notes.append(
+                    f"{key}={item}: {', '.join(missing)} not in states; the {key[:-1]} needs "
+                    f"the optimised geometry and Hessian of both states, which only a state "
+                    f"in states= gets"
+                )
+    return list(dict.fromkeys(notes))
+
+
+def eref_precedence_note(written: Mapping[str, Any]) -> str | None:
+    """A note when E_ref is a number and potential_reference is written as well.
+
+    A number in E_ref is subtracted as it stands, and potential_reference is
+    then not applied; the file says two things and one is ignored without a
+    word. ``written`` are the lines the CONTROL itself writes, before any
+    default is filled: a default potential_reference says nothing.
+    """
+    raw_ref = str(written.get("potential_reference", "") or "").strip()
+    raw_eref = str(written.get("E_ref", "") or "").strip()
+    if not raw_ref or not raw_eref or _is_placeholder_text(raw_ref):
+        return None
+    try:
+        value = float(raw_eref.replace(",", "."))
+    except ValueError:
+        return None
+    return (f"E_ref={raw_eref} and potential_reference={raw_ref} are both set: the number "
+            f"{value:g} V is subtracted and potential_reference is not applied. Clear E_ref "
+            f"to report against {raw_ref}, or drop potential_reference.")
+
+
 def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     """The warnings validate_control_config logs about values it does not refuse.
 
@@ -3598,6 +3857,8 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     inert = inert_keys(config)
     notes = [_advisory_note(spec, config.get(spec.name)) for spec in CONTROL_FIELD_SPECS
              if spec.advisory and spec.name not in inert]
+    notes += manual_spin_pair_notes(config)
+    notes.append(occupier_selection_note(config.get("occupier_selection")))
     return [n for n in notes if n] + _aux_ri_findings(config)[1] + _orca_value_notes(config)
 
 
@@ -3625,15 +3886,6 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
 
     if "OCCUPIER_method" in config and str(config.get("OCCUPIER_method", "")).strip() == "":
         errors.append("OCCUPIER_method must be auto or manually")
-
-    # First pass: validate OCCUPIER_method to determine if tree validation is needed
-    occupier_method_raw = config.get("OCCUPIER_method", None)
-    occupier_method = "manually"  # default
-    if occupier_method_raw is not None and occupier_method_raw != "":
-        try:
-            occupier_method = _as_occupier_method(occupier_method_raw)
-        except Exception:  # noqa: BLE001
-            occupier_method = "manually"
 
     # Check if ESD_modul is enabled
     esd_modul_raw = config.get("ESD_modul", "no")
@@ -3864,6 +4116,11 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     # asking for FSPE. Left at that, a legacy file saying yes would move from
     # Gibbs free energies to electronic ones with nothing to show for it, so
     # the value is derived from the old key instead.
+    #
+    # The derived value is the file's own setting, spelled the old way, so it
+    # is recorded in _alias_fills like a GUPPY_* alias fill: read_control_file
+    # and OCCUPIER_parser then count OCCUPIER_compare as set by the user and
+    # do not overwrite it with the template's FSPE.
     if "OCCUPIER_compare" in config and not str(config.get("OCCUPIER_compare") or "").strip():
         # No semicolon in here: the errors are joined with "; " for display.
         errors.append(
@@ -3871,12 +4128,13 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
             "FINAL SINGLE POINT ENERGY) or G (Gibbs free energy, adds a "
             "frequency run per candidate)"
         )
-    elif "OCCUPIER_compare" not in config:
-        legacy = str(config.get("frequency_calculation_OCCUPIER", "") or "").strip()
-        if legacy:
-            validated["OCCUPIER_compare"] = (
-                "G" if legacy.lower() in ("yes", "true", "1", "on") else "FSPE"
-            )
+    else:
+        derived = occupier_compare_from_legacy_key(config)
+        if derived is not None:
+            validated["OCCUPIER_compare"] = derived
+            fills = dict(validated.get("_alias_fills") or {})
+            fills["OCCUPIER_compare"] = derived
+            validated["_alias_fills"] = fills
 
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)
@@ -3897,6 +4155,9 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     for note in _manta_funnel_notes(validated):
         logger.warning("CONTROL validation: %s", note)
 
+    if validated.get("PAL") == 0:
+        _warn_pal_zero_once()
+
     for w in validated.get("manta_alias_warnings", []):
         logger.warning("CONTROL validation: %s", w)
 
@@ -3906,7 +4167,13 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
     errors.extend(_aux_ri_findings(validated)[0])
     # Values the checks above do not refuse but a reader or ORCA would not
     # take as meant: warnings, each one once per process.
-    for note in control_value_notes(validated):
+    # The ESD list checks show on the Submit tab under ESD (config.get_esd_hints);
+    # the E_ref note reads the lines as written, before defaults are filled.
+    run_start_notes = control_value_notes(validated) + esd_list_notes(validated)
+    eref_note = eref_precedence_note(config)
+    if eref_note:
+        run_start_notes.append(eref_note)
+    for note in run_start_notes:
         if note not in _LOGGED_NOTES:
             _LOGGED_NOTES.add(note)
             logger.warning("CONTROL validation: %s", note)

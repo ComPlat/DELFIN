@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from delfin.common.control_validator import SMILES_CONVERTER_MODES, validate_control_config
+from delfin.common.control_validator import SMILES_CONVERTER_MODES, brokensym_pair_problems, validate_control_config
 from delfin.common.tddft_settings import maxdim_hint
 from delfin.occupier_sequences import remove_existing_sequence_blocks
 from delfin.define import OLD_TEMPLATE as CONTROL_TEMPLATE  # missing-key defaults: define.OLD_TEMPLATE
@@ -684,7 +684,9 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
 
     # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
     # file itself never set) count as user keys: the template defaults
-    # must not overwrite what the new spelling resolved to.
+    # must not overwrite what the new spelling resolved to. The same holds
+    # for OCCUPIER_compare derived from frequency_calculation_OCCUPIER in a
+    # file older than the new key.
     alias_fills = validated.get("_alias_fills")
     if isinstance(alias_fills, dict):
         user_keys.update(alias_fills.keys())
@@ -792,9 +794,10 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
     """What in the OCCUPIER sequences ORCA cannot run or runs as another spin state.
 
     ``BrokenSym NA,NB`` converges the high-spin state with NA+NB unpaired
-    electrons and flips it to the broken-symmetry state of multiplicity
-    |NA-NB|+1 (ORCA 6.1.1 manual, 5.27), so NA+NB must have the parity of the
-    electron count, and site A carries the larger number.  An older sequence
+    electrons and flips NB of them (ORCA 7.0 manual 5.28), so NA+NB must have
+    the parity of the electron count, and site A carries the larger number.
+    The multiplicity listed with the pair is checked against DELFIN's ladder
+    convention (control_validator.brokensym_pair_problems).  An older sequence
     profile had BrokenSym 3,2 and 5,2 in the even sequence and 4,2 and 6,2 in
     the odd one: 146 archived OCCUPIER runs stopped on "multiplicity (4) is
     even and number of electrons (242) is even -> impossible".
@@ -823,26 +826,8 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
             if (m % 2 == 1) != (parity == "even"):
                 problems.append(f"{where}: multiplicity {m} is impossible with an {parity} number of electrons")
                 continue
-            bs = str(entry.get("BS") or "").strip()
-            if not bs:
-                continue
-            try:
-                na, nb = (int(x) for x in bs.split(","))
-            except ValueError:
-                problems.append(f"{where}: BS {bs!r} is not two numbers NA,NB")
-                continue
-            if ((na + nb) % 2 == 0) != (parity == "even"):
-                problems.append(
-                    f"{where}: BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
-                    f"{parity} number of electrons; ORCA stops this run ('multiplicity ... -> impossible')"
-                )
-            elif abs(na - nb) + 1 != m:
-                problems.append(
-                    f"{where}: BrokenSym {na},{nb} is a multiplicity-{abs(na - nb) + 1} state, "
-                    f"listed as m={m}"
-                )
-            if na < nb:
-                problems.append(f"{where}: BrokenSym {na},{nb} -- ORCA wants site A to carry the larger number")
+            for problem in brokensym_pair_problems(m, entry.get("BS"), parity):
+                problems.append(f"{where}: {problem}")
     return list(dict.fromkeys(problems))
 
 
@@ -923,29 +908,11 @@ def get_esd_hints(control_text: str) -> List[str]:
                 "set ESD_T1_opt=uks or ESD_T1_opt=tddft."
             )
 
-    # Warn if ISCs contain same-spin transitions (those belong in ICs)
-    for trans in _esd_parse_transitions(config.get('ISCs')):
-        if '>' in trans:
-            a, b = trans.split('>', 1)
-            a_spin = a.strip()[:1].upper()
-            b_spin = b.strip()[:1].upper()
-            if a_spin and b_spin and a_spin == b_spin:
-                hints.append(
-                    f"ISCs={trans!r}: same-spin transition (S→S or T→T) — "
-                    f"did you mean ICs={trans}? ISCs connect different spin states (S↔T)"
-                )
-
-    # Warn if ICs contain different-spin transitions (those belong in ISCs)
-    for trans in _esd_parse_transitions(config.get('ICs')):
-        if '>' in trans:
-            a, b = trans.split('>', 1)
-            a_spin = a.strip()[:1].upper()
-            b_spin = b.strip()[:1].upper()
-            if a_spin and b_spin and a_spin != b_spin:
-                hints.append(
-                    f"ICs={trans!r}: different-spin transition (S→T or T→S) — "
-                    f"did you mean ISCs={trans}? ICs connect same spin states (S→S, T→T)"
-                )
+    # ISCs that keep their spin, ICs that change it, and transitions naming a
+    # state that states= does not compute (control_validator.esd_list_notes,
+    # which a run logs at its start too).
+    from delfin.common.control_validator import esd_list_notes
+    hints.extend(esd_list_notes(config))
 
     # An IC ORCA cannot compute is skipped at run time; say so before it is.
     # Read the way the ESD module reads it: brackets or not.
@@ -1010,7 +977,8 @@ def OCCUPIER_parser(path: str) -> Dict[str, Any]:
 
     # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
     # file itself never set) count as user keys: the template defaults
-    # must not overwrite what the new spelling resolved to.
+    # must not overwrite what the new spelling resolved to. The same holds
+    # for OCCUPIER_compare derived from frequency_calculation_OCCUPIER.
     alias_fills = validated.get("_alias_fills")
     if isinstance(alias_fills, dict):
         user_keys.update(alias_fills.keys())
@@ -1255,12 +1223,16 @@ def get_orca_name_hints(control_text: str) -> List[str]:
     (control_validator.control_value_notes), for the Submit tab and the
     agent, which validate the text without starting a run.
     """
-    from delfin.common.control_validator import control_value_notes
+    from delfin.common.control_validator import (
+        control_value_notes,
+        eref_precedence_note,
+    )
 
     try:
         config = parse_control_text(control_text)
         _apply_guppy_legacy(config)
-        return control_value_notes(config)
+        eref_note = eref_precedence_note(config)
+        return control_value_notes(config) + ([eref_note] if eref_note else [])
     except Exception:
         return []
 

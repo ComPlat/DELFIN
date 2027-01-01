@@ -185,6 +185,13 @@ def load_watched(path: Path | None = None) -> dict:
     ``{"jobs": {...}, ...}``; ``{"jobs": {}}`` for anything
     :func:`read_watch_file` refuses or a ``jobs`` that is no mapping.
 
+    A ``jobs`` value that is not itself a mapping is dropped: the file
+    sits in a model-writable workspace, and a string or number under a job
+    id used to reach ``_kind(j, e or {})`` in ``check_agent_jobs`` (and
+    ``info.get(...)`` in ``check_once``) as an ``AttributeError``, which
+    killed the daemon's poll and the turn start rather than reading as an
+    unknown job. A non-mapping value is no watch entry this module wrote.
+
     The empty view is the answer for every caller, the turn start
     included: it never blocks and never raises. No warning is emitted --
     the file sits in a model-writable workspace and is read on every
@@ -196,8 +203,11 @@ def load_watched(path: Path | None = None) -> dict:
     data = read_watch_file(path or _WATCHED_PATH)
     if data is None:
         return {"jobs": {}}
-    if not isinstance(data.get("jobs", {}), dict):
+    jobs = data.get("jobs", {})
+    if not isinstance(jobs, dict):
         data["jobs"] = {}
+    elif any(not isinstance(v, dict) for v in jobs.values()):
+        data["jobs"] = {k: v for k, v in jobs.items() if isinstance(v, dict)}
     return data
 
 
@@ -1144,6 +1154,74 @@ def _model_and_provider(own: dict, agent_cfg: dict) -> tuple[str, str]:
             str(own.get("provider", "") or agent_cfg.get("provider", "") or ""))
 
 
+def _settings_or_empty(settings: dict | None) -> dict:
+    """The user settings, or ``{}`` when they are missing or unreadable.
+
+    A background helper must never die on a broken settings file — but it
+    must also never invent one: unreadable means empty, which means the
+    safe defaults (read-only engines, default permission modes)."""
+    if settings is None:
+        try:
+            from delfin.user_settings import load_settings
+            settings = load_settings()
+        except Exception:
+            settings = {}
+    return settings or {}
+
+
+def headless_engine(root, *, settings: dict | None, section_cfg: dict,
+                    permission_mode: str, resolve_root: bool = False):
+    """THE headless-engine construction: every background engine goes here.
+
+    Input: ``root`` the workspace the engine is rooted at; ``settings``
+    the user settings, or ``None`` to load them (an unreadable settings
+    file is ``{}``, never a crash); ``section_cfg`` the dict the
+    model/provider/backend come from — the helper's own section through
+    :func:`_model_and_provider`, or the agent section verbatim for a
+    helper without one; ``permission_mode`` the mode the engine starts
+    in — a DELIBERATE choice per call site, and the reason this function
+    exists in one place: the watcher and the monitor pass ``"plan"`` (a
+    headless analysis must never mutate), the scheduler passes its own
+    :func:`~delfin.agent.scheduler_daemon.scheduled_permission_mode`;
+    ``resolve_root`` expanduser + resolve the root first (the scheduler's
+    workspace comes from a persisted entry; the other callers hand in an
+    already-resolved path and must keep it verbatim).
+
+    Output: a constructed ``AgentEngine`` in mode ``solo``. The credential
+    follows the provider named for the model — a provider without a key
+    of its own receives none (``_resolve_provider_and_key``). Nothing else
+    happens after construction: a caller with a start-time side effect
+    (the scheduler's isolation posture) applies it at its own call site.
+    """
+    from delfin.agent.engine import AgentEngine
+    settings = _settings_or_empty(settings)
+    agent_cfg = settings.get("agent")
+    if not agent_cfg:
+        agent_cfg = {}
+    model, provider_hint = _model_and_provider(section_cfg, agent_cfg)
+    provider, api_key = _resolve_provider_and_key(model, provider_hint)
+    # ``Path(folder or ".")`` is the base idiom this keeper merged from the
+    # three factories: None-safe, so the fallback below is reachable. Path()
+    # raising on None before the guard would make the guard dead code.
+    repo_dir = Path(root) if root else Path(".")
+    if resolve_root:
+        repo_dir = repo_dir.expanduser().resolve()
+    backend = section_cfg.get("backend", "")
+    if not backend:
+        backend = agent_cfg.get("backend", "api")
+    if not backend:
+        backend = "api"
+    return AgentEngine(
+        repo_dir=repo_dir,
+        backend=str(backend),
+        provider=provider,
+        api_key=api_key,
+        model=model,
+        mode="solo",
+        permission_mode=permission_mode,
+    )
+
+
 def _default_engine_factory(folder: str, settings: dict | None = None):
     """Headless read-only engine rooted at the calc folder.
 
@@ -1151,26 +1229,9 @@ def _default_engine_factory(folder: str, settings: dict | None = None):
     (Settings tab: pick a dedicated — e.g. cheap — model for monitoring),
     else from the general agent defaults.
     """
-    from delfin.agent.engine import AgentEngine
-    if settings is None:
-        try:
-            from delfin.user_settings import load_settings
-            settings = load_settings()
-        except Exception:
-            settings = {}
-    agent_cfg = (settings or {}).get("agent") or {}
-    mon = monitor_settings(settings)
-    model, provider_hint = _model_and_provider(mon, agent_cfg)
-    provider, api_key = _resolve_provider_and_key(model, provider_hint)
-    return AgentEngine(
-        repo_dir=Path(folder or "."),
-        backend=mon["backend"] or str(agent_cfg.get("backend", "api") or "api"),
-        provider=provider,
-        api_key=api_key,
-        model=model,
-        mode="solo",
-        permission_mode="plan",   # read-only — headless must never mutate
-    )
+    return headless_engine(folder, settings=settings,
+                           section_cfg=monitor_settings(settings),
+                           permission_mode="plan")
 
 
 def diagnose_finding(

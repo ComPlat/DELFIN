@@ -17,6 +17,8 @@ import os
 import re
 from pathlib import Path
 
+from delfin.common.paths import is_within
+
 # A molecule file larger than this (bytes) is refused. Equal to the chat's
 # 3D card limit (tab_agent._MOL3D_MAX_BYTES), so a file accepted here is one
 # the card can also draw.
@@ -163,12 +165,7 @@ def _load_path(path: str, workspace_root: str | None) -> tuple[str, str]:
     """
     p = Path(path).expanduser()
     if workspace_root is not None:
-        root = Path(workspace_root).resolve()
-        try:
-            inside = p.resolve().is_relative_to(root)
-        except (ValueError, OSError):
-            inside = False
-        if not inside:
+        if not is_within(p, workspace_root):
             raise ValueError(f"path outside the workspace is refused: {path}")
     try:
         if not p.is_file():

@@ -78,7 +78,10 @@ import threading
 import time
 from pathlib import Path
 from .state_paths import state_root
+from . import state_file as _state_file
 from typing import Any, Optional
+
+from delfin.common.paths import is_within
 
 MAX_PRE_IMAGE_BYTES = 2 * 1024 * 1024   # 2 MB
 MAX_ENTRIES_PER_SESSION = 500
@@ -202,103 +205,36 @@ def _set_file_perms(path: Path) -> None:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` atomically (temp file + ``os.replace``).
+    """Write ``text`` to ``path`` atomically, through the one keeper
+    (``state_file.write_bytes_atomic``).
 
-    Same pattern as ``memory_store._atomic_write`` — a reader racing the
-    writer must never observe an empty or torn file. ``newline=""``
-    disables newline translation so pre-images round-trip byte-exact."""
-    import tempfile
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-        _set_file_perms(path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    A reader racing the writer must never observe an empty or torn file.
+    The payload is encoded here so pre-images round-trip byte-exact --
+    what the ``newline=""`` this replaced guaranteed. ``chmod_after``
+    reproduces the best-effort 0600 on the destination after the rename."""
+    _state_file.write_bytes_atomic(path, text.encode("utf-8"),
+                                   mode_best_effort=True, chmod_after=0o600)
 
 
 def _atomic_restore(path: Path, text: str) -> None:
     """Atomically replace a WORKSPACE file with ``text``, preserving its
     current permission bits (a restored user file must not silently become
-    0600 like our internal store files)."""
-    import tempfile
-    mode: Optional[int] = None
-    try:
-        mode = os.stat(path).st_mode & 0o7777
-    except OSError:
-        pass
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".undo.tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        if mode is not None:
-            try:
-                os.chmod(tmp, mode)
-            except OSError:
-                pass
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    0600 like our internal store files) -- the keeper's ``preserve_mode``.
+    Encoding here is byte-exact, what the ``newline=""`` replaced."""
+    _state_file.write_bytes_atomic(path, text.encode("utf-8"),
+                                   preserve_mode=True, mode_best_effort=True)
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     """Byte-exact counterpart of :func:`_atomic_write`."""
-    import tempfile
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
-        _set_file_perms(path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    _state_file.write_bytes_atomic(path, data, mode_best_effort=True,
+                                   chmod_after=0o600)
 
 
 def _atomic_restore_bytes(path: Path, data: bytes) -> None:
     """Byte-exact counterpart of :func:`_atomic_restore`."""
-    import tempfile
-    mode: Optional[int] = None
-    try:
-        mode = os.stat(path).st_mode & 0o7777
-    except OSError:
-        pass
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".undo.tmp", dir=str(path.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        if mode is not None:
-            try:
-                os.chmod(tmp, mode)
-            except OSError:
-                pass
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    _state_file.write_bytes_atomic(path, data, preserve_mode=True,
+                                   mode_best_effort=True)
 
 
 def _read_journal(session_id: Any) -> list[dict]:
@@ -995,12 +931,11 @@ def revert(
             })
         return result
 
-    ws_resolved: Optional[Path] = None
+    # Resolved by the one containment check (links followed, a loop is
+    # outside on every Python), not here.
+    ws_root: Optional[Path] = None
     if workspace is not None:
-        try:
-            ws_resolved = Path(workspace).expanduser().resolve()
-        except OSError:
-            ws_resolved = Path(workspace)
+        ws_root = Path(workspace).expanduser()
 
     sdir = _session_dir(session_id)
     undone_now: dict[int, int] = {}      # reverted seq -> undo record seq
@@ -1036,12 +971,8 @@ def revert(
         try:
             target = Path(path_str)
 
-            if ws_resolved is not None:
-                try:
-                    inside = target.resolve().is_relative_to(ws_resolved)
-                except OSError:
-                    inside = False
-                if not inside:
+            if ws_root is not None:
+                if not is_within(target, ws_root):
                     # Counted, not named. The agent has to know something
                     # was left alone; the path belongs to a workspace this
                     # run cannot reach, and naming it is how one run's

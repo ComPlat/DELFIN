@@ -480,14 +480,23 @@ first_launch = not os.path.exists(log)
 with open(log, "a") as fh:
     fh.write(json.dumps(len(request["files"])) + "\\n")
 comments = [open(path).read().splitlines()[1] for path in request["files"]]
+
+def spin(seconds):
+    # A real hang: the CPU runs, no answer comes (the idle limit counts CPU time).
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        pass
+
 if (first_launch and "BOOTHANG" in comments[0]) or "BOOTALWAYS" in comments[0]:
-    time.sleep(300)                       # hangs while importing the judge
+    spin(300)                             # hangs while importing the judge
 sys.stdout.write("\\n" + READY + "\\n")
 sys.stdout.flush()
 for path in request["files"]:
     lines = open(path).read().splitlines()
     if lines[1].startswith("HANG"):
-        time.sleep(300)
+        spin(300)
+    if lines[1].startswith("STALL"):
+        time.sleep(300)                   # waits without CPU: blocked in I/O
     score = round(sum(float(r.split()[1]) for r in lines[2:]), 4)
     answer = {"realism_score": score, "gate_score": score, "n_findings": 0,
               "n_hard": 0, "findings": []}
@@ -521,10 +530,12 @@ def _frames_text(comments):
                    for k, c in enumerate(comments))
 
 
-def _quick_limits(monkeypatch, idle=3.0):
+def _quick_limits(monkeypatch, idle=1.0):
+    """An idle limit of *idle* CPU seconds, read every tenth of a second."""
     monkeypatch.setattr(wj, "DEFAULT_TIMEOUT", idle)
     monkeypatch.setattr(wj, "CHUNK_BASE_SECONDS", idle)
     monkeypatch.setattr(wj, "SECONDS_PER_FRAME", 0.0)
+    monkeypatch.setattr(wj, "CPU_POLL_SECONDS", 0.1)
 
 
 def _my_judge_children():
@@ -554,25 +565,31 @@ def test_a_hanging_frame_is_stopped_and_the_rest_go_on_in_a_fresh_child(
     took = time.monotonic() - t0
     frames = record["frames"]
     assert not record.get("error") and len(frames) == 10
-    assert "no answer" in frames[3]["error"]
+    assert "no answer" in frames[3]["error"] and "s of CPU time" in frames[3]["error"]
+    assert "tried twice" in frames[3]["error"]
     assert all(frames[k].get("realism_score") is not None for k in range(10) if k != 3)
     # one child up to the hanging frame, a fresh one for the next frame alone,
-    # then one for the rest
-    assert stub_child() == [10, 1, 5]
+    # then one for the rest; at the end one more try of the hanging frame alone
+    assert stub_child() == [10, 1, 5, 1]
     assert any("1 of 10 frames were not judged" in n for n in record["notes"])
+    assert any(n.startswith("1 frame(s) not judged at first were tried once more")
+               and n.endswith("0 judged then") for n in record["notes"])
+    assert record["deadline_cut"]["frames_not_judged_at_time_limit"] == 1
+    assert record["deadline_cut"]["clock"] == "cpu_time"
     assert took < 60 and not _my_judge_children()
 
 
 def test_neighbouring_slow_frames_cost_only_themselves(monkeypatch, stub_child):
     """Frames 3 and 4 hang. After 3, the children take one frame each: 4
-    hangs and is reported, 5 answers, and the rest go on together."""
+    hangs and is reported, 5 answers, and the rest go on together; the two
+    get one more try each at the end."""
     _quick_limits(monkeypatch)
     comments = [f"frame {k}" if k not in (3, 4) else f"HANG {k}" for k in range(10)]
     record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
     frames = record["frames"]
     assert [k for k in range(10) if frames[k].get("error")] == [3, 4]
     assert all("no answer on this frame" in frames[k]["error"] for k in (3, 4))
-    assert stub_child() == [10, 1, 1, 4]
+    assert stub_child() == [10, 1, 1, 4, 1, 1]
     assert any("2 of 10 frames were not judged" in n for n in record["notes"])
 
 
@@ -590,7 +607,10 @@ def test_a_hang_at_start_up_blames_no_frame(monkeypatch, stub_child):
 def test_a_run_whose_judge_stops_answering_ends_with_one_note(monkeypatch, stub_child):
     """Frame 2 hangs (it alone is reported); from frame 3 on every child hangs
     while starting: after MAX_SILENT_CHILDREN of those the run ends, and the
-    frames never tried say so, in one note."""
+    frames never tried say so, in one note. The retry at the end gives up the
+    same way: frame 2 and the first four of the rest are tried once more; a
+    retry child that does not start says nothing about its frame, so all
+    seven stay never tried."""
     _quick_limits(monkeypatch)
     comments = ["frame 0", "frame 1", "HANG 2"] + [f"BOOTALWAYS {k}" for k in range(3, 10)]
     record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
@@ -599,17 +619,19 @@ def test_a_run_whose_judge_stops_answering_ends_with_one_note(monkeypatch, stub_
     assert all(frames[k].get("realism_score") is not None for k in (0, 1))
     assert "no answer on this frame" in frames[2]["error"]
     assert all(frames[k]["error"] == wj.NOT_TRIED for k in range(3, 10))
-    assert stub_child() == [10, 1, 1, 1, 1]
-    assert len(record["notes"]) == 1
+    assert stub_child() == [10, 1, 1, 1, 1] + [1, 1, 1, 1, 1]
+    assert len(record["notes"]) == 2
     note = record["notes"][0]
     assert note.startswith("8 of 10 frames were not judged") and "stopped answering" in note
     assert "7 of them were never tried" in note
+    assert record["notes"][1].startswith("5 frame(s) not judged at first were tried once more")
+    assert record["deadline_cut"]["frames_not_judged_at_time_limit"] == 8
     assert not _my_judge_children()
 
 
 def test_five_neighbouring_slow_frames_do_not_end_the_run(monkeypatch, stub_child):
     """Slow frames cost only themselves: they never count toward the run's end."""
-    _quick_limits(monkeypatch, idle=2.0)
+    _quick_limits(monkeypatch, idle=0.5)
     comments = [f"HANG {k}" if 3 <= k <= 7 else f"frame {k}" for k in range(12)]
     record = wj.judge_xyz(_frames_text(comments), "O", frames="all", workers=1)
     frames = record["frames"]
@@ -617,7 +639,10 @@ def test_five_neighbouring_slow_frames_do_not_end_the_run(monkeypatch, stub_chil
     assert not any(f.get("error") == wj.NOT_TRIED for f in frames)
     assert record["notes"] == [
         "5 of 12 frames were not judged: the judge gave no answer on this frame for "
-        "2 s and was stopped"]
+        "1 s of CPU time and was stopped; tried twice, the second time alone with 2 times "
+        "the limit",
+        "5 frame(s) not judged at first were tried once more, each alone in a fresh child "
+        "with 2 times the limit: 0 judged then"]
 
 
 def test_a_child_that_said_done_is_not_waited_for(monkeypatch, stub_child):
@@ -1011,6 +1036,13 @@ def test_the_reviewers_stand_in_child(monkeypatch, tmp_path, mode, n):
     monkeypatch.setattr(wj, "_child_command", lambda: [sys.executable, str(script)])
     monkeypatch.setattr(wj, "DEFAULT_TIMEOUT", 1.5)
     monkeypatch.setattr(wj, "CHUNK_BASE_SECONDS", 1.0)
+    if mode == "hang_3_to_7":
+        # A sleeping frame uses no CPU, so only the wall-clock backstop stops
+        # it: at the shipped factor 10 that is 15 s per frame plus 30 s for
+        # its retry, about 225 s for five frames, at the CI per-test limit.
+        # Factor 3 still stops them by the backstop and leaves room for a slow
+        # start of the healthy children under CI load.
+        monkeypatch.setattr(wj, "WALL_BACKSTOP_FACTOR", 3.0)
     monkeypatch.setenv("DELFIN_FAKE_MODE", mode)
     text = "".join(f"2\nf{k}\nH {k}.0 0 0\nH {k}.74 0 0\n" for k in range(n))
     ticks = []
@@ -1042,9 +1074,11 @@ def test_a_failing_worker_becomes_per_frame_errors_and_a_note(monkeypatch):
     record = wj.judge_xyz(_ensemble(ETHANOL, 4, seed=40), SMILES_ETHANOL, frames="all",
                           workers=2)
     frames = record["frames"]
-    assert [bool(f.get("error")) for f in frames] == [True, True, False, False]
-    assert "the judge wrapper failed: TypeError" in frames[0]["error"]
-    assert any(n.startswith("2 of 4 frames were not judged: the judge wrapper failed")
+    # The chunk of frames 0 and 1 trips; on the retry each goes alone: frame 0
+    # is judged, frame 1 trips again and keeps its first error.
+    assert [bool(f.get("error")) for f in frames] == [False, True, False, False]
+    assert "the judge wrapper failed: TypeError" in frames[1]["error"]
+    assert any(n.startswith("1 of 4 frames were not judged: the judge wrapper failed")
                for n in record["notes"])
 
 

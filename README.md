@@ -48,7 +48,7 @@ Domain legend: 🧪 organic · 🧲 metal complex · 🔬 both / general · 🧱
 | **Hyperpolarizability** | 🔬 both | Static and frequency-dependent β tensors for NLO materials (organic and organometallic) |
 | **Structure Generation** | 🔬 both | SMILES→3D for organics (RDKit/Open Babel) AND metal complexes (MANTA, DELFIN's own deterministic coordination constructor; Architector; stepwise ORCA/xTB `%DOCKER` assembly) |
 | **Conformer Sampling** | 🔬 both | MANTA multi-start sampling with energy ranking, CREST conformer search, XTB-GOAT global optimization |
-| **ML Potentials** | 🔬 both | 8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation |
+| **ML Potentials** | 🔬 both | <!-- claim:readme.ml-potentials-table -->8 backends (ANI-2x, AIMNet2, MACE, CHGNet, M3GNet, SchNetPack, NequIP, ALIGNN) for fast energy/force evaluation<!-- /claim --> |
 | **Crystal Structure Generation** | 🧱 solid state | Genarris integration for random organic crystal generation with configurable space groups (generation, not lattice-energy ranking) |
 | **Fukui Indices** | 🔬 both | Atomic Fukui indices from three ORCA single points (N, N±1) at fixed geometry, with density and Fukui difference cubes |
 | **Imaginary-Mode Elimination** | 🔬 both | Iterative saddle escape: displaced single points on both sides of the imaginary mode, re-optimisation and frequency per round. ESD rates are refused on a structure still at a saddle |
@@ -168,6 +168,19 @@ building and reports need the chemistry stack: `delfin-complat[chem]` for
 the stack, `delfin-complat[full]` for stack + agent + documents (the set
 the bare install used to resolve), as above.
 
+| Extra | What it adds |
+|---|---|
+| `[agent]` | model clients (anthropic, openai), YAML, and the document readers for .xlsx, .docx and .pdf (openpyxl, python-docx, pypdf, reportlab) |
+| `[office]` | the same readers plus formula results in the spreadsheet view (formulas, with schedula; EUPL-1.1+) and reading .ods/.odt (odfpy; GPL in part) |
+| `[docs]` | the MCP servers (mcp, pypdf) |
+| `[chem]` | the chemistry stack: RDKit, Open Babel, ASE, the dashboard |
+| `[full]` | `[chem]` + `[agent]` + `[docs]` + `[office]` |
+
+formulas, schedula and odfpy are deliberately not in `[agent]`, so an agent
+install carries no EUPL or GPL code (`THIRD_PARTY_NOTICES.md` section 3).
+Without them a spreadsheet cell shows its formula and an .ods/.odt is
+refused, each with `pip install "delfin-complat[office]"`.
+
 **Development install (from source):**
 ```bash
 git clone https://github.com/ComPlat/DELFIN.git
@@ -266,7 +279,7 @@ ctx = create_dashboard(backend="auto")   # SLURM when available, else local
 
 | Tab | Purpose |
 |-----|---------|
-| **Submit Job** | Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the seven kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening, thermodynamics (stability constant) or CO2 coordination, with PAL / MaxCore / time limit above `SUBMIT JOB`; the CONTROL is checked while you type) |
+| **Submit Job** | <!-- claim:readme.submit-run-kinds -->Four steps: the molecule (SMILES, Draw or Batch), its 3D structure (one method dropdown and `BUILD`, the WEDDELL check), `CONTROL.txt`, and the run (one of the seven kinds in the Calculation dropdown: DELFIN workflow, global optimisation only, Fukui indices, xTB hyperpolarizability, xTB TADF screening, thermodynamics (stability constant) or CO2 coordination, with PAL / MaxCore / time limit above `SUBMIT JOB`; the CONTROL is checked while you type)<!-- /claim --> |
 | **Recalc** | Edit an existing `CONTROL.txt` and resubmit; a smart recalc recomputes only what the edit changed |
 | **ORCA Builder** | Interactive ORCA input generation with geometry preview |
 | **TURBOMOLE Builder** | Turbomole define workflow (SLURM backends) |
@@ -494,6 +507,8 @@ WEDDELL is DELFIN's structure judge, the instrument MANTA is measured with. Give
 
 `delfin weddell judge ensemble.xyz --smiles "SMILES"` judges every frame of an ensemble, as the dashboard's SORT FRAMES does: in a few worker processes side by side (`--workers N` or `DELFIN_WEDDELL_WORKERS`; by default `min(16, cores/4)`, at most two under `nice` on a cluster login node), a repeated geometry judged once, a progress line on stderr, `--first N`, `--json`, and `--cache-dir DIR` to keep the readings for the next run (on a local disk such as `$TMPDIR` or `~/.cache`, not on Lustre or NFS). A frame the judge gives no answer on for ten minutes is stopped and reported, and the rest go on in a fresh process. The record is the same as judging the frames one after the other.
 
+`delfin weddell pick ensemble.xyz --where "CN=6; ML(N)<2.10; clean"` returns the frames of an ensemble that satisfy every condition, in fine order: the frame query of [`delfin/weddell/pick.py`](delfin/weddell/pick.py) as a command, with repeatable `--where`, `--sort fine|input`, `--top N`, `--config NAME`, `--no-judge`, `--json` and `--out PICKED.xyz` (the picked frames in pick order, with their comment lines and control characters stripped). It exits 0 when at least one frame was picked, 1 when no frame satisfies the conditions -- naming the condition that excluded every frame, never printing a "next best" frame -- and 2 for a usage error, an unknown field or a malformed term (the term is named). Conditions and fields are listed in the module text of `delfin/weddell/pick.py`. The `shape` field is the best-fit label of `metric_coord_shape.coord_shape`, whose CShM is computed with the metal NOT as a vertex (a switch is coming); for CN4 a `tau4` condition is more reliable than the shape label.
+
 ### Crystal tables
 
 MANTA, WEDDELL and the R2 ranking of an ensemble read tables measured on crystal structures. DELFIN ships them built from the open COD (CC0). A CSD licence holder can replace them with tables built from the CSD.
@@ -697,7 +712,7 @@ Built-in commands cover the session (`/help`, `/status`, `/cost`, `/context`, `/
 /submit, /cancel — job management (with confirmation)
 ```
 
-Beyond those, a markdown file in `~/.delfin/commands/` or, once the directory is trusted, `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. 72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.
+Beyond those, a markdown file in `~/.delfin/commands/` or, once the directory is trusted, `<workspace>/.delfin/commands/` becomes a slash command of its own, and a skill (`~/.delfin/skills/<name>/SKILL.md`) can be invoked either by you or by the model. <!-- claim:readme.skills-shipped -->72 skills ship with DELFIN (`delfin/agent/pack/skills/`), among them `diagnose-failed-run`, `recalc-failed`, `tddft-excited-states`, `freq-thermochemistry`, `solvation-setup` and `tune-control`.<!-- /claim -->
 
 ### Memory and sessions
 

@@ -68,7 +68,8 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               stall_reader, startable, wave)
+               host_headroom, ref_guard, run_order, stall_reader, startable,
+               wave)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1191,7 +1192,8 @@ def _tick(start_tasks: bool) -> dict:
     # start, stop and hold work.
     from . import autoscale as _autoscale
     members_index = _autoscale.shared_index()
-    did["autoscale"] = _size_it(lim, members, why, index=members_index)
+    did["autoscale"] = _autoscale.tick_step(lim, members, why, host_readings, _now,
+                                            index=members_index)
     # The honeytoken scan, at most once an hour (``due`` is one stat when it
     # is not time). A hit is a credential that left the store into a record a
     # person or a stranger can read, which is the invariant this whole
@@ -1207,6 +1209,7 @@ def _tick(start_tasks: bool) -> dict:
         # (measured 2026-12-05: a hit tick started a queued task).
         _save(st)
         return did
+    did["host_headroom"] = host_headroom.tick(members)  # ramp, ROT pause, temp folders
     # The per-model caps, decided from the same evidence and in the same
     # pass: ``start`` reads them when it picks the next task, so a decision
     # is a size for the models it names and not a number in a file.
@@ -1227,9 +1230,16 @@ def _tick(start_tasks: bool) -> dict:
     # member's work and outranks a fresh start of a queued task for the
     # same place; otherwise the freed place went to the next run's start
     # loop and the queued resume waited behind a younger task (2026-12-01).
+    # One exception, bounded: ``run_order``'s minimum share goes first, and
+    # its ageing orders the loop (2026-12-30: new runs waited behind stages).
     did["resumes"] = []
     everyone, cfg = wave.live_members(), wave.settings()
-    for run in wave.runs_oldest_first():
+    fair = st.get("start_share")                     # the share's count, kept here
+    if not isinstance(fair, dict):
+        fair = st["start_share"] = {}
+    order, offer = run_order.plan(fair, cfg)
+    did["start_share"] = run_order.give(offer, everyone, cfg, fair) if start_tasks else []
+    for run in order:
         rd: dict = {}
         try:
             did["resumes"] += wave.drain_resumes()
@@ -1245,6 +1255,13 @@ def _tick(start_tasks: bool) -> dict:
                 rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
             except (OSError, ValueError, wave.WaveError, subprocess.CalledProcessError) as exc:
                 rd["start_error"] = str(exc)[:300]
+        # What the Landlock cage cannot hold, checked outside it (ref_guard):
+        # before the stage, so a held member is neither resumed nor final.
+        try:
+            rd["ref_holds"] = ref_guard.check_run(     # state re-read: a start just ran
+                run, live={m["id"] for m in everyone if m["run"] == run})
+        except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
+            rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if state.get("stages"):
             try:
                 rd["stage"] = stages.advance(run)
@@ -1326,29 +1343,6 @@ def _rework_wave_stagings() -> list[dict]:
             staged.append({"pr": rec.get("pr") if isinstance(rec, dict) else None,
                            "error": str(exc)[:200]})
     return staged
-
-
-def _size_it(lim: dict, members: list[dict], outside: str = "",
-             index=None) -> dict:
-    """Decide how many members may be live, from what they measured.
-
-    Called once per tick, after the envelope: the decision's only inputs are
-    the members' own turn records, the host the guard just read, and the
-    limits the person set. It never overrides the guard -- while the host is
-    outside the envelope the size is held, and a stop (the flag, checked above)
-    returns before this is reached. Off by default; with
-    ``agent.swarm.autoscale`` unset this is one dict and no work.
-    ``index`` is the tick's once-only member-join reader, shared with the
-    per-model decision; a join it cannot read raises inside the ``try`` here,
-    so this decision answers ``error`` like any other failure.
-    """
-    from . import autoscale
-    try:
-        return autoscale.step(lim, outside=outside,
-                              live=members, host=host_readings(), now=_now(),
-                              index=index)
-    except Exception as exc:      # a size must never stop the tick's real work
-        return {"decision": "error", "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
 
 def _capacity_it(members: list[dict], outside: str = "",
@@ -1502,7 +1496,7 @@ def find_stalls(lim: dict | None = None, now: float | None = None,
             started = a.get("started")
             if isinstance(started, (int, float)) and started > last:
                 last = float(started)
-            idle = (now - last) / 60
+            idle = (now - last - host_headroom.frozen_overlap(a, last, now)) / 60
             # A member whose log is still EMPTY has not reached a turn yet: its
             # start-up is still going, and that is not a silent answer (a
             # stalled model turn). The two get different budgets and different
@@ -1519,8 +1513,8 @@ def find_stalls(lim: dict | None = None, now: float | None = None,
             # killed from outside is the outside-kill case the stage owns --
             # not a start-up.
             if wave.log_is_empty(a["log"]):
-                up_min = ((now - float(started)) / 60
-                          if isinstance(started, (int, float)) else idle)
+                up_min = ((now - float(started) - host_headroom.frozen_overlap(
+                    a, float(started), now)) / 60 if isinstance(started, (int, float)) else idle)
                 if up_min >= float(lim["stall_start_min"]):
                     out.append({**at, "kind": "start-hung", "min": round(up_min),
                                 "why": "still starting: its log is empty and its "
@@ -1823,6 +1817,8 @@ def loop(every_s: float = 60, *, ticks: int = 0, sleep=time.sleep, log=_say) -> 
                             "why": str(did.get("held") or "")[:300],
                             "hold_store": str(did.get("hold_store") or "")[:300],
                             "stopped": bool(did.get("stopped")),
+                            # A ROT pause holds places without a hold (2026-12-30).
+                            "host": host_headroom.tick_note(did.get("host_headroom")),
                             "stalls": did.get("stalls") or 0,
                             "friction": (did.get("friction") or {}).get("appended", 0)}))
         except Exception as exc:

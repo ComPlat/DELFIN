@@ -205,11 +205,15 @@ def test_check_distribution_core_requires_match_pyproject_exactly():
         f"core {sorted(pyproject_core)}")
 
 
-def test_full_is_chem_plus_the_agent_and_docs_extras():
-    """`[full]` restores what a plain install gave before 1.5.0."""
+def test_full_is_chem_plus_the_agent_docs_and_office_extras():
+    """`[full]` restores what a plain install gave before 1.5.0.
+
+    That set had formulas and odfpy through `[agent]`; since they moved to
+    `[office]` alone, `[full]` takes them from there.
+    """
     extras = _PROJECT["optional-dependencies"]
     full = {_name(r) for r in extras["full"]}
-    for part in ("chem", "agent", "docs"):
+    for part in ("chem", "agent", "docs", "office"):
         missing = sorted({_name(r) for r in extras[part]} - full)
         assert not missing, f"[full] lacks {missing} from [{part}]"
 

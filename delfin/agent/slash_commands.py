@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .state_paths import state_root
+from delfin.common.paths import is_within
 
 
 _NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_\-]{0,40}$")
@@ -116,11 +117,8 @@ def command_files_in(d: Path, root: Path | None = None) -> list[Path]:
         return []
     out: list[Path] = []
     for p in candidates:
-        if resolved_root is not None:
-            try:
-                p.resolve().relative_to(resolved_root)
-            except (OSError, RuntimeError, ValueError):
-                continue
+        if resolved_root is not None and not is_within(p, resolved_root):
+            continue
         out.append(p)
     return out
 

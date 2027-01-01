@@ -1,0 +1,1 @@
+{"model": "modelAlpha", "engine_messages": [{"role": "user", "content": "TD-DFT  S1   0.084912 au", "_harness": true}, {"role": "assistant", "content": "E(S1) = 0.084912 Hartree, that is 2.3106 eV."}], "evidence": {"observed_files": ["/w/calc/run1.out"], "observed_ledger_available": true}}

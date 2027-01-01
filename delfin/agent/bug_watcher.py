@@ -427,12 +427,6 @@ def _extract_diff(text: str) -> str:
     return ""
 
 
-def _resolve_provider_and_key(model: str, explicit_provider: str = ""):
-    """Reuse the job-monitor resolver (same credential store + mapping)."""
-    from delfin.agent.job_monitor import _resolve_provider_and_key as _r
-    return _r(model, explicit_provider)
-
-
 def _default_engine_factory(repo_root: str, settings: dict | None = None):
     """Headless READ-ONLY engine rooted at the DELFIN repo.
 
@@ -440,27 +434,10 @@ def _default_engine_factory(repo_root: str, settings: dict | None = None):
     bash-mutation / git op — the analysis can read code to craft an accurate
     diff but is structurally incapable of applying anything.
     """
-    from delfin.agent.engine import AgentEngine
-    if settings is None:
-        try:
-            from delfin.user_settings import load_settings
-            settings = load_settings()
-        except Exception:
-            settings = {}
-    agent_cfg = (settings or {}).get("agent") or {}
-    cfg = watcher_settings(settings)
-    from delfin.agent.job_monitor import _model_and_provider
-    model, provider_hint = _model_and_provider(cfg, agent_cfg)
-    provider, api_key = _resolve_provider_and_key(model, provider_hint)
-    return AgentEngine(
-        repo_dir=Path(repo_root or "."),
-        backend=cfg["backend"] or str(agent_cfg.get("backend", "api") or "api"),
-        provider=provider,
-        api_key=api_key,
-        model=model,
-        mode="solo",
-        permission_mode="plan",   # read-only — headless must never mutate
-    )
+    from delfin.agent.job_monitor import headless_engine
+    return headless_engine(repo_root, settings=settings,
+                           section_cfg=watcher_settings(settings),
+                           permission_mode="plan")
 
 
 def analyze_report(

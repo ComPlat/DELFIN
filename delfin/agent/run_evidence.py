@@ -25,6 +25,20 @@ from delfin.config import parse_control_text
 ORCA_TERMINATED_NORMALLY = "ORCA TERMINATED NORMALLY"
 XTB_TERMINATED_NORMALLY = "normal termination of xtb"
 
+#: xtb's end-of-run lines, each matched as a whole line. A plain substring
+#: test is wrong: "abnormal termination of xtb" contains the normal phrase.
+XTB_NORMAL_END = re.compile(
+    r"^\s*" + re.escape(XTB_TERMINATED_NORMALLY) + r"\s*$", re.M)
+XTB_ABNORMAL_END = re.compile(
+    r"^\s*ab" + re.escape(XTB_TERMINATED_NORMALLY) + r"\s*$", re.M)
+
+
+def xtb_log_ended_normally(text: str) -> bool:
+    """True when an xtb log carries the normal-termination line and no
+    abnormal termination anywhere."""
+    return (XTB_NORMAL_END.search(text) is not None
+            and "abnormal termination" not in text)
+
 #: ORCA's own statement of how long it ran, read the same way
 #: delfin/reporting/delfin_collector.py:211 reads it. An engine that
 #: states its run time can be checked against the wall time the files
@@ -405,7 +419,8 @@ def contract(ev: "Evidence", *, expected_steps: Optional[int] = None,
 #: they are declared; ``network`` is included because a command whose
 #: network was held by the proxy is a reach for the network either way.
 EGRESS_KINDS: frozenset = frozenset({
-    "egress", "egress_asked", "egress_blocked", "egress_payload_refused",
+    "egress", "egress_asked", "egress_blocked", "egress_denied_repeats",
+    "egress_payload_refused",
     "egress_sent", "egress_upload", "egress_upload_refused", "network",
 })
 
@@ -712,7 +727,7 @@ def _collect_xtb_step(ws: Path, log: Path) -> Dict[str, Any]:
     # even when the marker is absent from the capture, recorded as
     # terminated-with-note; a mid-SCF output with neither stays
     # NOT terminated (fail-closed).
-    marker = XTB_TERMINATED_NORMALLY in text
+    marker = xtb_log_ended_normally(text)
     rc = re.search(r"(?:^|\n)\s*rc=(\d+)\s*(?:\n|$)", text)
     if rc is not None:
         step["terminated_normally"] = int(rc.group(1)) == 0

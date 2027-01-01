@@ -199,7 +199,7 @@ def create_tab(ctx):
 
     # ── ② the 3D structure: one method, one BUILD ─────────────────────
     build_method = widgets.Dropdown(
-        options=[(label, value) for label, value, _b, _c in _submit_form.BUILD_METHODS],
+        options=[(label, value) for label, value, _b, _c in _submit_form.build_methods()],
         value='AUTO', description='Method:', style=COMMON_STYLE,
         layout=widgets.Layout(width='340px'),
     )
@@ -1663,7 +1663,7 @@ def create_tab(ctx):
     builder_buttons = widgets.HBox(
         [convert_smiles_quick_button, convert_smiles_button, convert_smiles_uff_button,
          auto_button, best_button, manta_button, architector_button, molsimplify_button, mace_button,
-         rxembed_button, molassembler_button, metallogen_button, mecobi_button],
+         rxembed_button, molassembler_button, metallogen_button, mecobi_button, _editor.etkdg_button],
         layout=widgets.Layout(display='none'))
 
     structure_step = widgets.VBox([
@@ -1736,7 +1736,7 @@ def create_tab(ctx):
     _sync_the_frames()
 
     xyz_copy_row = widgets.HBox(
-        [xyz_copy_btn, xyz_copy_status],
+        [xyz_copy_btn, _editor.xyz_download_btn, xyz_copy_status],
         layout=widgets.Layout(gap='6px', align_items='center', flex_flow='row wrap'),
     )
     _submit_steps.tools_with_a_structure(coords_widget, _editor.submit_view_panel, xyz_copy_row)
