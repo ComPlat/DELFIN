@@ -122,21 +122,19 @@ def test_the_batch_gate_reader_answers_each_documented_case():
 
 
 def test_both_heredoc_token_shapes_are_read_as_documented():
-    """The gate reads ``<<$TAG``; the plain pattern must not.
+    """The gate reads ``<<$TAG``, and so does every other reader now.
 
-    The difference is deliberate and is the reason the gate keeps its own
-    pattern. Asserting BOTH directions is what makes this a test of the
-    pattern rather than of one call.
+    bash takes ``$TAG`` after ``<<`` as the literal delimiter (no expansion),
+    so the body ends at a ``$TAG`` line. The gate's own pattern read it; the
+    plain ``[\\w.-]+`` pattern did not, and is gone: every reader takes the
+    token from ``shell_words._heredoc_delimiter``.
     """
     for text, wide_reads in HEREDOC_PATTERNS:
         wide = gate._consume_gate_heredoc(text, text.index("<<"))
-        narrow = W._consume_heredoc(text, text.index("<<"))
+        plain = W._consume_heredoc(text, text.index("<<"))
         assert (wide is not None) is wide_reads, (text, "gate")
         if text.startswith("<<$TAG"):
-            # The gate's pattern is WIDER on purpose -- `$TAG` is a delimiter
-            # bash expands, so the gate must read it, and a narrower reader is
-            # the fail-open direction there. The plain pattern must NOT.
-            assert narrow is None, (text, "the plain pattern must not read $TAG")
+            assert plain is not None, (text, "every reader reads $TAG")
 
 
 def test_the_gate_and_the_auto_allow_reader_share_one_walk():
