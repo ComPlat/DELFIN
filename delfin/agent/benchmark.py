@@ -860,6 +860,8 @@ def _load_one(p: Path) -> list[Task]:
     items = raw.get("tasks") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
         return []
+    from .benchmark_task_keys import refuse_unknown_keys
+    refuse_unknown_keys(items, str(p))
     return [_coerce_task(t) for t in items if isinstance(t, dict)]
 
 

@@ -323,7 +323,7 @@ BrokenSym_red3=
 ---------------------------------
 OCCUPIER-Settings:
 ----------
-OCCUPIER_method=auto
+OCCUPIER_candidates=[auto|custom|dcount|dcount_all]
 OWN_TREE_PURE_WINDOW=3
 OWN_progressive_from=no
 fob_equal_weights=yes
