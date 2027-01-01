@@ -982,9 +982,22 @@ member of it, and nothing in the record said whether that had happened.
 | `quality+novelty` | a weighted sum of both, each normalised in the generation | the campaign setting: the property decides, but the fourth variation on the incumbent no longer outranks a different answer |
 | `maxmin` | the best candidate, then the picks furthest from those already made | a parent set chosen for spread, inside a window of good candidates |
 
+The last one is fully determined by the molecules: RDKit's picker uses its
+seed for the first pick, and this selector names that pick itself (the best
+by score), so two runs differing only in the RNG seed get the same parent
+set out of the same population. The run still differs by seed -- breeding
+draws from the same RNG -- but not here.
+
 `--novelty-weight` (0..1, default 0.3) is how much novelty counts in the
 third; `--novelty-neighbours` (default 5) is how many nearest neighbours the
-novelty metric averages over. The measurements behind them live in
+novelty metric averages over. **Both** axes are scaled inside the generation
+before they are added: a property in its own units drowns a distance on
+0..1, and -- the quieter direction -- a raw novelty whose spread within one
+generation is narrow (measured: 0.72 to 1.0 on a three-molecule population)
+is itself drowned by the score, so a weight of 0.7 answered the best scorer
+where both-scaled axes answer the novel molecule. The decision record keeps
+the unscaled novelty beside the key, so a reader sees the real distance and
+the number it was ranked by. The measurements behind them live in
 `delfin/chemdarwin/novelty.py`: novelty is the mean Tanimoto distance to the
 k nearest molecules the selector has been shown — the metric of novelty
 search (Lehman and Stanley 2011), with the run's own history as the archive
@@ -1010,22 +1023,31 @@ wider):
 | --- | --- | --- | --- | --- |
 | `tournament` | 0.287 | 0.292 | 56-57 | the seed |
 | `novelty` | 0.334 | 0.334 | 57 | the seed |
-| `quality+novelty` | 0.300 | 0.294 | 57 | the seed |
+| `quality+novelty` | 0.332 | 0.296 | 56-57 | the seed |
 | `maxmin` | 0.321 | 0.324 | 58 | the seed |
 
 Two things in that table are worth reading twice.
 
-The novelty arm's two columns are **identical to six decimal places**, and
-that is the check, not a coincidence: a selector that ignores the property
-must produce the same run under two different properties. It does.
+The novelty arm's two columns are **identical to six decimal places**. That
+is a consequence of the arm reading no score at all -- not even as a
+tie-break, which it did until an external review showed that two candidates
+always tie on novelty and the score was therefore deciding the control arm.
+The agreement of the two columns is what that fix looks like from outside;
+the evidence for it is the code and the test that swaps the scores.
+
+The novelty arm is the widest of the four wherever it was measured, and the
+weighted arm depends on the objective it is weighed against (0.332 on QED,
+0.296 on penalised logP) — a weight is a compromise and behaves like one.
+From a benzene seed the same four arms measured 0.381, 0.408, 0.372 and
+0.372 on penalised logP, with the last three overlapping in range: at this
+budget the difference between the weighted arms and the tournament is not
+something one run can show.
 
 The best score is the seed in every single arm — on both objectives, on all
-three RNG seeds, and again from a benzene seed (where the arms measured
-0.381, 0.404, 0.371 and 0.372, with the ranges of the last three
-overlapping). No child beat its parent: the best child scored 0.124 against
-the seed's 0.481 on QED, and -5.64 against -1.83 on penalised logP. So at
-this budget the objective cannot tell the four arms apart at all, and the
-spread is the only instrument that can.
+three RNG seeds, and from both seed molecules. No child beat its parent: the
+best child scored 0.124 against the seed's 0.481 on QED, and -5.64 against
+-1.83 on penalised logP. So at this budget the objective cannot tell the
+four arms apart at all, and the spread is the only instrument that can.
 
 That is a finding about where the search is limited, and it points away from
 the selection rule: what a run of this size is short of is not pressure but

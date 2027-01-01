@@ -35,6 +35,7 @@ record instead of from a rerun.
 
 from __future__ import annotations
 
+import math
 import random
 from typing import Sequence
 
@@ -56,14 +57,32 @@ def _normalised(values: Sequence[float]) -> list[float]:
     Within the GENERATION, not against a fixed range: the oracles report in
     their own units (beta in 1e-30 esu, QED on 0..1), and a weighted sum of
     a raw beta and a distance on 0..1 would be a sum of beta alone.
+
+    Both axes go through here, quality and novelty. Novelty already lives
+    on 0..1, but its SPREAD within a generation is narrow -- measured on a
+    three-molecule population, 0.72 to 1.0 -- so leaving it raw silently
+    shrank the weight it was given: at 0.7 the answer was still the best
+    scorer where a normalised pair of axes answers the novel one.
+
+    An unrepresentable span falls back to the RANK. Three finite scores
+    (-1e308, 0, 1e308) all pass an oracle's finite check and their
+    difference does not: the subtraction overflowed to infinity, the
+    division answered NaN, and a NaN in the sort key made the ORDER of the
+    population decide the winner.
     """
     numbers = [float(value) for value in values]
     if not numbers:
         return []
     low, high = min(numbers), max(numbers)
-    if high - low <= 0.0:
+    span = high - low
+    if not math.isfinite(span) or span <= 0.0:
+        if not math.isfinite(span):
+            order = sorted(set(numbers))
+            if len(order) > 1:
+                last = len(order) - 1
+                return [order.index(value) / last for value in numbers]
         return [1.0 for _ in numbers]
-    return [(value - low) / (high - low) for value in numbers]
+    return [(value - low) / span for value in numbers]
 
 
 @register_selector
@@ -119,6 +138,19 @@ class _Remembering:
         self.seen: list[str] = []
         self.last_decision: list[dict] = []
 
+    def reset(self) -> None:
+        """Forget the archive and the last decision. Called once per run.
+
+        A registry that holds an INSTANCE hands the same object to every
+        run, and the run used it as it was: a second run whose budget was
+        spent before it selected anything published the first run's parents
+        as its own -- benzene named as a selected parent in a record whose
+        only oracle call was ethanol -- and ranked its first generation
+        against a history it never had.
+        """
+        self.seen = []
+        self.last_decision = []
+
     def _remember(self, scored: Sequence[Scored]) -> None:
         known = set(self.seen)
         for candidate, _score in scored:
@@ -140,8 +172,9 @@ class NoveltySelector(_Remembering):
     than taking a draw nobody reads). Output: at most that many candidates,
     most novel first.
 
-    Ties are broken by score and then by the molecule itself, so the answer
-    cannot depend on the order two equally novel candidates were scored in.
+    Ties are broken by the molecule itself and by nothing else: with the
+    score in the tie-break, this arm answered differently under two
+    objectives, which is exactly what it exists not to do.
     """
 
     name = "novelty"
@@ -153,10 +186,15 @@ class NoveltySelector(_Remembering):
             return []
         self._remember(scored)
         novelties = self._novelties(scored)
+        # The score is NOT in the key, not even as a tie-break: it was, and
+        # that made the control arm answer differently under two objectives
+        # whenever two candidates tied on novelty -- which two candidates
+        # always do. The molecule breaks the tie instead, so "this arm
+        # ignores the property" is a property of the code and not a
+        # coincidence of the measurement.
         ranked = sorted(
             range(len(scored)),
-            key=lambda i: (-novelties[i], -float(scored[i][1]),
-                           scored[i][0].smiles))
+            key=lambda i: (-novelties[i], scored[i][0].smiles))
         picks = ranked[:int(n)]
         self.last_decision = [
             {"smiles": scored[i][0].smiles, "score": float(scored[i][1]),
@@ -199,8 +237,14 @@ class QualityNoveltySelector(_Remembering):
         self._remember(scored)
         novelties = self._novelties(scored)
         quality = _normalised([float(score) for _candidate, score in scored])
-        keys = [(1.0 - self.weight) * quality[i] + self.weight * novelties[i]
+        spread = _normalised(novelties)
+        keys = [(1.0 - self.weight) * quality[i] + self.weight * spread[i]
                 for i in range(len(scored))]
+        # Ties exactly as the novelty selector breaks them, so that a
+        # weight of 1 IS that selector: it broke them by score first and
+        # this one by the molecule, and with two candidates the novelties
+        # necessarily tie, so the two "same" selectors disagreed on every
+        # two-molecule population.
         ranked = sorted(range(len(scored)),
                         key=lambda i: (-keys[i], scored[i][0].smiles))
         picks = ranked[:int(n)]
@@ -233,6 +277,10 @@ class MaxMinSelector:
 
     name = "maxmin"
     window = 3
+
+    def reset(self) -> None:
+        """Forget the last decision; see ``_Remembering.reset``."""
+        self.last_decision = []
 
     def __init__(self, window: int | None = None) -> None:
         if window is not None:

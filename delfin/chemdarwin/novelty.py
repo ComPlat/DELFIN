@@ -41,7 +41,7 @@ from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
 from rdkit.SimDivFilters import rdSimDivPickers
 
-from .molecule import mol_from_smiles
+from .molecule import canonical, mol_from_smiles
 
 __all__ = [
     "DEFAULT_NEIGHBOURS",
@@ -95,6 +95,12 @@ def _fingerprint(smiles: str):
     return _generator().GetFingerprint(mol)
 
 
+@lru_cache(maxsize=4096)
+def _identity(smiles: str) -> str:
+    """The canonical form, or the string itself when it is not a molecule."""
+    return canonical(smiles) or smiles
+
+
 def distance(left: str, right: str) -> float:
     """1 - Tanimoto over ECFP4; 1.0 when either string is not a molecule.
 
@@ -122,9 +128,17 @@ def novelty(smiles: str, seen: Sequence[str],
     mine = _fingerprint(smiles)
     if mine is None:
         return 1.0
+    # Excluded by IDENTITY, not by spelling: the run hands this function
+    # canonical strings, but the function is public and a caller with
+    # "OCC" in the archive had ethanol counted as a zero-distance
+    # neighbour of itself -- novelty 0.0 where an archive of one molecule
+    # must answer 1.0. Identity is the canonical form, not the
+    # fingerprint: two stereoisomers share a fingerprint and are not one
+    # molecule.
+    me = _identity(smiles)
     others = []
     for other in seen:
-        if other == smiles:
+        if _identity(other) == me:
             continue
         fingerprint = _fingerprint(other)
         if fingerprint is not None:
@@ -167,6 +181,14 @@ def maxmin_order(molecules: Sequence[str], count: int, *,
     with the best-scoring molecule, and the spread is built around that one
     rather than around whatever the picker started with. Molecules that do
     not parse are left out, so the indices returned always name molecules.
+
+    *seed* reaches RDKit's picker, where it decides the FIRST pick only.
+    With *first* given, as every caller here gives it, the answer is fully
+    determined by the molecules: measured over five seeds on a pool with
+    tied distances, all five answered the same four molecules in the same
+    order. The parameter is kept because a caller that does not name a
+    first pick still needs it; it is not a source of variation for one
+    that does.
     """
     usable = [index for index, smiles in enumerate(molecules)
               if _fingerprint(smiles) is not None]

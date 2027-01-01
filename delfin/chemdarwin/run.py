@@ -121,6 +121,14 @@ def _build_selector(config: "RunConfig"):
     """
     cls = SELECTORS[config.selector]
     if not isinstance(cls, type):
+        # A registry entry that is already an instance is shared by every
+        # run that names it. It is handed back as it is -- nothing here can
+        # copy a contributed object safely -- but its per-run account is
+        # cleared, because a run that published the PREVIOUS run's parents
+        # as its own is worse than one that publishes none.
+        reset = getattr(cls, "reset", None)
+        if callable(reset):
+            reset()
         return cls
     options = {name: value for name, value in config.selector_options.items()
                if _accepts_keyword(cls, name)}

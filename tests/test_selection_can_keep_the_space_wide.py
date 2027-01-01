@@ -232,28 +232,110 @@ def test_the_weight_runs_from_pure_quality_to_pure_novelty():
     assert [c.smiles for c in by_novelty] == [canonical(ETHANOL)]
 
 
-def test_the_quality_axis_is_normalised_inside_the_generation():
-    """Otherwise a property in its own units drowns the distance.
+def test_both_axes_are_normalised_inside_the_generation():
+    """Quality in its own units drowns the distance; novelty in its own
+    range is drowned BY the score.
 
-    beta_HRS reports in 1e-30 esu and the distance lives on 0..1: a
-    weighted sum of the RAW numbers is the raw number, at every weight
-    below one. Here three candidates differ by one part in a million and
-    the weight still decides the answer -- it flips between 0.9 and 0.95,
-    which it cannot do unless both axes were put on one scale first. The
-    gaps are wide enough (a thousand apart) that an unnormalised sum keeps
-    the highest scorer at every weight below one: a narrower spacing let a
-    raw-score mutant agree with this test by arithmetic coincidence.
+    beta_HRS reports in 1e-30 esu and a distance lives on 0..1, so a
+    weighted sum of the raw numbers is the raw number. The other direction
+    is quieter and was the defect an external review found: novelty
+    already lives on 0..1, but its spread inside one generation is narrow
+    -- 0.72 to 1.0 on the population below -- so leaving it raw shrank the
+    weight it was handed. With both axes scaled, a weight of 0.7 answers
+    the novel molecule; with only quality scaled it answered the best
+    scorer, at that weight and at every weight short of one.
     """
-    population = _scored([(DANS, 1_000_000.0), (CYANO, 999_000.0),
-                          (ETHANOL, 998_000.0)])
-    by_weight = {}
-    for weight in (0.0, 0.9, 0.95, 1.0):
-        picks = SELECTORS["quality+novelty"](weight=weight).select(
-            population, 1, random.Random(1))
-        by_weight[weight] = picks[0].smiles
-    assert by_weight[0.0] == by_weight[0.9] == canonical(DANS)
-    assert by_weight[0.95] == by_weight[1.0] == canonical(ETHANOL), (
-        f"the weight never reached the decision: {by_weight}")
+    population = _scored([(ETHANOL, 2.0), ("CCCO", 1.0), (BENZENE, 0.0)])
+    picks = SELECTORS["quality+novelty"](weight=0.7).select(
+        population, 1, random.Random(1))
+    assert [c.smiles for c in picks] == [canonical(BENZENE)]
+    # And the other end: with the property in charge the best scorer wins,
+    # which is what makes 0.7 a weight and not a switch.
+    by_quality = SELECTORS["quality+novelty"](weight=0.1).select(
+        population, 1, random.Random(1))
+    assert [c.smiles for c in by_quality] == [canonical(ETHANOL)]
+
+
+def test_a_span_no_number_can_hold_falls_back_to_the_rank():
+    """Three finite scores whose difference is not finite.
+
+    (-1e308, 0, 1e308) all pass an oracle's finite check; their span does
+    not. The subtraction overflowed, the division answered NaN, and a NaN
+    in the sort key made the ORDER of the population decide the winner --
+    the same three candidates, reversed, gave a different answer.
+    """
+    from delfin.chemdarwin.selectors import _normalised
+
+    assert _normalised([-1e308, 0.0, 1e308]) == [0.0, 0.5, 1.0]
+    population = _scored([("C", -1e308), ("CC", 0.0), ("CCC", 1e308)])
+    forward = SELECTORS["quality+novelty"](weight=0.0).select(
+        population, 3, random.Random(1))
+    backward = SELECTORS["quality+novelty"](weight=0.0).select(
+        list(reversed(population)), 3, random.Random(1))
+    assert [c.smiles for c in forward] == [c.smiles for c in backward]
+    assert forward[0].smiles == canonical("CCC"), (
+        "pure quality selection must still put the best score first")
+
+
+def test_a_weight_of_one_is_the_novelty_selector():
+    """Including how it breaks a tie -- which two candidates always have.
+
+    With two molecules their novelties are each the distance to the other,
+    so they tie by construction. The two selectors broke that tie
+    differently (one by score, one by the molecule) and disagreed on every
+    two-molecule population while claiming to be the same rule at w = 1.
+    """
+    population = _scored([(ETHANOL, 10.0), ("CCN", 0.0)])
+    pure = get_selector("novelty").select(population, 1, random.Random(1))
+    weighted = SELECTORS["quality+novelty"](weight=1.0).select(
+        population, 1, random.Random(1))
+    assert [c.smiles for c in pure] == [c.smiles for c in weighted]
+
+
+def test_the_control_arm_reads_no_score_at_all():
+    """Swap the scores and the novelty selector answers the same molecule.
+
+    It used to break novelty ties by score, which made the arm that exists
+    to ignore the objective answer differently under two objectives. The
+    measured agreement of its two columns in the docs is a consequence of
+    this, not the evidence for it.
+    """
+    selector = get_selector("novelty")
+    one = selector.select(_scored([(ETHANOL, 10.0), ("CCN", 0.0)]), 1,
+                          random.Random(1))
+    other = get_selector("novelty").select(
+        _scored([(ETHANOL, 0.0), ("CCN", 10.0)]), 1, random.Random(1))
+    assert [c.smiles for c in one] == [c.smiles for c in other]
+
+
+def test_a_shared_selector_instance_does_not_carry_a_run_into_the_next():
+    """A registry entry may be an instance; the run clears its account.
+
+    Measured before the fix: a second run whose budget was spent before it
+    selected anything published the FIRST run's parents as its own -- a
+    record naming benzene as a selected parent whose only oracle call was
+    ethanol.
+    """
+    from delfin.chemdarwin.selectors import NoveltySelector
+
+    shared = NoveltySelector()
+    shared.name = "shared:novelty"
+    SELECTORS["shared:novelty"] = shared
+    try:
+        first = Run(RunConfig(seed=1, budget=6, oracle="qed",
+                              seeds=[BENZENE],
+                              selector="shared:novelty")).execute()
+        assert first["diversity"]["parents"]
+        second = Run(RunConfig(seed=1, budget=1, oracle="qed",
+                               seeds=[ETHANOL],
+                               selector="shared:novelty")).execute()
+        assert "parents" not in second["diversity"], (
+            "the second run published the first run's parents")
+        assert canonical(BENZENE) not in shared.seen, (
+            f"the first run's archive crossed into the second: "
+            f"{shared.seen}")
+    finally:
+        SELECTORS.pop("shared:novelty", None)
 
 
 @pytest.mark.parametrize("options", [{"weight": -0.1}, {"weight": 1.5},
@@ -415,3 +497,32 @@ def test_the_default_neighbour_count_is_the_one_the_docs_name():
     """Five, and the selectors take it from the one place it is defined."""
     assert DEFAULT_NEIGHBOURS == 5
     assert get_selector("novelty").neighbours == DEFAULT_NEIGHBOURS
+
+
+def test_a_molecule_under_another_spelling_is_still_itself():
+    """Self-exclusion is by identity, not by the string.
+
+    The run hands this function canonical SMILES, but it is public: with
+    "OCC" in the archive, ethanol counted as a zero-distance neighbour of
+    itself and answered novelty 0.0 where an archive holding only itself
+    must answer 1.0.
+    """
+    assert novelty("CCO", ["OCC"]) == 1.0
+    assert novelty("CCO", ["CCO"]) == 1.0
+    # And a real neighbour still counts.
+    assert 0.0 < novelty("CCO", ["CCN"]) < 1.0
+
+
+def test_the_diverse_pick_is_determined_by_the_molecules_not_by_the_seed():
+    """RDKit's seed decides the first pick, and the caller names that.
+
+    The docstring claimed two runs differing only in their seed would pick
+    differently. They do not, even on a pool where distances tie: five
+    seeds answered the same four molecules in the same order. The run still
+    differs by seed -- breeding draws from the same RNG -- but not here,
+    and a claim that cannot be reproduced does not belong in a docstring.
+    """
+    pool = [ETHANOL, "CCN", BENZENE, "C", "N", "O"]
+    answers = {seed: maxmin_order(pool, 4, first=0, seed=seed)
+               for seed in range(5)}
+    assert len(set(map(tuple, answers.values()))) == 1, answers
