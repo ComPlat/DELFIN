@@ -15,9 +15,12 @@ and on every tick, on both cages (one function, :func:`check_run`):
 
 * LOCK. A live member's (or one live at the last check) ``locked`` must hold
   the harness's reason ``swarm member <run>/<tid>``. Missing or changed, it
-  is written back and the member is held. A member this check has never
-  seen and whose worktree carries no lock was launched before the harness
-  locked worktrees (the deploy): it is locked, recorded, not held.
+  is written back and the member is held -- once this check has verified
+  or put that lock (``locked`` in the snapshot). A member whose lock this
+  check never saw and whose worktree carries none (launched before the
+  harness locked worktrees, or first seen idle and never locked) is locked,
+  recorded (``worktree_lock_put``), not held. A lock with another reason is
+  held at first sight too.
 * REFS. Every member ref of the run is compared with the harness's snapshot,
   taken when that member last wrote it legitimately. A ref that moved is the
   owner's own move when the owner's HEAD log -- in the owner's worktree git
@@ -120,6 +123,14 @@ def _still_names(admin: str, wt: str) -> bool:
     except OSError:
         return False
     return os.path.realpath(got) == os.path.realpath(os.path.join(wt, ".git"))
+
+
+def _lock_of(admin: str) -> str:
+    """The reason in ``<admin>/locked``; "" when there is none."""
+    try:
+        return (Path(admin) / "locked").read_text().strip()
+    except OSError:
+        return ""
 
 
 def _owner_moved_it(admin: str, prev: str, tip: str) -> bool:
@@ -230,23 +241,23 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
         # LOCK: the member's own, while it runs (and at the first look after).
         if (s["live"] or was_live) and Path(wt).is_dir():
             admin = s.get("admin") or ""
-            lock = Path(admin) / "locked" if admin else None
-            have = ""
-            try:
-                have = lock.read_text().strip() if lock else ""
-            except OSError:
-                pass
+            have = _lock_of(admin) if admin else ""
             if not admin or not _still_names(admin, wt):
                 hold(tid, f"{run}/{tid}: its worktree registration is missing or "
                           "no longer names its worktree")
-            elif have != _reason(run, tid):
+            elif have == _reason(run, tid):
+                s["locked"] = True              # verified: a missing one is lifted
+            else:
                 from .wtlock import lock_member_worktree, unlock_member_worktree
                 unlock_member_worktree(Path(repo), Path(wt), wave._git)
                 lock_member_worktree(Path(repo), Path(wt), run, tid, wave._git)
-                if first and not have:
-                    # Never seen by this check, and never locked: a member a
-                    # harness without the lock launched (the deploy), not a
-                    # lifted lock. Locked now; held from the next look on.
+                ever, s["locked"] = bool(s.get("locked")), _lock_of(admin) == _reason(run, tid)
+                if not ever and not have:
+                    # This check never saw or put the lock, and there is
+                    # none: a member a harness without the lock launched
+                    # (the deploy), or one first seen idle whose worktree
+                    # was never locked -- not a lifted lock. Locked now;
+                    # held once the lock is verified and then lifted.
                     wave.record(run, "worktree_lock_put", tid)
                     continue
                 hold(tid, f"{run}/{tid}: the harness lock on its worktree was "
@@ -293,15 +304,40 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
     return holds
 
 
+def _admin_dir(wt: Path) -> Path | None:
+    """The worktree git directory ``<wt>/.git`` points at, read outside git."""
+    try:
+        line = (Path(wt) / ".git").read_text().strip()
+    except OSError:                             # none, or a directory
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    p = Path(line[len("gitdir:"):].strip())
+    return p if p.is_absolute() else (Path(wt) / p)
+
+
 def at_launch(repo: Path, wt: Path, run: str, tid: str, branch: str, git) -> None:
     """``wave._launch``'s step: lock the worktree it made, then check the run
     with this member's snapshot taken (no stop: the caller holds the state
-    lock). Never a failed start."""
+    lock). The lock is read back: a linked worktree whose git directory has
+    no ``locked`` after the lock and one retry is not launched
+    (``worktree_lock_failed``, ``wave.WaveError``) -- the cage hands a
+    member its worktree git directory writable only over a lock to hold. No
+    ``<wt>/.git`` file naming one: no such directory to hold, nothing read."""
+    from . import wave
     from .wtlock import lock_member_worktree
-    lock_member_worktree(repo, wt, run, tid, git)
+    admin = _admin_dir(wt)
+    for _ in range(2):
+        lock_member_worktree(repo, wt, run, tid, git)
+        if admin is None or _lock_of(str(admin)):
+            break
+    else:
+        wave.record(run, "worktree_lock_failed", tid, admin=str(admin or ""))
+        raise wave.WaveError(f"{run}/{tid}: the harness lock on its worktree "
+                             "could not be put (no locked file after a retry); "
+                             "not launched")
     try:
         check_run(run, launching={"id": tid, "branch": branch, "worktree": str(wt)},
                   stop=False)
     except Exception as exc:  # noqa: BLE001 -- the tick checks again
-        from . import wave
         wave.record(run, "ref_guard_failed", tid, error=f"{type(exc).__name__}: {exc}"[:200])
