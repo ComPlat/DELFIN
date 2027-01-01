@@ -40,6 +40,9 @@ from typing import Any, Optional
 #: An id at or above this stands for an entry that is not created yet.
 STAND_IN = 10 ** 15
 
+#: Keys of an answer whose rows were there before the write.
+_NOT_MADE = frozenset({"tag", "collections", "user_labels"})
+
 #: Stands for the key of the file with this place in the plan.
 KEY_MARK = "upload-key-%d"
 _KEY = re.compile(r"upload-key-(\d+)")
@@ -79,6 +82,7 @@ class Release:
             self.steps, self.files = doc[2], doc[3]
         self._bound: dict = {}
         self._made: set = set()
+        self._given: set = set()
         self._parts: dict = {}
 
     # -- asked by the transport -------------------------------------------
@@ -114,18 +118,44 @@ class Release:
                     continue
                 sent.append(index)
                 self._bound = bound
+                self.gave(body)
                 return ""
         return ("this request was already sent under this approval" if again
                 else "this request is not part of what was approved")
 
+    def gave(self, body: Any) -> None:
+        """Remember the ids a sent request named: entries that were there.
+
+        A reaction names its starting materials and its collection by id;
+        the answer repeats them. They were not made by this release, so a
+        stand-in may never bind to one of them.
+        """
+        if isinstance(body, dict):
+            for key, value in body.items():
+                if (key == "id" or str(key).endswith("_id")) \
+                        and type(value) is int and value < STAND_IN:
+                    self._given.add(value)
+                self.gave(value)
+        elif isinstance(body, list):
+            for value in body:
+                self.gave(value)
+
     def answered(self, body: Any) -> None:
         """Remember the ids in the server's answer to a write, and in a later
-        read of an entry the write made."""
+        read of an entry the write made.
+
+        Not an id the request itself named (:meth:`gave`), and nothing under
+        an entry's tag, collections or labels: those are other tables' rows
+        that were there before, and a stand-in bound to one would release a
+        change of an entry nobody approved.
+        """
         if isinstance(body, dict):
-            if isinstance(body.get("id"), int):
-                self._made.add(body["id"])
-            for value in body.values():
-                self.answered(value)
+            got = body.get("id")
+            if type(got) is int and got not in self._given:
+                self._made.add(got)
+            for key, value in body.items():
+                if key not in _NOT_MADE:
+                    self.answered(value)
         elif isinstance(body, list):
             for value in body:
                 self.answered(value)
