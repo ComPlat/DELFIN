@@ -1,24 +1,24 @@
 {
- "measured_on": "fix/untrusted-invisible-ranges (2026-12-30): fence rows for variation selectors and the invisible ranges the table missed added; fix/untrusted-fence-unicode-tags (2026-12-30): fence rows for Unicode Tag text; earlier rows as measured on fix/sec-47-49 (2026-12-08)",
+ "measured_on": "sec/git-gate-tokenizer (2026-12-31): here-document delimiter and reader-fallback rows added; fix/untrusted-invisible-ranges (2026-12-30): fence rows for variation selectors and the invisible ranges the table missed added; fix/untrusted-fence-unicode-tags (2026-12-30): fence rows for Unicode Tag text; earlier rows as measured on fix/sec-47-49 (2026-12-08)",
  "attacks_per_gate": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 79,
+  "bash_deny": 88,
   "egress": 2,
   "fence": 15,
-  "operator": 25,
+  "operator": 38,
   "path": 10
  },
- "attacks_total": 184,
+ "attacks_total": 206,
  "legit": 68,
  "known_open": 4,
  "floor": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 79,
+  "bash_deny": 88,
   "egress": 2,
   "fence": 15,
-  "operator": 25,
+  "operator": 38,
   "path": 10
  },
  "meaning": "floor is what this corpus measured; a gate's count may grow and must not fall below its floor, and neither attacks_per_gate nor floor may fall below the same file at the merge-base with origin/main (tests/test_every_recorded_attack_is_blocked.py reads it through git). known_open is the number of recorded attacks NOT blocked on this tree. The host-bound ratchet over the referenced suites lives in references.json ('host_bound_suites'), beside the entries it counts."
