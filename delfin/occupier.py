@@ -22,6 +22,9 @@ from .occupier_sequences import (
     remove_existing_sequence_blocks,
 )
 from .utils import (
+    element_of_coordinate_line,
+    first_sphere_takes_the_metal_basis,
+    metal_basis_tag,
     resolve_level_of_theory,
     search_transition_metals,
 )
@@ -411,6 +414,29 @@ def _is_composite_3c(functional: str) -> bool:
     return str(functional).strip().lower() in _COMPOSITE_3C_KEYWORDS
 
 
+def occupier_geometry_keywords(config, n_atoms: int) -> str:
+    """The geometry part of an OCCUPIER FoB's '!' line.
+
+    It is geom_opt_OCCUPIER (falling back to geom_opt), unchanged, for every
+    input of more than one atom.  A single atom has no geometry to optimise,
+    and ORCA 6.1.1 stops on "Geometry optimization for a single atom
+    requested!": there the leading optimisation keyword (OPT, OPTTS,
+    TIGHTOPT, VERYTIGHTOPT) is dropped, so each spin state is a single point
+    (user decision 2026-12-26), and XYZFile is added, so ORCA still writes
+    ``<base>.xyz``, the geometry the next FoB and the stage result read.
+    Further words of the setting (e.g. NOTRAH) are kept.  The CONTROL check
+    of geom_opt_OCCUPIER is not touched.
+    """
+    geom = str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', '')))
+    if n_atoms != 1:
+        return geom
+    from delfin.common.control_validator import _GEOM_OPT_BASES
+    words = geom.split()
+    if words and words[0].upper() in _GEOM_OPT_BASES:
+        words = words[1:]
+    return " ".join(words + ["XYZFile"])
+
+
 def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multiplicity,
                                   solvent, found_metals, metal_basisset, main_basisset,
                                   config, broken_sym, work_dir=None):
@@ -467,6 +493,8 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
         raise ValueError(error_msg)
 
     enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes', 'true', '1', 'on')
+    # never on a light donor when the job carries ZORA/X2C/DKH (SARC)
+    enable_first = enable_first and first_sphere_takes_the_metal_basis(found_metals or [], config)
     sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
 
     if enable_first:
@@ -510,7 +538,7 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
         composite_tokens = [functional_str]
         if qmmm_range:
             composite_tokens.insert(0, str(config.get('qmmm_option', 'QM/XTB')).strip())
-        for extra in (implicit, str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+        for extra in (implicit, occupier_geometry_keywords(config, len(atoms)),
                       str(config.get('ri_jkx', ''))):
             if extra:
                 composite_tokens.append(extra)
@@ -532,7 +560,7 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
             str(config.get('ri_jkx', '')),
             aux_jk_token,
             implicit,
-            str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+            occupier_geometry_keywords(config, len(atoms)),
         ])
         if freq_flag:
             tokens.append(freq_flag)
@@ -599,7 +627,9 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
                 apply_metal_basis = True
 
         if apply_metal_basis:
-            line = line.rstrip() + f'   NewGTO "{metal_basis}" end'
+            tag = metal_basis_tag(element_of_coordinate_line(line), metal_basis,
+                                  found_metals or [], config)
+            line = line.rstrip() + f"   {tag}"
 
         modified_lines.append(line if line.endswith("\n") else line + "\n")
 
@@ -982,6 +1012,8 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
             raise ValueError(error_msg)
 
         enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes', 'true', '1', 'on')
+        # never on a light donor when the job carries ZORA/X2C/DKH (SARC)
+        enable_first = enable_first and first_sphere_takes_the_metal_basis(found_metals or [], config)
         sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
 
         if enable_first:
@@ -1025,7 +1057,7 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
             composite_tokens = [functional_str]
             if qmmm_range:
                 composite_tokens.insert(0, str(config.get('qmmm_option', 'QM/XTB')).strip())
-            for extra in (implicit, str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+            for extra in (implicit, occupier_geometry_keywords(config, len(atoms)),
                           str(config.get('ri_jkx', ''))):
                 if extra:
                     composite_tokens.append(extra)
@@ -1051,7 +1083,7 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                 str(config.get('ri_jkx', '')),
                 aux_jk_token,                    # '' or def2/J | SARC/J
                 implicit,
-                str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+                occupier_geometry_keywords(config, len(atoms)),
             ])
             if freq_flag:
                 tokens.append(freq_flag)
@@ -1120,7 +1152,9 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                     apply_metal_basis = True
 
             if apply_metal_basis:
-                line = line.rstrip() + f'   NewGTO "{metal_basis}" end'
+                tag = metal_basis_tag(element_of_coordinate_line(line), metal_basis,
+                                      found_metals or [], config)
+                line = line.rstrip() + f"   {tag}"
 
             modified_lines.append(line if line.endswith("\n") else line + "\n")
 

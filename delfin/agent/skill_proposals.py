@@ -1,6 +1,6 @@
 """Skill proposals: a self-written skill is only a PROPOSAL.
 
-The Hermes lesson (arXiv 2608.12851): an agent that activates its own
+The lesson of arXiv 2608.12851: an agent that activates its own
 skills turns unsafe successes into permanent rules. So a proposal lives
 in ``~/.delfin/skills/_proposals`` where ``discover_skills`` never looks
 (skills.py only loads direct ``<name>/SKILL.md`` children of the skill

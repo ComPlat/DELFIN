@@ -4,10 +4,10 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from delfin.common.control_validator import SMILES_CONVERTER_MODES, validate_control_config
+from delfin.common.control_validator import SMILES_CONVERTER_MODES, brokensym_pair_problems, validate_control_config
 from delfin.common.tddft_settings import maxdim_hint
 from delfin.occupier_sequences import remove_existing_sequence_blocks
-from delfin.define import TEMPLATE as CONTROL_TEMPLATE
+from delfin.define import OLD_TEMPLATE as CONTROL_TEMPLATE  # missing-key defaults: define.OLD_TEMPLATE
 
 from delfin.common.logging import get_logger
 
@@ -182,7 +182,7 @@ def get_orca_override_hints(control_text: str) -> List[str]:
     from delfin.common.orca_overrides import findings
 
     try:
-        return findings(control_text)[1]
+        return findings(control_text)[1] + _hamiltonian_override_hints(control_text)
     except Exception:
         return []
 
@@ -290,7 +290,7 @@ def _parse_sequence_block(lines: List[str], start_idx: int) -> Tuple[Dict[str, A
 
 
 def _load_template_defaults() -> Dict[str, Any]:
-    """Parse define.py TEMPLATE and cache defaults for missing CONTROL keys."""
+    """Parse CONTROL_TEMPLATE (define.OLD_TEMPLATE); cache missing-key defaults."""
     global _TEMPLATE_DEFAULTS_CACHE
     if _TEMPLATE_DEFAULTS_CACHE is None:
         parsed = _parse_control_file("<template>", keep_steps_literal=True, content=CONTROL_TEMPLATE)
@@ -684,7 +684,9 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
 
     # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
     # file itself never set) count as user keys: the template defaults
-    # must not overwrite what the new spelling resolved to.
+    # must not overwrite what the new spelling resolved to. The same holds
+    # for OCCUPIER_compare derived from frequency_calculation_OCCUPIER in a
+    # file older than the new key.
     alias_fills = validated.get("_alias_fills")
     if isinstance(alias_fills, dict):
         user_keys.update(alias_fills.keys())
@@ -792,9 +794,10 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
     """What in the OCCUPIER sequences ORCA cannot run or runs as another spin state.
 
     ``BrokenSym NA,NB`` converges the high-spin state with NA+NB unpaired
-    electrons and flips it to the broken-symmetry state of multiplicity
-    |NA-NB|+1 (ORCA 6.1.1 manual, 5.27), so NA+NB must have the parity of the
-    electron count, and site A carries the larger number.  An older sequence
+    electrons and flips NB of them (ORCA 7.0 manual 5.28), so NA+NB must have
+    the parity of the electron count, and site A carries the larger number.
+    The multiplicity listed with the pair is checked against DELFIN's ladder
+    convention (control_validator.brokensym_pair_problems).  An older sequence
     profile had BrokenSym 3,2 and 5,2 in the even sequence and 4,2 and 6,2 in
     the odd one: 146 archived OCCUPIER runs stopped on "multiplicity (4) is
     even and number of electrons (242) is even -> impossible".
@@ -823,26 +826,8 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
             if (m % 2 == 1) != (parity == "even"):
                 problems.append(f"{where}: multiplicity {m} is impossible with an {parity} number of electrons")
                 continue
-            bs = str(entry.get("BS") or "").strip()
-            if not bs:
-                continue
-            try:
-                na, nb = (int(x) for x in bs.split(","))
-            except ValueError:
-                problems.append(f"{where}: BS {bs!r} is not two numbers NA,NB")
-                continue
-            if ((na + nb) % 2 == 0) != (parity == "even"):
-                problems.append(
-                    f"{where}: BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
-                    f"{parity} number of electrons; ORCA stops this run ('multiplicity ... -> impossible')"
-                )
-            elif abs(na - nb) + 1 != m:
-                problems.append(
-                    f"{where}: BrokenSym {na},{nb} is a multiplicity-{abs(na - nb) + 1} state, "
-                    f"listed as m={m}"
-                )
-            if na < nb:
-                problems.append(f"{where}: BrokenSym {na},{nb} -- ORCA wants site A to carry the larger number")
+            for problem in brokensym_pair_problems(m, entry.get("BS"), parity):
+                problems.append(f"{where}: {problem}")
     return list(dict.fromkeys(problems))
 
 
@@ -923,29 +908,11 @@ def get_esd_hints(control_text: str) -> List[str]:
                 "set ESD_T1_opt=uks or ESD_T1_opt=tddft."
             )
 
-    # Warn if ISCs contain same-spin transitions (those belong in ICs)
-    for trans in _esd_parse_transitions(config.get('ISCs')):
-        if '>' in trans:
-            a, b = trans.split('>', 1)
-            a_spin = a.strip()[:1].upper()
-            b_spin = b.strip()[:1].upper()
-            if a_spin and b_spin and a_spin == b_spin:
-                hints.append(
-                    f"ISCs={trans!r}: same-spin transition (S→S or T→T) — "
-                    f"did you mean ICs={trans}? ISCs connect different spin states (S↔T)"
-                )
-
-    # Warn if ICs contain different-spin transitions (those belong in ISCs)
-    for trans in _esd_parse_transitions(config.get('ICs')):
-        if '>' in trans:
-            a, b = trans.split('>', 1)
-            a_spin = a.strip()[:1].upper()
-            b_spin = b.strip()[:1].upper()
-            if a_spin and b_spin and a_spin != b_spin:
-                hints.append(
-                    f"ICs={trans!r}: different-spin transition (S→T or T→S) — "
-                    f"did you mean ISCs={trans}? ICs connect same spin states (S→S, T→T)"
-                )
+    # ISCs that keep their spin, ICs that change it, and transitions naming a
+    # state that states= does not compute (control_validator.esd_list_notes,
+    # which a run logs at its start too).
+    from delfin.common.control_validator import esd_list_notes
+    hints.extend(esd_list_notes(config))
 
     # An IC ORCA cannot compute is skipped at run time; say so before it is.
     # Read the way the ESD module reads it: brackets or not.
@@ -1010,7 +977,8 @@ def OCCUPIER_parser(path: str) -> Dict[str, Any]:
 
     # Keys the alias resolution filled (GUPPY_* won over a MANTA_* the
     # file itself never set) count as user keys: the template defaults
-    # must not overwrite what the new spelling resolved to.
+    # must not overwrite what the new spelling resolved to. The same holds
+    # for OCCUPIER_compare derived from frequency_calculation_OCCUPIER.
     alias_fills = validated.get("_alias_fills")
     if isinstance(alias_fills, dict):
         user_keys.update(alias_fills.keys())
@@ -1207,3 +1175,119 @@ def declared_redox_steps(config: Dict[str, Any]) -> List[str]:
             if part.isdigit():
                 out.append(f"{prefix}_{part}")
     return out
+
+
+def shift_control_charge(control_text: str, charge_delta: int) -> Tuple[str, Optional[int], Optional[int]]:
+    """Move the total charge in a CONTROL text by `charge_delta`.
+
+    Returns ``(text, old_charge, new_charge)``; a zero delta returns the
+    text untouched and ``None`` for both charges. The one place an OCCUPIER
+    redox stage derives its CONTROL charge from the parent's.
+
+    The charge is read the way the parser reads it: ``charge = 0`` with
+    spaces is a charge line, an alias key is one too, and a text without a
+    charge line has the default 0 every consumer assumes
+    (``config.get("charge", 0)``). Every charge line before the INFOS /
+    ESD MODULE documentation block is rewritten as ``charge=<new>``; with
+    none, ``charge=<new>`` is put first. A charge that is not a whole
+    number raises ValueError: a redox stage must never run silently at the
+    parent's charge.
+    """
+    if not charge_delta:
+        return control_text, None, None
+    raw = parse_control_text(control_text).get("charge", 0)
+    m = re.fullmatch(r"\s*([+-]?\d+)\s*(?:#.*)?", str(raw))
+    if m is None:
+        raise ValueError(f"CONTROL charge {raw!r} is not a whole number")
+    old = int(m.group(1))
+    new = old + int(charge_delta)
+    lines = control_text.splitlines(keepends=True)
+    found = False
+    for i, line in enumerate(lines):
+        upper = line.strip().upper()
+        if upper.startswith("INFOS:") or upper.startswith("ESD MODULE:"):
+            break
+        if "=" in line and _canonicalize_control_key(line.split("=", 1)[0]) == "charge":
+            lines[i] = f"charge={new}\n"
+            found = True
+    if not found:
+        lines.insert(0, f"charge={new}\n")
+    return "".join(lines), old, new
+
+
+# At the end of the module: other files cite line numbers of this one.
+def get_orca_name_hints(control_text: str) -> List[str]:
+    """Non-blocking notes on CONTROL values: names ORCA 6.1 would not know, values a reader misreads.
+
+    What validate_control_config logs at a run's start
+    (control_validator.control_value_notes), for the Submit tab and the
+    agent, which validate the text without starting a run.
+    """
+    from delfin.common.control_validator import (
+        control_value_notes,
+        eref_precedence_note,
+    )
+
+    try:
+        config = parse_control_text(control_text)
+        _apply_guppy_legacy(config)
+        eref_note = eref_precedence_note(config)
+        return control_value_notes(config) + ([eref_note] if eref_note else [])
+    except Exception:
+        return []
+
+
+_RELATIVITY_KEYS = ("relativity", "main_basisset_rel", "metal_basisset_rel", "aux_jk_rel")
+
+
+def with_template_relativity(config: Dict[str, Any]) -> Dict[str, Any]:
+    """A free configuration dict read the way read_control_file reads a CONTROL.
+
+    read_control_file fills a missing ``relativity`` line from the template
+    (ZORA with its *_rel bases). A configuration that reaches a writer
+    without that pass -- a lenient fallback parse, an agent step's ``config``
+    kwarg -- had ``relativity`` simply absent, which the basis policy reads
+    as none (utils.relativity_none_uses_def2_ecp). Without the key the
+    template's relativity keys are filled in, so such a path writes what the
+    same CONTROL read with read_control_file writes. A dict that states
+    ``relativity`` is returned as a copy, unchanged.
+    """
+    out = dict(config or {})
+    if "relativity" in out:
+        return out
+    defaults = _load_template_defaults()
+    for key in _RELATIVITY_KEYS:
+        if key not in out and key in defaults:
+            out[key] = defaults[key]
+    return out
+
+
+def _hamiltonian_override_hints(control_text: str) -> List[str]:
+    """A keyword:/additions: entry that sets ZORA/X2C/DKH under relativity=none.
+
+    That job is then written with the relativistic bases instead of def2 +
+    def2-ECP (orca._apply_control_overrides_to_input); said at submit too,
+    not only in the run's log.
+    """
+    from delfin.common.orca_overrides import (_OVERRIDE_KEY_RE, is_pattern, normalize_target,
+                                              parse_override_text)
+    from delfin.utils import hamiltonian_of_job
+
+    match = re.search(r"(?im)^\s*relativity\s*=\s*([^\s#]*)", control_text or "")
+    if not match or match.group(1).strip().lower() != "none":
+        return []
+    hints = []
+    for key, kind, values in parse_override_text(control_text)[2]:
+        target = _OVERRIDE_KEY_RE.match(key)
+        if kind == "keyword" and (target is None or is_pattern(normalize_target(target.group(2)))):
+            # merge_keywords adds no relativity keyword to all or a pattern
+            # ("ZORA not added: this job has no relativity to replace")
+            continue
+        job = ("! " + " ".join(values)) if kind == "keyword" else "\n".join(values)
+        hamiltonian = hamiltonian_of_job(job)
+        if hamiltonian:
+            hints.append(f"{key}: sets {hamiltonian} while relativity=none; for a 4d/5d/4f metal "
+                         f"that job is written with the relativistic bases (main_basisset_rel, "
+                         f"metal_basisset_rel, aux_jk_rel) without the def2-ECP, the other jobs "
+                         f"keep def2 + def2-ECP")
+    return hints

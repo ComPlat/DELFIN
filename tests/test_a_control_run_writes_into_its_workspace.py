@@ -108,35 +108,6 @@ def no_orca(monkeypatch):
     monkeypatch.setenv("DELFIN_ORCA_PROGRESS", "0")
 
 
-@pytest.fixture(autouse=True)
-def _the_run_leaves_nothing_running():
-    """Take down what ``delfin.cli.main`` sets up for the whole process.
-
-    A pipeline run attaches its ``delfin_run.log`` to the root logger, starts
-    the global job manager and its SIGINT watchdog thread, and installs the
-    manager's SIGINT handler.  Left in place they slowed every later agent
-    session in the same pytest process (the session rewind test went from 3 s
-    to over 100 s), so each test here puts them back.
-    """
-    import logging
-    import signal
-
-    from delfin.workflows.scheduling.manager import GlobalJobManager
-
-    root = logging.getLogger()
-    handlers_before = list(root.handlers)
-    sigint_before = signal.getsignal(signal.SIGINT)
-    yield
-    for handler in [h for h in root.handlers if h not in handlers_before]:
-        root.removeHandler(handler)
-        handler.close()
-    manager = GlobalJobManager._instance
-    if manager is not None:
-        manager._shutdown_requested.set()  # ends the watchdog loop
-        GlobalJobManager.reset()
-    signal.signal(signal.SIGINT, sigint_before)
-
-
 def _run(workspace: Path, caller_dir: Path, monkeypatch) -> tuple[int, Path]:
     """Run ``delfin <workspace>`` from *caller_dir*; return (rc, cwd after).
 
@@ -272,7 +243,13 @@ def test_the_classic_phase_writes_into_the_workspace_too(
 
     rc, _ = _run(workspace, caller_dir, monkeypatch)
 
-    assert rc == 0
+    # This test's ORCA stand-in (/bin/true) makes classic_initial fail, so the
+    # run has no main result. Since the OCCUPIER-failure wave, that is exactly
+    # what must exit non-zero (task item 3: a classic run whose single ORCA job
+    # failed) -- the old rc == 0 expectation is obsolete. The write-placement
+    # assertions below are unchanged: the input is still written into the
+    # workspace before ORCA runs.
+    assert rc == 1, "classic_initial failed, so the run must exit non-zero"
     assert (workspace / "initial.inp").is_file(), (
         "the initial step's input belongs in the workspace the CONTROL file names; "
         f"workspace holds {sorted(p.name for p in workspace.iterdir())}"

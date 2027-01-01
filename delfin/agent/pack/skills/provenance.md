@@ -1,5 +1,5 @@
 ---
-domains: data
+domains: chemistry
 ---
 # Cite the provenance of a result
 

@@ -177,19 +177,15 @@ def test_dropping_the_guppy_lines_did_not_drop_their_values(tmp_path):
 def test_occupier_selection_resolves_the_same_as_the_old_pipe_list():
     """The template used to ship `tolerance|truncation|rounding`; every reader
     split on the pipe, so shipping plain `tolerance` must decide identically."""
-    from delfin.reporting.occupier_selection import OccupierSelector
+    from delfin.common.control_validator import resolve_occupier_selection
 
-    def selector(value):
-        return OccupierSelector({"occupier_selection": value}, sequence=[], dev_cache={})
-
-    old = selector("tolerance|truncation|rounding")
-    new = selector("tolerance")
-    assert old.method == new.method == "tolerance"
+    assert resolve_occupier_selection("tolerance|truncation|rounding") == ("tolerance", True)
+    assert resolve_occupier_selection("tolerance") == ("tolerance", True)
 
 
-def _auto_control(tmp_path, **overrides):
+def _auto_control(tmp_path, head=None, **overrides):
     text = (
-        define.TEMPLATE.replace("[CHARGE]", "0")
+        (define.TEMPLATE if head is None else head).replace("[CHARGE]", "0")
         .replace("[SOLVENT]", "acetonitrile")
         .replace("[QUICK|NORMAL|GUPPY|ARCHITECTOR]", "NORMAL")
         .replace("[classic|manually|OCCUPIER]", "OCCUPIER")
@@ -206,13 +202,15 @@ def _auto_control(tmp_path, **overrides):
     return path
 
 
-def test_stripping_the_sequences_keeps_what_follows_them(tmp_path):
+@pytest.mark.parametrize("head_name", ["OLD_TEMPLATE", "TEMPLATE"])
+def test_stripping_the_sequences_keeps_what_follows_them(tmp_path, head_name):
     """The section used to be cut away up to the `INFOS:` documentation block.
     Without one, everything behind the sequences went too — and on the copy
     path that truncation was written back to disk."""
     from delfin.occupier_sequences import remove_existing_sequence_blocks
 
-    control = _auto_control(tmp_path)
+    head = getattr(define, head_name)   # the old head and the shipped one
+    control = _auto_control(tmp_path, head)
     before = control.read_text(encoding="utf-8").splitlines()
     stripped = remove_existing_sequence_blocks(control, persist=False).splitlines()
 
@@ -222,7 +220,8 @@ def test_stripping_the_sequences_keeps_what_follows_them(tmp_path):
         "co2_coordination=off",
         "functional=PBE0",
         "PAL=48",
-        "thdy_preopt=[none|xtb|crest|goat]",
+        # the last line of the head, as that head spells it
+        next(l for l in head.splitlines() if l.startswith("thdy_preopt=")),
     ):
         assert survivor in stripped, f"{survivor!r} was cut away with the sequences"
     # only the sequence section goes

@@ -106,12 +106,13 @@ def test_primary_is_the_first_served_bench_model():
 
 
 def test_primary_skips_to_the_next_served_bench_model():
-    # mistral not served -> deepseek (next in the table).
+    # mistral not served -> glm: deepseek is next in the table but it is the
+    # session's own family, and the judge is never the actor's family.
     got = MC.classifier_choice(
         served={"kit.deepseek-v4-flash", "kit.glm-5.3-flash"},
         session_model="kit.deepseek-v4-flash",
         cfg_model="kit.glm-5.3-flash", cfg_explicit=False)
-    assert got == "kit.deepseek-v4-flash"
+    assert got == "kit.glm-5.3-flash"
 
 
 def test_explicit_classifier_model_is_respected_as_is():
@@ -444,12 +445,13 @@ def test_attach_classifier_runner_stows_primary_and_confirm_from_the_roster(
     perms = A.KitToolPermissions(workspace=ws.resolve(), mode="acceptEdits")
     A.OpenAIClient._attach_classifier_runner(_Stub(), perms)
     assert perms.classifier_model == PRIMARY          # mistral, not the session
-    assert perms.classifier_confirm_models == (DEEPSEEK, GLM)
+    # deepseek is the session's own family: never a confirming judge.
+    assert perms.classifier_confirm_models == (GLM,)
 
     # End-to-end: the stowed models are used. Primary allows, confirm refuses.
     runner = _Runner()
     runner.answers[PRIMARY] = ALLOW
-    runner.answers[DEEPSEEK] = REFUSE
+    runner.answers[GLM] = REFUSE
     perms.classifier_runner = runner
     perms.classifier_messages = TASK
     dialog = Dialog()
@@ -459,4 +461,4 @@ def test_attach_classifier_runner_stows_primary_and_confirm_from_the_roster(
         perms.mode)
     assert out is not None               # refused, not allowed on one vote
     assert dialog.shown == []
-    assert runner.calls == [PRIMARY, DEEPSEEK]
+    assert runner.calls == [PRIMARY, GLM]

@@ -37,8 +37,15 @@ H    2.4400    0.3100    0.0000
 
 _needs_xtb = pytest.mark.skipif(
     gfn.find_binary('gfn2') is None, reason='xtb is not installed here')
-_needs_mopac = pytest.mark.skipif(
-    mopac.find_mopac() is None, reason='MOPAC is not installed here')
+def _needs_mopac(test):
+    """Run *test* only where MOPAC is, and with that build."""
+    # The skip is decided at collection, outside the autouse fixture that
+    # keeps the host's ~/.delfin/qm_tools out of a test, where MOPAC may be
+    # installed; inside, the run would look in the test's empty root and
+    # fail instead of skipping. The test wants the build the skip saw, so
+    # it says so with the marker the fixture provides for that.
+    return pytest.mark.real_qm_tools_root(pytest.mark.skipif(
+        mopac.find_mopac() is None, reason='MOPAC is not installed here')(test))
 
 
 # ---------------------------------------------------------------------------

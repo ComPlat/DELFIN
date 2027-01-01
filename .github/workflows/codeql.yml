@@ -16,6 +16,10 @@ on:
   push:
     branches: [main]
   pull_request:
+    # As in ci.yml: no work on a draft (the jobs' `if:` below), and
+    # ready_for_review starts the run the moment it is marked ready. A
+    # draft cannot be merged, so nothing that merges skips this.
+    types: [opened, synchronize, reopened, ready_for_review]
   # analyze (python) and analyze (actions) are required checks; a merge
   # queue waits for them on its gh-readonly-queue/main/* ref, and the
   # CodeQL action analyses and uploads for that ref like for a push.
@@ -26,12 +30,29 @@ on:
     - cron: "23 4 * * 1"
   workflow_dispatch:
 
+# Superseded runs: the expression and flag of ci.yml (see the comment
+# there). A new push to a pull request cancels its old run; on main one run
+# is in progress and at most one waits, a newer push replacing the waiting
+# one; a merge-queue run is never cancelled.
+concurrency:
+  group: codeql-${{ github.event_name == 'merge_group' && format('queue-{0}', github.sha) || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'push-main' || (github.event_name == 'pull_request' && format('{0}:{1}', github.event.pull_request.head.repo.full_name, github.head_ref) || format('{0}:{1}', github.repository, github.ref_name)) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'merge_group' }}
+
 permissions:
   contents: read
 
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
+    # Not on a draft (see the pull_request trigger above). On a member pull
+    # request the languages analyse only when the change reaches source
+    # one of them reads, and then all three (the step `Does the change
+    # reach it`, .github/ci/side_jobs.py); a batch/* pull request, push, merge queue,
+    # nightly and dispatch analyse every language as before. Until
+    # 2026-12-31 a member pull request analysed nothing, and two new
+    # high-severity alerts in a file only one member changed showed first
+    # in the merge train's batch (a bisect round of 40 minutes).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -59,10 +80,9 @@ jobs:
         # "javascript-typescript" is the terminal window (tui/src, TypeScript
         # that ships in the sdist and the wheel and runs with the user's
         # rights); it was listed by the code-scanning API as present and
-        # unscanned. Its check, `analyze (javascript-typescript)`, is not
-        # required: findings land in the Security tab, as for the other two,
-        # and a check is worth requiring once a few runs show it finishes
-        # reliably. The repository has no C# since the Windows launcher
+        # unscanned. Its check, `analyze (javascript-typescript)`, is
+        # required on main like the other two (main-required-checks); the
+        # findings land in the Security tab, as for them. The repository has no C# since the Windows launcher
         # stopped compiling a starter program; a csharp job would find no
         # source to analyse.
         language: [python, actions, javascript-typescript]
@@ -72,9 +92,37 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and its base, for the reach step.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Does the change reach it
+        # The BASE commit's rule (side_jobs.py beside its selector, read
+        # with git show, never the checkout's copy, and inline rather than
+        # a local action: `uses: ./...` would run the pull request's own
+        # file). Anything but a member pull request, a base without the
+        # rule, or an error: it runs.
+        id: reach
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB: codeql.yml:analyze:${{ matrix.language }}
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if [ "$EVENT" = pull_request ] &&
+             git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" decide --job "$JOB" --base HEAD^1 --head HEAD ||
+              { echo "the rule failed: the job runs"; echo "run=true" >> "$GITHUB_OUTPUT"; }
+          else
+            echo "not a member pull request, or the base has no rule: the job runs"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Initialise CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: ${{ steps.reach.outputs.run != 'false' }}
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           # No build for any of the three: Python, actions and
@@ -88,6 +136,7 @@ jobs:
           queries: security-extended
 
       - name: Analyse
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: ${{ steps.reach.outputs.run != 'false' }}
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"

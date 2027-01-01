@@ -65,7 +65,8 @@ from typing import List, Dict
 
 import numpy as np
 
-import delfin.manta._bond_decollapse as bd  # _is_metal, _ideal_bond, _COV
+import delfin.manta._bond_decollapse as bd
+from delfin.crystaltables import table  # _is_metal, _ideal_bond, _COV
 
 # ---- Tolerances (calibrated on valid CCDC set; see report) ------------------
 # Aromatic/sp2: theta = angle(M->D, ring-normal), folded to [0,90].
@@ -75,20 +76,24 @@ import delfin.manta._bond_decollapse as bd  # _is_metal, _ideal_bond, _COV
 # legitimately slipped/tilted sigma coordination, NOT true pi-face attack).
 # True face-on attack is theta ~ 0 (M on the ring normal).  Tighten 50->35
 # (flag only > 55 deg off plane) -> ~0.4% file-FP, keeps the gross blind-spot.
-FACE_TOL_DEG = 35.0          # flag if theta < 35 deg  (i.e. > 55 deg off plane)
+FACE_TOL_DEG = table("md_face_tol_deg", default=35.0, source="COD",
+                     what="pi-face attack theta tolerance, COD-recalibration 2026-05-21 (metric_md_direction)")          # flag if theta < 35 deg  (i.e. > 55 deg off plane)
 # sp3: phi = angle(M->D, D->substituent-centroid); correct ~ 180 (anti).
-SP3_ANTI_TOL_DEG = 90.0      # flag if phi < 90 deg (metal on substituent side)
+SP3_ANTI_TOL_DEG = table("md_sp3_anti_tol_deg", default=90.0, source="COD",
+                         what="sp3 anti phi tolerance (metric_md_direction)")      # flag if phi < 90 deg (metal on substituent side)
 # Donor-angle guard 2026-05-27: extend sp3-anti to 2-substituent bent sigma-donors
 # (R-OH / ether R-O-R / R-SH / thioether — nbrs=2, non-planar) AND catch donor
 # LINEARIZATION (M-D-substituent ~180 = sp instead of sp3 = "coordination angle
 # wrong").  Real sp3 sigma-donors keep every M-D-X angle well below 180; >160 = a
 # linearized donor.  FP-validated on clean COD (must stay ~0).
-LINEAR_TOL_DEG = 168.0       # flag if max(M-D-substituent angle) > this (linearized).
+LINEAR_TOL_DEG = table("md_linear_tol_deg", default=168.0, source="COD",
+                       what="donor linearization tolerance, COD-refit 2026-05-27 (metric_md_direction)")       # flag if max(M-D-substituent angle) > this (linearized).
 #                              COD-refit: 160 gave 15/700 file-FP (terminal aryloxide
 #                              M-O-C can reach ~160); 168 keeps the M-O-C~178 catch
 #                              (one crystal with a linear M-O-C) while ~halving the FP.
 # Geometry helpers
-COPLANAR_TOL = 0.25          # sp2 if smallest/largest SVD ratio < this
+COPLANAR_TOL = table("md_coplanar_tol", default=0.25, source="COD",
+                     what="sp2 coplanar SVD ratio tolerance (metric_md_direction)")          # sp2 if smallest/largest SVD ratio < this
 from delfin.manta import _elements as _EL  # noqa: E402  EIN M-D-Kriterium (16.08.2026)
 # 1.40 was a COMPENSATION for the missing metal radius in bd._COV.  Four modules
 # answer the same question with 1.65 / 1.65 / 1.45 / 1.40 -- for Ir-N those are

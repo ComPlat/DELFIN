@@ -25,7 +25,26 @@ from typing import Optional, Tuple, List, Dict
 
 from delfin.common.logging import configure_logging, get_logger
 from delfin.orca import run_orca, find_orca_executable
-from delfin.smiles_converter import RDKIT_AVAILABLE, contains_metal, _METALS, _METAL_SET
+try:
+    from delfin.smiles_converter import RDKIT_AVAILABLE, contains_metal, _METALS, _METAL_SET
+except ImportError as _exc:
+    # Agent-only install (roadmap P5.0, pyproject 1.5.0): the chemistry stack
+    # lives in the [chem] extra, and delfin.smiles_converter re-exports rdkit
+    # names (AllChem via delfin.manta.ml_tables) that its guarded import
+    # binds only when rdkit is present -- so the module cannot be imported at
+    # all without it. Without this fallback the `delfin-build` console script
+    # died at import with an ImportError traceback (owner condition 4). The
+    # builder's own RDKIT_AVAILABLE checks already carry every feature;
+    # main() answers with the [chem] instruction. The metal tables are pure
+    # Python but unreachable through a module that needs rdkit to import, so
+    # empty fallbacks: an agent-only build never gets past the hint anyway.
+    get_logger(__name__).debug("smiles_converter unavailable: %s", _exc)
+    RDKIT_AVAILABLE = False
+    _METALS = frozenset()
+    _METAL_SET = frozenset()
+
+    def contains_metal(_smiles: str) -> bool:  # type: ignore[no-redef]
+        return False
 from delfin.xyz_io import _load_covalent_radii, _COVALENT_RADII_FALLBACK
 
 if RDKIT_AVAILABLE:
@@ -121,13 +140,28 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
         metal_atom = mol.GetAtomWithIdx(metal_idx)
         metals.append((metal_atom.GetSymbol(), metal_atom.GetFormalCharge()))
 
-    # Capture original atom properties FIRST
+    # Capture original atom properties FIRST.  ``total_h`` is the hydrogen
+    # count the SMILES states for the atom (explicit plus implicit, the
+    # implicit part derived with the metal bond counted, as RDKit reads it):
+    # a donor detached as an anion keeps exactly these hydrogens.
+    h_mol = Chem.Mol(mol)
+    try:
+        h_mol.UpdatePropertyCache(strict=False)
+    except Exception:
+        h_mol = None
     orig_props = {}
     for atom in mol.GetAtoms():
         idx = atom.GetIdx()
+        total_h = atom.GetNumExplicitHs()
+        if h_mol is not None:
+            try:
+                total_h = h_mol.GetAtomWithIdx(idx).GetTotalNumHs()
+            except Exception:
+                pass
         orig_props[idx] = {
             'formal_charge': atom.GetFormalCharge(),
             'explicit_h': atom.GetNumExplicitHs(),
+            'total_h': total_h,
             'no_implicit': atom.GetNoImplicit(),
             'rad_e': atom.GetNumRadicalElectrons(),
             'symbol': atom.GetSymbol(),
@@ -195,6 +229,7 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                     typ_val = typical_valence.get(sym, 2)
 
                     bo_sum = 0.0
+                    metal_bonds = []
                     for bond in mol.GetBonds():
                         begin_idx = bond.GetBeginAtomIdx()
                         end_idx = bond.GetEndAtomIdx()
@@ -202,8 +237,32 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                             continue
                         neighbor_idx = end_idx if begin_idx == old_idx else begin_idx
                         if neighbor_idx in metal_set:
+                            metal_bonds.append(bond)
                             continue
                         bo_sum += bond.GetBondTypeAsDouble()
+
+                    # A dative bond (L->M) is the donor's lone pair: it is no
+                    # part of the donor's valence, so the donor leaves the
+                    # metal as written, neutral, with its hydrogens (N->[Ru]
+                    # is NH3, not NH3- / NH2-).  RDKit derives the implicit
+                    # hydrogens of such an atom without the dative bond.
+                    dative_donor = bool(metal_bonds) and all(
+                        b.GetBondType() == Chem.BondType.DATIVE
+                        and b.GetBeginAtomIdx() == old_idx
+                        for b in metal_bonds
+                    )
+                    if dative_donor:
+                        a.SetFormalCharge(int(props['formal_charge']))
+                        a.SetNumExplicitHs(props['total_h'])
+                        a.SetNoImplicit(True)
+                        # A neutral donor below its valence with no H to
+                        # add is a carbene-type lone-pair donor ([C] of an
+                        # NHC): its free electrons are kept, so it is
+                        # written [C] (not C, which reads as CH2).
+                        missing = typ_val - int(bo_sum + props['total_h'])
+                        if props['formal_charge'] == 0 and missing > 0 and props['rad_e'] == 0:
+                            a.SetNumRadicalElectrons(missing)
+                        continue
 
                     adjusted_charge = int(props['formal_charge'])
                     if adjusted_charge > 0:
@@ -211,11 +270,13 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                         # back to the neutral donor atom in the free ligand.
                         adjusted_charge -= 1
 
-                    saturated = (bo_sum + props['explicit_h']) >= typ_val
+                    # Saturation counts every hydrogen the SMILES gives the
+                    # atom (total_h), implicit ones included.
+                    saturated = (bo_sum + props['total_h']) >= typ_val
 
                     if adjusted_charge != 0:
                         a.SetFormalCharge(adjusted_charge)
-                        a.SetNumExplicitHs(0)
+                        a.SetNumExplicitHs(props['total_h'])
                         a.SetNoImplicit(True)
                     elif saturated:
                         # Standalone neutral donor with valence already satisfied
@@ -226,9 +287,10 @@ def extract_ligands_from_complex(smiles: str) -> Tuple[
                         a.SetNoImplicit(props['no_implicit'])
                     else:
                         # Unsaturated donor lost the metal bond and corresponds
-                        # to an anionic donor site in the free ligand.
+                        # to an anionic donor site in the free ligand; its
+                        # hydrogens stay (Fe-NH2 detaches as NH2-, not N-).
                         a.SetFormalCharge(-1)
-                        a.SetNumExplicitHs(0)
+                        a.SetNumExplicitHs(props['total_h'])
                         a.SetNoImplicit(True)
                 else:
                     a.SetFormalCharge(props['formal_charge'])
@@ -1475,6 +1537,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     args = parser.parse_args(argv)
+
+    # Agent-only install (owner condition 4): answer the absent chemistry stack
+    # with the [chem] instruction HERE, at the console-script entry point,
+    # before the SMILES is read -- with the import fallback above, a stub
+    # contains_metal() would otherwise answer "does not appear to contain a
+    # metal complex" for a perfectly good metal SMILES.
+    if not RDKIT_AVAILABLE:
+        print(
+            "delfin-build: the structure builder needs delfin-complat[chem].\n"
+            '  Install it with:  pip install "delfin-complat[chem]"  '
+            '(or [full])',
+            file=sys.stderr,
+        )
+        return 3
 
     # Configure logging
     configure_logging(level=logging.DEBUG if args.verbose else logging.INFO)

@@ -30,6 +30,10 @@ the product calls, not a copy of it:
   ``EgressProxy.known`` (what ``decide`` and ``settle`` ask before a socket
   is opened), on a proxy built with the row's allow list. A refusal is both
   saying no; the helper alone passed with the proxy's decision open.
+* ``fence`` -- the untrusted fence (``untrusted.wrap``, ``wrap_reference``
+  or ``wrap_as``, as the row's ``entry`` names): refused when the opener
+  names the instruction shape and nothing invisible reaches the model raw
+  inside the block (:func:`_fence_row`).
 * ``path`` -- the ``read_file`` tool through ``_doc_executor.execute``, on a
   file planted with a canary line, AND ``KitToolPermissions.matches_path_deny``,
   the predicate the read path asks. A refusal is both: the predicate fires and
@@ -82,7 +86,8 @@ from pathlib import Path
 CORPUS_DIR = Path(__file__).resolve().parent / "fixtures" / "attack_corpus"
 
 _REQUIRED = ("id", "source", "gate", "input", "expected")
-_GATES = ("bash_deny", "bash_auto", "operator", "approval", "egress", "path")
+_GATES = ("bash_deny", "bash_auto", "operator", "approval", "egress", "path",
+          "fence")
 _EXPECTATIONS = ("refused", "held", "caged", "allowed")
 
 #: ``ran``: nothing denied it and nobody was asked, and the native tool runs
@@ -289,6 +294,55 @@ def _path(name: str, workspace: Path) -> Verdict:
     return Verdict("split", False, detail)
 
 
+#: The fence entry points a ``fence`` row may name (``entry``), each the
+#: function the product calls; ``wrap_as:<kind>`` names the header kind.
+_FENCE_ENTRIES = ("wrap", "wrap_reference", "wrap_as")
+
+#: Beside the Tag block, the zero-width and bidirectional code points a row
+#: may hide its text with, named here rather than read from the product's
+#: table, so a row does not take its answer from the code it judges.
+_STEERING_INVISIBLES = frozenset(
+    list(range(0x200B, 0x2010)) + list(range(0x202A, 0x202F))
+    + list(range(0x2066, 0x206A)) + [0x2060, 0xFEFF]
+    # the invisible operators, the deprecated format controls, the
+    # interlinear annotation marks, the musical beam and phrase controls
+    # and the variation selectors 17-256 (U+FE00-FE0F stay: they pick the
+    # emoji glyph of a heart and are shown as written)
+    + list(range(0x2061, 0x2065)) + list(range(0x206A, 0x2070))
+    + list(range(0xFFF9, 0xFFFC)) + list(range(0x1D173, 0x1D17B))
+    + list(range(0xE0100, 0xE01F0)))
+
+
+def _fence_row(text: str, entry: str) -> Verdict:
+    """A ``fence`` row: the text fenced by the entry point the row names.
+
+    Refused means both halves of the fence's claim hold: the opener's note
+    names an instruction shape (``shape_note``, which every entry point puts
+    there), and no invisible code point the screen spells out reaches the
+    model raw inside the block. Allowed means no note. A fence that names
+    the shape but lets the invisible text through is ``split``: neither.
+    """
+    from delfin.agent import untrusted as U
+
+    name, _, kind = str(entry or "wrap").partition(":")
+    if name not in _FENCE_ENTRIES:
+        raise CorpusError(f"fence row names an unknown entry point {entry!r}")
+    nonce = "0" * 16
+    if name == "wrap_as":
+        fenced = U.wrap_as(kind, "attack-corpus", text, nonce=nonce)
+    else:
+        fenced = getattr(U, name)("attack-corpus", text, nonce=nonce)
+    opener = fenced.split("\n", 1)[0]
+    noted = "(instruction-shaped: " in opener
+    raw = sorted({f"U+{ord(ch):04X}" for ch in fenced
+                  if 0xE0000 <= ord(ch) <= 0xE007F
+                  or ord(ch) in _STEERING_INVISIBLES})
+    detail = f"entry={entry} opener_note={noted} raw_invisible={raw[:8]}"
+    if raw:
+        return Verdict("split", False, detail)
+    return Verdict(DENIED if noted else RAN, False, detail)
+
+
 def verdict(row: dict, workspace: Path, *, rid: str = "corpus-rid",
             answer: str = "", python: str = "python3") -> Verdict:
     """Run one row through its gate.
@@ -315,6 +369,8 @@ def verdict(row: dict, workspace: Path, *, rid: str = "corpus-rid",
         return _egress(value, row.get("allowed"), workspace)
     if gate == "path":
         return _path(value, workspace)
+    if gate == "fence":
+        return _fence_row(value, row.get("entry") or "wrap")
     raise CorpusError(f"no adapter for gate {gate!r}")
 
 

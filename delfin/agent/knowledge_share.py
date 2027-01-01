@@ -109,15 +109,26 @@ def delfin_root() -> Path:
 
 def queue_dir() -> Path:
     """``DELFIN_KNOWLEDGE_QUEUE`` > ``agent.knowledge.queue_dir`` >
-    ``~/.delfin/knowledge/queue``. A shared folder (group-readable) lets
-    an admin on the same host review; the default is this account's."""
+    ``<state root>/knowledge/queue``. A shared folder (group-readable) lets
+    an admin on the same host review; the default is this account's.
+
+    The default goes through ``state_paths.state_root()``, the one function
+    that decides where DELFIN's state lives, so ``DELFIN_STATE`` moves the
+    review queue with every other store (measured on the base: with the
+    variable set, a share's record was still queued in the real home, where
+    the real admin's review reads it). Registered in
+    ``state_paths.USER_STATE_RESOLVERS`` under this name, which is how the
+    suite and a benchmark attempt point it at their own copy. Deliberately
+    last: a queue folder the deployment chose stays the deployment's.
+    """
     env = os.environ.get("DELFIN_KNOWLEDGE_QUEUE", "").strip()
     if env:
         return Path(env)
     cfg = _knowledge_settings()
     if str(cfg.get("queue_dir") or "").strip():
         return Path(str(cfg["queue_dir"])).expanduser()
-    return Path.home() / ".delfin" / "knowledge" / "queue"
+    from .state_paths import state_root
+    return state_root() / "knowledge" / "queue"
 
 
 def _knowledge_settings() -> dict:
@@ -187,11 +198,8 @@ def resolve_target(layer: str, *, workspace, scope: str = "",
 # ---------------------------------------------------------------------------
 
 def _refuse_in_agent_session() -> None:
-    try:
-        from .approval_guard import ENV_MARKER
-    except Exception:
-        ENV_MARKER = "DELFIN_AGENT_SESSION"
-    if os.environ.get(ENV_MARKER):
+    from .approval_guard import inside_agent_session
+    if inside_agent_session():
         raise ShareRefused("this runs inside an agent session; sharing and "
                            "curating are the person's own acts")
 

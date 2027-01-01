@@ -1,7 +1,7 @@
 """The reference constraints file pins the construction's closure, not an interpreter.
 
 ``env/reference-environment.lock`` is installed with, as the README says
-(``pip install -e ".[agent,docs,dev]" -c env/reference-environment.lock``),
+(``pip install -e ".[full,dev]" -c env/reference-environment.lock``),
 and CI's reference-environment job does the same. pip applies a constraint
 to any package it installs anyway, so every line in that file fixes a
 version for the person who follows the README.

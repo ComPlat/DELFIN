@@ -122,6 +122,16 @@ THIN_N = 1000        # below this the p0.1/p99.9 edges are sample-edge dominated
 CRYSTAL_UNSEEN_RATE = 0.0083     # measured level>=6 fallback rate on crystals
 CRYSTAL_OOB_RATE = 0.00283       # measured out-of-band rate on HELD-OUT crystals
 
+# Routed through the crystal-tables register (cod-reg-2412/cr4-ml): swappable
+# without a code change, CSD-legacy provenance; identity without an override.
+from delfin.crystaltables import table as _ct_table  # noqa: E402
+CRYSTAL_UNSEEN_RATE = _ct_table("find_env_realism.CRYSTAL_UNSEEN_RATE", CRYSTAL_UNSEEN_RATE,
+                                generator=None, source="CSD-legacy",
+                                what="measured level>=6 fallback rate on crystals")
+CRYSTAL_OOB_RATE = _ct_table("find_env_realism.CRYSTAL_OOB_RATE", CRYSTAL_OOB_RATE,
+                             generator=None, source="CSD-legacy",
+                             what="measured out-of-band rate on held-out crystals")
+
 
 def _dist2(p, q):
     dx = p[0] - q[0]; dy = p[1] - q[1]; dz = p[2] - q[2]

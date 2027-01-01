@@ -15,7 +15,11 @@ process, applies the policy to itself and ``exec``s the command, which
 inherits the policy and cannot drop it. Standalone on purpose: no DELFIN
 import, so nothing in the workspace or the environment can change what
 runs before the policy holds. Any failure refuses the command (exit 126)
-instead of running it unconfined.
+instead of running it unconfined. The one layer a run that is not
+``--strict 1`` may go without is the Unix-socket filter on a platform for
+which ``socket_guard`` has no filter program at all
+(``_block_unix_sockets``); a filter that exists but cannot be installed
+refuses the command.
 
     python -I landlock_exec.py --write DIR ... --hide PATH ... \
         [--tmpdir DIR] [--allow-socket DIR ...] [--strict 1] [--fs 0] \
@@ -415,6 +419,28 @@ def _refuse(message: str) -> int:
     return 126
 
 
+def _block_unix_sockets(sg, strict: bool) -> None:
+    """Refuse every Unix socket to this process and the command it becomes
+    (the plain seccomp filter, for a run without the socket guard).
+
+    Raises ``_Refused`` when the filter cannot be installed: the socket
+    guard module did not load, or the kernel refused a filter this
+    platform supports. Only a platform with no filter at all (an
+    architecture or byte order ``socket_guard`` has no program for) lets a
+    run that is not ``strict`` go on without it, on Landlock alone, as the
+    confinement probe reports for such a host; a strict run refuses."""
+    if sg is None:
+        raise _Refused("the socket guard could not be loaded")
+    if not sg.filter_supported():
+        if strict:
+            raise _Refused("no seccomp filter for this platform")
+        return
+    try:
+        sg.install_block_unix_filter(block_inet_datagrams=False)
+    except Exception as exc:
+        raise _Refused(f"seccomp filter: {exc}") from exc
+
+
 def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
                  command: list[str], strict: bool, *, use_fs: bool = True,
                  net_mode: str = "open", proxy_socket: str = "",
@@ -479,13 +505,10 @@ def _run_guarded(write: list[str], hide: list[str], allowed: list[str],
             return _refuse(f"refused: filesystem isolation could not be applied ({exc}); "
                            "the command was not run.")
         try:
-            if sg is None or not sg.filter_supported():
-                raise OSError("no seccomp filter for this platform")
-            sg.install_block_unix_filter(block_inet_datagrams=False)
-        except Exception as exc:
-            if strict:
-                return _refuse("refused: the command could not be kept from the user's "
-                               f"sessions ({exc}); the command was not run.")
+            _block_unix_sockets(sg, strict)
+        except _Refused as exc:
+            return _refuse("refused: the command could not be kept from the user's "
+                           f"sessions ({exc}); the command was not run.")
         for key in _UNSET_VARS:
             os.environ.pop(key, None)
         _status("started")
@@ -623,14 +646,7 @@ def _run_held(write, hide, read_only, command, strict, *, use_fs, forwarder,
                 apply_tcp_connect(ports)
                 # Inside a namespace the mount namespace masks the session
                 # doors; here nothing does, so Unix sockets are refused.
-                try:
-                    if sg is None or not sg.filter_supported():
-                        raise OSError("no seccomp filter for this platform")
-                    sg.install_block_unix_filter(block_inet_datagrams=False)
-                except Exception as exc:
-                    if strict:
-                        raise _Refused(f"the command could not be kept from the "
-                                       f"user's sessions ({exc})")
+                _block_unix_sockets(sg, strict)
             for key in _UNSET_VARS:
                 os.environ.pop(key, None)
             os.environ.update(env_updates)

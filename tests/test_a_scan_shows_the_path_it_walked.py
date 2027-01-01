@@ -523,7 +523,15 @@ def test_a_real_scan_leaves_its_profile_on_the_page():
     began = time.time()
     while state.get('scan_run') and time.time() - began < 240:
         time.sleep(0.05)
-    time.sleep(0.3)
+    # The picture follows the verdict in a turn of its own: it is drawn after
+    # the walk has ended (structure_editor, "the answer goes first; the
+    # picture follows it"), so the switch is waited for, not slept for. A
+    # fixed 0.3 s raced it: measured 0.15 s alone and 0.41 s after the agent
+    # tab of test_a_rested_delegate_opens_from_the_archive.py had run in the
+    # same process, which is how the two met in one CI shard.
+    shown_by = time.time() + 60
+    while not _shown(part.submit_scan_plot_btn) and time.time() < shown_by:
+        time.sleep(0.05)
 
     said = ' '.join(state.get('mol_status_lines') or ())
     assert 'points' in said, said
@@ -596,7 +604,7 @@ def test_the_profile_lays_out_in_the_structure_s_place_in_a_browser(width):
                'to lay the row out')
     pytest.importorskip('matplotlib')
     from delfin.dashboard import scan_profile
-    from delfin.dashboard.molecule_viewer import (
+    from delfin.dashboard.structure_viewer_fullscreen import (
         structure_viewer_fullscreen_bootstrap_js,
         structure_viewer_fullscreen_kind_js,
     )
@@ -614,7 +622,7 @@ def test_the_profile_lays_out_in_the_structure_s_place_in_a_browser(width):
     exports['submit_scan_plot'].layout.display = ''
     exports['mol_output'].layout.display = 'none'
 
-    from delfin.dashboard.molecule_viewer import (
+    from delfin.dashboard.structure_viewer_fullscreen import (
         STRUCTURE_VIEWER_FULLSCREEN_CSS,
     )
     document = (
@@ -1004,7 +1012,7 @@ def test_the_view_panel_is_not_a_wall_across_the_picture():
         'playwright.sync_api',
         reason='needs the playwright package and its Chromium browser '
                'to lay the panel out')
-    from delfin.dashboard.molecule_viewer import STRUCTURE_VIEWER_FULLSCREEN_CSS
+    from delfin.dashboard.structure_viewer_fullscreen import STRUCTURE_VIEWER_FULLSCREEN_CSS
 
     css = STRUCTURE_VIEWER_FULLSCREEN_CSS
     assert '.delfin-structure-view-over' in css

@@ -1,0 +1,116 @@
+Molecule has the following symmetry elements: (C2) 2*(sigma) 
+It seems to be the C2v point group
+     1   8 O    1.840 --     2 H    0.920     3 H    0.920
+     2   1 H    0.921 --     1 O    0.920
+     3   1 H    0.921 --     1 O    0.920
+ ---------------------------------------------------------------------------
+
+Topologies differ in total number of bonds
+Writing topology from bond orders to xtbtopo.mol
+
+molecular dipole:
+                 x           y           z       tot (Debye)
+ q only:       -0.000      -0.000      -0.624
+   full:       -0.000      -0.000      -0.893       2.270
+molecular quadrupole (traceless):
+                xx          xy          yy          xz          yz          zz
+ q only:       -0.784       0.000       0.946       0.000      -0.000      -0.162
+  q+dip:       -0.986       0.000       1.199       0.000      -0.000      -0.213
+   full:       -1.250       0.000       1.417       0.000      -0.000      -0.167
+
+           -------------------------------------------------
+          |               Frequency Printout                |
+           -------------------------------------------------
+ projected vibrational frequencies (cm⁻¹)
+eigval :       -0.00    -0.00     0.00     0.00     0.00     0.00
+eigval :     1557.41  3677.84  3684.01
+ reduced masses (amu)
+   1: 11.26   2:  3.26   3: 13.79   4:  9.44   5:  5.75   6:  4.76   7:  2.12   8:  2.10
+   9:  1.57
+ IR intensities (km·mol⁻¹)
+   1: 17.30   2:179.37   3:  1.81   4: 74.48   5:109.14   6: 95.18   7:132.94   8: 14.56
+   9:  6.06
+ Raman intensities (Ä⁴*amu⁻¹)
+   1:  0.00   2:  0.00   3:  0.00   4:  0.00   5:  0.00   6:  0.00   7:  0.00   8:  0.00
+   9:  0.00
+ output can be read by thermo (or use thermo option).
+ writing <g98.out> molden fake output.
+ recommended (thermochemical) frequency scaling factor: 1.0
+           -------------------------------------------------
+          |             Thermodynamic Functions             |
+           -------------------------------------------------
+
+c2v symmetry found (for desy threshold:  0.10E+00) used in thermo
+
+          ...................................................
+          :                      SETUP                      :
+          :.................................................:
+          :  # frequencies                           3      :
+          :  # imaginary freq.                       0      :
+          :  linear?                             false      :
+          :  only rotor calc.                    false      :
+          :  symmetry                              c2v      :
+          :  rotational number                       2      :
+          :  scaling factor                  1.0000000      :
+          :  rotor cutoff                   50.0000000 cm⁻¹ :
+          :  imag. cutoff                  -20.0000000 cm⁻¹ :
+          :.................................................:
+
+    mode    ω/cm⁻¹     T·S(HO)/kcal·mol⁻¹    T·S(FR)/kcal·mol⁻¹   T·S(vib)
+   ------------------------------------------------------------------------
+   ------------------------------------------------------------------------
+
+   temp. (K)  partition function   enthalpy   heat capacity  entropy
+                                   cal/mol     cal/K/mol   cal/K/mol   J/K/mol
+ 298.15  VIB   1.00                    2.427      0.061      0.009
+         ROT   42.8                  888.752      2.981     10.447
+         INT   42.8                  891.179      3.042     10.456
+         TR   0.740E+26             1481.254      4.968     34.593
+         TOT                        2372.4328     8.0103    45.0498   188.4885
+
+       T/K    H(0)-H(T)+PV         H(T)/Eh          T*S/Eh         G(T)/Eh
+   ------------------------------------------------------------------------
+    298.15    0.378071E-02    0.241003E-01    0.214046E-01    0.269566E-02
+   ------------------------------------------------------------------------
+
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         ::                  THERMODYNAMIC                  ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+         :: total free energy          -5.067674156722 Eh   ::
+         ::.................................................::
+Note: The following floating-point exceptions are signalling: IEEE_DENORMAL
+normal termination of xtb
+         :: total energy               -5.070369819159 Eh   ::
+         :: zero point energy           0.020319574473 Eh   ::
+         :: G(RRHO) w/o ZPVE           -0.017623912036 Eh   ::
+         :: G(RRHO) contrib.            0.002695662437 Eh   ::
+         :::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+           -------------------------------------------------
+          | TOTAL ENERGY               -5.070369819159 Eh   |
+          | TOTAL ENTHALPY             -5.046269532400 Eh   |
+          | TOTAL FREE ENERGY          -5.067674156722 Eh   |
+          | GRADIENT NORM               0.007328082879 Eh/α |
+          | HOMO-LUMO GAP              14.648813369880 eV   |
+           -------------------------------------------------
+########################################################################
+[WARNING] Runtime exception occurred
+-1- hessian_numhess: Hessian on incompletely optimized geometry!
+########################################################################
+
+------------------------------------------------------------------------
+ * finished run on 2026/12/23 at 16:02:26.589     
+------------------------------------------------------------------------
+ total:
+ * wall-time:     0 d,  0 h,  0 min,  0.014 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.014 sec
+ * ratio c/w:     0.988 speedup
+ SCF:
+ * wall-time:     0 d,  0 h,  0 min,  0.001 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.001 sec
+ * ratio c/w:     0.999 speedup
+ analytical hessian:
+ * wall-time:     0 d,  0 h,  0 min,  0.006 sec
+ *  cpu-time:     0 d,  0 h,  0 min,  0.006 sec
+ * ratio c/w:     0.979 speedup
+

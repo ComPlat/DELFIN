@@ -16,7 +16,7 @@ _XTB = ("xtb version 6.7.1\n$charge 0\n"
         "   TOTAL ENERGY      -5.07000000 Eh\n"
         "   TOTAL FREE ENERGY  -5.05000000 Eh\n"
         " final structure:\n1\nx\nH 0.0 0.0 0.0\n"
-        "           normal end of the xtb program\n")
+        "normal termination of xtb\n")
 
 
 def _tree(tmp_path):

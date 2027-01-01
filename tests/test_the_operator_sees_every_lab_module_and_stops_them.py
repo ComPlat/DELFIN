@@ -321,6 +321,7 @@ def test_an_approval_of_another_person_is_refused_on_the_tab(lab):
     assert rec["status"] == "pending", "another person's request was granted"
 
 
+@pytest.mark.person_side
 def test_the_estop_handler_needs_no_agent(lab, tmp_path):
     """With ``delfin.agent`` impossible to import, the stop still lands.
 
