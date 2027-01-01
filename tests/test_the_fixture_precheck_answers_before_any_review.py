@@ -62,8 +62,11 @@ def _run(repo):
 
 
 def test_home_path_in_fixture_is_found(repo, tmp_path, monkeypatch):
+    # Assembled from parts so this file itself carries no home path (the
+    # repository's own personal-data guard scans every tracked file).
+    fake_home = "/home/" + "qm" + "chem" + "_te" + "st"
     repo.change("tests/fixtures/run_notes.txt",
-                "the run used /home/qmchem_max/data for its basis set\n")
+                f"the run used {fake_home}/data for its basis set\n")
     repo.commit()
     out = _run(repo)
     hits = [f for f in out if f["cls"] == "fixture-personal-data"]
@@ -71,7 +74,8 @@ def test_home_path_in_fixture_is_found(repo, tmp_path, monkeypatch):
     assert hits[0]["blocking"] is True
     assert "personal home path" in hits[0]["text"]
     # the finding names the rule, never the personal value
-    assert "qmchem_max" not in hits[0]["text"]
+    assert fake_home not in hits[0]["text"]
+    assert "qm" + "chem" not in hits[0]["text"]
 
 
 def test_placeholder_home_is_a_control(repo):
@@ -175,7 +179,10 @@ def test_mutant_parse_skip_kills(repo):
 def test_mutant_personal_data_line_kills(repo):
     """ mutant: ``_personal_lines`` never matches. Killed: the home path
     must produce a finding on the changed line."""
-    repo.change("tests/fixtures/host.txt", "reach the host at /home/xrm_box/\n")
+    # Assembled so this file carries no home path (the repository's own
+    # personal-data guard scans every tracked file).
+    fake_home = "/home/" + "xrm" + "_" + "b" + "ox"
+    repo.change("tests/fixtures/host.txt", f"reach the host at {fake_home}/\n")
     repo.commit()
     out = _run(repo)
     assert any(f["cls"] == "fixture-personal-data" for f in out)

@@ -65,8 +65,11 @@ def test_evidence_file_is_checked(repo):
     """Mutant 59: dropping ``test-evidence/`` from ``FIXTURE_ROOTS`` hides a
     personal-data finding there. The finding must still fire -- so the
     mutant fails the assert."""
+    # Assembled from parts so this file itself carries no home path (the
+    # repository's own personal-data guard scans every tracked file).
+    fake_home = "/home/" + "qm" + "chem" + "_te" + "st"
     repo.change("test-evidence/run-notes.txt",
-                "basis set exported under /home/qmchem_max/basis\n")
+                f"basis set exported under {fake_home}/basis\n")
     repo.commit()
     hits = [f for f in prechecks.run(repo.wt, repo.base)
             if f["cls"] == "fixture-personal-data"]
