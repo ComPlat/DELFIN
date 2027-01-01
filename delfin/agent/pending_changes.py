@@ -58,6 +58,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from delfin.common.paths import is_within
+
 from .change_journal import sha256_file, sha256_text
 from . import state_file as _state_file
 
@@ -369,15 +371,7 @@ def approve(session_id: Any, change_id: Any, *, workspace: Any) -> dict:
                     "path": rec.get("path", ""), "reason": reason}
 
         target = Path(str(rec.get("path", "")))
-        try:
-            ws = Path(workspace).expanduser().resolve()
-        except OSError:
-            ws = Path(workspace)
-        try:
-            inside = target.expanduser().resolve().is_relative_to(ws)
-        except OSError:
-            inside = False
-        if not inside:
+        if not is_within(target.expanduser(), Path(workspace).expanduser()):
             return _conflict("target is outside the workspace")
 
         # A container must not be replaced by text — the same refusal the

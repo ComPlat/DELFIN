@@ -99,6 +99,11 @@ concurrency:
 # dispatch, and a batch/* pull request (the merge train's combination). Each
 # of them carries this term after the draft term, in identical text:
 #   (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+# Since 2026-12-31 a member pull request also runs each of them that its
+# change reaches (.github/ci/side_jobs.py: in ci.yml through the side-jobs
+# job, in the other workflows through a first step of the job itself). In
+# train 17a two of eleven pull requests failed a side job that had not run
+# on their own pull request, and each cost a bisect round of 40 minutes.
 # A job skipped by its `if:` counts as passed for a required check; the
 # CodeQL matrix is the exception (its checks stay "Expected"), so a normal
 # pull request lands through a batch. tests/test_a_superseded_or_draft_run_takes_no_runner.py
@@ -373,7 +378,11 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/ci
+          # pr_hygiene reads the placeholder home names from output_guard.
+          sparse-checkout: |
+            /.github/ci/
+            /delfin/agent/output_guard.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
           # The whole history without file contents: the pull request's
           # commits are read below, and their messages are all it needs.
@@ -406,14 +415,58 @@ jobs:
           EVENT: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'batch/') && 'batch_pull_request' || github.event_name }}
         run: python3 .github/ci/ci_shards.py verify shard-reports --shards 7 --sha "$SHA" --event "$EVENT"
 
+  side-jobs:
+    # Which gate-only jobs below this member pull request's change reaches
+    # (.github/ci/side_jobs.py, the BASE commit's copy beside the base
+    # commit's selector). A reached job runs here, so a failure the change
+    # causes shows on its own pull request and never first in the merge
+    # train's batch. Only on a ready member pull request: everywhere else
+    # the gate-only jobs run without asking. A failure here runs every one
+    # of them (their condition reads `result != 'success'`), so it can only
+    # ever add runs.
+    name: side jobs the change reaches
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      container: ${{ steps.plan.outputs.container }}
+      opi: ${{ steps.plan.outputs.opi }}
+      toolchains: ${{ steps.plan.outputs.toolchains }}
+      reference-env: ${{ steps.plan.outputs.reference-env }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its base: the diff and HEAD's tree.
+          fetch-depth: 2
+
+      - name: Plan
+        id: plan
+        # The base has no planner (the pull request that adds it): every
+        # job runs.
+        run: |
+          sel="$RUNNER_TEMP/side-jobs"
+          mkdir -p "$sel"
+          if git show HEAD^1:.github/ci/side_jobs.py > "$sel/side_jobs.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/select_tests.py > "$sel/select_tests.py" 2>/dev/null &&
+             git show HEAD^1:.github/ci/ci_shards.py > "$sel/ci_shards.py" 2>/dev/null; then
+            python3 "$sel/side_jobs.py" plan --workflow ci.yml --base HEAD^1 --head HEAD
+          else
+            echo "the base commit has no planner: every side job runs"
+            printf '%s\n' container=true opi=true toolchains=true reference-env=true >> "$GITHUB_OUTPUT"
+          fi
+
   container:
     # agent.bash_isolation = "container", driven for real. The fast suite
     # skips the real run where no runtime exists; here Docker and Podman
     # are installed, and DELFIN_CONTAINER_REAL turns a missing runtime or
     # image into a failure instead of a skip. One small image, pulled once.
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.container != 'false') }}
     name: container isolation (docker, podman)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -454,9 +507,11 @@ jobs:
     # installed and DELFIN_OPI_REQUIRED=1 turns a skip for a missing OPI into
     # a failure (tests/conftest.py), so the job cannot pass by not having it.
     # No ORCA binary: the tests parse committed fixtures.
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.opi != 'false') }}
     name: OPI tests (py3.12, delfin[orca])
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -496,9 +551,11 @@ jobs:
     # env), and DELFIN_TOOLCHAIN_REQUIRED turns a missing toolchain into
     # a failure, so the job cannot pass by not having the tools. Every
     # fixture is dependency-free and runs offline.
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.toolchains != 'false') }}
     name: generalist toolchains (node, cargo, go)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -553,9 +610,11 @@ jobs:
           tests/test_generalist_tasks_score_the_end_state.py
 
   reference-env:
-    # Gate-only: on a pull request it runs only for a batch/* head (see the
-    # tier comment in ci.yml); push, merge queue, nightly and dispatch run it.
-    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) }}
+    # Gate-only: on a pull request it runs for a batch/* head, and for a
+    # member pull request whose change reaches it (side-jobs, see the tier
+    # comment); push, merge queue, nightly and dispatch run it.
+    needs: side-jobs
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.reference-env != 'false') }}
     name: reference environment (py3.12, numpy 2.2)
     # Pinned: ubuntu-latest became Ubuntu 26.04, which has no CPython
     # 3.12.11 build for actions/setup-python (2026-11-15).
@@ -650,12 +709,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge ref and its first parent (the base): the prior-art
+          # step below compares the two.
+          fetch-depth: 2
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
+
+      - name: Prior art and twin flags of the pull request
+        # A public definition the pull request adds that delfin/ already has,
+        # or a new DELFIN_*/WEDDELL_*/LOOP_* flag that is a twin of an
+        # existing one, fails unless the description names it under
+        # '## Prior art' (or .github/ci/prior-art-allow.txt accepts it).
+        # Needs only pyyaml (the delfin.agent.swarm package imports it); a
+        # step here, not a job, for the runners the organisation shares. The
+        # description and the title reach the script through the environment
+        # only: they are anyone's text. A merge-train batch ("Batch: #a #b")
+        # carries each member's '## Prior art' section in its description.
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pip install -c .github/ci/constraints-ci.txt pyyaml
+          python .github/ci/prior_art_check.py --range "HEAD^1..HEAD"
 
       - name: Install ruff
         run: |
@@ -679,6 +759,18 @@ jobs:
         run: |
           pip install -c .github/ci/constraints-ci.txt pyyaml
           python scripts/claims.py --check
+
+      - name: No licensed program output and no CCDC material in the tree
+        # scripts/license_guard.py over every tracked file of the checked-out
+        # commit (on a pull request the merge with its base, so the files the
+        # change adds are in it). The pre-commit hook runs the same guard on
+        # staged files only where it is installed; this step holds where it
+        # is not. A step here rather than a job: standard library only, under
+        # a minute, and this job also runs on a draft. Exit 1 (a refusal: an
+        # ORCA output, a .gbw/.hess, a CCDC import or data file) fails the
+        # job; single-signature advisories are printed and exit 0.
+        # tests/test_license_guard_runs_on_every_pull_request.py holds the step.
+        run: python scripts/license_guard.py --package
 
   coverage-shard:
     # Nightly and on demand, never on a push. The question it answers --

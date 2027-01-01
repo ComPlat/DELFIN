@@ -202,6 +202,52 @@ def test_a_missing_branch_key_is_still_read_as_unknown(tmp_path, monkeypatch):
         "run", {"id": "x", "base": "main"}, {"id": "x"}) is None
 
 
+def test_the_count_is_read_in_the_members_worktree_not_the_cwd(tmp_path, monkeypatch):
+    """RED on the base (``branch_commits`` read the run state's ``repo``,
+    defaulting to the cwd ``.``): a run state with NO ``repo`` key made the
+    count run from the cwd, fail (exit 128 -- the cwd is not this member's
+    repository), answer None, and -- fail-closed -- hold a member whose real
+    branch carried commits. Measured on the merged tree: that hold shadowed
+    the builder proof's hold at the same door
+    (test_a_builder_meets_the_land_proof_before_its_final.py).
+
+    The count is the member's branch's, so it is read in the member's
+    WORKTREE -- where the branch lives -- and the state's ``repo`` is only the
+    fallback. Green on both trees: the base cannot import the helper at all
+    (it does not exist there), and the fixed tree answers the worktree's real
+    count regardless of the cwd or a missing ``repo`` key.
+    """
+    from delfin.agent.swarm import final_guard
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True,
+                       capture_output=True, text=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.org")
+    git("config", "user.name", "t")
+    (repo / "f").write_text("a\n")
+    git("add", "f")
+    git("commit", "-qm", "one")
+    git("checkout", "-qb", "wave/r/a1")
+    (repo / "f").write_text("b\n")
+    git("commit", "-qam", "two")
+    git("checkout", "-q", "main")
+
+    # A stateless run state: no ``repo`` key, as the stage's own state may be.
+    monkeypatch.setattr(final_guard.wave, "load_state",
+                        lambda run: {"agents": {"a1": {"worktree": str(repo)}}})
+    # The cwd is deliberately NOT the repository: the base's read from ``.``
+    # fails here; the worktree-first read does not.
+    monkeypatch.chdir(tmp_path)
+    assert final_guard.branch_commits(
+        "run", {"id": "a1", "base": "main"},
+        {"id": "a1", "branch": "wave/r/a1", "worktree": str(repo)}) == 1
+
+
 # ---------------------------------------------------------------------------
 # 3. The protected callers, through the stage functions the tick calls
 # ---------------------------------------------------------------------------

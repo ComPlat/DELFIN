@@ -230,9 +230,10 @@ def _run_etkdg(smiles, options, environ, stop) -> tuple:
                      if a.GetSymbol() not in _NON_METALS})
     if metals:
         raise NotExpressible(
-            "ETKDG is the organic route's builder: the SMILES contains a "
-            "metal (%s), so AUTO's route stays as it is without ETKDG."
-            % ", ".join(metals))
+            "ETKDG builds metal-free molecules only, and this SMILES contains "
+            "a metal (%s). For a metal complex choose AUTO or a complex "
+            "builder; for a salt with a metal counter-ion, remove the "
+            "counter-ion or choose AUTO." % ", ".join(metals))
 
     opts = dict(ETKDG_DEFAULTS, **(options or {}))
     budget = _EtkdgBudget(opts.get("wall_s"), stop)

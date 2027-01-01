@@ -73,7 +73,6 @@ GEOMETRY_SHADOW_TOL = 1e-6
 #: contract; OPI 3 asks for ORCA 7 and is told to skip its check).
 from delfin.opi_compat import MIN_ORCA_VERSION as _MIN_ORCA_VERSION  # noqa: E402
 
-_VERSION_RE = re.compile(r"Program\s+Version\s+(\d+)\.(\d+)(?:\.(\d+))?")
 
 
 class Quantity(Enum):
@@ -161,11 +160,11 @@ def _opi_importable() -> bool:
 
 
 def _out_header_version(text: str) -> Optional[tuple]:
-    """ORCA version from the .out header, e.g. (6, 1, 1); None if absent."""
-    m = _VERSION_RE.search(text)
-    if not m:
-        return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+    """ORCA version from the .out header, e.g. (6, 1, 1); None if absent
+    (read by :func:`delfin.orca_knowledge.versions.banner_version`)."""
+    from delfin.orca_knowledge.versions import banner_version
+
+    return banner_version(text)
 
 
 def _version_at_least(version: Optional[tuple], minimum: tuple) -> bool:
