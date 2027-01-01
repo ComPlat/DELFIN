@@ -29,15 +29,18 @@ HYPERVALENT = [PF6_SALT, "F[P-](F)(F)(F)(F)F", "FS(F)(F)(F)(F)F", "ClP(Cl)(Cl)(C
 ATROPISOMER = "Cc1cccc(Br)c1-c1c(C)cccc1I |wU:7.7|"
 ALLENES = ["C/C=C=C/C", "CC=[C@]=CC"]
 UNREADABLE = ["FCl(F)F", "c1cccc1", ""]
+NO_FORCE_FIELD = ["c1cc[se]c1"]          # aromatic Se: neither MMFF94s nor UFF
 # Ordinary organics ETKDG keeps building: tetrahedral P/S(VI), sulfoxide,
 # nitro, ylide, iodoarene, BF4- salt, perchlorate, CO, a set R/S and E/Z.
 BUILT = ["CS(C)(=O)=O", "CS(C)=O", "OP(=O)(O)O", "C[N+](=O)[O-]",
          "C=P(c1ccccc1)(c1ccccc1)c1ccccc1", "Ic1ccccc1",
          "C[N+](C)(C)C.F[B-](F)(F)F", "[O-]Cl(=O)(=O)=O", "[C-]#[O+]",
-         "C[C@H](N)C(=O)O", "C/C=C/C", "CC1=CC=CC=C1"]
+         "C[C@H](N)C(=O)O", "C/C=C/C", "CC1=CC=CC=C1",
+         "CP(C)(C)->B"]                  # a donor P: its dative pair counted once
 
 
-@pytest.mark.parametrize("smiles", HYPERVALENT + [ATROPISOMER] + ALLENES + UNREADABLE)
+@pytest.mark.parametrize("smiles", HYPERVALENT + [ATROPISOMER] + ALLENES + UNREADABLE
+                         + NO_FORCE_FIELD)
 def test_etkdg_refuses_it(smiles, tmp_path):
     assert etkdg_refusal(smiles)
     with pytest.raises(NotExpressible):
@@ -63,7 +66,7 @@ def test_a_metal_keeps_its_own_message(tmp_path):
         run_etkdg(cobalt, str(tmp_path))
 
 
-@pytest.mark.parametrize("smiles", HYPERVALENT + UNREADABLE)
+@pytest.mark.parametrize("smiles", HYPERVALENT + UNREADABLE + NO_FORCE_FIELD)
 def test_the_route_plans_no_etkdg_and_keeps_the_old_one(smiles):
     installed = ["manta2", "molassembler"]
     notes = []
@@ -92,3 +95,13 @@ def test_no_force_field_is_a_refusal_not_raw_coordinates(monkeypatch, tmp_path):
                                            "max_iters": 0})
     with pytest.raises(NotExpressible, match="no force field"):
         run_etkdg("CCO", str(tmp_path))
+
+
+def test_a_refused_smiles_that_sets_stereo_leaves_molassembler_out():
+    # User decision 1.1.2027: a refused SMILES builds on the old route, and
+    # with stereo set that route leaves Molassembler out (it enumerates every
+    # stereoisomer instead of keeping the one the SMILES sets).
+    chiral_salt = "C[C@H]([NH3+])c1ccccc1.F[P-](F)(F)(F)(F)F"
+    assert etkdg_refusal(chiral_salt)
+    assert ab.route_constructors(chiral_salt, ["manta2", "molassembler"],
+                                 environ={}) == ["manta2"]

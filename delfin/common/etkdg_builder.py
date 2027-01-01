@@ -154,10 +154,16 @@ _ETKDG_MAX_STERIC_NUMBER = 4
 
 
 def _etkdg_steric_number(atom, table) -> int:
-    """Neighbours plus lone pairs of *atom* (sanitised, implicit H counted)."""
+    """Neighbours plus lone pairs of *atom* (sanitised, implicit H counted).
+
+    A donor's dative bond (``P->B``) is drawn from one of its lone pairs,
+    so that pair is not counted a second time."""
     electrons = (table.GetNOuterElecs(atom.GetAtomicNum()) - atom.GetFormalCharge()
                  - atom.GetTotalValence() - atom.GetNumRadicalElectrons())
-    return atom.GetTotalDegree() + max(0, electrons) // 2
+    donated = sum(1 for b in atom.GetBonds()
+                  if str(b.GetBondType()) == "DATIVE"
+                  and b.GetBeginAtomIdx() == atom.GetIdx())
+    return atom.GetTotalDegree() + max(0, max(0, electrons) // 2 - donated)
 
 
 def etkdg_refusal(smiles: str) -> str | None:
@@ -204,6 +210,15 @@ def etkdg_refusal(smiles: str) -> str | None:
                 "(hypervalent %s: octahedral, trigonal-bipyramidal, square-"
                 "planar or see-saw); its bounds and force fields have no such "
                 "shape" % (_ETKDG_MAX_STERIC_NUMBER, ", ".join(crowded)))
+    # No force field (aromatic Se, a bare noble-gas atom): the build would
+    # hand on raw distance-geometry coordinates, so the route plans none.
+    from rdkit.Chem import AllChem
+    with_h = Chem.AddHs(mol)
+    if not (AllChem.MMFFHasAllMoleculeParams(with_h)
+            or AllChem.UFFHasAllMoleculeParams(with_h)):
+        return ("ETKDG has no force field for this SMILES (neither MMFF94s "
+                "nor UFF parameters), so it would hand on unrelaxed "
+                "distance-geometry coordinates")
     return None
 
 
