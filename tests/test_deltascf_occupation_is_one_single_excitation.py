@@ -68,3 +68,21 @@ def test_alphaconf_is_the_single_excitation(tmp_path: Path, state, expected):
     out.write_text(_S0_OUT, encoding="utf-8")
     assert _parse_tddft_and_derive_deltascf(out, state) == (expected, "0")
 
+
+
+_S0_OUT_BETA = _S0_OUT.replace(
+    "STATE  5:  E=   0.350000 au      9.524 eV\n     3a ->   8a  :     0.950000 (c= -0.97467943)\n",
+    "STATE  5:  E=   0.350000 au      9.524 eV\n     3a ->   8a  :     0.950000 (c= -0.97467943)\n\n"
+    "STATE  6:  E=   0.400000 au     10.885 eV\n     4b ->   7b  :     0.950000 (c= -0.97467943)\n",
+)
+
+
+def test_a_beta_excitation_leaves_the_alpha_channel_in_its_ground_configuration(tmp_path: Path):
+    # The beta branch wrote ALPHACONF "0,1" next to the beta excitation: an
+    # alpha electron was promoted as well, two excitations instead of one.
+    # ORCA 6.1.1 (H2O, UHF): ALPHACONF 0 keeps alpha in aufbau order;
+    # ALPHACONF 0,1 moves the alpha HOMO electron into the LUMO.
+    assert "4b ->   7b" in _S0_OUT_BETA
+    out = tmp_path / "S0.out"
+    out.write_text(_S0_OUT_BETA, encoding="utf-8")
+    assert _parse_tddft_and_derive_deltascf(out, "S6") == ("0", "0,1,0,1")
