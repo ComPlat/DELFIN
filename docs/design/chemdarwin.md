@@ -340,6 +340,128 @@ method are two different decisions, and the space keeps them apart: the
 source stays as wide as the published method, the gate carries the
 caller's chemistry, and the record carries both.
 
+## Isosteres and ladders — the replacements a synthesis actually makes
+
+`isosteres.txt` (24 rules) is the third shipped rule file beside
+`organic.txt` and `morphing_default.txt`, and it needed no new code at all:
+a curated reaction-SMARTS file is already a space source (`ruleset:<path>`)
+and already registers as GA operators. What it adds is the chemistry the
+other two do not carry.
+
+Two published bodies of work meet in it. The **ladders** come from the
+structure-property work on donor-acceptor chromophores (Kanis, Ratner and
+Marks, Chem. Rev. 94, 195 (1994); Marder et al., Science 263, 511 (1994);
+Bures, RSC Adv. 4, 58826 (2014); Dalton, Sullivan and Bale, Chem. Rev. 110,
+25 (2010)): one acceptor or donor is exchanged for the next of its kind, and
+each rule is a step a synthesis makes — an aldehyde condensed with
+malononitrile, a methoxy replaced by a dialkylamino. The **classic
+isosteres** come from the medicinal-chemistry replacement tables (Patani and
+LaVoie, Chem. Rev. 96, 3147 (1996); Meanwell, J. Med. Chem. 54, 2529
+(2011)), restricted to the ones that keep a chromophore conjugated.
+
+A rule file has one failure mode the loader cannot catch. A malformed line
+is refused with its line number; a line that compiles to a pattern matching
+nothing a chromophore has loads cleanly, registers as an operator, and
+contributes nothing to every space built from the file. So the suite fires
+each rule at the reference systems the header cites and fails the rule that
+reaches none of them: a dead rule cannot ship.
+
+### Measured: the ladder from DANS and from its aldehyde
+
+beta_HRS in 1e-30 esu, response chain of this package, 2026-12-31, single
+embedded conformer. Two seeds (DANS and the aldehyde that replaces its nitro
+group), one rule each, 25 products, every one measured:
+
+| product of one rule | beta_HRS |
+| --- | --- |
+| **thiobarbituric acceptor (from the aldehyde)** | **622.07** |
+| dicyanovinyl acceptor (Knoevenagel, from the aldehyde) | 373.07 |
+| imine bridge, donor nitrogen first (D-N=CH-A) | 353.57 |
+| diphenylamino donor | 315.94 |
+| thiophene-2,5-diyl instead of the vinylene bridge | 304.30 |
+| pyrrolidino donor | 255.01 |
+| tricyanofuran acceptor (from the aldehyde) | 246.44 |
+| morpholino donor | 237.84 |
+| DANS — the seed | 230.90 |
+| thiocarbonyl instead of the aldehyde | 229.71 |
+| cyanoacrylate ester (from the aldehyde) | 224.75 / 224.91 |
+| azo bridge | 222.78 |
+| ethynylene bridge | 167.42 |
+| the aldehyde — the second seed | 136.24 |
+| carbazol-9-yl donor | 115.55 |
+| nitrile acceptor | 98.85 |
+| imine bridge, acceptor nitrogen first (D-CH=N-A) | 76.31 |
+| methylsulfonyl acceptor | 63.74 |
+
+Four things in that table are worth more than the ordering.
+
+**The best product is 2.7 times the seed**, and it comes from two rules in
+series: the nitro group is replaced by an aldehyde (down to 136.24), and the
+aldehyde is condensed to the thiobarbituric acceptor (622.07). A ladder that
+goes down before it goes up is exactly what a single greedy step cannot
+find, and the rule file makes both steps available in one space.
+
+**One rule, two directions, a factor of 4.6.** The imine rule has two
+products on the same parent, because an imine is directional: with the
+nitrogen on the donor ring 353.57, with it on the acceptor ring 76.31. The
+rule does not choose; the space holds both and the oracle decides.
+
+**A standard TADF donor is a poor NLO donor, measured.** Carbazol-9-yl is
+the donor of half the TADF literature, and on this chromophore it measures
+115.55 — half the dimethylamino seed. The same reason explains both: the
+carbazole nitrogen is twisted out of the ring plane and conjugates weakly,
+which is what a small singlet-triplet gap wants and what a large first
+hyperpolarisability does not. One library serves both tasks because the
+oracle, not the library, says which exchange was good.
+
+**The chain agrees with itself across campaigns.** The dicyanovinyl product
+here measures 373.07, the same molecule measured 373.07 as a crossover
+parent in the section below, from a different seed and a different source.
+
+Two caveats stay with the table. Every value is one embedded conformer, so
+the flexible products (the cyanoacrylate ester, the tricyanofuran) deserve a
+conformer search before their numbers are quoted; the tricyanofuran acceptor
+at 246.44 is below where the published ordering would put it, and the longer
+bridge it brings is the first thing to check. And the response chain is a
+non-resonant estimate at 1064 nm on an xTB geometry: it ranks, it does not
+predict a measurement.
+
+The whole table was measured twice, in two work directories, and 26 of the
+27 values came back identical to every printed digit. The single exception
+is the cyanoacrylate ester, 224.75 against 224.91 (0.07 %), and it is the
+one flexible product in the set: its ester rotor lets the pre-optimisation
+settle in two places. Both numbers are given rather than one, because the
+spread is a property of the chain on that molecule, not noise to hide.
+
+### Measured: the two bridge rules drop the configuration, and it matters
+
+A reaction SMARTS does not carry E/Z across, so the azo and imine rules
+answer a bridge with no configuration at all. The record says so rather
+than inventing one, and `stereo:enumerate` is the source that assigns it --
+the two compose, and the suite proves it. What the assignment is worth,
+measured on the products above:
+
+| bridge, configured | beta_HRS | HOMO-LUMO gap |
+| --- | --- | --- |
+| imine, N on the donor ring, Z | 1824.01 | **0.151 eV** |
+| imine, N on the donor ring, E | 350.31 | 0.755 eV |
+| DANS — the seed | 230.90 | 0.983 eV |
+| azo, E | 224.03 | 0.322 eV |
+| azo, Z | 92.09 | 0.497 eV |
+| imine, N on the acceptor ring, E | 78.88 | 0.960 eV |
+| imine, N on the acceptor ring, Z | 34.92 | — |
+
+The top row is the most useful result in this section, and it is **not a
+find**. A beta of 1824 is eight times the seed, and the gap column says why
+it should not be believed: 0.151 eV is a closed gap, where the perturbative
+response diverges by construction and the semi-empirical ground state is
+outside its validity. The cis imine is also the geometry a single embedded
+conformer handles worst. So the campaign that optimises beta alone has a
+reachable maximum that is an artefact, one rule and one bond assignment away
+from the seed -- which is the measured case for a gap guard on the objective
+rather than an argument about one. Until that guard exists, a product whose
+gap falls under about 0.5 eV is to be read as the chain leaving its domain.
+
 ## Scaffold hopping — a whole ring system, exchanged
 
 Replacing a ring system in the conjugated path needed **no new source and no
@@ -781,6 +903,69 @@ argument, so the command line's wall limit is passed only to an oracle whose
 signature declares it (`_accepts_keyword` in `delfin/chemdarwin/run.py`).
 All four move a measured beta, and a foundation that claimed them without
 running them would claim more than it measures.
+
+## The guard on the objective — when the method stops applying
+
+The response chain is a perturbative estimate on a semi-empirical ground
+state. It is defined where the frontier gap is open and it diverges, by
+construction, as that gap closes. A search that maximises the response alone
+does not know that, and the mutation space of DANS contains the
+counter-example: the cis imine with its nitrogen on the donor ring answers
+**beta_HRS 1824.01 at a gap of 0.151 eV**, eight times the seed, one rule and
+one bond assignment away from it. Nothing about that molecule is a better
+chromophore; the measurement left the range its method describes.
+
+`DomainGuardedOracle` wraps a measuring oracle and a cheap guard:
+
+```text
+chemdarwin run --oracle beta_hrs --gap-floor 0.25 --budget 200 ...
+```
+
+* The **guard is asked first**. One xTB single point costs 0.2 s; the
+  response costs a pre-optimisation and an excited-state chain, measured at
+  1.4 to 8.9 s a molecule. A refused candidate never reaches the second, so
+  the guard pays for itself on every refusal.
+* A refusal is an `OracleFailure`, which is this package's word for
+  **unmeasured** and not for bad. `Run._evaluate` counts it as a rejection
+  class, and the archive boundary keeps it out of the population, so an
+  out-of-domain candidate can never become an elite or a parent. The reason
+  names the measured gap and the floor it fell under.
+* The **budget meters the objective, not the guard**. `--budget` caps the
+  measurements the run was given a budget for; the guard is the cheap
+  precondition of each one and is not counted, so a budget of 200 still buys
+  200 response measurements.
+* When the objective IS the quantity the guard measures (`--oracle xtb_gap
+  --gap-floor ...`), it is measured ONCE and the same number answers both
+  questions. Measuring it twice ran the same binary over its own restart
+  files in the same directory, and the two answers straddled the floor
+  (measured on ethanol: 12.310325982426 eV passed the guard, 12.310315975556
+  eV was reported as the best, under a floor of 12.31032 eV) — a record that
+  said its champion had cleared a floor it had not.
+* The record carries `domain_guard` with the quantity, the unit, the floor,
+  the oracle the guard measured with, and the gap every ACCEPTED candidate
+  passed at — so a reported champion can state the gap it was accepted with.
+  The section is absent when no floor was given, which must never be read as
+  a guard that refused nothing.
+
+**There is no default floor.** The measured cases of this package separate at
+about 0.25 eV: the artefact at 0.151 eV below it, a plausible azo product at
+0.322 eV above it, the seed at 0.983 eV and the best real improvement of that
+campaign (the thiobarbituric acceptor, 622.07) at 0.708 eV. That is a
+judgement on seven molecules of one chemistry, so the floor is the caller's
+to state and the record's to carry; a floor nobody chose is a floor nobody
+reviewed. A run that names none measures exactly what it measured before.
+
+What this does NOT do: it does not repair the geometry side. Every number
+here is one embedded conformer, and a cis bridge is the case a single
+conformer handles worst. The guard refuses the molecule whose electronic
+structure is out of range; a conformer search is the separate piece of work,
+and until it exists a flexible product's number carries the spread this
+document quotes beside it. Nor does it repair the restart behaviour of the
+binaries: a guarded run repeated into the SAME work directory can record a
+gap in `passed_at` that differs in its last digits from the first run's,
+because xTB reads the restart file it left there. That predates the guard
+and is why each structure gets its own directory; a fresh work directory
+reproduces to every digit.
 
 ## The map's axes — the chromophore ones too
 
