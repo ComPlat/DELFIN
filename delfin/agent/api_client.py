@@ -32097,17 +32097,9 @@ def _caged_readonly_paths(perms) -> list[str]:
         roots = [Path(getattr(perms, "workspace", "."))]
     for g in _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", ".")):
         _add(g)
-    rels: set[str] = set()
-    for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
-        g = str(g)
-        while g.startswith("**/"):
-            g = g[3:]
-        if g.endswith("/**"):
-            g = g[:-3]
-        if g and not any(ch in g for ch in "*?["):
-            rels.add(g)
+    rels = _bypass_cage.protected_literals(perms)
     for r in roots:
-        for rel in sorted(rels):
+        for rel in rels:
             _add(r / rel)
     # The memory and lesson stores in the home directory
     # (_is_memory_store_path), which a granted ~/.delfin would otherwise
@@ -32199,15 +32191,15 @@ def _bypass_layer_refusal(perms, kind: str) -> list[str]:
     return _shell_sandbox._refusal_argv(why) if why else []
 
 
-def _unasked_readonly(perms, roots, caged_unasked: bool) -> "list[str] | str":
+def _unasked_readonly(perms, roots, caged_unasked: bool, cmd="", cwd="."):
     """What a command nobody saw gets read-only: the caged admission's whole
-    list, bypass's workspace configuration, else nothing. A list that
-    cannot be built answers the refusal reason (one event recorded)."""
+    list, bypass's protected paths (bypass_cage.unasked_hold), else nothing.
+    A str refuses: a list not built (one event), a git *cmd* (held_git)."""
     try:
         if caged_unasked:
             return _caged_readonly_paths(perms)
         if _bypass_cage.applies(perms):
-            return _bypass_cage.readonly_configs(perms, roots)
+            return _bypass_cage.unasked_hold(perms, roots, cmd, cwd)
         return []
     except _bypass_cage.CageIncomplete as exc:
         return _bypass_cage.refusal(exc)
@@ -32443,7 +32435,7 @@ def _bash_isolation_argv(
     # by renaming a parent. bwrap binds from the host view and recursively,
     # so a later bind of an ancestor would hide an earlier one beneath it:
     # the writable binds go shallow first.
-    _caged_ro = _unasked_readonly(perms, roots, caged_unasked)
+    _caged_ro = _unasked_readonly(perms, roots, caged_unasked, cmd, run_cwd)
     if isinstance(_caged_ro, str):
         return _shell_sandbox._refusal_argv(_caged_ro)
     _rooms: list[str] = []

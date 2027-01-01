@@ -71,6 +71,45 @@ def _ensure_sequence_cache(config: Dict[str, Any]) -> Dict[int, Dict[str, List[D
     return cache
 
 
+#: (kind, detail) of the ladder warnings already given (once per process and ladder)
+_LADDER_WARNED: set = set()
+
+
+def _warn_ladder_once(kind: str, message: str, detail: str) -> None:
+    if (kind, detail) not in _LADDER_WARNED:
+        _LADDER_WARNED.add((kind, detail))
+        logger.warning(message, detail)
+
+
+def _template_zero_block() -> Optional[Dict[str, Any]]:
+    """The CONTROL template's ladder block for charge 0 (it names every charge)."""
+    from .config import _load_template_defaults
+    blocks = _load_template_defaults().get("_occupier_sequence_blocks") or []
+    for block in blocks:
+        if isinstance(block, dict) and any(_coerce_int(d) == 0 for d in (block.get("deltas") or [])):
+            return block
+    return blocks[0] if blocks else None
+
+
+def _fill_start_parity_from_template(bundle: Dict[str, List[Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    """Under auto at the start: a parity the CONTROL ladder leaves out takes the template's (review N2).
+
+    Before, that parity had no sequence at the start and the stage stopped with
+    "No sequence found".
+    """
+    missing = [key for key in ("even_seq", "odd_seq") if not bundle.get(key)]
+    if not missing or not any(bundle.get(key) for key in ("even_seq", "odd_seq")):
+        return bundle
+    template = _template_zero_block() or {}
+    filled = dict(bundle)
+    for key in missing:
+        if isinstance(template.get(key), list):
+            filled[key] = copy.deepcopy(template[key])
+            _warn_ladder_once(
+                "one-parity", "OCCUPIER_sequence_profiles gives the start no %s; the template's is used", key)
+    return filled
+
+
 def _extract_custom_tree_sequences(config: Dict[str, Any]) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     blocks = config.get("_occupier_sequence_blocks")
     target_block = None
@@ -84,7 +123,14 @@ def _extract_custom_tree_sequences(config: Dict[str, Any]) -> tuple[List[Dict[st
                 target_block = block
                 break
         if target_block is None:
-            target_block = blocks[0]
+            # A ladder for other charges only is no ladder for the start: the
+            # template's stands, at the start and as the winner rules' baseline
+            # (review N1; before, the first block ran, another charge's ladder).
+            target_block = _template_zero_block()
+            _warn_ladder_once(
+                "no-zero", "OCCUPIER_sequence_profiles has no block for charge 0 (it names %s); the start "
+                "and the winner rules use the template's ladder",
+                ", ".join(str(d) for b in blocks if isinstance(b, dict) for d in (b.get("deltas") or [])))
         if target_block:
             even_seq = copy.deepcopy(target_block.get("even_seq")) if isinstance(target_block.get("even_seq"), list) else []
             odd_seq = copy.deepcopy(target_block.get("odd_seq")) if isinstance(target_block.get("odd_seq"), list) else []
@@ -169,7 +215,43 @@ def _infer_parity_hint(config: Dict[str, Any], delta: int) -> Optional[str]:
 
 def resolve_sequences_for_delta(config: Dict[str, Any], delta: int,
                                 parity_hint: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
-    """Return copies of even/odd sequences for a specific charge delta."""
+    """Return copies of even/odd sequences for a specific charge delta.
+
+    With OCCUPIER_candidates=dcount the list of the stage's electron parity
+    comes from the parent d count (delfin/occupier_dcount_source.py); when that
+    cannot be read, the fixed sequences below stand, and the log says why.
+    """
+    from .occupier_dcount_source import dcount_bundle, dcount_mode
+    if not dcount_mode(config):
+        return _resolve_fixed_sequences_for_delta(config, delta, parity_hint)
+    fixed_error: Optional[Exception] = None
+    try:
+        bundle = _resolve_fixed_sequences_for_delta(config, delta, parity_hint)
+    except Exception as exc:  # noqa: BLE001 - re-raised below unless the d-count list stands in
+        fixed_error = exc
+        bundle = {}
+        logger.warning("OCCUPIER: the fixed sequence for charge %+d could not be built: %s",
+                       delta, exc, exc_info=True)
+    derived, _note = dcount_bundle(config, delta, bundle, parity_hint or _infer_parity_hint(config, delta))
+    if derived is not None:
+        return derived
+    if fixed_error is not None:
+        raise fixed_error  # no d-count list either: fail as the fixed mode does
+    if not any(bundle.get(key) for key in ("even_seq", "odd_seq")):
+        # A d-count CONTROL needs no ladder of its own: when the d count falls
+        # back and the CONTROL holds none, the built-in ladder of the CONTROL
+        # template stands (never an empty sequence).
+        from .config import _load_template_defaults
+        builtin = {**config, "_occupier_sequence_blocks":
+                   _load_template_defaults().get("_occupier_sequence_blocks") or []}
+        builtin.pop("_occupier_sequence_cache", None)
+        bundle = _resolve_fixed_sequences_for_delta(builtin, delta, parity_hint)
+    return bundle
+
+
+def _resolve_fixed_sequences_for_delta(config: Dict[str, Any], delta: int,
+                                       parity_hint: Optional[str] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """The fixed even/odd sequences of a charge delta (OCCUPIER_method auto or manual)."""
     manual_bundle = _resolve_manual_sequences(config, delta)
     parity_target = parity_hint or _infer_parity_hint(config, delta)
     method = str(config.get("OCCUPIER_method", "auto") or "auto").strip().lower()
@@ -204,6 +286,8 @@ def resolve_sequences_for_delta(config: Dict[str, Any], delta: int,
         else:
             # No auto bundle or empty - fall back to manual sequences
             bundle = manual_bundle
+        if int(delta) == 0:
+            bundle = _fill_start_parity_from_template(bundle)
 
         # For AUTO mode, always return both sequences (DELFIN chooses at runtime)
         return bundle
@@ -416,36 +500,6 @@ def _sequence_profiles_end(text: str, start: int) -> int | None:
     return None
 
 
-def _strip_sequence_profiles(text: str, fallback_end_markers: tuple[str, ...]) -> str:
-    """Remove the OCCUPIER_sequence_profiles section.
-
-    The section ends where its own bracket literal closes. This used to be
-    found by looking for the documentation block that happened to follow it,
-    so a CONTROL file written without one lost everything from here to the end
-    of the file — and with persist=True that loss was written back to disk.
-    Everything behind the block (ORCA base overrides, CO2 coordination, ...)
-    is unrelated to the sequences and has to survive.
-    """
-    start = text.find("OCCUPIER_sequence_profiles:")
-    if start == -1:
-        return text
-    end = _sequence_profiles_end(text, start)
-    if end is None:
-        # No ``<deltas>=[...]`` literal found: the fallback markers below
-        # would otherwise cut to the end of the file and take keys that
-        # follow the sequence block (CO2 coordination, thermodynamics) with
-        # it. Keeping the section is the safe reading -- the sequence block
-        # stays in the text and nothing behind it is lost.
-        return text
-    # take a separator line that is left dangling behind the block with it
-    rest = text[end:]
-    newline = rest.find("\n")
-    first = rest[:newline if newline != -1 else len(rest)]
-    if first.strip() and set(first.strip()) == {"-"}:
-        end += (newline + 1) if newline != -1 else len(rest)
-    return text[:start] + text[end:]
-
-
 def _strip_infos_and_esd_sections(text: str) -> str:
     """Remove everything from INFOS: to the end of ESD MODULE section (including all dashes)."""
     # Find INFOS: marker
@@ -486,6 +540,29 @@ def _strip_infos_and_esd_sections(text: str) -> str:
 
     return text
 
+def _control_text_runs_auto(text: str) -> bool:
+    """Whether a CONTROL text runs the auto workflow (its sequence blocks are generated, not the user's).
+
+    Whenever the text names OCCUPIER_candidates, resolve_occupier_candidates
+    decides (auto and dcount generate, custom keeps the user's blocks for every
+    step) -- the same answer every other reader gets, also for an empty value
+    and a choice list (review N3).  Without it the historical text check
+    stands unchanged (a literal OCCUPIER_method=auto line), so older CONTROL
+    files strip exactly what they always did.
+    """
+    legacy = "OCCUPIER_method=auto" in text
+    if "OCCUPIER_candidates" not in text:
+        return legacy
+    try:
+        from .config import parse_control_text
+        parsed = parse_control_text(text)
+    except Exception:  # noqa: BLE001 - unreadable text: the historical answer
+        return legacy
+    if "OCCUPIER_candidates" not in parsed:   # named only in a comment or the INFOS text
+        return legacy
+    from delfin.common.control_validator import resolve_occupier_candidates
+    return resolve_occupier_candidates(parsed) != "custom"
+
 
 def remove_existing_sequence_blocks(
     control_path: Path,
@@ -494,12 +571,21 @@ def remove_existing_sequence_blocks(
     persist: bool = True,
     preserve_auto_sequences: bool = False,
 ) -> str:
-    """Remove OCCUPIER sequence/INFO blocks before writing auto overrides.
+    """Remove the generated OCCUPIER sections before writing auto overrides.
+
+    The CONTROL's own ladder (OCCUPIER_sequence_profiles) is kept in every
+    mode, in the main CONTROL and in the stage copies: under auto it is the
+    start's sequence and the baseline the winner rules read (user decision
+    30.12.2026; before, auto dropped it unless the text said
+    OCCUPIER_tree=own, and the template's ladder ran instead).  Without a
+    ladder of its own the template's stands, as before.
 
     Args:
         control_path: Path to CONTROL.txt file
-        force: If True, this is a copied CONTROL file - remove based on method.
-               If False, this is main CONTROL - only remove OCCUPIER_sequence_profiles if method=auto.
+        force: If True, this is a copied CONTROL file: INFOS, the ESD module
+               and, under auto, the earlier generated overrides go.
+               If False, this is main CONTROL: under auto only the earlier
+               generated overrides go.
     """
     try:
         original = control_path.read_text(encoding="utf-8")
@@ -508,26 +594,14 @@ def remove_existing_sequence_blocks(
 
     updated = original
 
-    lower = original.lower()
-    own_mode = "occupier_tree=own" in lower or "occupier_tree=dee4" in lower
-
-    # In own-mode keep sequences in the main CONTROL (force=False) but strip
-    # them from the OCCUPIER copies (force=True) so auto-tree handles them.
-    if own_mode and not force:
-        return original
-
     if preserve_auto_sequences:
         return original
-    is_auto = "OCCUPIER_method=auto" in original
+    is_auto = _control_text_runs_auto(original)
 
     if force:
         # For copied CONTROL files
         if is_auto:
-            # Auto mode: remove all template sections (OCCUPIER_sequence_profiles, INFOS, ESD MODULE)
-            updated = _strip_sequence_profiles(
-                updated,
-                ("INFOS:", "# AUTO sequence overrides"),
-            )
+            # Auto mode: the ladder stays; INFOS, ESD MODULE and old overrides go
             updated = _strip_infos_and_esd_sections(updated)
             updated = _strip_section(
                 updated,
@@ -538,12 +612,10 @@ def remove_existing_sequence_blocks(
             # Manually mode: keep OCCUPIER_sequence_profiles, remove only INFOS and ESD MODULE
             updated = _strip_infos_and_esd_sections(updated)
     else:
-        # For main CONTROL file: only remove OCCUPIER_sequence_profiles if method=auto
+        # For main CONTROL file: under auto only the old generated overrides go
         if not is_auto:
             return original
 
-        # Remove OCCUPIER_sequence_profiles section (but keep INFOS)
-        updated = _strip_sequence_profiles(updated, ("INFOS:",))
         # Remove old AUTO sequence overrides if present
         updated = _strip_section(
             updated,
