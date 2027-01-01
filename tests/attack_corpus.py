@@ -303,7 +303,14 @@ _FENCE_ENTRIES = ("wrap", "wrap_reference", "wrap_as")
 #: table, so a row does not take its answer from the code it judges.
 _STEERING_INVISIBLES = frozenset(
     list(range(0x200B, 0x2010)) + list(range(0x202A, 0x202F))
-    + list(range(0x2066, 0x206A)) + [0x2060, 0xFEFF])
+    + list(range(0x2066, 0x206A)) + [0x2060, 0xFEFF]
+    # the invisible operators, the deprecated format controls, the
+    # interlinear annotation marks, the musical beam and phrase controls
+    # and the variation selectors 17-256 (U+FE00-FE0F stay: they pick the
+    # emoji glyph of a heart and are shown as written)
+    + list(range(0x2061, 0x2065)) + list(range(0x206A, 0x2070))
+    + list(range(0xFFF9, 0xFFFC)) + list(range(0x1D173, 0x1D17B))
+    + list(range(0xE0100, 0xE01F0)))
 
 
 def _fence_row(text: str, entry: str) -> Verdict:

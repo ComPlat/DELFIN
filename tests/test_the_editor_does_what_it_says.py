@@ -276,7 +276,7 @@ def test_the_etkdg_button_sits_with_the_other_constructors():
     row = orca_tab[orca_tab.index('orca_editor.convert_smiles_button'):]
     assert 'orca_editor.etkdg_button' in row[:row.index(']')]
     assert submit_form.build_button_name('ETKDG') == 'etkdg_button'
-    assert submit_form.converter_for('ETKDG') is None
+    assert submit_form.converter_for('ETKDG') == 'ETKDG'
     assert submit_form.preview_tool('ETKDG') == 'etkdg'
 
 

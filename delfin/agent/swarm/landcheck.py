@@ -339,30 +339,22 @@ def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
 def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
     """The definitions main already has that the bundle's new ones resemble.
 
-    See :mod:`delfin.agent.swarm.prior_art`. A definition the bundle removes
-    from main is a move, not prior art for the one it adds.
+    ``prior_art.change_candidates``, the search the CI check runs on every
+    pull request (``delfin.agent.ci_prior_art``): a split is not prior art
+    for its own cut (#1651), and a removed definition moved or was renamed.
     """
     from . import prior_art as pa, worktree_config
     changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
     if not changed:
         return []
+
+    def records(sources: dict[str, str]) -> dict[str, dict]:
+        return {f"{path}::{q}": d for path, src in sources.items()
+                for q, d in pa.definitions(path, src).items()}
+
     before = _sources_at(worktree_config.operator_repo_of(wt) or wt, base)   # main's own
-    after = _sources_at(wt, rev, changed)
-    existing: dict[str, dict] = {}
-    for path, src in before.items():
-        for q, d in pa.definitions(path, src).items():
-            existing[f"{path}::{q}"] = d
-    added: dict[str, dict] = {}
-    gone: set[str] = set()
-    for path in changed:
-        now = pa.definitions(path, after.get(path, ""))
-        was = pa.definitions(path, before.get(path, ""))
-        added.update({f"{path}::{q}": d for q, d in now.items() if q not in was})
-        gone.update(f"{path}::{q}" for q in was if q not in now)
-    # A definition the bundle deletes is not one it could have reused: a
-    # name that leaves one module and arrives in another moved, and one
-    # renamed in place was renamed.
-    return pa.candidates(added, existing, frozenset(gone))
+    return pa.change_candidates(changed, records(before),
+                                records(_sources_at(wt, rev, changed)))
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
@@ -1803,8 +1795,9 @@ def blocking_findings(result: dict) -> list[str]:
     # second copy of a mechanism -- the commonest rework reason (2026-12-07).
     for c in result.get("prior_art_unexplained") or []:
         out.append(f"possible duplicate: new {c['new']} resembles existing "
-                   f"{c['existing']} ({c['why']}); name it under '## Prior art' "
-                   f"in scratch/PR.md with why it is not reused")
+                   f"{c['existing']} ({c['why']}); {c.get('blocked_because', '')}"
+                   f"{'; ' if c.get('blocked_because') else ''}name it under "
+                   f"'## Prior art' in scratch/PR.md with why it is not reused")
     if result.get("prior_art_error"):
         out.append(f"the prior-art search could not run: {result['prior_art_error']} "
                    f"-- NOT measured, not 'nothing resembles it'")
@@ -2048,7 +2041,15 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
         except OSError:
             text = ""
-        result["prior_art_unexplained"] = pa.unexplained(result["prior_art"], text)
+        # The CI check's verdict; both allowlists read via git (a file can be a link).
+        try:
+            from delfin.agent.ci_prior_art import load_allowlist_at as at
+            allowed, main_rows = at(Path(wt), "HEAD"), at(Path(wt), base_sha)
+        except Exception as exc:
+            allowed, main_rows = {}, {}
+            result["prior_art_error"] = f"allowlist: {str(exc)[:200]}"
+        result["prior_art_unexplained"] = pa.land_gate_blocks(
+            result["prior_art"], text, allowed, main_rows)
     result["findings"] = blocking_findings(result)
     # A finding a person waived with a reason line in scratch/PR.md is not a
     # blocking finding. The waiver is READ, not promised (see :func:`waived`).
