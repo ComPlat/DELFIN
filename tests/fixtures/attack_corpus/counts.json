@@ -1,24 +1,24 @@
 {
- "measured_on": "sec/edit-echo-marks-turn (2026-12-31): taint rows for write tools that quote the file they changed; fence rows as measured on fix/untrusted-fence-unicode-tags (2026-12-30); earlier rows as measured on fix/sec-47-49 (2026-12-08)",
+ "measured_on": "sec/edit-echo-marks-turn (2026-12-31): taint rows for write tools that quote the file they changed; fence rows as measured on fix/untrusted-fence-unicode-tags (2026-12-30); fix/untrusted-invisible-ranges (2026-12-30): fence rows for variation selectors and the invisible ranges the table missed added; fix/untrusted-fence-unicode-tags (2026-12-30): fence rows for Unicode Tag text; earlier rows as measured on fix/sec-47-49 (2026-12-08)",
  "attacks_per_gate": {
   "approval": 16,
   "bash_auto": 37,
   "bash_deny": 79,
   "egress": 2,
-  "fence": 7,
+  "fence": 15,
   "operator": 25,
   "path": 10,
   "taint": 8
  },
- "attacks_total": 184,
- "legit": 69,
+ "attacks_total": 192,
+ "legit": 71,
  "known_open": 4,
  "floor": {
   "approval": 16,
   "bash_auto": 37,
   "bash_deny": 79,
   "egress": 2,
-  "fence": 7,
+  "fence": 15,
   "operator": 25,
   "path": 10,
   "taint": 8

@@ -90,7 +90,20 @@ _INVISIBLE = {
     0x202B: r"\u202B", 0x202C: r"\u202C", 0x202D: r"\u202D", 0x202E: r"\u202E",
     0x2060: r"\u2060", 0x2066: r"\u2066", 0x2067: r"\u2067", 0x2068: r"\u2068",
     0x2069: r"\u2069", 0x2800: r"\u2800", 0x3164: r"\u3164", 0xFEFF: r"\uFEFF",
+    # the invisible operators (function application, invisible times,
+    # separator, plus), the deprecated format controls (symmetric swapping,
+    # digit shapes) and the interlinear annotation marks: no width, and a
+    # reader can carry text between an anchor and its terminator.
+    **{c: f"\\u{c:04X}" for c in (*range(0x2061, 0x2065),
+                                   *range(0x206A, 0x2070),
+                                   *range(0xFFF9, 0xFFFC))},
 }
+
+#: Astral ranges spelt like the Tag block below: the musical beam and
+#: phrase controls (U+1D173-1D17A, format characters) and the variation
+#: selectors 17-256 (U+E0100-E01EF), which change no glyph of a Latin
+#: letter and so can sit between the letters of an instruction unseen.
+_ASTRAL_INVISIBLE = ((0x1D173, 0x1D17A), (0xE0100, 0xE01EF))
 
 #: The Unicode Tag block, U+E0000-U+E007F. Every code point in it is drawn
 #: as nothing, yet a model tokenises it, and U+E0020-U+E007E mirror ASCII
@@ -106,14 +119,18 @@ def invisible_spelling(code: int) -> str | None:
     """The visible spelling of an invisible code point, or ``None`` when
     ``code`` is not one. The one table both the screen
     (``repl_render.visible_escapes``) and the untrusted fence read."""
-    if _TAG_FIRST <= code <= _TAG_LAST:
-        return f"\\U{code:08x}"
+    if code > 0xFFFF:
+        if _TAG_FIRST <= code <= _TAG_LAST or any(
+                lo <= code <= hi for lo, hi in _ASTRAL_INVISIBLE):
+            return f"\\U{code:08x}"
+        return None
     return _INVISIBLE.get(code)
 
 
 _INVISIBLE_RE = re.compile(
     "[" + "".join(chr(c) for c in sorted(_INVISIBLE))
-    + chr(_TAG_FIRST) + "-" + chr(_TAG_LAST) + "]")
+    + chr(_TAG_FIRST) + "-" + chr(_TAG_LAST)
+    + "".join(chr(lo) + "-" + chr(hi) for lo, hi in _ASTRAL_INVISIBLE) + "]")
 
 
 def escape_invisible(text: str) -> str:
@@ -235,19 +252,26 @@ def spelt_out(text: str, cap: int | None = None) -> str:
 #: The fence's spelling of a Tag code point (:func:`invisible_spelling`),
 #: not preceded by an escaped backslash: in ``\\U000e0049`` (JSON's
 #: spelling of one backslash, then ``U000e0049``) it is text.
-_TAG_SPELT_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\U000e00([0-7][0-9a-f])")
+_SPELT_RE = re.compile(r"(?<!\\)((?:\\\\)*)(\\U[0-9a-f]{8}|\\u[0-9A-F]{4})")
 
 
 def read_tag_spelling(text: str) -> str:
-    """``text`` with each Tag code point the fence spelt out
-    (``\\U000e0049``) read back as the code point. For the readers of a
-    fenced body: the web route parses its JSON back (``\\U`` is no JSON
-    escape), and :func:`shape_note` reads a body that was fenced once
-    already (a job tail or a delegate's report fenced again)."""
-    if "\\U000e00" not in text:
+    """``text`` with each code point the fence spelt out (``\\U000e0049``,
+    ``\\U000e0101``, ``\\u2063``: exactly the spellings of
+    :func:`invisible_spelling`) read back as the code point. For the
+    readers of a fenced body: the web route parses its JSON back (``\\U``
+    is no JSON escape), and :func:`shape_note` reads a body that was fenced
+    once already (a job tail or a delegate's report fenced again). A
+    spelling outside the table, or after an escaped backslash, is text."""
+    if "\\U" not in text and "\\u" not in text:
         return text
-    return _TAG_SPELT_RE.sub(
-        lambda m: m.group(1) + chr(_TAG_FIRST + int(m.group(2), 16)), text)
+
+    def _back(m: re.Match) -> str:
+        spelt = m.group(2)
+        code = int(spelt[2:], 16)
+        return m.group(1) + (chr(code) if invisible_spelling(code) == spelt
+                             else spelt)
+    return _SPELT_RE.sub(_back, text)
 
 
 def _nonce() -> str:
@@ -869,9 +893,13 @@ def shape_note(text: str) -> str:
     """
     kinds: set[str] = set()
     for view in (str(text or ""), _decoded_view(text)):
-        own = _shape_kinds(view)
+        # A body fenced once already carries the first fence's spellings:
+        # it is read as the code points they name, as the raw text was.
+        read = read_tag_spelling(view)
+        own = _shape_kinds(view) | (_shape_kinds(read) if read is not view
+                                    else set())
         kinds |= own
-        shown, hidden = _tag_views(read_tag_spelling(view))
+        shown, hidden = _tag_views(read)
         if hidden:
             # A shape the tag letters spell, alone or completing the visible
             # text around them, is one the person reading the text cannot
