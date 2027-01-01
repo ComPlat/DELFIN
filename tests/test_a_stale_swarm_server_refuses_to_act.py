@@ -117,3 +117,33 @@ def test_the_emergency_stop_always_works(monkeypatch, why):
     assert stops == ["leak"]
     assert got["stopped"] is True and got["stale_code"] is True
     assert "error" not in got
+
+
+def test_a_file_name_that_is_not_utf8_is_fingerprinted(tmp_path):
+    """A ``*.py`` whose name is not UTF-8 raised UnicodeEncodeError, which
+    no caller catches at the server's import: the server (and with it the
+    emergency stop) could not start."""
+    import os
+    (tmp_path / "a.py").write_text("x = 1\n")
+    before = code_identity.fingerprint(tmp_path)
+    with open(os.path.join(os.fsencode(tmp_path), b"bad\xff.py"), "w") as fh:
+        fh.write("y = 2\n")
+    after = code_identity.fingerprint(tmp_path)
+    assert len(after) == 64 and after != before
+    assert code_identity.changed_since(before, tmp_path)
+
+
+def test_the_server_starts_when_the_fingerprint_fails_in_any_way():
+    """Any failure at the start leaves ``STARTED_ON`` empty (never acts) and
+    the server importable, so its emergency stop is there."""
+    import subprocess
+    import sys
+    code = ("from delfin.agent.swarm import code_identity as c\n"
+            "def boom(*a, **kw):\n    raise ValueError('not a path')\n"
+            "c.fingerprint = boom\n"
+            "from delfin.agent.swarm import mcp_server as m\n"
+            "print(repr(m.STARTED_ON), m._stale())\n")
+    got = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                         text=True, timeout=120)
+    assert got.returncode == 0, got.stderr[-800:]
+    assert got.stdout.strip() == "'' True"

@@ -25,6 +25,7 @@ opening exchange with this process, and a fresh one would wait for it again.
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 #: The package whose code is fingerprinted: this one.
@@ -39,7 +40,7 @@ def fingerprint(package_dir: Path | None = None) -> str:
     for p in sorted(base.rglob("*.py")):
         if "__pycache__" in p.parts:
             continue
-        h.update(p.relative_to(base).as_posix().encode() + b"\0")
+        h.update(os.fsencode(p.relative_to(base).as_posix()) + b"\0")  # any name
         h.update(p.read_bytes() + b"\0")
     return h.hexdigest()
 

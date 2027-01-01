@@ -48,9 +48,11 @@ def _dumps(obj: Any) -> str:
 #: The harness code this server imported, fingerprinted once at its start
 #: (``code_identity``): the server lives for days and never re-imports.
 #: Unreadable at the start: "" -- no later read equals it, so it never acts.
+#: Any failure, not only OSError: this import must not fail, or the server
+#: and its emergency stop never start.
 try:
     STARTED_ON = code_identity.fingerprint()
-except OSError:
+except Exception:
     STARTED_ON = ""
 
 
