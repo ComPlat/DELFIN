@@ -93,7 +93,7 @@ ENERGY_IMPROVEMENT_TOL = 1e-5
 
 OK_MARKER = "ORCA TERMINATED NORMALLY"
 
-_OPT_TOKEN = re.compile(r"^(?:(?:TIGHT|LOOSE|VERYTIGHT|NORMAL|SLOPPY|CRUDE)?OPT|[CZ]OPT)$", re.IGNORECASE)
+_OPT_TOKEN = re.compile(r"^(?:(?:TIGHT|LOOSE|VERYTIGHT|NORMAL|SLOPPY|CRUDE)?(?:OPT|OPTTS)|[CZ]OPT)$", re.IGNORECASE)
 _FREQ_TOKEN = re.compile(r"^(?:NUM|AN)?FREQ$", re.IGNORECASE)
 _BASE_RE = re.compile(r'(?im)^\s*%base\s+"?([^"\s]+)"?\s*$')
 _MOINP_RE = re.compile(r'(?im)^\s*%moinp\s+"?([^"\s]+)"?\s*$')
@@ -218,6 +218,32 @@ def _collect_imaginary_modes_text(log_file: str) -> List[Tuple[int, float]]:
         logger.error("Log file '%s' not found when collecting imaginary modes.", log_file)
         return []
     return sorted(modes, key=lambda item: item[1])
+
+
+def imaginary_mode_mark(out_file, config: Mapping[str, Any]) -> str:
+    """How a G read from ``out_file`` is marked when its frequencies hold an imaginary mode.
+
+    ``" (imag. mode accepted: -35 cm-1)"`` for modes allow_imaginary_freq
+    accepts (IMAG leaves them in place), a second part for modes beyond it
+    (a saddle IMAG did not remove), ``""`` for a minimum or a missing file.
+    The modes are the ones :func:`collect_imaginary_modes` reads, the same
+    list IMAG decides on. A mark only: the value is reported unchanged.
+    """
+    if not Path(out_file).is_file():
+        return ""
+    freqs = [freq for _, freq in collect_imaginary_modes(str(out_file))]
+    if not freqs:
+        return ""
+    threshold = _threshold(config)
+    accepted = [f for f in freqs if f >= threshold]
+    beyond = [f for f in freqs if f < threshold]
+    parts = []
+    if accepted:
+        parts.append("imag. mode accepted: " + ", ".join(f"{f:.0f}" for f in accepted) + " cm-1")
+    if beyond:
+        parts.append(f"imag. mode beyond allow_imaginary_freq={threshold:g}: "
+                     + ", ".join(f"{f:.0f}" for f in beyond) + " cm-1")
+    return " (" + "; ".join(parts) + ")"
 
 
 def search_imaginary_mode2(log_file) -> Optional[float]:
@@ -499,10 +525,44 @@ class ImagResult:
     rounds: int = 0
     remaining: List[Tuple[int, float]] = field(default_factory=list)
     reason: Optional[str] = None
+    #: True only when the structure's own Hessian was read.  A missing .hess
+    #: (skip_freq recovery, IMAG skipped for lack of one) leaves frequencies
+    #: NOT COMPUTED -- that is not a verified minimum (H1: ``resolved`` used to
+    #: be True there because ``remaining`` was empty for the wrong reason).
+    hess_read: bool = False
+    #: (mode, frequency) between ``allow_imaginary_freq`` and 0 in the Hessian
+    #: that was read: imaginary modes accepted as numerical noise, never
+    #: silently -- ``minimum_note`` lists them.
+    accepted_noise: List[Tuple[int, float]] = field(default_factory=list)
 
     @property
     def resolved(self) -> bool:
-        return not self.remaining
+        """A verified minimum: the Hessian was read and shows no mode below the noise floor."""
+        return self.hess_read and not self.remaining
+
+    def minimum_note(self) -> str:
+        """One sentence a reader can act on: is this structure a verified minimum?
+
+        Wording per the 2026-12-26 maintainer decision: flag, keep the values;
+        never skip, never withhold what was computed.  Built on the same
+        numbers as :func:`saddle_reason` -- no second saddle detector.
+        """
+        if not self.hess_read:
+            return (f"{self.label}: frequencies not computed"
+                    f" ({self.reason or 'no Hessian was read'}); not a verified minimum")
+        if self.remaining:
+            listing = ", ".join(f"{freq:.0f} cm-1" for _, freq in self.remaining)
+            plural = "s" if len(self.remaining) > 1 else ""
+            note = (f"{self.label}: saddle, not a verified minimum: {len(self.remaining)} "
+                    f"imaginary mode{plural} at {listing} after {self.rounds} IMAG round(s)"
+                    f"; reason: {self.reason or 'still a saddle'}")
+        else:
+            note = f"{self.label}: verified minimum after {self.rounds} IMAG round(s)"
+        if self.accepted_noise:
+            listing = ", ".join(f"{freq:.0f} cm-1" for _, freq in self.accepted_noise)
+            note += (f"; accepted as numerical noise (|f| < |allow_imaginary_freq|): "
+                     f"{listing}")
+        return note
 
 
 @dataclass
@@ -591,6 +651,12 @@ def eliminate_imaginary_modes(
     if not hess_path.is_file():
         result.reason = f"no Hessian {hess_path.name}"
         return result
+    if not hessian_frequencies(hess_path):
+        # A .hess without a readable $vibrational_frequencies says nothing
+        # about the structure: frequencies not computed, not a verified minimum.
+        result.reason = f"no vibrational frequencies in {hess_path.name}"
+        return result
+    result.hess_read = True
 
     max_rounds = int(_positive(config, "IMAG_max_rounds", DEFAULT_MAX_ROUNDS))
     window = _positive(config, "IMAG_sp_energy_window", ENERGY_IMPROVEMENT_TOL)
@@ -600,6 +666,14 @@ def eliminate_imaginary_modes(
     while True:
         modes = imaginary_modes(hess_path, config)
         result.remaining = modes
+        # Imaginary modes the run ACCEPTS as numerical noise (between
+        # allow_imaginary_freq and 0) are recorded too, so the acceptance is
+        # visible in the record rather than silent (task item c).  Derived
+        # from imaginary_modes' own predicate by set logic -- no second
+        # threshold comparison that could drift from it.
+        negatives = [(i, f) for i, f in enumerate(hessian_frequencies(hess_path)) if f < 0]
+        chosen = {(i, f) for i, f in modes}
+        result.accepted_noise = [one for one in negatives if one not in chosen]
         if not modes:
             if result.rounds:
                 logger.info("%s: minimum after %d IMAG round(s)", label, result.rounds)

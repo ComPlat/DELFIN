@@ -1,0 +1,311 @@
+[
+  {
+    "id": "dispersion.d4-unparametrized-functional",
+    "topic": "dispersion",
+    "kind": "incompatibility",
+    "statement": "D4 is defined only for functionals that carry published D4 parameters; DELFIN's curated table (control_validator.D4_FUNCTIONALS) lists the ones its table knows and the functionals this check forbids are not on it. ORCA itself decides (its tables may lead or lag DELFIN's) and often stops such a run with a missing-parameter message. This is a warning, not an error: pick a parametrized functional (B3LYP, PBE0, r2SCAN, ...), use !D3ZERO for the Minnesota family, or drop the correction.",
+    "orca": ">=6.0",
+    "keywords": [
+      "D4"
+    ],
+    "severity": "warning",
+    "license": "LGPL-3.0-or-later",
+    "sources": [
+      {
+        "type": "manual",
+        "version": "6.1",
+        "page": "contents/modelchemistries/dispersioncorrections.html",
+        "section": "3.4 Dispersion Corrections / 3.4.1 Grimme's DFT-D3 and DFT-D4"
+      },
+      {
+        "type": "paper",
+        "doi": "10.1063/1.5090222"
+      },
+      {
+        "type": "delfin-doc",
+        "path": "delfin/common/control_validator.py",
+        "section": "D4_FUNCTIONALS / D3BJ_FUNCTIONALS / D3ZERO_FUNCTIONALS"
+      }
+    ],
+    "applies": {
+      "keyword": "D4"
+    },
+    "check": {
+      "forbids_keyword": [
+        "B2K-PLYP",
+        "B2T-PLYP",
+        "B3LYP/G",
+        "B3P",
+        "B97",
+        "B97-3c",
+        "B97M-V",
+        "BHLYP",
+        "BNULL",
+        "BVWN",
+        "DSD-BLYP",
+        "DSD-PBEB95",
+        "DSD-PBEP86",
+        "G1LYP",
+        "G1P",
+        "G3LYP",
+        "G3P",
+        "GP",
+        "HF-3c",
+        "HFS",
+        "LC-PBE",
+        "LDA",
+        "LSD",
+        "M062X",
+        "PBE-QIDH",
+        "PBE0-2",
+        "PBE0-DH",
+        "PBEh-3c",
+        "PW91_0",
+        "PWLDA",
+        "PWP",
+        "RI-B2PLYP",
+        "RSX-0DH",
+        "RSX-QIDH",
+        "SCANfunc",
+        "VWN",
+        "VWN3",
+        "VWN5",
+        "r2SCAN-3c",
+        "wB97M-V",
+        "wB97X-2",
+        "wB97X-V"
+      ]
+    },
+    "status": "verified",
+    "author": "c1-dispersion-a2",
+    "verified_by": "derived-from-curated-tables"
+  },
+  {
+    "id": "dispersion.d3bj-unparametrized-functional",
+    "topic": "dispersion",
+    "kind": "incompatibility",
+    "statement": "D3 with Becke-Johnson damping (!D3 and !D3BJ are the same keyword in ORCA) is defined only for functionals that carry D3(BJ) parameters; DELFIN's curated table (control_validator.D3BJ_FUNCTIONALS) does not list the functionals this check forbids. ORCA itself decides and usually stops on a missing parameter. Warning only: check the functional's damping variant (the Minnesota family carries D3ZERO parameters instead) or drop the correction.",
+    "orca": ">=6.0",
+    "keywords": [
+      "D3",
+      "D3BJ"
+    ],
+    "severity": "warning",
+    "license": "LGPL-3.0-or-later",
+    "sources": [
+      {
+        "type": "manual",
+        "version": "6.1",
+        "page": "contents/modelchemistries/dispersioncorrections.html",
+        "section": "3.4 Dispersion Corrections / 3.4.1 Grimme's DFT-D3 and DFT-D4"
+      },
+      {
+        "type": "paper",
+        "doi": "10.1002/jcc.21759"
+      },
+      {
+        "type": "delfin-doc",
+        "path": "delfin/common/control_validator.py",
+        "section": "D4_FUNCTIONALS / D3BJ_FUNCTIONALS / D3ZERO_FUNCTIONALS"
+      }
+    ],
+    "applies": {
+      "any": [
+        {
+          "keyword": "D3"
+        },
+        {
+          "keyword": "D3BJ"
+        }
+      ]
+    },
+    "check": {
+      "forbids_keyword": [
+        "B1LYP",
+        "B1P",
+        "B1PW91",
+        "B2K-PLYP",
+        "B2T-PLYP",
+        "B3LYP/G",
+        "B3P",
+        "B3P86",
+        "B97",
+        "B97-3c",
+        "B97M-V",
+        "BHLYP",
+        "BNULL",
+        "BPW91",
+        "BVWN",
+        "G1LYP",
+        "G1P",
+        "G3LYP",
+        "G3P",
+        "GLYP",
+        "GP",
+        "HF-3c",
+        "HFS",
+        "LC-BLYP",
+        "LC-PBE",
+        "LDA",
+        "LSD",
+        "M06",
+        "M062X",
+        "M06L",
+        "O3LYP",
+        "PBEh-3c",
+        "PW1PW",
+        "PW86PBE",
+        "PW91",
+        "PW91_0",
+        "PWLDA",
+        "PWP",
+        "PWP1",
+        "RI-B2PLYP",
+        "RSX-0DH",
+        "RSX-QIDH",
+        "SCANfunc",
+        "VWN",
+        "VWN3",
+        "VWN5",
+        "X3LYP",
+        "XLYP",
+        "mPW1LYP",
+        "mPW1PW",
+        "mPW2PLYP",
+        "mPWPW",
+        "r2SCAN-3c",
+        "revTPSS",
+        "wB97",
+        "wB97M-V",
+        "wB97X",
+        "wB97X-V"
+      ]
+    },
+    "status": "verified",
+    "author": "c1-dispersion-a2",
+    "verified_by": "derived-from-curated-tables"
+  },
+  {
+    "id": "dispersion.d3zero-unparametrized-functional",
+    "topic": "dispersion",
+    "kind": "incompatibility",
+    "statement": "D3 with zero damping (!D3ZERO, also spelled !D30 in the manual) is defined only for functionals that carry D3(0) parameters; DELFIN's curated table (control_validator.D3ZERO_FUNCTIONALS) does not list the functionals this check forbids. ORCA itself decides and usually stops on a missing parameter. Warning only: check the functional's damping variant or drop the correction.",
+    "orca": ">=6.0",
+    "keywords": [
+      "D3ZERO",
+      "D30"
+    ],
+    "severity": "warning",
+    "license": "LGPL-3.0-or-later",
+    "sources": [
+      {
+        "type": "manual",
+        "version": "6.1",
+        "page": "contents/modelchemistries/dispersioncorrections.html",
+        "section": "3.4 Dispersion Corrections / 3.4.1 Grimme's DFT-D3 and DFT-D4"
+      },
+      {
+        "type": "paper",
+        "doi": "10.1063/1.3382344"
+      },
+      {
+        "type": "delfin-doc",
+        "path": "delfin/common/control_validator.py",
+        "section": "D4_FUNCTIONALS / D3BJ_FUNCTIONALS / D3ZERO_FUNCTIONALS"
+      }
+    ],
+    "applies": {
+      "any": [
+        {
+          "keyword": "D3ZERO"
+        },
+        {
+          "keyword": "D30"
+        }
+      ]
+    },
+    "check": {
+      "forbids_keyword": [
+        "B1LYP",
+        "B1P",
+        "B1PW91",
+        "B2K-PLYP",
+        "B2T-PLYP",
+        "B3LYP/G",
+        "B3P",
+        "B3P86",
+        "B97",
+        "B97-3c",
+        "B97M-V",
+        "BHLYP",
+        "BNULL",
+        "BPW91",
+        "BVWN",
+        "DSD-BLYP",
+        "DSD-PBEB95",
+        "DSD-PBEP86",
+        "G1LYP",
+        "G1P",
+        "G3LYP",
+        "G3P",
+        "GLYP",
+        "GP",
+        "HF-3c",
+        "HFS",
+        "LC-BLYP",
+        "LC-PBE",
+        "LDA",
+        "LSD",
+        "O3LYP",
+        "OLYP",
+        "OPBE",
+        "PBEh-3c",
+        "PW1PW",
+        "PW86PBE",
+        "PW91",
+        "PW91_0",
+        "PWLDA",
+        "PWP",
+        "PWP1",
+        "Pr2SCAN50",
+        "Pr2SCAN69",
+        "R2SCAN",
+        "RI-B2PLYP",
+        "RSCAN",
+        "RSX-0DH",
+        "RSX-QIDH",
+        "SCANfunc",
+        "VWN",
+        "VWN3",
+        "VWN5",
+        "X3LYP",
+        "XLYP",
+        "kPr2SCAN50",
+        "mPW1LYP",
+        "mPW1PW",
+        "mPW2PLYP",
+        "mPWPW",
+        "r2SCAN-3c",
+        "r2SCAN-CIDH",
+        "r2SCAN-QIDH",
+        "r2SCAN0",
+        "r2SCAN0-2",
+        "r2SCAN0-DH",
+        "r2SCAN50",
+        "r2SCANh",
+        "revDOD-PBEP86/2021",
+        "revDSD-PBEP86/2021",
+        "revTPSS",
+        "wB97",
+        "wB97M-V",
+        "wB97X",
+        "wB97X-V",
+        "wPr2SCAN50",
+        "wr2SCAN"
+      ]
+    },
+    "status": "verified",
+    "author": "c1-dispersion-a2",
+    "verified_by": "derived-from-curated-tables"
+  }
+]

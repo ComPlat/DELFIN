@@ -96,9 +96,11 @@ def test_the_dashboard_says_it_is_an_automatic_check():
     moved with it: the engine's [Verify] row IS the automatic-check
     announcement ("Automatic check, not a message from the user"), built
     by verify_guard.code_claim_feedback with the ledger clause. This pin
-    follows the guard to its new home instead of deleting it."""
-    src = Path(__file__).resolve().parents[1].joinpath(
-        "delfin", "agent", "engine.py").read_text()
+    follows the guard to its new home instead of deleting it (the answer
+    checks moved again, out of engine.py into engine_parts/answer_caveats.py)."""
+    agent = Path(__file__).resolve().parents[1].joinpath("delfin", "agent")
+    src = "".join(p.read_text() for p in (
+        agent / "engine.py", *sorted((agent / "engine_parts").glob("*.py"))))
     assert "code_claim_feedback(" in src
     i = src.index("code_claim_feedback(")
     assert '"_last_observed_files"' in src[i:i + 300]

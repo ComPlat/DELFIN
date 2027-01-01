@@ -286,7 +286,8 @@ def test_diagnosis_failure_is_contained(monkeypatch):
 def test_pid_lock_blocks_second_instance(tmp_path):
     pp = tmp_path / "monitor.pid"
     assert jm.acquire_pid_lock(pp) is True          # we own it
-    assert pp.read_text().strip() == str(os.getpid())
+    # The record names this process's own life (pid + start + host).
+    assert json.loads(pp.read_text())["pid"] == os.getpid()
     assert jm.acquire_pid_lock(pp) is False         # same live pid → blocked
     jm.release_pid_lock(pp)
     assert not pp.exists()

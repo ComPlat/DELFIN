@@ -52,21 +52,31 @@ def _baked_rows(path: str) -> str | None:
 
 
 def canonical_text(path: str) -> str:
-    """The table without its provenance markers, in a canonical form."""
+    """The table without its provenance markers, in a canonical form (a gzipped text table,
+    ``*.tsv.gz``, is read decompressed, like the TSV it holds; a file without the gzip magic
+    is read as it is)."""
     if path.endswith(".py"):
         baked = _baked_rows(path)
         if baked is not None:
             return baked
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        text = fh.read()
+    with open(path, "rb") as fh:
+        gz = path.endswith(".gz") and fh.read(2) == b"\x1f\x8b"
+    if gz:
+        import gzip
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    else:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
     if path.endswith(".json"):
         try:
             d = json.loads(text)
-        except ValueError:
+            if isinstance(d, dict):
+                d = {k: v for k, v in d.items() if k not in (SOURCE_KEY, GENERATOR_KEY)}
+            return json.dumps(d, sort_keys=True, separators=(",", ":")) + "\n"
+        except (ValueError, RecursionError):
+            # not JSON, or nested too deep to parse (a broken or hostile table): the bytes are the content
             return text
-        if isinstance(d, dict):
-            d = {k: v for k, v in d.items() if k not in (SOURCE_KEY, GENERATOR_KEY)}
-        return json.dumps(d, sort_keys=True, separators=(",", ":")) + "\n"
     # every full-line comment goes: the markers, and the free-text header that
     # names the corpus and the generator run (the data rows are the content)
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]

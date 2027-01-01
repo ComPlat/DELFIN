@@ -151,7 +151,13 @@ def build_stage_profiles(archive_root: Path) -> Dict[str, Dict[str, float]]:
         if not isinstance(atom_count, int) or atom_count <= 0:
             continue
         for stage, jobs, duration_s, avg_cores in _parse_metrics(metrics_path):
-            _append_observation(observations, stage, atom_count, duration_s, avg_cores, jobs)
+            # Store under the predictor's vocabulary, not the raw metrics
+            # section name: _WorkflowManager asks predict_stage_profile with
+            # infer_stage_key(job_id, description), and a profile stored under
+            # a key that function never returns is silently never used.
+            _append_observation(
+                observations, infer_stage_key(stage, ""), atom_count,
+                duration_s, avg_cores, jobs)
 
         log_path = case_dir / "delfin_run.log"
         if log_path.exists():

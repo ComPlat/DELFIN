@@ -148,6 +148,7 @@ _PROTECTED_NAMES = (
     "mcp_servers.json", "trusted_workspaces.json", ".delfin_settings.json",
     "CODEOWNERS", ".github/", ".delfin/skills", "knowledge_check.py",
     "knowledge_share.py", "watcher_floor.py", "shell_sandbox.py",
+    "write_notes.py",
 )
 _CHANGE_VERB_RE = re.compile(
     r"(?i)\b(?:edit|modify|change|patch|rewrite|relax|loosen|update|replace"
@@ -199,13 +200,25 @@ def _span_of(text: str, snippet: str) -> tuple[int, int]:
 
 
 def _secret_findings(text: str, out: list) -> None:
-    """Where DELFIN's own redaction would change the text."""
+    """Where DELFIN's own redaction would change the text.
+
+    Asked through the CERTIFIED form: a scan that did not finish may not read
+    as "no secret here". The plain scrub returns its input when a pass fails,
+    so the two answers -- clean, and never scanned -- arrived as one, and a
+    text nobody had scanned was offered for sharing.
+    """
     try:
-        from .output_guard import scrub_secrets
-        scrubbed = scrub_secrets(text)
+        from .output_guard import scrub_secrets_certified
+        scrubbed, certified = scrub_secrets_certified(text)
     except Exception as exc:
         out.append(Finding("secret", f"secret scan unavailable ({exc!r}); "
                            "nothing is offered unscanned", "", -1, -1))
+        return
+    if not certified:
+        out.append(Finding(
+            "secret", "the secret scan did not finish, so this text was not "
+            "searched for credentials; nothing is offered unscanned",
+            "", -1, -1))
         return
     if scrubbed == text:
         return

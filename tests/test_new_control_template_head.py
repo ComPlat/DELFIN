@@ -12,8 +12,8 @@
 # 4. Headings are numbered as approved; parse_control_text must not turn a
 #    heading into a key.
 #
-# Both templates are tested: the shipped one (NEW_TEMPLATE_READY=False) and
-# the approved new one.
+# Both templates are tested: the head shipped before 23.12.2026
+# (define.OLD_TEMPLATE) and the approved new one, shipped since then.
 from delfin import define
 from delfin.common.control_validator import FUNNEL_PRESETS, _as_guppy_method, _as_guppy_opt
 from delfin.config import parse_control_text, _load_template_defaults
@@ -131,11 +131,17 @@ def _empty_key_lines(text):
             if rest.strip() == "":
                 found.append(key)
     return found
-# Tests run BOTH templates: the shipped text and the approved new one.
+# Tests run BOTH templates: the old head (define.OLD_TEMPLATE) and the shipped new one.
 
 def test_both_templates_exist():
-    assert define.NEW_TEMPLATE_READY is False
-    assert define.TEMPLATE != define.NEW_TEMPLATE
+    # Since 23.12.2026 the new head is the shipped one; the old head stays
+    # importable, byte for byte, as define.OLD_TEMPLATE.
+    assert define.NEW_TEMPLATE_READY is True
+    assert define.TEMPLATE is define.NEW_TEMPLATE
+    assert define.OLD_TEMPLATE != define.NEW_TEMPLATE
+    assert define.OLD_TEMPLATE.startswith("input_file=input.txt\n")
+    assert "PRESET=" not in define.OLD_TEMPLATE
+    assert "\nPRESET=STANDARD\n" in define.TEMPLATE
 
 
 def test_new_template_starts_with_approved_head():
@@ -214,39 +220,53 @@ def test_no_heading_becomes_a_key():
 
 
 def test_both_templates_parse_without_headings_as_keys():
-    for body in (define.TEMPLATE, define.NEW_TEMPLATE):
+    for body in (define.OLD_TEMPLATE, define.NEW_TEMPLATE):
         config = parse_control_text(body)
         for key in config:
             assert not key.startswith("-----"), key
             assert not any(ch.isdigit() for ch in key[:2]), key
 
 
-def test_template_defaults_derive_from_new_template_when_flipped():
-    """With the gate ON, _load_template_defaults must derive from the NEW
-    template -- proven in a fresh interpreter (delfin.config binds
-    CONTROL_TEMPLATE at import and caches defaults, so the flip is only
-    observable there), and the filled NEW template must validate."""
+def test_missing_key_defaults_stay_the_old_heads():
+    """Since the flip (23.12.2026) the new head is what `delfin --define`
+    writes, but the default of a key a CONTROL file does NOT write still comes
+    from the old head (delfin/config.py, CONTROL_TEMPLATE): PRESET is no
+    default, so no old file is pushed into the funnel by a key it never had
+    (tests/test_backward_compat_new_template_gate.py proves the whole
+    meaning).  A file from the new head writes PRESET=STANDARD itself."""
+    import delfin.config as cfg
+
+    assert define.NEW_TEMPLATE_READY is True
+    assert cfg.CONTROL_TEMPLATE is define.OLD_TEMPLATE
+    defaults = _load_template_defaults()
+    assert defaults.get("PRESET", "") == ""
+    assert "_preset_fills" not in defaults
+    assert defaults.get("SELECTION", "") == ""
+
+
+def test_the_new_head_also_loads_as_the_defaults_source():
+    """The new head must stay usable as the defaults source as well (should
+    the defaults ever move to it): proven in a fresh interpreter, which
+    delfin.config needs because it binds CONTROL_TEMPLATE at import and caches
+    the defaults.  The filled NEW template must validate and load, and an
+    old-style file must keep loading."""
     from pathlib import Path
 
-    if define.NEW_TEMPLATE_READY:
-        defaults = _load_template_defaults()
-        assert "PRESET" not in defaults or defaults.get("PRESET") in ("", "STANDARD")
-    else:
-        probe = Path(__file__).parent / "gate_on_probe.py"
-        proc = subprocess.run(
-            [sys.executable, str(probe)],
-            capture_output=True, text=True, timeout=120,
-            env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)},
-        )
-        lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("{")]
-        assert lines, f"probe produced no verdict: {proc.stderr[-500:]}"
-        verdict = json.loads(lines[-1])
-        assert verdict["defaults_ok"], verdict["defaults_error"]
-        assert verdict["validate_ok"], verdict["validate_errors"]
-        # Round-2 review, finding A remainder: the RUN path must load too --
-        # the filled NEW template via read_control_file ...
-        assert verdict["read_new_ok"], verdict.get("read_new_error")
-        assert verdict["read_new_method"] == "classic"
-        # ... and the old-style file (no funnel keys) still loads with the
-        # gate ON: flipping the flag must not break existing projects.
-        assert verdict["read_old_ok"], verdict.get("read_old_error")
+    probe = Path(__file__).parent / "gate_on_probe.py"
+    proc = subprocess.run(
+        [sys.executable, str(probe)],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)},
+    )
+    lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("{")]
+    assert lines, f"probe produced no verdict: {proc.stderr[-500:]}"
+    verdict = json.loads(lines[-1])
+    assert verdict["defaults_ok"], verdict["defaults_error"]
+    assert verdict["validate_ok"], verdict["validate_errors"]
+    # Round-2 review, finding A remainder: the RUN path must load too --
+    # the filled NEW template via read_control_file ...
+    assert verdict["read_new_ok"], verdict.get("read_new_error")
+    assert verdict["read_new_method"] == "classic"
+    # ... and the old-style file (no funnel keys) still loads with the
+    # gate ON: flipping the flag must not break existing projects.
+    assert verdict["read_old_ok"], verdict.get("read_old_error")

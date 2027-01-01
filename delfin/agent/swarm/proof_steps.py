@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import landcheck
+from . import gate_python, land_base, landcheck
 
 #: The record a builder's proof writes, beside the lander's: ``<tid>.proof``
 #: keeps the two apart under the run's directory.
@@ -57,8 +57,16 @@ def runner(wt, run: str, caged_pytest):
         """
         if not tests:
             return {}
-        got = caged_pytest(land.test_python(wt, run), Path(tree), list(tests), tag=tag,
-                           limit=limit, **land.test_cage(wt, run))
+        # The interpreter is the RUN's first (the choice recorded where the
+        # run started), else the per-repository mapping (``land.test_python``,
+        # which falls back to ``land.PYCI``) -- and a broken choice is
+        # refused, never swapped for another (gate_python.require).
+        # Interpreter and cage compose in one statement: the scan pins "a
+        # pytest run on the repository's interpreter without its variables"
+        # as the defect.
+        python, cage = (gate_python.require(run, wt), land.test_cage(wt, run))
+        got = caged_pytest(python, Path(tree), list(tests), tag=tag,
+                           limit=limit, **cage)
         missing = [n for n in expect if not landcheck.subtree_case(got, n)]
         if missing:
             raise RuntimeError(
@@ -113,6 +121,12 @@ def red_and_mutants(wt, base: str, result: dict, pytest_dir, dirs: list[str],
                 part = pytest_dir(Path(mixture), here, "notred", limit=budget,
                                   expect=here)
             except RuntimeError as exc:
+                # A NEW file whose import target is the bundle's own cannot be
+                # collected on the base: that IS red there (land_base).
+                red = land_base.absent_on_base(wt, base, rel, exc)
+                if red:
+                    result.setdefault("red_by_collection", []).append(red)
+                    continue
                 # This file (or its selection) did not run on the base. That is
                 # NOT MEASURED, never "red": the same rule N3 holds for one
                 # dropped case, now applied per file so one uncollectable test
@@ -189,6 +203,14 @@ def settle(result: dict, wt, base_sha: str, *, reasons_read: bool = True) -> Non
         result["red_on_base"] = f"missing (not judged: {type(exc).__name__})"
 
 
+#: Served once after the crashed mutants: what a builder changes for them.
+CRASHED_MUTANT_HINT = (
+    "a mutant with no verdict blocks the mutation proof: a module-level import "
+    "whose mutant crashes collection moves into the test function; an "
+    "equivalent mutant (no input can tell it apart) is resolved by rewriting "
+    "the condition, not by an impossible test")
+
+
 def fixable(result: dict) -> list[str]:
     """The lines a BUILDER can act on, in the land check's own sentences.
 
@@ -196,10 +218,21 @@ def fixable(result: dict) -> list[str]:
     lines and the surviving security-relevant mutants, and names EVERY
     survivor when the mutation proof is what is missing (the proof needs each
     mutant killed, so each survivor is a reason). An added test that is not
-    green on the merged head is named too: the proof cannot stand on it.
+    green on the merged head is named too: the proof cannot stand on it, and
+    so is a mutant whose run crashed without a verdict (with
+    :data:`CRASHED_MUTANT_HINT`).
     """
-    out = [f for f in landcheck.blocking_findings(result)
+    from .mutation_proof import _TIMED_OUT
+    found = landcheck.blocking_findings(result)
+    out = [f for f in found
            if f.startswith(("not red on the base", "a security-relevant mutant"))]
+    # A mutant whose run crashed (pytest exited 3, no report) is named with its
+    # file:line: it blocks the proof, and its cause is usually in the test. A
+    # timeout is the host's load, not the builder's, and stays unmeasured.
+    crashed = [f for f in found if f.startswith("a mutant gave no verdict")
+               and not _TIMED_OUT.search(f)]
+    if crashed:
+        out += crashed + [CRASHED_MUTANT_HINT]
     for node in result.get("added_not_green_on_head") or []:
         out.append(f"your added test is not green on your branch merged with "
                    f"the base: {node}")

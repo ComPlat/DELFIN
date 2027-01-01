@@ -198,7 +198,8 @@ def test_load_ignores_non_string_values(store_path):
 
 
 def test_api_client_kit_lookup_consults_credential_store():
-    """Static source check: api_client.py:5826 must use load_credential."""
+    """Static source check: the KIT branch of create_client reads its key
+    through the credential store (the shared reader over load_credential)."""
     p = (Path(__file__).resolve().parent.parent
          / "delfin" / "agent" / "api_client.py")
     text = p.read_text(encoding="utf-8")
@@ -206,8 +207,11 @@ def test_api_client_kit_lookup_consults_credential_store():
     idx = text.find('if provider == "kit":')
     assert idx > 0
     snippet = text[idx: idx + 800]
-    assert "load_credential" in snippet
-    assert 'KIT_TOOLBOX_API_KEY' in snippet
+    assert "read_credential" in snippet
+    # The variable name lives in the provider table, read here by key.
+    assert 'PROVIDERS["kit"]' in snippet and ".key_env" in snippet
+    from delfin.agent import provider_table
+    assert provider_table.PROVIDERS["kit"].key_env == "KIT_TOOLBOX_API_KEY"
 
 
 def test_api_client_openai_lookup_consults_credential_store():
@@ -217,8 +221,10 @@ def test_api_client_openai_lookup_consults_credential_store():
     idx = text.find('if provider == "openai":')
     assert idx > 0
     snippet = text[idx: idx + 800]
-    assert "load_credential" in snippet
-    assert "OPENAI_API_KEY" in snippet
+    assert "read_credential" in snippet
+    assert 'PROVIDERS["openai"]' in snippet and ".key_env" in snippet
+    from delfin.agent import provider_table
+    assert provider_table.PROVIDERS["openai"].key_env == "OPENAI_API_KEY"
 
 
 def test_tab_agent_uses_provider_key_helper():

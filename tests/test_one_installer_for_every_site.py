@@ -575,6 +575,10 @@ def test_repair_fixes_what_is_broken_and_leaves_what_works_or_is_absent(monkeypa
         reinstalled.append((list(requested), kw.get("update"))) or {"ok": True, "results": []}))
     monkeypatch.setattr(installer, "present", lambda tool: tool.name in healths)
     monkeypatch.setattr(installer, "_module_present", lambda module: False)
+    # A tool with its own environment is found through that environment's
+    # interpreter, not through present(): without this, a machine with one
+    # such environment installed adds a fourth "checked" entry.
+    monkeypatch.setattr(installer, "_own_python", lambda tool: None)
 
     outcome = installer.repair()
 

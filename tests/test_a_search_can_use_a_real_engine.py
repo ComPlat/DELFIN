@@ -6,8 +6,10 @@ challenged on this network, and OpenAlex/Wikipedia are indexes, not the
 web. GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX or BRAVE_SEARCH_API_KEY in the
 credential store switch a real engine on; nothing changes without them.
 """
+import datetime as _dt
 import json
 
+from delfin.agent import search_backends as B
 from delfin.agent import web_tools as W
 
 
@@ -31,6 +33,9 @@ def _manual_index(url: str) -> bytes:
 
 
 def test_google_answers_first_when_its_key_is_there(monkeypatch):
+    # Google's JSON API is offered only before search_backends.GOOGLE_ENDS; this
+    # test describes the engine while it is offered, whatever today's date is.
+    monkeypatch.setattr(B, "GOOGLE_ENDS", _dt.date.max)
     _creds(monkeypatch, GOOGLE_CSE_API_KEY="k", GOOGLE_CSE_CX="cx")
     seen = {}
 
@@ -87,3 +92,16 @@ def test_the_tool_description_is_unchanged_because_the_budget_is_full():
     import inspect
     src = inspect.getsource(A)
     assert "Uses Google or " not in src
+
+
+def test_google_is_not_offered_from_its_end_date_on(monkeypatch):
+    """From GOOGLE_ENDS on, a Google key configures nothing and no request
+    goes to Google; the date is passed in, so the test holds on any day."""
+    _creds(monkeypatch, GOOGLE_CSE_API_KEY="k", GOOGLE_CSE_CX="cx")
+    monkeypatch.setattr(B, "GOOGLE_ENDS", _dt.date.min)
+    asked = []
+    monkeypatch.setattr(W, "_fetch_bytes",
+                        lambda url, t, *a, **k: asked.append(url) or (b"{}", "application/json", url))
+    assert not B.is_set_up("google", today=_dt.date.today())
+    W.web_search("x")
+    assert not [u for u in asked if "googleapis" in u]

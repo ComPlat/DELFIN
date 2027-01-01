@@ -36,6 +36,8 @@ import numpy as np
 
 import delfin.manta._bond_decollapse as bd  # _geometric_bonds, _is_metal, _ideal_bond, _COV
 
+from delfin.crystaltables import table
+
 # ---------------------------------------------------------------------------
 # Calibrated thresholds (Å).  Derived from the CCDC Q-distributions:
 #   aromatic 6-rings: Q  median ~0.03, p95 ~0.10   -> planar band Q < 0.18
@@ -48,10 +50,12 @@ import delfin.manta._bond_decollapse as bd  # _geometric_bonds, _is_metal, _idea
 # Calibrated on the 62-structure CCDC ground truth (see report):
 #   aromatic-expected rings: Q  p99 = 0.085, single strained outlier 0.288
 #   sp3-expected      rings: Q  min = 0.075 (half-sat 5-ring), bulk >= 0.37
-Q_PLANAR_MAX = 0.30      # aromatic ring ABOVE this Q -> PUCKERED defect (flag);
+Q_PLANAR_MAX = table("pucker_q_planar_max", default=0.30, source="COD",
+                     what="aromatic ring pucker threshold Q, COD-refit 2026-05-27 (metric_pucker)")      # aromatic ring ABOVE this Q -> PUCKERED defect (flag);
 #                          set above the strained-benzene outlier (0.288) so real
 #                          crystal distortion of a true aromatic is not a FP.
-Q_SP3_MIN = 0.05         # sp3 ring BELOW this Q -> FLATTENED defect (flag).
+Q_SP3_MIN = table("pucker_q_sp3_min", default=0.05, source="COD",
+                  what="sp3 ring flatten threshold Q, COD-refit 2026-05-27 (metric_pucker)")         # sp3 ring BELOW this Q -> FLATTENED defect (flag).
 #                          COD-refit 2026-05-27: clean-COD sp3 Q p5=0.040, p10=0.092
 #                          -> old 0.15 lay ABOVE p10 (flagged real near-flat envelope/
 #                          half-sat rings = the pucker FP driver, 3.4% file-FP). 0.05

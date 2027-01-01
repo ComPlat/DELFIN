@@ -49,7 +49,7 @@ TRANS = ["Pt 0.000000 0.000000 0.000000", "Cl 2.300000 0.000000 0.000000",
          "Cl -2.300000 0.000000 0.000000", "N 0.000000 2.050000 0.000000",
          "N 0.000000 -2.050000 0.000000", "H 0.950000 2.390000 0.000000",
          "H -0.475000 2.390000 0.823000", "H -0.475000 2.390000 -0.823000"] + _H_DOWN
-TABLE_VARS = [s.env for s in CT.SLOTS] + [CT.WEDDELL_DIR_ENV, CT.ROOT_ENV]
+TABLE_VARS = [s.env for s in CT.SLOTS if s.env] + [CT.WEDDELL_DIR_ENV, CT.ROOT_ENV]
 
 
 @pytest.fixture
@@ -195,7 +195,9 @@ def test_a_pattern_without_a_row_keeps_the_clean_order(no_tables, monkeypatch):
                                  keep_hard=True)
     clean, _ = _cr_select([_cr_cand(i, **s) for i, s in enumerate(spec)], no_tables, "r1",
                           ranking="CLEAN", keep_hard=True)
-    assert [c.index for c in crystal.selected] == [c.index for c in clean.selected] == [0, 3, 1, 2]
+    # A frame without a reading ranks after every judged frame, the hard one too
+    # (user decision 26.12.: an unjudged frame is unchecked).
+    assert [c.index for c in crystal.selected] == [c.index for c in clean.selected] == [0, 3, 2, 1]
     assert report["crystal_ranking"]["pattern_support"] == 0
     assert any("no crystal-table row" in n for n in report["notes"])
     assert all(f["crystal_frequency"] == 0.0 for f in report["frames"])
@@ -209,7 +211,7 @@ def test_a_hard_frame_is_never_ranked_above_a_clean_one(no_tables, monkeypatch):
     four = [dict(hard=True), dict(), dict(judged=False), dict()]
     idx = [0, 1, 2, 6]
     res, _ = _cr_select([_cr_cand(i, **s) for i, s in zip(idx, four)], no_tables, "keep", keep_hard=True)
-    assert [c.index for c in res.selected] == [1, 6, 2, 0]   # clean before not judged at one frequency
+    assert [c.index for c in res.selected] == [1, 6, 0, 2]   # not judged after every judged frame
     gated, rep2 = _cr_select([_cr_cand(i, **s) for i, s in zip(idx, four)], no_tables, "gate")
     assert [c.index for c in gated.selected] == [1, 6, 2] and rep2["dropped"][0]["index"] == 0
     rng = random.Random(20261218)
@@ -221,8 +223,9 @@ def test_a_hard_frame_is_never_ranked_above_a_clean_one(no_tables, monkeypatch):
         for c in cands:
             c.arrangement, c.arrangement_read = keys[c.coords[0]], True
         order = sel.rank_candidates(cands, table=table, pattern=PATTERN)
-        hard = [c.hard for c in order]
-        assert hard == sorted(hard), trial                  # every non-hard frame first
+        # judged before not judged, then every non-hard frame first
+        hard = [(not c.has_reading, c.hard) for c in order]
+        assert hard == sorted(hard), trial
 
 
 def test_a_broken_frame_realises_no_arrangement(no_tables, monkeypatch):

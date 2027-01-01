@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import os
 import shutil
 import subprocess
@@ -140,10 +141,23 @@ def _orca_plot_run(gbw_path: Path, stdin: str) -> bool:
 def _orca_plot_generate_esp_cube(gbw_path: Path) -> bool:
     """Generate an ESP cube via orca_plot.
 
-    Settings: 1 (type of plot), 43 (Electrostatic Potential), 0 (the first
-    listed density); generate and exit are appended by ``_orca_plot_run``.
+    Settings: 1 (type of plot), 43 (Electrostatic Potential), then the name
+    of the density: ``<gbw stem>.scfp``, the SCF electron density of this
+    state.  orca_plot writes ``<density name>.esp.cube``.  When no density of
+    that name was saved, orca_plot builds the density from the .gbw into a
+    file of that name, which is again this state's own.  (An index such as
+    ``0`` is not a density name: orca_plot then reads or writes a density
+    file literally called ``0``, shared by every state in the folder, so a
+    second state got the first state's potential.)  Generate and exit are
+    appended by ``_orca_plot_run``.
     """
-    return _orca_plot_run(gbw_path, "1\n43\n0\n")
+    return _orca_plot_esp_cube_from(gbw_path, f"{gbw_path.stem}.scfp")
+
+
+def _orca_plot_esp_cube_from(gbw_path: Path, density: str) -> bool:
+    """ESP cube of the named density of ``gbw_path``'s job, written by
+    orca_plot as ``<density>.esp.cube``."""
+    return _orca_plot_run(gbw_path, f"1\n43\n{density}\n")
 
 
 def _pick_esp_cube(folder: Path, modified_after: float | None = None) -> Optional[Path]:
@@ -894,6 +908,99 @@ def _state_file_candidates(state_name: str, ext: str) -> list[str]:
     return candidates
 
 
+_DENSITY_TOKEN = re.compile(rb"[\x21-\x7e]+")
+
+
+def _recorded_density_names(gbw: Path) -> list[str]:
+    """Names of the densities the job of ``gbw`` stored (``<stem>.densitiesinfo``)."""
+    info = gbw.with_suffix(".densitiesinfo")
+    try:
+        data = info.read_bytes()
+    except OSError:
+        return []
+    prefix = f"{gbw.stem}."
+    names = []
+    for token in _DENSITY_TOKEN.findall(data):
+        name = token.decode("ascii").rsplit("/", 1)[-1]
+        if name.startswith(prefix) and name not in names:
+            names.append(name)
+    return names
+
+
+def _state_density_name(gbw: Path, state_name: Optional[str] = None) -> str:
+    """The density the ESP of the state in ``gbw`` is drawn from.
+
+    An excited state optimised with TDDFT (ESD_modus=TDDFT) has ground-state
+    orbitals in its .gbw: its SCF density ``<stem>.scfp`` is the ground state
+    at the excited-state geometry.  Its own density is the relaxed TDDFT
+    density, which ORCA 6.1.1 stores with every TDDFT gradient as
+    ``<stem>.cispre.<singlet|triplet>.iroot<N>`` ("RELAXED CIS/TDA DENSITY").
+    That one is used when the job stored it (user decision 2026-12-26).
+    Every other state (S0, deltaSCF and UKS states, whose orbitals are the
+    state's own) uses ``<stem>.scfp``.
+
+    It is never guessed: when the job recorded more than one relaxed density
+    (a root switch under followiroot can leave an earlier root's density from
+    an earlier geometry next to the final one), or only one of the other
+    multiplicity, the ESP stays on ``<stem>.scfp`` and a warning says so.
+    A single relaxed density of the right multiplicity under another root
+    number is the followed root and is used, with a warning naming it.
+    """
+    scf = f"{gbw.stem}.scfp"
+    match = re.fullmatch(r"([ST])(\d+)", str(state_name or gbw.stem).strip().upper())
+    if not match or match.group(2) == "0":
+        return scf
+    excited = [n for n in _recorded_density_names(gbw)
+               if n.startswith(f"{gbw.stem}.cispre.")]
+    if not excited:
+        return scf
+    multiplicity = "singlet" if match.group(1) == "S" else "triplet"
+    wanted = f"{gbw.stem}.cispre.{multiplicity}.iroot{int(match.group(2))}"
+    if len(excited) > 1:
+        logger.warning(
+            "ESP of %s: the job recorded %d relaxed densities (%s), so which one "
+            "belongs to the final geometry is not known; the ESP is drawn from "
+            "%s (ground-state density at this geometry)",
+            gbw.stem, len(excited), ", ".join(excited), scf)
+        return scf
+    only = excited[0]
+    if only == wanted:
+        return wanted
+    if only.startswith(f"{gbw.stem}.cispre.{multiplicity}."):
+        logger.warning(
+            "ESP of %s: the relaxed density is %s, not %s (the root ORCA "
+            "followed); the ESP is drawn from it", gbw.stem, only, wanted)
+        return only
+    logger.warning(
+        "ESP of %s: the only relaxed density is %s, of the other multiplicity; "
+        "the ESP is drawn from %s (ground-state density at this geometry)",
+        gbw.stem, only, scf)
+    return scf
+
+
+def _state_esp_cube(gbw: Path, state_name: Optional[str] = None) -> Optional[Path]:
+    """The ESP cube of the state whose orbitals are in ``gbw``.
+
+    The ESD folder holds every state (S0.gbw, S1.gbw, T1.gbw, ...), so a cube
+    in the folder is not by itself this state's cube: it is looked up under
+    the state's own density (``<density>.esp.cube``, as orca_plot writes it;
+    the density from :func:`_state_density_name`) and generated from ``gbw``
+    when missing.  A folder with a single GBW is one state only: there an
+    existing cube of another name is still used when generation is not
+    possible.
+    """
+    folder = gbw.parent
+    density = _state_density_name(gbw, state_name)
+    cube = folder / f"{density}.esp.cube"
+    if not cube.exists():
+        _orca_plot_esp_cube_from(gbw, density)
+    if cube.exists():
+        return cube
+    if len(list(folder.glob("*.gbw"))) == 1:
+        return _pick_esp_cube(folder)
+    return None
+
+
 def generate_esp_png_for_state(workspace_root: Path, state_name: str) -> Optional[Path]:
     """Generate an ESP visualization PNG for a specific state (3D isosurface if possible, else 2D slice)."""
     gbw = _find_first_existing(workspace_root, _state_file_candidates(state_name, "gbw"))
@@ -901,13 +1008,7 @@ def generate_esp_png_for_state(workspace_root: Path, state_name: str) -> Optiona
         logger.warning("No GBW file found for %s; skipping ESP plot", state_name)
         return None
 
-    # Locate / generate ESP cube (in GBW directory)
-    start_esp = time.time()
-    esp_cube = _pick_esp_cube(gbw.parent)
-    if not esp_cube:
-        ok = _orca_plot_generate_esp_cube(gbw)
-        if ok:
-            esp_cube = _pick_esp_cube(gbw.parent, modified_after=start_esp - 1.0) or _pick_esp_cube(gbw.parent)
+    esp_cube = _state_esp_cube(gbw, state_name)
     if not esp_cube:
         logger.warning("No ESP cube found/generated next to %s", gbw)
         return None

@@ -62,8 +62,6 @@ PHASE_RUNNING = "running"
 PHASE_COMPLETE = "complete"
 PHASES = (PHASE_RUNNING, PHASE_COMPLETE)
 
-#: ORCA banner version pattern, the one delfin/orca_read uses to read it.
-_VERSION_RE = re.compile(r"Program\s+Version\s+(\d+)\.(\d+)(?:\.(\d+))?")
 #: A line that identifies the output as an ORCA run.
 _ORCA_MARK = re.compile(r"\*\s+O\s+R\s+C\s+A\s+\*")
 
@@ -144,10 +142,11 @@ def _program_from_banner(output_text: str) -> dict:
     version is present; a missing banner/version is recorded as
     ``provenance_missing``, never guessed.
     """
+    from delfin.orca_knowledge.versions import banner_text
+
     has_orca_mark = bool(_ORCA_MARK.search(output_text))
-    m = _VERSION_RE.search(output_text)
-    if m:
-        version = ".".join(v for v in m.groups() if v)
+    version = banner_text(output_text)
+    if version:
         program = "orca" if has_orca_mark else "unknown"
         return {"program": program, "version": version}
     if has_orca_mark:

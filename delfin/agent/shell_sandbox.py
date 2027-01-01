@@ -104,14 +104,27 @@ _PRIVATE_TMP: Optional[str] = None
 
 
 def _private_tmp_dir() -> str:
-    """A temp directory only this process's commands use, 0700."""
+    """A temp directory only this process's commands use, 0700.
+
+    Made through ``scratch.owned_dir``: the directory carries a stamp
+    naming this process, and the first call of the next session sweeps
+    the stamped ones whose owner is gone. The atexit half alone was not
+    enough -- a killed kernel or agent runs no handler, and each death
+    left this directory (with the session scratch dir inside it) in the
+    temp root forever: 78 ``delfin-cmd-tmp-*`` left on the login node by
+    2026-12-24. The sweep is the half that covers those deaths; the exit
+    handler owned_dir registers stays the tidy half for normal ends.
+    The sweep never takes a live owner's directory.
+    """
     global _PRIVATE_TMP
     if _PRIVATE_TMP and Path(_PRIVATE_TMP).is_dir():
         return _PRIVATE_TMP
-    import atexit
-    import tempfile
-    _PRIVATE_TMP = tempfile.mkdtemp(prefix="delfin-cmd-tmp-")
-    atexit.register(shutil.rmtree, _PRIVATE_TMP, True)
+    from . import scratch
+    # Sessions before this one that were killed left theirs behind. The
+    # sweep is a listing and a stat per match, once per process, and it
+    # never raises (scratch.sweep).
+    scratch.sweep("delfin-cmd-tmp-")
+    _PRIVATE_TMP = str(scratch.owned_dir("delfin-cmd-tmp-"))
     return _PRIVATE_TMP
 
 
@@ -145,9 +158,9 @@ def _session_scratch_dir() -> str:
     global _SESSION_SCRATCH
     if _SESSION_SCRATCH and Path(_SESSION_SCRATCH).is_dir():
         return _SESSION_SCRATCH
-    # Created the way _private_tmp_dir is: tempfile.mkdtemp, mode 0700,
-    # inside this process's private tmp dir -- private per-process state,
-    # never a user path.
+    # tempfile.mkdtemp, mode 0700, inside this process's private tmp dir
+    # -- private per-process state, never a user path. It dies with that
+    # parent: the stamp on _private_tmp_dir is the one a sweep reads.
     import tempfile
     _SESSION_SCRATCH = tempfile.mkdtemp(prefix="scratch-",
                                         dir=_private_tmp_dir())
@@ -408,14 +421,67 @@ def _guard_without_cage(argv: list[str]) -> list[str]:
         return argv
 
 
+def _tmp_binds_for_the_helper(helper_file, write_binds) -> list[str]:
+    """``--ro-bind`` options for what the bubblewrap shell cage
+    (``api_client._bash_isolation_argv``) needs under ``/tmp``, which it
+    replaces with a fresh tmpfs: the DELFIN package the
+    helper (``landlock_exec``) belongs to, this interpreter's prefix and
+    ``sys.prefix``. A path outside ``/tmp`` is visible through the ``/``
+    bind; one inside a writable root (``write_binds``) is visible through
+    that root's bind, and binding it again read-only would take the
+    write away from that part of the workspace.
+
+    The whole package (``<root>/delfin``), not the helper's directory
+    alone: a ``delfin-agent`` a command runs imports ``delfin`` from the
+    same tree, and with only ``delfin/agent`` bound ``delfin`` became a
+    namespace package holding that one directory -- every subcommand died
+    at ``import delfin.common`` (measured in a real run, whose code copy
+    lives under ``/tmp``). The package is code, bound read-only, and
+    nothing beside it in the checkout comes with it."""
+    from ..common.paths import is_within
+
+    roots = []
+    for r in write_binds:
+        try:
+            roots.append(os.path.realpath(str(r)))
+        except (OSError, ValueError):
+            continue
+    out: list[str] = []
+    for needed in dict.fromkeys((str(Path(helper_file).resolve().parent.parent),
+                                 str(Path(sys.executable).resolve().parent.parent),
+                                 str(Path(sys.prefix).resolve()))):
+        if is_within(needed, "/tmp") and not any(is_within(needed, r) for r in roots):
+            out += ["--ro-bind", needed, needed]
+    return out
+
+
 def _refusal_argv(reason: str) -> list[str]:
     """A command that only says why the real one was not run."""
     return ["/bin/sh", "-c", 'printf "%s\\n" "$1" >&2; exit 126', "refused",
             f"refused: {reason}. The command was not run."]
 
 
+def _lab_read_only_paths() -> list[str]:
+    """The configured lab's directory, for the cages that carve paths out.
+
+    The lab directory holds the simulator's world (``sim_world.json``), the
+    kernel's state, approvals and journal. Only the safety kernel, in the
+    agent's own process, writes it; a command of the agent that writes it
+    -- the simulator driver imported in a child process, or the world file
+    edited -- would move a device with no kernel judging it (routes 7 and 8
+    of docs/design/lab-control.md). bubblewrap and the container bind it
+    read-only through ``approval_guard.answer_rooms``; Landlock and Seatbelt
+    take it from here. Empty when no lab is configured: a Landlock
+    carve-out takes new top-level files from the write root around it, a
+    cost only an installation with a lab pays."""
+    from delfin.lab import store as _lab_store
+    if not _lab_store.lab_configured():
+        return []
+    return [os.path.realpath(str(_lab_store.lab_dir()))]
+
+
 def _landlock_argv(plain: list[str], perms, extra_write=(), *,
-                   strict: bool = False) -> list[str]:
+                   strict: bool = False, git_reach=None) -> list[str]:
     """``plain`` under Landlock: writes only in the workspace roots, a
     private temp directory and /dev; the home credential locations
     unreadable. The helper refuses to run the command if the policy
@@ -426,9 +492,12 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
     except Exception:
         roots = [str(Path(getattr(perms, "workspace", ".")).resolve())]
     git_roots = _git_metadata_roots(getattr(perms, "workspace", "."))
+    # A swarm member writes only its own part of the shared git directory
+    # (``git_reach``, api_client._member_git_reach); its siblings' refs
+    # cannot be held here.
     argv = [sys.executable, "-I", str(Path(_ll.__file__).resolve())]
     write_roots = (list(roots) + [str(Path(p).resolve()) for p in extra_write]
-                   + git_roots)
+                   + (git_roots if git_reach is None else git_reach[0]))
     for r in write_roots:
         argv += ["--write", r]
     for h in _landlock_hide_paths(write_roots + [_private_tmp_dir()]):
@@ -443,12 +512,17 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
             argv += ["--hide", h]
     except _bypass_cage.CageIncomplete as exc:
         return _refusal_argv(_bypass_cage.refusal(exc))
+    # The lab directory stays readable and is not writable, also where it
+    # lies inside a write root (a workspace holding $HOME).
+    for p in _lab_read_only_paths():
+        argv += ["--read-only", p]
     # git's hooks would run on the user's next git command. bubblewrap and
     # Seatbelt keep them readable-but-not-writable for free; Landlock cannot
     # carve a subpath out of a writable tree without also blocking the new
     # files git creates beside it (index.lock, config.lock), so on a
     # Landlock-only host the shell-command hook deny (_bash_denied_path) is
-    # what stops a planted hook.
+    # what stops a planted hook -- except for a swarm member, whose write
+    # roots never include the common directory (``git_reach`` above).
     # strict: where not even a filter can keep the command from the user's
     # sessions (tmux, the SSH agent, systemd), a locked or forced isolation
     # refuses the command; an unattended run proceeds on Landlock alone.
@@ -584,24 +658,13 @@ def _process_cage_enabled() -> bool:
 def _process_cage_options() -> list[str]:
     """bwrap options for the cage, without the filesystem layout."""
     opts = ["--unshare-pid", "--new-session", "--die-with-parent"]
-    uid = os.getuid()
     home = Path.home()
-    doors = [
-        f"/run/user/{uid}",
-        "/run/screen",
-        str(home / ".screen"),
-        str(home / ".ssh"),
-        os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{uid}"),
-        _agent_service_door(),
-        *_ctun_doors(),
-    ]
-    agent_socket = os.environ.get("SSH_AUTH_SOCK", "")
-    # OpenSSH keeps an agent's socket in a directory of its own, ssh-XXXX.
-    # Anything else is left to --unsetenv: masking a directory by where a
-    # variable points could hide the command's own working directory.
-    if agent_socket and os.path.basename(
-            os.path.dirname(agent_socket)).startswith("ssh-"):
-        doors.append(os.path.dirname(agent_socket))
+    # One list of doors (``_session_doors``), the same one the socket guard
+    # denies where there is no cage: a door missing here would be open on
+    # exactly the host where the stronger cage is built. A directory is
+    # covered by an empty tmpfs; a socket or other file (the Docker socket)
+    # by /dev/null, which nothing can connect to.
+    doors = _session_doors()
     never = {"/", "/tmp", "/run", str(home), str(home.resolve())}
     seen: set[str] = set()
     for door in doors:
@@ -610,10 +673,13 @@ def _process_cage_options() -> list[str]:
             real = os.path.realpath(door)
         except OSError:
             continue
-        if real in never or real in seen or not os.path.isdir(real):
+        if real in never or real in seen or not os.path.exists(real):
             continue
         seen.add(real)
-        opts += ["--tmpfs", real]
+        if os.path.isdir(real):
+            opts += ["--tmpfs", real]
+        else:
+            opts += ["--ro-bind", "/dev/null", real]
     for var in _PROCESS_CAGE_UNSET:
         opts += ["--unsetenv", var]
     return opts

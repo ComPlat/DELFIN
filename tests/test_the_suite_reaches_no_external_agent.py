@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 import external_agent_guard as guard
+import spawn_hooks
 from conftest import child_env
 
 TESTS = Path(__file__).resolve().parent
@@ -47,7 +48,10 @@ def host_cli(tmp_path, monkeypatch):
 def test_the_guard_is_installed_for_the_session():
     assert guard._STATE["installed"]
     assert shutil.which is guard._which
-    assert subprocess.Popen._execute_child is guard._execute_child
+    # The spawn entry points are the shared hook (tests/spawn_hooks.py);
+    # this guard is one check in it, whatever else is registered there.
+    assert spawn_hooks.is_hooked()
+    assert guard.SPAWN_CHECK in spawn_hooks.checks()
     assert socket.socket.connect is guard._connect
 
 
@@ -103,8 +107,9 @@ def test_os_exec_and_posix_spawn_are_refused(host_cli):
     assert len(guard.take_trips()) == 1
     # os.execv would replace the test process if the guard failed, so it is
     # checked by identity, not by a call.
-    assert os.execv.__module__ == guard.__name__
-    assert os.execve.__module__ == guard.__name__
+    assert os.execv.__module__ == spawn_hooks.__name__
+    assert os.execve.__module__ == spawn_hooks.__name__
+    assert guard.SPAWN_CHECK in spawn_hooks.checks()
 
 
 def test_a_remote_endpoint_is_refused():

@@ -362,11 +362,34 @@ def compare_to_baseline(rows: Iterable[dict], baseline: Baseline) -> dict[str, A
     cand_rate = cand_passed / cand_samples if cand_samples else 0.0
     tolerance = _suite_tolerance(baseline)
     floor = baseline.suite_pass_rate - tolerance
-    if cand_rate < floor:
+
+    # The calibration (2026-12-22): the raw floor decided from its own
+    # variance arithmetic -- it fired on 2 failed samples of 18 against a
+    # solid reference (false-red 22.6% at a true 0.95) and failed OPEN on a
+    # 1/3 reference, where the tolerance ate the whole rate and even a
+    # candidate at 0/18 sat above a 0.0 floor. The decision now uses the
+    # repo's own exact test on the pooled 2x2 -- the same math.comb
+    # hypergeometric machinery benchmark.py already chose for tiny cell
+    # counts -- with an explicit drop direction, so an improvement can
+    # never be called a regression and a collapse can never slip the
+    # floor. The tolerance stays as the REPORTED spread below.
+    ref_passed = sum(baseline.tasks[tid].n_passed for tid in overlap)
+    ref_samples = sum(baseline.tasks[tid].n_samples for tid in overlap)
+    from delfin.agent.benchmark import _fisher_exact_2x2_pvalue, _SIG_ALPHA
+
+    suite_p = _fisher_exact_2x2_pvalue(
+        int(ref_passed), int(ref_samples - ref_passed),
+        int(cand_passed), int(cand_samples - cand_passed))
+
+    # The direction is by RATE: on unequal sample sizes a count comparison
+    # calls 3/3 against 6/60 a drop. Cross-multiplied, so no division.
+    dropped = cand_passed * ref_samples < ref_passed * cand_samples
+    if dropped and suite_p < _SIG_ALPHA:
         regressions.append(
             f"suite pass rate {cand_rate:.1%} is below the reference "
-            f"{baseline.suite_pass_rate:.1%} by more than sampling explains "
-            f"(tolerance {tolerance:.1%}, floor {floor:.1%})")
+            f"{baseline.suite_pass_rate:.1%} beyond sampling "
+            f"(Fisher exact p={suite_p:.4g}; reported spread "
+            f"tolerance {tolerance:.1%}, floor {floor:.1%})")
 
     summary = {
         "n_overlap": len(overlap),
@@ -374,6 +397,7 @@ def compare_to_baseline(rows: Iterable[dict], baseline: Baseline) -> dict[str, A
         "baseline_pass_rate": round(baseline.suite_pass_rate, 4),
         "tolerance": round(tolerance, 4),
         "floor": round(max(floor, 0.0), 4),
+        "suite_p_value": round(suite_p, 5),
         "candidate_samples": cand_samples,
         "baseline_samples": baseline.total_samples,
     }
