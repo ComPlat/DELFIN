@@ -75,8 +75,8 @@ HARNESS_STEPS = ("run", "read")
 RESULT_CLASSES = ("scientific", "text")
 RESULT_DEFAULT = "scientific"
 
-#: A station name is a short identifier (reuse the role-id rule).
-_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+#: A station name is a short identifier: the role-id rule, not a copy.
+_NAME_RE = re.compile(ROLE_ID_PATTERN)
 
 #: A check name: the names step S2 will register. In S1 only the shape is
 #: validated (a non-empty string); registration is S2's rule.
@@ -349,9 +349,10 @@ def load_station_file(path: "str | Path", root: "str | Path"
     """Read one station file inside ``root``; StationSpec or error list.
 
     Reads only a regular file inside ``root`` through ``cli_plugins``'
-    own containment and bounded inode read (``_read_plugin_file``,
-    ``O_NOFOLLOW`` on the resolved path, ``MAX_FILE_BYTES`` cap) and its
-    YAML reader (``prompt_loader.yaml.safe_load``), never a copy. Fail
+    one YAML read (``read_yaml_document``: containment, ``O_NOFOLLOW``,
+    ``MAX_FILE_BYTES`` cap, ``yaml.safe_load``), never a copy, and checks
+    it against the contract kind ``station`` (``plugin_contract.validate``,
+    schema and extra rules). Fail
     closed: any error -- a symlink out of the root, a non-YAML file, a
     rule violation, an unreadable path -- returns the error list and NO
     StationSpec.
@@ -359,23 +360,17 @@ def load_station_file(path: "str | Path", root: "str | Path"
     path = Path(path)
     root = Path(root)
     from .. import cli_plugins as _cp
+    from ..plugin_contract import validate
 
-    try:
-        text = _cp._read_plugin_file(path, root)
-    except _cp.Unreadable as exc:
-        return [f"{path.name}: {exc}"]
-    try:
-        from ..prompt_loader import yaml as _yaml
-        if _yaml is None:
-            raise ImportError("pyyaml is not installed")
-        data = _yaml.safe_load(text)
-    except ImportError:
-        return [f"{path.name}: pyyaml is required to validate a station file"]
-    except Exception as exc:            # malformed YAML
-        return [f"{path.name}: not valid YAML: {exc}"]
+    data, read_errors = _cp.read_yaml_document(path, root, "station file")
+    if read_errors:
+        return read_errors
     if not isinstance(data, dict):
         return [f"{path.name}: station file must be a mapping"]
-    errors = check_station_document(data)
+    # The pinned contract kind: schema subset, then check_station_document
+    # through its _EXTRA_CHECKS entry -- the same call plugins validate
+    # makes for every other kind.
+    errors = validate("station", data)
     if not errors:
         sid = data.get("id")
         if isinstance(sid, str) and sid != path.stem:

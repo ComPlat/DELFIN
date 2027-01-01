@@ -280,3 +280,25 @@ def test_the_station_file_in_the_tree_is_refused_once_it_names_no_preset(tmp_pat
     assert _run(["plugins", "validate", str(d)]) != 0
     out = capsys.readouterr().out
     assert "$.stations[3].preset" in out and "no-such-preset" in out, out
+
+
+def test_plugins_validate_applies_the_pinned_station_schema(tmp_path, capsys,
+                                                            monkeypatch):
+    """The command reads the contract's ``station`` kind, not only the
+    extra rules: a field the pinned schema requires is refused by
+    ``plugins validate`` and by ``load_station_file``. RED while the loader
+    called ``check_station_document`` alone and the schema never ran."""
+    import copy
+    from delfin.agent import plugin_contract as pc
+    from delfin.agent.stations.spec import load_station_file
+
+    stricter = copy.deepcopy(pc.SCHEMAS["station"])
+    stricter["required"] = list(stricter["required"]) + ["owner"]
+    monkeypatch.setitem(pc.SCHEMAS, "station", stricter)
+    d = _station_file(tmp_path, _valid_text())
+    rc = _run(["plugins", "validate", str(d)])
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "owner" in out, out
+    spec = load_station_file(d / "stations" / "probe.yaml", d)
+    assert isinstance(spec, list) and any("owner" in e for e in spec), spec
