@@ -386,3 +386,34 @@ def test_the_pin_check_reads_the_base_pin_where_a_worktree_config_cannot_reach(
     assert "b_task" in land._foundation_pin_shrunk(wt, "origin/main", [land._PIN_FILE])
     (run["admin"] / "config.worktree").write_text('[diff "x=y"]\n\ttextconv = true\n')
     assert "b_task" in land._foundation_pin_shrunk(wt, "origin/main", [land._PIN_FILE])
+
+
+def test_the_ci_prior_art_read_needs_no_package_init(tmp_path):
+    """The prior-art CI script reads a revision's sources through
+    ``landcheck._sources_at`` with the checked repository first on
+    ``sys.path``. A fixture repository's ``delfin/`` has no ``__init__``, so
+    on a runner whose own package comes from an editable finder ``delfin``
+    is a namespace package and ``delfin/__init__`` never runs. The pinning
+    the read asks ``worktree_config`` for must not import a module that needs
+    it (``wave`` -> ``approval`` -> ``delfin.common`` -> ``from delfin import
+    __version__``). Failing input: the CI shard that ran
+    ``test_the_ci_script_fails_a_twin_and_passes_it_explained`` (ImportError)."""
+    import sys
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "fixture"
+    (repo / "delfin").mkdir(parents=True)
+    (repo / "delfin" / "alpha.py").write_text("def alpha():\n    return 1\n")
+    env = _env(tmp_path)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, env=env, check=True)
+    code = ("import sys, types\n"
+            "m = types.ModuleType('delfin'); m.__path__ = [sys.argv[1]]\n"
+            "sys.modules['delfin'] = m\n"
+            "from pathlib import Path\n"
+            "from delfin.agent import ci_prior_art\n"
+            "print(sorted(ci_prior_art._sources_at(Path(sys.argv[2]), 'HEAD')))\n")
+    r = subprocess.run([sys.executable, "-c", code, str(root / "delfin"), str(repo)],
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr[-1500:]
+    assert "delfin/alpha.py" in r.stdout

@@ -48,7 +48,8 @@ import time
 from pathlib import Path
 
 from .. import state_file
-from . import wave
+# ``wave`` is imported where it is used: ``git_env`` runs in the prior-art CI
+# read (landcheck._sources_at), where ``delfin/__init__`` may never run.
 
 #: What a ``.git`` that names no git directory the harness made is set to:
 #: a path in which git finds no repository, and does not look further up.
@@ -93,7 +94,10 @@ def _path(wt: str, admin: Path, name: str) -> Path:
 
 
 def _record_file(run: str, tid: str, d: Path | None = None) -> Path:
-    return (d or wave.run_dir(run)) / f".{tid}.git_made.json"
+    if d is None:
+        from . import wave
+        d = wave.run_dir(run)
+    return d / f".{tid}.git_made.json"
 
 
 def _snapshot(wt, admin: Path, want: dict | None = None) -> dict:
@@ -210,6 +214,7 @@ def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str
     its live members; ``repo`` the run's repository (for a member without a
     record)."""
     from .. import git_config_watch as watch
+    from . import wave
     common = _common_dir(repo) if repo else None
     out = []
     for tid in sorted(set(live) & set(agents)):
