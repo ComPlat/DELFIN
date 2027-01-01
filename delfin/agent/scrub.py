@@ -183,7 +183,7 @@ _BARE_HOST_RE = re.compile(r"(?:\[[^\]]*\]|[\w%.-]+)(?::\d*)?(?:[,;)\]]|\Z)")
 _LIST_SEP_RE = re.compile(r"([,;])")
 
 
-def _strip_authority(seg: str, *, bare: bool) -> str:
+def _strip_authority(seg: str, *, bare: bool, url_value: bool) -> str:
     """``seg`` (one authority, or a list of them) without its userinfo.
 
     The userinfo of an item runs to the LAST ``@`` in it -- the ``@`` urllib
@@ -195,9 +195,16 @@ def _strip_authority(seg: str, *, bare: bool) -> str:
     ``bare`` (no scheme in front): an item is stripped only when its
     userinfo holds a ``:`` (a password), so an address (``a@b.c``), scp's
     ``git@host:path`` and ``mailto:a@b.c`` stay, and only when a host
-    follows (:data:`_BARE_HOST_RE`), not an image digest."""
+    follows (:data:`_BARE_HOST_RE`), not an image digest.
+
+    ``url_value`` (the text is a URL-valued variable, nothing else): the
+    whole ``seg`` is one item and every userinfo goes, with or without a
+    password -- a ``TOKEN@proxy:3128`` is a credential there, and a raw
+    ``@`` and ``;`` in one password leave no fragment."""
     if "@" not in seg:
         return seg
+    if url_value:
+        return seg[seg.rfind("@") + 1:]
     parts = _LIST_SEP_RE.split(seg)          # item, sep, item, sep, ...
     # Pieces are collected and joined once per item: appending to a
     # growing string would make a long list quadratic.
@@ -233,7 +240,7 @@ def _strip_authority(seg: str, *, bare: bool) -> str:
     return "".join(out)
 
 
-def without_userinfo(value: str) -> str:
+def without_userinfo(value: str, *, url_value: bool = False) -> str:
     """``value`` with the userinfo (``user:password@``) of every URL in it
     removed, and nothing else changed:
     ``http://u:p@proxy:3128`` -> ``http://proxy:3128``,
@@ -243,12 +250,18 @@ def without_userinfo(value: str) -> str:
     name without a password (``https://TOKEN@host``) are covered. A
     scheme-less ``user:password@host`` token is stripped too; one without a
     password (``a@b.c``, ``git@host:path``) is no credential and stays byte
-    for byte. Linear in the length of ``value``."""
+    for byte. Linear in the length of ``value``.
+
+    ``url_value``: ``value`` is the value of a URL-valued variable
+    (:data:`_URL_ENV_NAMES`), so every ``@`` in an authority or a bare
+    token ends a userinfo: ``TOKEN@proxy:3128`` -> ``proxy:3128``."""
     text = _USERINFO_RE.sub(
-        lambda m: ":" + m.group(1) + _strip_authority(m.group(2), bare=False),
+        lambda m: ":" + m.group(1) + _strip_authority(m.group(2), bare=False,
+                                                url_value=url_value),
         str(value))
     return _BARE_TOKEN_RE.sub(
-        lambda m: (m.group(1) or "") + _strip_authority(m.group(2), bare=True),
+        lambda m: (m.group(1) or "") + _strip_authority(m.group(2), bare=True,
+                                                       url_value=url_value),
         text)
 
 
@@ -325,7 +338,8 @@ def scrubbed_child_env(scratch_dir: Callable[[], str]) -> dict:
     TMPDIR/TMP/TEMP/DELFIN_SESSION_SCRATCH is exported at all.
     """
     passed = _pass_names()
-    env = {k: (without_userinfo(v) if k.upper() in _URL_ENV_NAMES else v)
+    env = {k: (without_userinfo(v, url_value=True)
+               if k.upper() in _URL_ENV_NAMES else v)
            for k, v in os.environ.items() if child_env_admits(k, passed)}
     # The session scratch dir: where the commands of THIS session keep
     # files they need across commands and the file tools must find. It

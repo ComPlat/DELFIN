@@ -160,3 +160,38 @@ def test_a_hostile_text_is_scrubbed_in_linear_time(label):
         f"{label}: cost grew x{ratio:.1f} when the text doubled "
         f"({t_small:.6f}s -> {t_large:.6f}s)")
     assert spent < C.CPU_CEILING_S, f"{label}: {spent:.4f}s on 100k chars"
+
+
+#: A URL-valued variable holds one URL, or a list of them, and nothing
+#: else: there every ``@`` before a host ends a userinfo, with or without
+#: a password and whatever follows it. curl and pip take a scheme-less
+#: ``TOKEN@proxy:3128`` as the user name ``TOKEN``; main stripped it.
+URL_VALUES = {
+    "token proxy": ("TK@proxy:3128", "proxy:3128"),
+    "token proxy, no port": ("TK@proxy", "proxy"),
+    "bare, odd port": ("u:PW@h:abc", "h:abc"),
+    "bare mailto spelling": ("mailto:u:PW@h:3128", "h:3128"),
+    "upper mailto spelling": ("MAILTO:x:PW@h", "h"),
+    "at and semicolon in password": ("http://u:P@WX;Y@h", "http://h"),
+    "bare at and semicolon": ("u:P@WX;Y@h:3128", "h:3128"),
+    "trailing at": ("u:PW@h@", ""),
+    "two urls still both": ("http://a:PW1@h1,http://c:PW2@h2",
+                            "http://h1,http://h2"),
+}
+
+
+@pytest.mark.parametrize("label", sorted(URL_VALUES))
+def test_a_url_valued_variable_loses_every_userinfo(label, monkeypatch):
+    given, expected = URL_VALUES[label]
+    monkeypatch.setenv("HTTPS_PROXY", given)
+    env = S.scrubbed_child_env(lambda: "/nonexistent-scratch")
+    assert env["HTTPS_PROXY"] == expected
+    assert not _leaks(env["HTTPS_PROXY"])
+
+
+def test_a_url_valued_variable_without_userinfo_is_unchanged(monkeypatch):
+    for value in ("http://proxy:3128", "proxy.lab:3128",
+                  "https://pypi.org/simple https://h/x?a=b#c"):
+        monkeypatch.setenv("PIP_EXTRA_INDEX_URL", value)
+        env = S.scrubbed_child_env(lambda: "/nonexistent-scratch")
+        assert env["PIP_EXTRA_INDEX_URL"] == value
