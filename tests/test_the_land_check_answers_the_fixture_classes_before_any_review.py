@@ -204,19 +204,20 @@ def test_a_twin_fixture_is_a_note_not_a_finding(repo):
 
 # -- the unit level: the sniffer and the xyz count -----------------------------------
 
-@pytest.mark.skipif(precheck_fixtures is None,
-                    reason="no precheck_fixtures on this tree")
 def test_the_sniffer_reads_a_banner_and_an_xyz_count():
     """The two helpers the classes rest on: a banner head sniffs as program
     output and a plain text does not; an .xyz count line that disagrees with
     its atom lines is refused.
 
-    Red on the base: the module does not exist there (the skipif would hide
-    it -- so this test is the one the seeded tests above back up, and on the
-    base the module import above fails the skipif's reason is never reached:
-    the suite asserts the module's absence is NOT silent by the seeded tests'
-    first asserts instead).
+    Red on the base: ``precheck_fixtures`` is this bundle's own module, so
+    there ``precheck_fixtures`` is None and the first assert fails with
+    ``AttributeError: 'None'`` -- the test FAILS on the base instead of
+    skipping. That is deliberate: a skip would hide the claim this suite
+    makes about the module's absence, and the land gate needs the red.
     """
+    assert precheck_fixtures is not None, (
+        "precheck_fixtures absent on the base: the module this bundle adds "
+        "is missing (red on base)")
     assert precheck_fixtures.looks_like_program_output(
         "x.out", "ORCA calculation run\nTOTAL\n") is True
     assert precheck_fixtures.looks_like_program_output(

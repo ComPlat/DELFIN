@@ -275,7 +275,8 @@ def test_account_name_gate_four_char_in_three_char_out(repo):
     IN the set and a 3-char name must be OUT -- both sides asserted, so the
     swap flips one of them."""
     if pf is None:
-        pytest.skip("precheck_fixtures absent on this tree (base)")
+        pytest.fail("precheck_fixtures absent on the base: the module this "
+                    "bundle adds is missing (red on base)")
     wt = repo.wt
     _git("config", "user.name", "abcd", cwd=wt)
     _git("config", "user.email", "abcd@ex.org", cwd=wt)
@@ -294,7 +295,8 @@ def test_account_name_finding_fires_on_a_fixture(repo):
     appears in a fixture. Negated, the finding is never appended and the
     bundle passes -- this assert forbids it."""
     if pf is None:
-        pytest.skip("precheck_fixtures absent on this tree (base)")
+        pytest.fail("precheck_fixtures absent on the base: the module this "
+                    "bundle adds is missing (red on base)")
     wt = repo.wt
     _git("config", "user.name", "proofname", cwd=wt)
     _git("config", "user.email", "proofname@ex.org", cwd=wt)
