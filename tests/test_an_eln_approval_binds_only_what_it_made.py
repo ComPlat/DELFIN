@@ -56,3 +56,13 @@ def test_a_read_of_a_made_entry_adds_no_starting_material():
 def test_no_approval_covers_the_token_route():
     route = eln_routes.match_route("POST", "/api/v1/authentication/token")
     assert route.writes and route.person_only
+
+
+def test_an_approved_file_is_uploaded_as_one_stream_only():
+    """One approved file: a second chunk stream under a new key is refused."""
+    text = json.dumps(["http://127.0.0.1:9", "plan", [],
+                       [["a.txt", 3, "0" * 64]]])
+    release = eln_release.Release("A2", text)
+    chunk = eln_release._CHUNK
+    assert release._file(chunk, None, {"key": "k1"}, [("f", "a.txt", b"abc")]) == ""
+    assert release._file(chunk, None, {"key": "k2"}, [("f", "a.txt", b"abc")])

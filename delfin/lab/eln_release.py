@@ -189,6 +189,10 @@ class Release:
               files: Any) -> str:
         if path == _CHUNK:
             key = str((form or {}).get("key"))
+            if key not in self._parts and len(self._parts) >= len(self.files):
+                # One stream per approved file: a new key past that would
+                # upload the approved bytes again, unrecorded.
+                return "every approved file already has its upload"
             for _, name, data in files or ():
                 part = self._parts.setdefault(
                     key, [name, 0, hashlib.sha256()])
