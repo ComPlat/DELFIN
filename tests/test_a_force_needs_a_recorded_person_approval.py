@@ -132,6 +132,52 @@ def test_force_logged_in_the_run(waves, capsys, monkeypatch):
         "the forced start was not logged in the run"
 
 
+def test_force_approve_verb_reaches_its_handler(waves, capsys, monkeypatch):
+    """``swarm wave force-approve RUN`` dispatches to its own handler.
+
+    The verb's dispatch line in ``cli_swarm`` is one ``elif`` in a chain. If
+    its condition is negated the verb falls through the chain and the person's
+    approval command quietly does something else (or nothing) -- the record a
+    ``--force`` start depends on is never written, and the person is told the
+    command worked.
+
+    Driven through the real entry point (``cli_swarm.main``), not the handler:
+    the handler's own behaviour is covered above, and a test that called it
+    directly could not see a broken dispatch at all. Kills the negate_condition
+    mutant on the ``elif verb == "force-approve"`` line -- with the condition
+    negated this verb no longer reaches ``cmd_force_approve``, so the approval
+    file is absent and the rc is not the handler's 1.
+    """
+    from delfin.agent import cli_swarm
+    asked = []
+    monkeypatch.setattr(start_gate, "cmd_force_approve",
+                        lambda args: asked.append(args.run) or 7)
+    rc = cli_swarm.main(["wave", "force-approve", "r1"])
+    assert asked == ["r1"], (
+        f"the verb did not reach its handler (reached: {asked!r}) -- a negated "
+        f"dispatch condition would leave the person's approval unwritten")
+    assert rc == 7
+
+
+def test_force_approve_verb_refuses_without_a_terminal(waves, capsys, monkeypatch):
+    """Control for the test above: the same command with no terminal refuses
+    rc 1 and writes no record, through the same dispatch.
+
+    Without this, "the handler was reached" could hold while the verb did
+    nothing sensible: rc 7 is a stand-in, so the control is what shows the real
+    handler answers the way the product promises when the person runs it
+    somewhere a terminal is not attached.
+    """
+    from delfin.agent import cli_swarm
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    rc = cli_swarm.main(["wave", "force-approve", "r1"])
+    err = capsys.readouterr().err
+    assert rc == 1, f"no terminal must refuse rc 1, got {rc}"
+    assert "terminal" in err.lower()
+    assert not _approval_path(waves, "r1").exists(), \
+        "a refused approval must not leave a record behind"
+
+
 def test_no_force_needs_no_approval(waves, monkeypatch):
     """Without ``--force`` no approval is read (the normal path).
 
