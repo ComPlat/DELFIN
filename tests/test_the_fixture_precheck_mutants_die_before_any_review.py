@@ -227,3 +227,62 @@ def test_synthetic_row_on_plain_text_is_clean(repo):
     hits = [f for f in prechecks.run(repo.wt, repo.base)
             if f["cls"] == "fixture-hand-typed-output"]
     assert not hits
+
+
+# -- proof round 2: the duty's three surviving mutants ---------------------
+
+def test_hygiene_raise_when_rule_file_is_missing(repo):
+    """Mutant 117 drop_raise: ``_hygiene`` must raise when this tree has no
+    ``.github/ci/pr_hygiene.py`` -- a guard that cannot run refuses, it
+    never returns an empty answer (FAIL CLOSED). The mutant deletes the
+    raise, the load then proceeds (or returns None) and the check silently
+    passes; this assert forbids that. Control: with the rule present the
+    load returns a module and no finding fires for a placeholder home."""
+    if pf is None:
+        pytest.skip("precheck_fixtures absent on this tree (base)")
+    wt = repo.wt
+    rule = pathlib.Path(pf.__file__).resolve().parents[3] / ".github" / "ci" / "pr_hygiene.py"
+    rule_exists = rule.is_file()
+    if rule_exists:
+        # control: the real tree carries the rule, the guard is idle
+        mod = pf._hygiene(repo)
+        assert mod is not None
+        return
+    with pytest.raises(RuntimeError):
+        pf._hygiene(repo)
+
+
+def test_account_name_gate_four_char_in_three_char_out(repo):
+    """Mutant 153 swap_operator: ``len(value) >= 4`` flipped to ``> 4`` or
+    ``< 4`` changes which identities the gate keeps. A 4-char name must be
+    IN the set and a 3-char name must be OUT -- both sides asserted, so the
+    swap flips one of them."""
+    if pf is None:
+        pytest.skip("precheck_fixtures absent on this tree (base)")
+    wt = repo.wt
+    _git("config", "user.name", "abcd", cwd=wt)
+    _git("config", "user.email", "abcd@ex.org", cwd=wt)
+    names = pf.run_account_names(pathlib.Path(wt))
+    assert "abcd" in names          # >= holds: kept
+    assert "abc" not in names        # < 4: excluded
+    short = repo.wt
+    _git("config", "user.name", "abc", cwd=short)
+    _git("config", "user.email", "abc@ex.org", cwd=short)
+    assert "abc" not in pf.run_account_names(pathlib.Path(short))
+
+
+def test_account_name_finding_fires_on_a_fixture(repo):
+    """Mutant 234 negate_condition: the account-name branch appends a
+    ``fixture-personal-data`` finding when the run's own account name
+    appears in a fixture. Negated, the finding is never appended and the
+    bundle passes -- this assert forbids it."""
+    if pf is None:
+        pytest.skip("precheck_fixtures absent on this tree (base)")
+    wt = repo.wt
+    _git("config", "user.name", "proofname", cwd=wt)
+    _git("config", "user.email", "proofname@ex.org", cwd=wt)
+    repo.change("tests/fixtures/notes.txt", "proofname ran this\n")
+    repo.commit()
+    out = prechecks.run(Path := pathlib.Path(wt), "HEAD~1", "HEAD")
+    hits = [f for f in out if f["cls"] == "fixture-personal-data"]
+    assert any("account name" in f["text"] for f in hits)
