@@ -19,35 +19,85 @@ everything. These two descriptors read the conjugated core itself instead:
 
 How the two ends are identified
 -------------------------------
-*Donor attachment point*: a neutral, non-aromatic, non-ring N, O or S atom
-whose bonds are all single, which is bonded to exactly one pi atom, and
-whose other neighbours are saturated carbons (at least one of them, so a
-carboxylic -OH is not a donor). The pi atom it is bonded to is the donor
-attachment point. A pyridine-like ring N, a carbonyl O or a carboxylic acid
-is therefore not a donor.
+*Donor*: an N, O, S or Se whose lone pair can conjugate -- no double or
+triple bond of its own, no unpaired electron, a formal charge of 0 or -1 --
+bonded to at least one pi atom that is not itself an electron-withdrawing
+group. That last condition is what keeps an amide nitrogen and the oxygen
+of an acid, an ester or a sulfonate out: they donate into the group beside
+them, not into the backbone. Four families are recognised and the record
+names the one it used:
 
-*Acceptor attachment point*: a pi atom directly bonded to an electron-
+``amine``
+    A neutral nitrogen outside an aromatic ring: a dialkylamino group, an
+    unsubstituted aniline, a ring-fused alkylamine such as the nitrogen of
+    a julolidine or a tetrahydroquinoline, a triarylamine, and the bridging
+    nitrogen of a phenoxazine, a phenothiazine or a dihydroacridine.
+``aromatic amine``
+    A neutral aromatic nitrogen with three connections, whose lone pair is
+    in the ring's pi system: the pyrrole-type nitrogen of a carbazole, an
+    indole, a pyrrole. A two-connected aromatic nitrogen is the pyridine
+    type and withdraws instead.
+``anionic``
+    A singly negative O, S or N: the phenolate end of a merocyanine.
+``ether``
+    A neutral O, S or Se with exactly one pi neighbour and saturated carbon
+    or hydrogen otherwise: an alkoxy, a hydroxy, a thioether. A chalcogen
+    BETWEEN two pi systems is not a donor end but a bridge -- the oxygen of
+    a phenoxazine, the sulfur of a phenothiazine, the ring oxygen of a
+    pyran, a furan, a thiophene.
+
+The attachment point is the donor's pi neighbour when it has exactly one:
+the donor is a terminus there and the backbone starts at the ring atom,
+which is the definition every span measured so far rests on. When the donor
+bridges several pi neighbours (a triarylamine) or is itself aromatic (a
+carbazole), the donor atom is the attachment point, because the path has to
+cross it; :func:`_backbone_graph` adds such an atom to the pi graph for that
+purpose and for no other.
+
+*Acceptor attachment point*: a pi atom that either carries an electron-
 withdrawing group -- a nitrile carbon (C#N), a CF3 carbon (>= 2 C-F), a
-carbonyl carbon (C=O), a sulfonyl sulfur (S(=O)2) or a nitro nitrogen (N=O).
-The nearest such atom to the donor, measured in the pi graph, is the
-acceptor attachment point.
+carbonyl carbon (C=O), a sulfonyl sulfur (S(=O)2), a nitro or otherwise
+cationic nitrogen, a phosphine-oxide phosphorus (P=O), a tricoordinate
+boron -- or is itself withdrawing: an aromatic nitrogen with two
+connections (pyridine, pyrimidine, triazine) or a cationic aromatic
+nitrogen (a pyridinium).
 
 *The path*: the shortest path in the pi graph -- atoms that are aromatic or
 carry a double/triple bond -- between the two attachment points. The span is
 the number of atoms on that path, both attachment points included.
 
-What happens when the path is interrupted or ambiguous
-------------------------------------------------------
+When a molecule has several donors
+----------------------------------
+Each donor attachment point is paired with the acceptor nearest to it, and
+the WIDEST of those pairs is the molecule's span: the longest conjugated
+donor-acceptor axis wins, and a near acceptor cannot shrink it. Under the
+opposite reading -- the narrowest pair -- the four carbazoles of 4CzIPN
+report 3 instead of 4, and a chromophore carrying a weak heteroatom next to
+its acceptor collapses to 2. A donor family outside
+``_STRONG_DONOR_FAMILIES`` is only asked when no strong donor is present at
+all, so a chromophore's acetal oxygen cannot stand in for its amine. Equal
+spans are decided by the smaller atom indices, so the value does not depend
+on the order RDKit hands the atoms over in, and the record carries every
+donor with its family, its nearest acceptor and that pair's span.
+
+An ambiguity is no longer a refusal: several donors, or several acceptors at
+the same distance, all give the same number by construction, since the span
+is a path length. Measured over seventeen published chromophores -- the
+fixture of the test file that names these families -- the earlier definition
+returned a number for 6 of them and this one for 16; the one refusal left is
+ACRSA, whose donor and acceptor sit on either side of a spiro carbon, with
+no conjugated path between them to measure.
+
+What happens when the path is interrupted
+-----------------------------------------
 No number is ever returned for an unclear backbone: :func:`conjugated_span`
 and :func:`backbone_twist` return ``value=None`` with a ``reason`` string,
 which names the case:
 
 * no donor attachment point;
-* more than one donor attachment point (ambiguous donor);
 * no acceptor attachment point;
-* no pi path between the two (interrupted -- e.g. a CH2-CH2 linker);
-* more than one acceptor attachment point at the same nearest pi distance
-  (ambiguous acceptor);
+* no pi path between the two (interrupted -- e.g. a CH2-CH2 linker, or a
+  spiro carbon between the two halves);
 * the input is not a molecule.
 
 The two descriptors are deterministic: the same SMILES and the same seed
@@ -94,10 +144,21 @@ DEFAULT_SEED = 42
 #: Minimisation iterations allowed per conformer.
 _MAX_ITERS = 500
 
-_DONOR_SYMBOLS = ("N", "O", "S")
+_DONOR_SYMBOLS = ("N", "O", "S", "Se")
+#: Donor families that define a push-pull axis on their own. An alkoxy, a
+#: hydroxy or a thioether ("ether") is in none of them: measured against the
+#: Hammett constants the tier boundary sits where sigma-p jumps, from -0.66
+#: for an amino group and -0.81 for an oxide to -0.37 for a hydroxy and
+#: -0.27 for a methoxy. The distinction earns its place: the acetal oxygen
+#: of a TCF acceptor is one bond from the dicyanomethylene, and without the
+#: tier it reported a span of 2 for a molecule whose amine donor is cut off
+#: from the acceptor by a saturated linker -- a number where the module owes
+#: a refusal.
+_STRONG_DONOR_FAMILIES = frozenset({"amine", "aromatic amine", "anionic"})
 _DOUBLE = Chem.BondType.DOUBLE
 _TRIPLE = Chem.BondType.TRIPLE
 _SINGLE = Chem.BondType.SINGLE
+_AROMATIC = Chem.BondType.AROMATIC
 
 
 @dataclass(frozen=True)
@@ -144,34 +205,103 @@ def _prepare(smiles: str, mol: "Chem.Mol | None") -> tuple["Chem.Mol | None", st
     return parsed, ""
 
 
-def _donor_attachments(mol) -> list[tuple[int, int]]:
-    """(heteroatom, pi attachment atom) for every donor found."""
-    out: list[tuple[int, int]] = []
-    for atom in mol.GetAtoms():
-        if atom.GetSymbol() not in _DONOR_SYMBOLS:
-            continue
-        if atom.GetFormalCharge() != 0 or atom.GetIsAromatic() or atom.IsInRing():
-            continue
-        if any(b.GetBondType() != _SINGLE for b in atom.GetBonds()):
-            continue
-        pi_neighbours = [n for n in atom.GetNeighbors() if _is_pi(n)]
+def _donor_family(atom) -> "str | None":
+    """Which donor family *atom* belongs to, or None if it is not a donor.
+
+    The common requirement of every family is a lone pair that can
+    conjugate: no double or triple bond of the atom's own, no unpaired
+    electron, a formal charge of 0 or -1, and at least one pi neighbour that
+    is not itself an electron-withdrawing group. The last condition is what
+    keeps an amide nitrogen and the oxygen of an acid, an ester or a
+    sulfonate out -- such a heteroatom donates into the group beside it, not
+    into the backbone -- and without it the module reported a span of 2 for
+    N,N-dimethylformamide.
+    """
+    symbol = atom.GetSymbol()
+    if symbol not in _DONOR_SYMBOLS:
+        return None
+    charge = atom.GetFormalCharge()
+    if charge not in (0, -1):
+        return None
+    if atom.GetNumRadicalElectrons():
+        return None
+    if any(b.GetBondType() not in (_SINGLE, _AROMATIC) for b in atom.GetBonds()):
+        return None
+    pi_neighbours = [n for n in atom.GetNeighbors() if _is_pi(n)]
+    if not pi_neighbours:
+        return None
+    if any(_is_ewg(n) for n in pi_neighbours):
+        return None
+    if charge == -1:
+        return "anionic"
+    if atom.GetIsAromatic():
+        # A pyrrole-type nitrogen -- three connections, its lone pair in the
+        # ring's pi system -- is the only aromatic donor. Two connections is
+        # a pyridine-type nitrogen, which withdraws instead, and the same
+        # count is what keeps an aromatic oxygen or sulfur out: a furan or a
+        # thiophene is a bridge, not a donor end, and counted as one it
+        # would take the donor away from the amine of every chromophore
+        # built on a thiophene bridge. The element test is stated for the
+        # reason, not for an input it alone decides -- a two-connected
+        # chalcogen fails the count as well.
+        if symbol != "N" or atom.GetDegree() + atom.GetTotalNumHs() != 3:
+            return None
+        return "aromatic amine"
+    saturated = [n for n in atom.GetNeighbors() if not _is_pi(n)]
+    if not all(n.GetSymbol() == "C" for n in saturated):
+        return None
+    if not all(all(b.GetBondType() == _SINGLE for b in n.GetBonds())
+               for n in saturated):
+        return None
+    if symbol != "N":
         if len(pi_neighbours) != 1:
+            # An O or an S between two pi systems is a bridge, aromatic ring
+            # or not: the oxygen of a phenoxazine, the sulfur of a
+            # phenothiazine, the ring oxygen of a pyran. Measured as a donor
+            # end it won the widest pair in both emitters and reported the
+            # span from the bridge instead of from the amine -- 10 atoms
+            # where the nitrogen gives 7.
+            return None
+        return "ether"
+    return "amine"
+
+
+def _donor_attachments(mol) -> list[tuple[int, int, str]]:
+    """(heteroatom, attachment atom, family) for every donor found.
+
+    The attachment point is the donor's pi neighbour when it has exactly
+    one: the donor is a terminus there and the backbone starts at the ring
+    atom, which is the definition every span measured so far rests on. When
+    the donor bridges several pi neighbours (a triarylamine, the nitrogen of
+    a phenoxazine) or is itself aromatic (a carbazole), the donor atom is
+    the attachment point, because the backbone path has to cross it.
+    """
+    out: list[tuple[int, int, str]] = []
+    for atom in mol.GetAtoms():
+        family = _donor_family(atom)
+        if family is None:
             continue
-        other = [n for n in atom.GetNeighbors() if not _is_pi(n)]
-        if not other:
-            # -OH / -SH / -NH2 with no alkyl substituent: not a donor here.
-            continue
-        if not all(n.GetSymbol() == "C" for n in other):
-            continue
-        if not all(all(bb.GetBondType() == _SINGLE for bb in n.GetBonds())
-                   for n in other):
-            continue
-        out.append((atom.GetIdx(), pi_neighbours[0].GetIdx()))
+        pi_neighbours = sorted(n.GetIdx() for n in atom.GetNeighbors()
+                               if _is_pi(n))
+        if atom.GetIsAromatic() or len(pi_neighbours) > 1:
+            attachment = atom.GetIdx()
+        else:
+            attachment = pi_neighbours[0]
+        out.append((atom.GetIdx(), attachment, family))
     return out
 
 
 def _is_ewg(atom) -> bool:
-    """Whether *atom* is an electron-withdrawing group attached next to a pi atom."""
+    """Whether *atom* is an electron-withdrawing group attached next to a pi atom.
+
+    The groups: a nitrile carbon, a CF3 carbon, a carbonyl carbon, a
+    sulfonyl sulfur, a nitro or otherwise cationic nitrogen, a
+    phosphine-oxide phosphorus and a tricoordinate boron. The last three
+    are what the emitter families need -- a triarylborane and a
+    phosphine oxide are acceptors in their own right, and a cationic
+    nitrogen is the acceptor end of a stilbazolium dye. A sulfoxide
+    (one S=O) is not in the list: the bound is two, as published.
+    """
     symbol = atom.GetSymbol()
     if symbol == "C":
         if any(b.GetBondType() == _TRIPLE
@@ -192,16 +322,52 @@ def _is_ewg(atom) -> bool:
         if any(b.GetBondType() == _DOUBLE
                and b.GetOtherAtom(atom).GetSymbol() == "O" for b in atom.GetBonds()):
             return True
+        # A nitrogen that carries a positive charge outside an aromatic ring:
+        # an iminium or a quaternary ammonium. The aromatic case is not here
+        # but in _withdraws_in_ring, which makes the ring atom itself the
+        # attachment point.
+        if atom.GetFormalCharge() > 0 and not atom.GetIsAromatic():
+            return True
+    elif symbol == "P":
+        if any(b.GetBondType() == _DOUBLE
+               and b.GetOtherAtom(atom).GetSymbol() == "O" for b in atom.GetBonds()):
+            return True
+    elif symbol == "B":
+        # Three connections, no hydrogen, neutral: an empty p orbital next to
+        # the pi system. A four-coordinate borate has no empty orbital and is
+        # not an acceptor.
+        if (atom.GetFormalCharge() == 0 and atom.GetTotalNumHs() == 0
+                and atom.GetDegree() == 3):
+            return True
     return False
 
 
+def _withdraws_in_ring(atom) -> bool:
+    """An aromatic nitrogen that withdraws from the ring it sits in.
+
+    A two-connected aromatic nitrogen (pyridine, pyrimidine, triazine) and a
+    cationic aromatic nitrogen (a pyridinium) are electron-withdrawing
+    themselves, and they are in the pi system rather than hanging off it, so
+    the acceptor attachment point is the atom itself -- not, as for a nitro
+    group, the pi atom beside it. A three-connected neutral aromatic
+    nitrogen is the pyrrole type and donates; it is in _donor_family.
+    """
+    if atom.GetSymbol() != "N" or not atom.GetIsAromatic():
+        return False
+    if atom.GetFormalCharge() > 0:
+        return True
+    if atom.GetFormalCharge() < 0:
+        return False
+    return atom.GetDegree() == 2 and atom.GetTotalNumHs() == 0
+
+
 def _acceptor_attachments(mol) -> set[int]:
-    """Pi atoms that carry an electron-withdrawing group."""
+    """Pi atoms that carry an electron-withdrawing group, or are one."""
     out: set[int] = set()
     for atom in mol.GetAtoms():
         if not _is_pi(atom):
             continue
-        if any(_is_ewg(n) for n in atom.GetNeighbors()):
+        if _withdraws_in_ring(atom) or any(_is_ewg(n) for n in atom.GetNeighbors()):
             out.add(atom.GetIdx())
     return out
 
@@ -215,6 +381,29 @@ def _pi_graph(mol) -> dict[int, set[int]]:
         if i in pi and j in pi:
             adj[i].add(j)
             adj[j].add(i)
+    return adj
+
+
+def _backbone_graph(mol, attachments) -> dict[int, set[int]]:
+    """The pi graph, plus every donor atom that is itself an attachment point.
+
+    A bridging donor (a triarylamine nitrogen, the nitrogen of a
+    phenoxazine) carries only single bonds and is not aromatic, so
+    :func:`_pi_graph` does not hold it -- and a path that has to start
+    there would not exist. It is added here with its bonds to pi atoms, and
+    only here: the pi definition the module measures conjugation with is not
+    changed by it, and neither is any span whose donor is a terminus.
+    """
+    adj = _pi_graph(mol)
+    for idx in sorted(attachments):
+        if idx in adj:
+            continue
+        adj[idx] = set()
+        for neighbour in mol.GetAtomWithIdx(idx).GetNeighbors():
+            other = neighbour.GetIdx()
+            if other in adj and _is_pi(neighbour):
+                adj[idx].add(other)
+                adj[other].add(idx)
     return adj
 
 
@@ -268,44 +457,70 @@ def _count_shortest_paths(adj: dict[int, set[int]], src: int, dst: int) -> int:
 
 
 def _backbone(mol) -> tuple["dict | None", str]:
-    """The donor-to-acceptor pi path, or a reason there is none.
+    """The widest donor-to-acceptor pi path, or a reason there is none.
 
     ``donor_attachment`` and ``acceptor_attachment`` are atom indices,
     ``path`` lists every atom on the path (both ends included), ``span`` is
     its length and ``junctions`` are the acyclic single bonds between two
     path atoms -- the conjugation junctions whose twist is measured.
+    ``donor_acceptor_pairs`` holds one row per donor attachment point: the
+    families that attach there, the acceptor nearest to it and the span of
+    that pair. The returned path is the widest of those rows.
     """
     donors = _donor_attachments(mol)
     if not donors:
         return None, "no donor attachment point found"
-    donor_atoms = sorted({pi for _, pi in donors})
-    if len(donor_atoms) > 1:
-        return None, f"ambiguous donor attachment points: {donor_atoms}"
-    donor = donor_atoms[0]
+    families: dict[int, list[str]] = {}
+    for _hetero, attachment, family in donors:
+        families.setdefault(attachment, []).append(family)
 
-    acceptors = _acceptor_attachments(mol)
-    acceptors.discard(donor)
+    # A weak donor is only asked when there is no strong one: the strongest
+    # family present defines the axis, the rest are substituents on it.
+    strong = {atom: found for atom, found in families.items()
+              if any(family in _STRONG_DONOR_FAMILIES for family in found)}
+    if strong:
+        families = strong
+
+    acceptors = _acceptor_attachments(mol) - set(families)
     if not acceptors:
         return None, "no acceptor attachment point found"
 
-    adj = _pi_graph(mol)
-    dist = _distances(adj, donor)
-    reachable = {a: dist[a] for a in acceptors if a in dist}
-    if not reachable:
+    adj = _backbone_graph(mol, set(families))
+    pairs: list[dict] = []
+    for attachment in sorted(families):
+        if attachment not in adj:
+            continue
+        dist = _distances(adj, attachment)
+        reachable = sorted((dist[a], a) for a in acceptors if a in dist)
+        if not reachable:
+            continue
+        nearest = reachable[0][0]
+        tied = [a for d, a in reachable if d == nearest]
+        pairs.append({
+            "donor_attachment": attachment,
+            "donor_families": sorted(set(families[attachment])),
+            "acceptor_attachment": tied[0],
+            "span": nearest + 1,
+            "tied_acceptors": tied,
+        })
+    if not pairs:
         return None, "the pi path between donor and acceptor is interrupted"
-    nearest = min(reachable.values())
-    tied = sorted(a for a, d in reachable.items() if d == nearest)
-    if len(tied) > 1:
-        return None, (f"ambiguous acceptor attachment points: {tied} tie at "
-                      f"pi distance {nearest}")
 
-    acceptor = tied[0]
+    # The widest pair, not the narrowest: see the module docstring. Equal
+    # spans are decided by the smaller atom indices, so the answer does not
+    # depend on the order RDKit hands the atoms over in.
+    widest = max(pairs, key=lambda p: (p["span"], -p["donor_attachment"],
+                                       -p["acceptor_attachment"]))
+    donor = widest["donor_attachment"]
+    acceptor = widest["acceptor_attachment"]
     path = _shortest_path(adj, donor, acceptor)
     if not path:
         return None, "the pi path between donor and acceptor is interrupted"
     return {
         "donor_attachment": donor,
         "acceptor_attachment": acceptor,
+        "donor_families": widest["donor_families"],
+        "donor_acceptor_pairs": pairs,
         "path": path,
         "span": len(path),
         "junctions": _junctions(mol, path),
@@ -403,8 +618,10 @@ def conjugated_span(smiles: str, mol: "Chem.Mol | None" = None) -> DescriptorRes
         "path": list(path),
         "path_symbols": [parsed.GetAtomWithIdx(i).GetSymbol() for i in path],
         "donor_attachment": info["donor_attachment"],
+        "donor_families": list(info["donor_families"]),
         "acceptor_attachment": info["acceptor_attachment"],
         "shortest_paths": info["shortest_paths"],
+        "donor_acceptor_pairs": info["donor_acceptor_pairs"],
     }
     return DescriptorResult("conjugated_span", int(info["span"]), "", evidence)
 

@@ -1003,6 +1003,116 @@ duplicate), the shape values are cached per `(smiles, axis)`. That is safe
 because the two descriptors are a definition and not a measurement of the
 host: same SMILES, same embedding seed, same number to the last digit.
 
+## The donors the span can find — and the ones it could not
+
+The span and the twist both stand on one function, `_backbone`: find the
+donor end, find the acceptor end, take the shortest pi path between them.
+Everything the axes can place is what that function recognises, and until
+this change it recognised one donor family — a neutral, non-aromatic,
+non-ring N, O or S carrying an alkyl group. Measured against seventeen
+published chromophores it placed six and refused eleven.
+
+| family | example | before | now |
+| --- | --- | --- | --- |
+| dialkylamino | DANS, DCM, methyl orange | 10, 10, 10 | unchanged |
+| unsubstituted aniline | p-nitroaniline | no donor | 4 |
+| ring-fused alkylamine | a julolidine nitrostilbene | no donor | 10 |
+| pyrrole-type aromatic N | 4CzIPN, 2CzPN | no donor | 4, 4 |
+| bridging triarylamine | DMAC-TRZ, a phenoxazine emitter | no donor | 7, 7 |
+| anionic | a Brooker merocyanine | no donor | 10 |
+| alkoxy / hydroxy | 4-nitrophenol | no donor | 4 |
+
+The acceptor side grew by the three groups the emitter families are built
+on. A triazine, a triarylborane and a phosphine oxide each returned "no
+acceptor attachment point found" before; a cationic nitrogen did too, which
+is why the DAST cation — one of the most measured NLO chromophores there is
+— had no span at all.
+
+| acceptor | recognised as | example |
+| --- | --- | --- |
+| nitrile, CF3, carbonyl, sulfonyl, nitro | a group on a pi atom | unchanged |
+| pyridine-type aromatic N | withdrawing in its own ring | DMAC-TRZ's triazine |
+| cationic aromatic N | withdrawing in its own ring | the DAST cation |
+| cationic N outside a ring | a group on a pi atom | an iminium |
+| P=O, tricoordinate B | a group on a pi atom | a phosphine-oxide acceptor, a DABNA core |
+
+After the widening sixteen of the seventeen have a span. The one left is
+ACRSA, and it is not a gap: its dihydroacridine donor and its sulfone
+acceptor sit on either side of a spiro carbon, so there is no conjugated
+path between them to measure. A refusal is the right answer there.
+
+### Measured: what it does to a run's children
+
+Three unscreened budget-60 runs from DANS (seeds 1-3, QED oracle,
+population 8) produced 171 distinct children. The old definition placed
+**none** of them: every single one came back as "ambiguous donor attachment
+points", because the rule set attaches a second donor to a molecule that
+already carries one, and two donors were a refusal. The widened definition
+places **all 171**.
+
+Honestly stated, they all land in the same cell: span 10, the seed's own
+value, because these operators decorate the rings and do not lengthen the
+conjugated axis. The gain is not that the span separates them — it is that
+the coordinate exists at all, which is what the twist axis needs too: the
+same refusal took the twist down with it, and the twist does separate them.
+Of eight children drawn at random, three measure 29.1, 37.1 and 50.8
+degrees; the other five are refused by MMFF94s, which converges on none of
+their conformers. Those five have 150 to 400 heavy atoms — the class the
+`sanity` screen's size rule removes before an oracle ever sees them.
+
+### Why the widest pair, and why a weak donor waits
+
+With several donors there are several donor-acceptor pairs. Each donor is
+paired with the acceptor nearest to IT, and the widest of those pairs is the
+molecule's span. The opposite reading — the narrowest pair anywhere in the
+molecule — reports 3 for 4CzIPN instead of 4, and collapses a chromophore to
+2 as soon as any heteroatom sits beside its acceptor.
+
+That second failure is not hypothetical, which is why the families are in
+two tiers. An amine, an aromatic amine and an anionic end define an axis on
+their own; an alkoxy, a hydroxy or a thioether is only asked when no strong
+donor is present at all. The boundary is where the Hammett constant jumps:
+sigma-p is -0.66 for an amino group and -0.81 for an oxide, against -0.37
+for a hydroxy and -0.27 for a methoxy. Without the tier, a TCF chromophore
+whose amine is cut off from the acceptor by a saturated linker reported a
+span of 2 — read off the acetal oxygen one bond from the dicyanomethylene —
+where the module owes a refusal.
+
+Two further decisions of the same kind:
+
+* A chalcogen BETWEEN two pi systems is a bridge, not a donor end: the
+  oxygen of a phenoxazine, the sulfur of a phenothiazine, the ring oxygen of
+  a pyran, a furan, a thiophene. Counted as a donor, the phenoxazine emitter
+  measures 10 from its oxygen instead of 7 from its nitrogen, and the
+  dicyanovinyl thiophene loses its amine as the donor end.
+* A heteroatom next to a withdrawing group donates into that group, not into
+  the backbone. Without the condition the module reported a span of 2 for
+  N,N-dimethylformamide, which is not a chromophore at all — an amide, an
+  ester, a sulfonate and a carboxylic acid are all out for the same reason.
+
+### What an ambiguity costs now
+
+Nothing: it is no longer a refusal. Several donors, or several acceptors at
+the same distance, give the same number by construction, since the span is a
+path length. The module used to refuse both cases; a tie in WHICH path is
+not a tie in HOW LONG it is, and the refusal cost the map every cell its own
+operators were producing. Equal spans are decided by the smaller atom
+indices, so the value does not depend on the order RDKit hands the atoms
+over in — five random renumberings per molecule are a test. Every donor
+that reaches an acceptor stays in the evidence with its family, its nearest
+acceptor and that pair's span, so a run can see the axis it was not placed
+on.
+
+### Not built here
+
+No electron-density calculation decides what a donor is: these are graph
+rules over elements, charges, bonds and aromaticity, and they are as good as
+that. A nitrogen in a five-membered aromatic ring is read as a donor whether
+it is a carbazole or an electron-poor pyrazole, and substituent effects on
+strength are not modelled at all — the tier has two levels, not a scale. The
+span also counts atoms, not conjugation quality: a twisted biaryl counts its
+atoms like a planar one, which is exactly why the twist is the second axis.
+
 ## One loop, every method — a space source as a GA operator
 
 The `space` verb grows a neighbourhood with every method the caller names

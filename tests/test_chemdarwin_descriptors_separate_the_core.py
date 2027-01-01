@@ -16,8 +16,9 @@ What each test would make fail, stated so no assertion is vacuous:
   backbone would fail the value/VALUE-IS-NONE + reason check.
 * ``test_an_interrupted_path_is_a_reason`` -- a width over the shortest path
   of a disconnected graph, or "0" for no path, would fail.
-* ``test_an_ambiguous_acceptor_is_a_reason`` -- picking the first of two
-  equidistant acceptors would fail.
+* ``test_two_acceptors_at_the_same_distance_agree_on_the_span`` -- a
+  refusal where the two candidates give the same number, or a number
+  without the tie in the evidence, would fail.
 * ``test_span_counts_pi_backbone_atoms_and_not_alkyl_carbons`` -- counting all
   heavy atoms, or the longest path, or including alkyl carbons, fails.
 * ``test_alkyl_pairs_do_not_separate_on_either_axis`` -- a descriptor that
@@ -183,9 +184,7 @@ def test_the_path_is_the_shortest_pi_path_and_the_evidence_is_an_rdkit_mol_too()
     ("CCCO", "no donor"),
     ("CCN(CC)c1ccccc1", "no acceptor"),
     ("CN(C)c1ccc(CCC2=C(C#N)C(=C(C#N)C#N)OC2(C)C)cc1", "interrupted"),
-    ("CN(C)c1c(C#N)cccc1C#N", "ambiguous acceptor"),
-    ("CN(C)c1ccc(C=CC2=C(C#N)C(=C(C#N)C#N)OC2(c2ccc(N(C)C)cc2)C)cc1",
-     "ambiguous donor"),
+    ("CN(C)C=O", "no donor"),
 ])
 def test_the_descriptor_refuses_with_a_reason_and_never_a_number(smiles, reason_part):
     """Every unclear backbone returns value=None and a reason naming the case.
@@ -215,13 +214,38 @@ def test_an_interrupted_path_is_a_reason():
     assert span.evidence == {}
 
 
-def test_an_ambiguous_acceptor_is_a_reason():
-    """Two nitriles at the same pi distance cannot be told apart."""
+def test_two_acceptors_at_the_same_distance_agree_on_the_span():
+    """Two nitriles ortho to the amine: the tie does not change the number.
+
+    Both candidates sit one bond from the donor attachment point, so either
+    path is two atoms long and the span is the same whichever is taken. The
+    module used to refuse this molecule as an ambiguous acceptor; a tie in
+    WHICH path is not a tie in HOW LONG it is, and the refusal cost the map
+    a cell it could fill. The tie itself stays in the evidence.
+    """
     smiles = "CN(C)c1c(C#N)cccc1C#N"
     span = D.conjugated_span(smiles)
-    assert span.value is None
-    assert "ambiguous acceptor" in span.reason
-    assert "tie" in span.reason
+    assert span.value == 2
+    assert span.reason == ""
+    pair = span.evidence["donor_acceptor_pairs"][0]
+    assert pair["tied_acceptors"] == [4, 10]
+    assert span.evidence["acceptor_attachment"] == 4
+
+
+def test_a_second_donor_no_longer_refuses_the_molecule():
+    """A TCF with a second dimethylamino arm: the conjugated arm is measured.
+
+    The second amine hangs off the acetal carbon, which is saturated, so no
+    acceptor is reachable from it; the module used to refuse the whole
+    molecule for the ambiguity alone. Every donor that reaches an acceptor
+    is in the evidence, and the widest of them is the value.
+    """
+    smiles = ("CN(C)c1ccc(C=CC2=C(C#N)C(=C(C#N)C#N)OC2(c2ccc(N(C)C)cc2)C)"
+              "cc1")
+    span = D.conjugated_span(smiles)
+    assert span.value == 8
+    assert span.evidence["donor_families"] == ["amine"]
+    assert len(span.evidence["donor_acceptor_pairs"]) == 1
 
 
 # ---------------------------------------------------------------------------
