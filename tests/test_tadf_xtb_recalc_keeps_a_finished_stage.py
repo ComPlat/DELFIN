@@ -99,11 +99,10 @@ class _StandInTools:
             if stdout is not None:
                 # A finished CREST run ends with CREST's own termination
                 # line (the marker run_evidence.crest_terminated_normally
-                # matches); without it the recalc skip must not keep the
-                # stage. The phrase is CREST's documented end-of-run line;
-                # no real CREST.out ships in this repository, so this is a
-                # stand-in, and the real-run probe in scratch/PR.md checks
-                # the wording against a real CREST.out.
+                # matches); without it the recalc skip does not keep the
+                # stage's own files. The wording is checked against a real
+                # CREST 3.0.2 output in
+                # tests/test_a_real_crest_output_carries_the_marker.py.
                 stdout.write("stand-in crest\n")
                 stdout.write("CREST terminated normally.\n")
         elif name == "xtb4stda":
@@ -235,7 +234,8 @@ def test_recalc_keeps_a_finished_crest_stage(workspace):
 def test_recalc_recomputes_a_crest_stage_with_a_truncated_log(workspace):
     """RED on main: the CREST stage skip accepted ``CREST.out`` on file
     existence alone, so a run cut before the normal-termination line was
-    kept as a result. The log the stand-in writes here is truncated, so
+    kept as a result. Here the log is cut and the structure the stage
+    handed on is gone, so nothing later depends on a kept structure and
     the second run must compute the stage again."""
     run_dir, source, tools = workspace
 
@@ -247,6 +247,7 @@ def test_recalc_recomputes_a_crest_stage_with_a_truncated_log(workspace):
     cut = log.replace("CREST terminated normally.\n", "")
     assert "CREST terminated normally" not in cut
     recorded.write_text(cut, encoding="utf-8")
+    (Path(run_dir) / "mol" / "crest_best.xyz").unlink()
 
     tools.calls.clear()
     assert _run(run_dir, source, "--crest", "--recalc") == 0

@@ -78,7 +78,7 @@ def _stage(tmp_path, monkeypatch, crest_out_text, recalc="1"):
 def test_a_killed_crest_run_is_run_again_under_recalc(tmp_path, monkeypatch):
     calls = _stage(tmp_path, monkeypatch, "CREST run\n" + KILLED_TAIL)
     assert calls == ["crest"]
-    assert xtb_crest._crest_ended_normally(tmp_path / "CREST" / "CREST.out")
+    assert xtb_crest.crest_terminated_normally(tmp_path / "CREST" / "CREST.out")
 
 
 def test_a_crest_run_that_ended_normally_stays_skipped(tmp_path, monkeypatch):
@@ -107,8 +107,8 @@ def test_without_recalc_crest_always_runs(tmp_path, monkeypatch):
 def test_the_normal_end_is_read_from_the_end_of_crest_out(tmp_path, text, ended):
     out = tmp_path / "CREST.out"
     out.write_text(text, encoding="utf-8")
-    assert xtb_crest._crest_ended_normally(out) is ended
+    assert xtb_crest.crest_terminated_normally(out) is ended
 
 
 def test_a_missing_crest_out_is_no_finished_run(tmp_path):
-    assert xtb_crest._crest_ended_normally(tmp_path / "CREST.out") is False
+    assert xtb_crest.crest_terminated_normally(tmp_path / "CREST.out") is False

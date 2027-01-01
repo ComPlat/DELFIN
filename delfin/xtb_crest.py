@@ -11,7 +11,7 @@ from .global_manager import get_global_manager
 from .common.staged_paths import is_staged, unmap_staged
 from .orca import run_orca
 from .qm_runtime import find_tool_executable, run_tool
-from .agent.run_evidence import crest_terminated_normally
+from .agent.run_evidence import CREST_TERMINATED_NORMALLY, crest_terminated_normally
 from .xyz_io import modify_file2
 from . import smart_recalc
 
@@ -45,31 +45,11 @@ def _resolve_global_job_limits(requested_cores: int, requested_maxcore: int | No
 
 OK_MARKER = "ORCA TERMINATED NORMALLY"
 
-#: The line CREST writes as it ends by itself (CREST 2.x and 3.x, the last line
-#: of its output).  A run that was killed or crashed never writes it, but it has
-#: already written an intermediate crest_best.xyz -- so that file alone does not
-#: say a run finished.
-CREST_NORMAL_END = "CREST terminated normally."
-#: How much of the end of CREST.out is read for it (the line is the last one;
-#: the output of a long search runs to megabytes).
-_CREST_TAIL_BYTES = 64 * 1024
-
-
-def _crest_ended_normally(crest_out: Path) -> bool:
-    """True when the end of *crest_out* carries CREST's normal-termination line.
-
-    A CREST version (or a run type) that ends without this line reads as not
-    finished, so a recalc runs it again: the safe side -- it costs a search,
-    it never takes an unfinished result as the stage's result.
-    """
-    try:
-        with Path(crest_out).open("rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            fh.seek(max(0, fh.tell() - _CREST_TAIL_BYTES))
-            tail = fh.read().decode("utf-8", errors="ignore")
-    except OSError:
-        return False
-    return CREST_NORMAL_END in tail
+# Whether a CREST run ended by itself is read in one place,
+# delfin.agent.run_evidence.crest_terminated_normally (the last 64 KiB of
+# CREST.out).  A run that was killed or crashed never writes the line, but it
+# has already written an intermediate crest_best.xyz -- so that file alone
+# does not say a run finished.
 
 
 #: The files of a CREST run that are its result; a run that did not end
@@ -77,7 +57,7 @@ def _crest_ended_normally(crest_out: Path) -> bool:
 _CREST_RESULT_FILES = ("crest_best.xyz", "crest_conformers.xyz", "CREST.out")
 
 
-def _set_aside_unfinished_crest(work: Path) -> list:
+def set_aside_unfinished_crest(work: Path) -> list:
     """Rename the result files of an unfinished CREST run in *work* to
     ``<stem>_aborted_<n><suffix>`` (n the first number free for all of them)
     so a second run that also fails leaves no foreign crest_best.xyz behind.
@@ -104,7 +84,7 @@ def crest_result_unfinished(input_file="start.txt", crest_dir="CREST") -> bool:
     if not input_path.is_absolute():
         input_path = Path.cwd() / input_path
     work = input_path.parent / crest_dir
-    return (work / "crest_best.xyz").exists() and not _crest_ended_normally(work / "CREST.out")
+    return (work / "crest_best.xyz").exists() and not crest_terminated_normally(work / "CREST.out")
 
 _XYZ_COORD_LINE_RE = re.compile(
     r"^\s*[A-Za-z]{1,2}[A-Za-z0-9()]*\s+"      # Atom label, optional index
@@ -129,8 +109,8 @@ def _strip_xyz_header(src_path: str | Path, dst_path: str | Path):
 
     The header is stripped ONLY when line 1 is an integer atom count — a
     headerless xyz is copied unchanged, so a file that is already bare
-    coordinates does not lose its first two atoms (package brief, point B;
-    the same guard cli_manta._atom_lines and cli_fukui._strip_xyz_header use).
+    coordinates does not lose its first two atoms (the same guard
+    cli_manta._atom_lines and cli_fukui._strip_xyz_header use).
     """
     src = Path(src_path)
     dst = Path(dst_path)
@@ -658,14 +638,14 @@ def run_crest_workflow(PAL, solvent, charge, multiplicity, input_file="start.txt
     # recalc skip: reuse a result only when CREST finished it.  CREST.out is
     # opened before the run and crest_best.xyz is written during it, so after a
     # killed run both are there; the normal-termination line is not.
-    if _recalc_on() and crest_best.exists() and _crest_ended_normally(crest_out):
+    if _recalc_on() and crest_best.exists() and crest_terminated_normally(crest_out):
         logging.info("[recalc] skipping CREST; CREST.out ended normally and crest_best.xyz is present.")
     else:
         if _recalc_on() and crest_best.exists():
             logging.info("[recalc] CREST.out has no normal end (%s); running CREST again.",
-                         CREST_NORMAL_END)
-        if crest_best.exists() and not _crest_ended_normally(crest_out):
-            moved = _set_aside_unfinished_crest(work)
+                         CREST_TERMINATED_NORMALLY)
+        if crest_best.exists() and not crest_terminated_normally(crest_out):
+            moved = set_aside_unfinished_crest(work)
             logging.info("CREST: the files of the unfinished earlier run are kept as %s.",
                          ", ".join(p.name for p in moved))
         # run CREST
@@ -769,7 +749,7 @@ def XTB_SOLVATOR(source_file, multiplicity, charge, solvent, number_explicit_sol
 
     # copy the source into the working file (strip the XYZ header only
     # when line 1 is an integer atom count — a headerless xyz keeps all
-    # its atoms, package brief point B)
+    # its atoms)
     if abs_source.suffix.lower() == ".xyz":
         _strip_xyz_header(abs_source, inp)
     else:

@@ -21,6 +21,7 @@ from delfin.orca import run_orca
 from delfin.qm_runtime import get_xtb4stda_runtime_status, resolve_tool, run_tool
 from delfin import smart_recalc
 from delfin.agent.run_evidence import xtb_log_ended_normally, crest_terminated_normally
+from delfin.xtb_crest import set_aside_unfinished_crest
 
 logger = get_logger(__name__)
 
@@ -510,14 +511,24 @@ def _run_crest(
     request_fp = _stage_request_fingerprint(input_xyz, {
         "stage": "crest", "charge": charge, "multiplicity": multiplicity,
     })
-    if (
-        _recorded_stage(output_path, request_fp)
-        and crest_best.exists()
-        and crest_terminated_normally(output_path)
-    ):
+    recorded = _recorded_stage(output_path, request_fp)
+    ended_normally = crest_terminated_normally(output_path)
+    if recorded and crest_best.exists() and ended_normally:
         logger.info("[recalc] skipping CREST in %s; request unchanged", stage_dir)
         shutil.copyfile(crest_best, final_xyz)
         return output_path, final_xyz
+    if recorded and _handed_on_structure_kept(recorded, final_xyz):
+        # The guard of the pipeline CREST stage: the later stages were
+        # computed from the structure this stage handed on; a new search
+        # would replace it and compute them again from another geometry.
+        logger.warning(
+            "[recalc] Skipping CREST in %s: CREST.out has no normal end (a later run was "
+            "killed or crashed); CREST is not run again, %s stays.", stage_dir, final_xyz.name)
+        return output_path, final_xyz
+    if crest_best.exists() and not ended_normally:
+        moved = set_aside_unfinished_crest(stage_dir)
+        logger.info("CREST: the files of the unfinished earlier run are kept as %s.",
+                    ", ".join(p.name for p in moved))
 
     uhf = max(0, int(multiplicity) - 1)
     with output_path.open("w", encoding="utf-8") as log_file:
@@ -542,8 +553,23 @@ def _run_crest(
         raise RuntimeError(f"CREST did not produce {crest_best.name}")
 
     shutil.copyfile(crest_best, final_xyz)
-    _stamp_stage(output_path, request_fp)
+    _stamp_stage(output_path, request_fp, structure=_file_digest(final_xyz))
     return output_path, final_xyz
+
+
+def _file_digest(path: Path) -> Optional[str]:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _handed_on_structure_kept(record: dict, final_xyz: Path) -> bool:
+    """True when *final_xyz* is the structure the recorded CREST stage handed
+    on (the digest its stamp holds).  A stamp without a digest, a missing
+    file or a changed one says nothing about what the later stages used."""
+    recorded = record.get("structure")
+    return bool(recorded) and _file_digest(final_xyz) == recorded
 
 
 def _write_goat_input(

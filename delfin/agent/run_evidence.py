@@ -15,6 +15,7 @@ orca_recovery.py:485), so a walltime kill is distinguishable.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,13 +25,11 @@ from delfin.config import parse_control_text
 
 ORCA_TERMINATED_NORMALLY = "ORCA TERMINATED NORMALLY"
 XTB_TERMINATED_NORMALLY = "normal termination of xtb"
-#: CREST's own end-of-run line (package brief a-chem-crest-termination).
-#: NOT yet confirmed against a real CREST.out — no CREST fixture exists in
-#: tests/fixtures and no real run has been possible in this cage; confirm on
-#: a real output before trusting a SUCCESS/skip that depends on it. CREST
-#: prints the line with a trailing period (the documented phrase); the
-#: whole-line regex also tolerates the bare form so a real log either way
-#: is matched.
+#: CREST's own end-of-run line, the last line of a run that ended by
+#: itself (CREST 2.x and 3.x; tests/fixtures/crest_real holds a real
+#: CREST 3.0.2 output that ends with it). Across the 59 CREST 3.0.2 runs of
+#: an organic measurement it was the last line of all 28 normally ended
+#: outputs and absent from all 31 killed or still running ones.
 CREST_TERMINATED_NORMALLY = "CREST terminated normally."
 
 #: xtb's end-of-run lines, each matched as a whole line. A plain substring
@@ -64,31 +63,42 @@ def crest_log_ended_normally(text: str) -> bool:
     return CREST_NORMAL_END.search(text) is not None
 
 
-#: How many trailing bytes of a log :func:`crest_terminated_normally` reads:
-#: the termination line sits at the end of a normal run, and the cap bounds
-#: the read of an arbitrarily large output. A log whose marker lies earlier
-#: than this window is not accepted as terminated (the caller reruns the
-#: stage). The xTB tail window is tadf_xtb's own (its _xtb_log_ended_normally).
-TERMINATION_TAIL_BYTES = 8192
+#: How many trailing bytes of a CREST output :func:`crest_terminated_normally`
+#: reads. The termination line is the last line of a normal run, and the
+#: output of a long search runs to megabytes, so the file is never read
+#: whole. A marker earlier than this window is not accepted (the caller
+#: runs the stage again: the safe side).
+CREST_TAIL_BYTES = 64 * 1024
 
 
 def crest_terminated_normally(out_path) -> bool:
-    """True when a CREST output holds CREST's own whole-line
-    normal-termination statement (see :data:`CREST_TERMINATED_NORMALLY`).
+    """True when the last :data:`CREST_TAIL_BYTES` of a CREST output hold
+    CREST's own whole-line normal-termination statement
+    (:data:`CREST_TERMINATED_NORMALLY`).
 
-    A truncated or abnormally ended CREST.out lacks the line, so a result
-    is accepted only with it. Fail-closed: a missing or unreadable log has
-    no termination marker, the same rule xtb's reader follows. Reads only
-    the tail (:data:`TERMINATION_TAIL_BYTES`) to bound the work on large
-    outputs.
+    The one reader of that line: the recalc skip and the recalc guard in
+    xtb_crest, the CREST adapter and the tadf_xtb CREST stage all ask it.
+    CREST writes crest_best.xyz while the search runs, so a killed run
+    leaves a result file but not this line. Fail-closed: a missing or
+    unreadable output has no termination line. When the window starts
+    inside a line, that partial line is dropped, so a fragment of a longer
+    line is never taken for the marker.
     """
     try:
-        size = Path(out_path).stat().st_size
-        with Path(out_path).open(encoding="utf-8", errors="replace") as handle:
-            handle.seek(max(0, size - TERMINATION_TAIL_BYTES))
-            return crest_log_ended_normally(handle.read())
+        with Path(out_path).open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            start = max(0, size - CREST_TAIL_BYTES)
+            # From one byte before the window: the first newline then ends
+            # either that byte or the partial line the window starts in.
+            handle.seek(start - 1 if start > 0 else 0)
+            tail = handle.read()
     except OSError:
         return False
+    if start > 0:
+        tail = tail.partition(b"\n")[2]
+    return crest_log_ended_normally(tail.decode("utf-8", errors="replace"))
+
+
 #: ORCA's own statement of how long it ran, read the same way
 #: delfin/reporting/delfin_collector.py:211 reads it. An engine that
 #: states its run time can be checked against the wall time the files

@@ -301,7 +301,9 @@ def test_tadf_recalc_keeps_a_terminated_crest_stage(monkeypatch, tmp_path: Path)
 
 def test_tadf_recalc_refuses_a_cut_crest_log(monkeypatch, tmp_path: Path):
     """Red on the base: the skip checked its stamp and crest_best.xyz only,
-    so a stamped stage whose log was cut was kept."""
+    so a stamped stage whose log was cut was kept. The structure the stage
+    handed on is removed here: with it in place, the recalc keeps it (the
+    guard tested in tests/test_one_crest_end_reader_reads_the_tail.py)."""
     calls: list = []
     _install_tadf_stand_in(monkeypatch, tmp_path,
                            crest_out_text=_CREST_OUT_CUT, calls=calls)
@@ -309,6 +311,7 @@ def test_tadf_recalc_refuses_a_cut_crest_log(monkeypatch, tmp_path: Path):
     source.write_text(_H2_WITH_HEADER, encoding="utf-8")
     run_dir = tmp_path / "runs"
     assert _run_tadf_cli(run_dir, source) == 0
+    (run_dir / "mol" / "crest_best.xyz").unlink()
     calls.clear()
     assert _run_tadf_cli(run_dir, source, "--recalc") == 0
     assert "crest" in calls, (
