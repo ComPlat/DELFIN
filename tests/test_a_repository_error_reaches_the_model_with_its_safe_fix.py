@@ -164,6 +164,10 @@ ERRORS = [
      "refs/heads/main.", "Contributing a change"),
     (" ! [remote rejected] main -> main (protected branch hook declined)",
      "Contributing a change"),
+    ("error: unable to unlink old 'delfin/agent/api_client.py': Device or "
+     "resource busy", "A held file stops git"),
+    ("error: unable to write file 'delfin/agent/scrub.py' mode 100644: "
+     "Device or resource busy", "A held file stops git"),
 ]
 
 

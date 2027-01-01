@@ -556,7 +556,6 @@ INLINE_BACKLOG = frozenset({
     "gibbs_profile/discover.py::_outputs",
     "messenger/activation.py::ask_dashboard",
     "orca_knowledge/experience.py::_walk_records",
-    "orca.py::_path_is_within",
     "remote/clusters.py::_files_out_of_reach",
     "remote/__init__.py::state_dirs",
     "remote/jobs.py::_job",
