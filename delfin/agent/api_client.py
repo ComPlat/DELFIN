@@ -9384,12 +9384,10 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
        a shell-executing MCP tool runs REMOTELY and would otherwise
        bypass the native gate entirely;
     3. the registry call, with the agent session id riding in the
-       request rather than the spawn, and the result wrapped as
-       UNTRUSTED. That wrap stays for DELFIN's own servers too: a tool
-       DESCRIPTION is this repository's text (see
-       ``mcp_client.advertised_description``), and a RESULT is data
-       about the world -- a calculation's output, a file, a search
-       answer -- whoever served it;
+       request rather than the spawn, and the result -- or the error it
+       raised, which may quote the server -- wrapped as UNTRUSTED, for
+       DELFIN's own servers too: a RESULT is data about the world (a
+       calculation's output, a file, a search answer), whoever served it;
     4. the post-tool hooks, audit included, on the base name.
     """
     base = (name.rsplit("__", 1)[-1]
@@ -9428,7 +9426,9 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                     payload = _reg.call(name, arguments, agent_session_id=sid)
                 result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
-            result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
+            from . import untrusted
+            result = json.dumps({"error": "MCP dispatch failed: "
+                                 + untrusted.quoted("MCP dispatch", exc)})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
 
@@ -31064,7 +31064,7 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     """Binds narrowing the shared git directory for a SWARM MEMBER: `git
     worktree prune` in any spelling unregistered the hidden worktrees
     (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
-    its branch's ``refs/heads/wave/<run>/`` and reflogs (git renames a lock
+    its own ref's directory (``member_refs``) + reflogs (git renames a lock
     beside the ref). Held read-only over itself: each sibling ref and reflog
     there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
     first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own
@@ -35332,7 +35332,7 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
-                _silent = _SilentRoundProgress(_round_t0)
+                _silent, _uhw = _SilentRoundProgress(_round_t0), _usage.StreamUsage()
                 try:
                     for chunk in _chunks_with_ticks(stream, _tick_s):
                         _say = _silent.due(time.monotonic(), _round_out)
@@ -35342,13 +35342,13 @@ class OpenAIClient(_BaseClient):
                             continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
-                        if chunk.usage:
-                            _total_in += chunk.usage.prompt_tokens or 0
-                            _round_in += chunk.usage.prompt_tokens or 0
-                            _total_out += chunk.usage.completion_tokens or 0
-                            _total_cached += _cached_tokens_of(chunk.usage)
-                            _round_out += chunk.usage.completion_tokens or 0
-                            _round_cached += _cached_tokens_of(chunk.usage)
+                        _di, _do, _dc = _uhw.step(chunk.usage, _cached_tokens_of)
+                        _total_in += _di
+                        _round_in += _di
+                        _total_out += _do
+                        _total_cached += _dc
+                        _round_out += _do
+                        _round_cached += _dc
 
                         if not chunk.choices:
                             continue

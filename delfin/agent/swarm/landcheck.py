@@ -71,6 +71,8 @@ from .junit_cases import (_PYTEST_COMPLETE, _file_of, cases,  # noqa: F401  (re-
 from .base_ref import (  # noqa: F401  (re-exported for callers + tests)
     _operator_git, base_commit, configured_remotes, local_branch_tip,
     refresh_base)
+from .text_readers import (
+    _evidence_finding, _untouched_finding, not_red_reasons, waived)
 
 #: The request a member writes to ask the land stage for the duty. The whole
 #: content is one optional key: the selection is the stage's, not the member's.
@@ -337,30 +339,21 @@ def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
 def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
     """The definitions main already has that the bundle's new ones resemble.
 
-    See :mod:`delfin.agent.swarm.prior_art`. A definition the bundle removes
-    from main is a move, not prior art for the one it adds.
+    ``prior_art.change_candidates``, the search the CI check runs on every
+    pull request (``delfin.agent.ci_prior_art``): a split is not prior art
+    for its own cut (#1651), and a removed definition moved or was renamed.
     """
     from . import prior_art as pa
     changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
     if not changed:
         return []
-    before = _sources_at(wt, base)
-    after = _sources_at(wt, rev, changed)
-    existing: dict[str, dict] = {}
-    for path, src in before.items():
-        for q, d in pa.definitions(path, src).items():
-            existing[f"{path}::{q}"] = d
-    added: dict[str, dict] = {}
-    gone: set[str] = set()
-    for path in changed:
-        now = pa.definitions(path, after.get(path, ""))
-        was = pa.definitions(path, before.get(path, ""))
-        added.update({f"{path}::{q}": d for q, d in now.items() if q not in was})
-        gone.update(f"{path}::{q}" for q in was if q not in now)
-    # A definition the bundle deletes is not one it could have reused: a
-    # name that leaves one module and arrives in another moved, and one
-    # renamed in place was renamed.
-    return pa.candidates(added, existing, frozenset(gone))
+
+    def records(sources: dict[str, str]) -> dict[str, dict]:
+        return {f"{path}::{q}": d for path, src in sources.items()
+                for q, d in pa.definitions(path, src).items()}
+
+    return pa.change_candidates(changed, records(_sources_at(wt, base)),
+                                records(_sources_at(wt, rev, changed)))
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
@@ -475,7 +468,74 @@ def read_record(run: str, tid: str) -> dict | None:
         got = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    return got if isinstance(got, dict) else None
+    if not isinstance(got, dict):
+        return None
+    return answered_after_measurement(got, _member_worktree(run, tid))
+
+
+#: The columns a record must carry to be RE-DERIVED at all: the ones
+#: ``blocking_findings`` composes from. A record without them is a stub, and
+#: re-composing its findings would INVENT findings it never carried.
+_COMPLETE = ("tests", "merged", "mutants_chosen", "added_tests")
+
+
+def _member_worktree(run: str, tid: str):
+    """The member's worktree as the harness recorded it, or None.
+
+    ``state.json`` names it (the harness made it); a run or member that state
+    does not know has no PR.md to read, and the stored record stands as it is.
+    """
+    try:
+        from . import wave
+        a = (wave.load_state(run).get("agents") or {}).get(tid) or {}
+        said = str(a.get("worktree") or "")
+        return Path(said) if said else None
+    except Exception:
+        return None
+
+
+def answered_after_measurement(result: dict, worktree) -> dict:
+    """The record as the lander's CURRENT ``scratch/PR.md`` answers it.
+
+    ``run`` reads PR.md once, at measurement time; this reads it again where
+    the stage takes its verdict, so a reason or waiver written AFTER the
+    measurement reaches it (nine waves held 36-64 h at ``zz-land``, 2026-12-10,
+    each rewriting ``scratch/PR.md`` 7-87 min after the result that held them).
+
+    What MOVES is only what PR.md is entitled to move: the reason column of
+    ``not_red``, the ``waived`` list, ``findings`` recomposed from them, and
+    ``ok`` which is derived, never carried. What does NOT move is every
+    measured column. Fail-closed: no worktree, no PR.md, an unreadable or
+    empty one, or a stub record each leave the stored record's own columns
+    in place -- the read only ever ADDS what the lander wrote; it cannot
+    turn a finding into a pass.
+    """
+    from . import member_files
+    out = dict(result)
+    if not all(k in result for k in _COMPLETE):
+        return out
+    if worktree is None:
+        return out
+    try:
+        text = member_files.read_text(worktree, "scratch/PR.md", limit=1 << 20)
+    except OSError:
+        return out
+    answered = bool(text.strip())
+    nodes = [dict(n) for n in out.get("not_red") or []]
+    if answered:
+        reasons = not_red_reasons(worktree, [n.get("test") or "" for n in nodes])
+        for node in nodes:
+            node["reason"] = reasons.get(node.get("test") or "", "")
+    out["not_red"] = nodes
+    out["waived"] = []
+    out["findings"] = blocking_findings(out)
+    if answered:
+        waived(out, worktree)
+    # After the waivers, as ``run`` derives it: a record whose last finding
+    # was waived is clean (replayed on the real records: four waived records
+    # read ``ok: False`` with no finding left when this came first).
+    out["ok"] = not out["findings"]
+    return out
 
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -1144,141 +1204,6 @@ def write_result(worktree, result: dict) -> str:
     return RESULT_REL
 
 
-def not_red_reasons(worktree, nodes) -> dict[str, str]:
-    """The one-line reasons the lander wrote in ``scratch/PR.md``, by test id.
-
-    Item 2 allows a test that is green on the base only with a stated reason
-    (a pin of existing behaviour, say). The reason is read from the lander's
-    own pull-request text, through ``swarm.member_files`` -- the same walk every
-    other harness read of a member's worktree takes -- and it must NAME the
-    test: a blanket sentence about all new tests explains nothing about any
-    one of them.
-
-    A line qualifies when it contains the node id and, after it, a separator
-    and at least four characters of text. Nothing here judges whether the
-    reason is a good one; it records that the lander said something specific,
-    and puts it in front of the person reading the report.
-    """
-    from . import member_files
-    try:
-        text = member_files.read_text(worktree, "scratch/PR.md", limit=1 << 20)
-    except OSError:
-        return {}
-    got: dict[str, str] = {}
-    for node in nodes:
-        for line in text.splitlines():
-            at = line.find(node)
-            if at < 0:
-                continue
-            said = line[at + len(node):].lstrip(" \t:—-–,;")
-            if len(said.strip()) >= 4:
-                got[node] = " ".join(said.split())[:200]
-                break
-    return got
-
-
-def waived(result: dict, worktree) -> None:
-    """Drop the findings a person WAIVED in ``scratch/PR.md``, with their reason.
-
-    A finding is waived by a line that NAMES it and gives a reason after it --
-    the same shape :func:`not_red_reasons` reads for a test that is green on the
-    base, because it is the same act: a person decides something the gate cannot
-    measure, and says which one and why.
-
-    The name is the finding's own anchor: ``delfin/agent/sandbox.py:118`` for a
-    handler, the node id for a test, the shipped path for an evidence file. A
-    line naming it needs at least four characters of reason after the anchor;
-    a bare mention waives nothing. Nothing judges the reason -- it is recorded
-    in ``result["waived"]`` so the report shows what was waived and by what
-    sentence, and the person reading it can argue with that sentence.
-
-    This exists because ``blocking_findings`` used to PROMISE it ("a person may
-    waive it with a reason line in scratch/PR.md") when no code read such a
-    line: a promise a gate cannot keep is how a lander learns the gate's
-    sentences are decoration. Implemented here, or not promised at all.
-
-    ONLY the findings that make that promise can be waived: a shipped evidence
-    file and an added test that calls nothing changed (:func:`_waivable`). Every
-    other finding -- a failure only the merged tree has, a surviving security
-    mutant, shipped test-run configuration, a removed invariant suite, a class
-    NOT MEASURED -- stays, whatever PR.md says: the stage reads an empty
-    ``findings`` as clean, so a waiver that reached them let the bundle's own
-    prose clear them. And the anchor must be the finding's own, EXACTLY:
-    ``tests/test_x.py:5`` does not waive the finding at line 50.
-
-    ``ok`` is the caller's to set from what is left; this only moves lines.
-    """
-    offered = _waivable(result)
-    if not offered:
-        return
-    from . import member_files
-    try:
-        text = member_files.read_text(worktree, "scratch/PR.md", limit=1 << 20)
-    except OSError:
-        return
-    wavers: dict[str, str] = {}
-    for line in text.splitlines():
-        for anchor in _finding_anchors(line):
-            said = line[line.find(anchor) + len(anchor):].lstrip(" \t:—-–,;")
-            if len(said.strip()) >= 4:
-                wavers.setdefault(anchor, " ".join(said.split())[:200])
-    if not wavers:
-        return
-    kept: list[str] = []
-    for line in result.get("findings") or []:
-        hit = offered.get(line, "")
-        if hit and hit in wavers:
-            result.setdefault("waived", []).append(
-                {"finding": line, "anchor": hit, "reason": wavers[hit]})
-            continue
-        kept.append(line)
-    result["findings"] = kept
-
-
-def _waivable(result: dict) -> dict[str, str]:
-    """``{finding line: its anchor}`` for the findings a waiver may clear.
-
-    Composed by the same functions ``blocking_findings`` writes them with, so
-    the line a waiver matches is the line the lander was shown.
-    """
-    got = {_evidence_finding(f): f["file"]
-           for f in result.get("evidence_files") or []}
-    got.update({_untouched_finding(f): f"{f['file']}:{f['line']}"
-                for f in result.get("untouched_tests") or []})
-    return got
-
-
-def _evidence_finding(f: dict) -> str:
-    return (f"the bundle ships its own evidence ({f['file']}): "
-            + (f"read by {f['detail']}" if f.get("detail")
-               else "a result-shaped file the bundle writes, not the harness")
-            + "; a person may waive it with a reason line in scratch/PR.md")
-
-
-def _untouched_finding(f: dict) -> str:
-    return (f"{f['file']}:{f['line']} is an added test that calls into "
-            f"none of the changed product modules ({f['detail']}), so it "
-            f"measures code that is not in review; a person may waive it "
-            f"with a reason line in scratch/PR.md")
-
-
-#: The shapes a finding's anchor takes: ``path:line`` (a handler, a text rule,
-#: a machine read), a pytest node id, a shipped path. Deliberately narrow -- an
-#: anchor that matches everything would waive everything.
-_ANCHOR = re.compile(r"\b[\w./-]+\.(?:py|json|md|txt|ya?ml)(?::\d+)?"
-                     r"(?:::[A-Za-z_][\w.]*)?")
-
-
-def _finding_anchors(line: str) -> list[str]:
-    """Every anchor spelling a ``scratch/PR.md`` line could waive, in order."""
-    seen: list[str] = []
-    for m in _ANCHOR.finditer(line):
-        hit = m.group(0)
-        if hit not in seen:
-            seen.append(hit)
-    return seen
-
-
 def _head(wt) -> str:
     """The commit the measurement is about: the bundle's HEAD, or ""."""
     try:
@@ -1869,8 +1794,9 @@ def blocking_findings(result: dict) -> list[str]:
     # second copy of a mechanism -- the commonest rework reason (2026-12-07).
     for c in result.get("prior_art_unexplained") or []:
         out.append(f"possible duplicate: new {c['new']} resembles existing "
-                   f"{c['existing']} ({c['why']}); name it under '## Prior art' "
-                   f"in scratch/PR.md with why it is not reused")
+                   f"{c['existing']} ({c['why']}); {c.get('blocked_because', '')}"
+                   f"{'; ' if c.get('blocked_because') else ''}name it under "
+                   f"'## Prior art' in scratch/PR.md with why it is not reused")
     if result.get("prior_art_error"):
         out.append(f"the prior-art search could not run: {result['prior_art_error']} "
                    f"-- NOT measured, not 'nothing resembles it'")
@@ -2114,7 +2040,15 @@ def run(wt, base: str = "origin/main", *, run: str = "", tid: str = "",
             text = member_files.read_text(wt, "scratch/PR.md", limit=1 << 20)
         except OSError:
             text = ""
-        result["prior_art_unexplained"] = pa.unexplained(result["prior_art"], text)
+        # The CI check's verdict; both allowlists read via git (a file can be a link).
+        try:
+            from delfin.agent.ci_prior_art import load_allowlist_at as at
+            allowed, main_rows = at(Path(wt), "HEAD"), at(Path(wt), base_sha)
+        except Exception as exc:
+            allowed, main_rows = {}, {}
+            result["prior_art_error"] = f"allowlist: {str(exc)[:200]}"
+        result["prior_art_unexplained"] = pa.land_gate_blocks(
+            result["prior_art"], text, allowed, main_rows)
     result["findings"] = blocking_findings(result)
     # A finding a person waived with a reason line in scratch/PR.md is not a
     # blocking finding. The waiver is READ, not promised (see :func:`waived`).

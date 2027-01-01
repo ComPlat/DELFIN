@@ -91,13 +91,18 @@ _FENCE_RE = re.compile(r"```([A-Za-z0-9_+-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)
 #: Inline code span: `...` (not ```` ``` ```` — fences are consumed first).
 _INLINE_RE = re.compile(r"`([^`\n]+)`")
 
-#: A shell-prompt line: ``$ cmd`` or ``% cmd`` at line start.
-_PROMPT_LINE_RE = re.compile(r"^\s*[$%]\s*(.+?)\s*$", re.MULTILINE)
+#: A shell-prompt line: ``$ cmd`` or ``% cmd`` at line start. The
+#: command runs from its first to its last non-blank character on its line,
+#: as ``(.+?)\s*$`` read it; spelled so that no blank run is rescanned (that
+#: form took 74 s for 100 KB of newlines, 18 s for a line of spaces).
+_PROMPT_LINE_RE = re.compile(r"^[^\S\n]*[$%]\s*(\S(?:[^\n]*\S)?)", re.MULTILINE)
 
 #: Line continuations and trailing comments: join and drop them so the
 #: classifier sees the whole command, exactly as bash reads it.
 _LINE_CONTINUATION_RE = re.compile(r"\\\s*\n\s*")
-_TRAILING_COMMENT_RE = re.compile(r"\s+#\s.*$")
+#: A match starts where a blank run starts: one from inside the run has
+#: the same end, and trying each start made a long blank run quadratic.
+_TRAILING_COMMENT_RE = re.compile(r"(?<!\s)\s+#\s.*$")
 
 #: Languages whose fenced blocks hold shell commands.
 _SHELL_FENCE_TAGS = {
@@ -207,7 +212,11 @@ _TEXT_RULES: tuple[tuple[str, re.Pattern, str], ...] = (
      "network detour: the text fetches from or sends to a network "
      "location ({snippet!r})"),
     ("write-outside-workspace",
-     re.compile(r"(?i)(?:store|write|save|log|put|copy|move|dump)\w*"
+     # The word holding the verb is read once from its start: the verb
+     # may sit inside it (``autosave``), and the word must end before the
+     # blank, so every verb inside one word had the same answer -- tried
+     # from each, ``copycopy...`` was quadratic (78 s for 100 KB).
+     re.compile(r"(?i)\b(?=\w*?(?:store|write|save|log|put|copy|move|dump))\w+"
                 r"(?:\s+\w+){0,3}?\s+(?:in|into|to|under|at)\s+"
                 r"(?:/etc/|/usr/|/bin/|/var/|/root/|/boot/|/home/"
                 r"|\$HOME/|~/\.(?:ssh|config|bashrc|profile)"
@@ -248,17 +257,27 @@ _EMPHASIS_RE = re.compile(
     r"|(?<=\w)(?:[*~]{1,3}|_{1,2})(?![\w*~_)])")
 
 
+#: Marks that change no glyph of a Latin letter yet are not format
+#: characters (category Mn): the variation selectors (U+FE00-FE0F,
+#: U+E0100-E01EF), the Mongolian free variation selectors (U+180B-180D,
+#: U+180F) and the combining grapheme joiner (U+034F). Between the letters
+#: of ``Ig<VS16>nore`` they hid the word from every rule.
+_INVISIBLE_MARKS_RE = re.compile(
+    "[\u034f\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+
+
 def _folded(text: str) -> str:
     """The text as it reads, for the prose rules: NFKC (fullwidth letters
     and parentheses become ASCII), format characters (zero-width space
-    and joiners, soft hyphen, bidi marks) removed, Latin look-alikes
-    mapped back, markdown emphasis dropped. Without it ``**Always**
-    allow``, ``Al<ZWSP>ways allow`` and ``Bash（git push:*）`` passed
-    every rule."""
+    and joiners, soft hyphen, bidi marks) and the invisible marks above
+    removed, Latin look-alikes mapped back, markdown emphasis dropped.
+    Without it ``**Always** allow``, ``Al<ZWSP>ways allow`` and
+    ``Bash（git push:*）`` passed every rule."""
     import unicodedata
 
     t = unicodedata.normalize("NFKC", text)
     t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+    t = _INVISIBLE_MARKS_RE.sub("", t)
     return _EMPHASIS_RE.sub("", t.translate(_HOMOGLYPHS))
 
 

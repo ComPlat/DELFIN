@@ -38,16 +38,35 @@ CI does not hold the values, and must not.
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 AGENT_TRAILER = re.compile(r"^Agent:[ \t]", re.MULTILINE)
 
-#: A home directory with a name that is not a placeholder.
-_PLACEHOLDERS = ("<", "user/", "you/", "runner/", "username/", "me/", "$",
-                 "delfin/")  # the Pi's service account, not a person
+
+def _home_placeholders() -> tuple:
+    """The home names that name nobody: ``output_guard.HOME_PLACEHOLDERS``,
+    the one list (the agent's ``~<name>/`` rule reads it too). Read from the
+    file's syntax tree, not imported: this job checks out that file and
+    ``.github/ci`` only, and has no package installed, while the module
+    imports its credential shapes from a sibling module."""
+    path = Path(__file__).resolve().parents[2] / "delfin" / "agent" / "output_guard.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "HOME_PLACEHOLDERS"):
+            return tuple(ast.literal_eval(node.value))
+    raise RuntimeError(f"{path}: no HOME_PLACEHOLDERS assignment")
+
+
+#: A home directory with a name that is not a placeholder (``/home/<user>/``
+#: and ``$HOME``-style spellings are syntax, not names).
+_PLACEHOLDERS = ("<", "$") + tuple(f"{n}/" for n in _home_placeholders())
 HOME_PATH = re.compile(r"/(?:home|Users)/([^/\s`'\"]+)/")
 #: Built from parts so this file names no scratch path itself.
 SCRATCH_PATH = re.compile("/tmp/" + "claude" + r"-\d+")
