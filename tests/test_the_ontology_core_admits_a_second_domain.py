@@ -122,10 +122,10 @@ def test_the_registry_refuses_a_second_base_for_one_dimension():
     from delfin.ontology.core.units import UnitDef, UnitError
 
     reg = Registry("materials")
-    reg.register_unit(UnitDef("eV-per-cell", "energy_per_cell", 1.0, base=True,
+    reg.register_unit(UnitDef("eV/cell", "energy_per_cell", 1.0, base=True,
                               derivation="the base"))
     with pytest.raises(UnitError):
-        reg.register_unit(UnitDef("meV-per-cell", "energy_per_cell", 1.0,
+        reg.register_unit(UnitDef("meV/cell", "energy_per_cell", 1.0,
                                   base=True, derivation="a second base"))
 
 

@@ -1,11 +1,11 @@
 """The chemistry pack's unit vocabulary, declared to the core's one table.
 
 The core registers SI bases only (``J``, ``J/mol``, ``m``, ``s``, ``s-1``,
-``K``, ``mol``, ``kg``, ``g``, ``Pa``, ``V``, ``A``, ``W``, ``C m``, ``1``).
+``K``, ``mol``, ``kg``, ``g``, ``Pa``, ``V``, ``A``, ``W``, ``C.m``, ``1``).
 Everything a chemist writes instead of those is declared HERE, through
 :func:`delfin.ontology.core.units.register_unit` -- the same public call a
 materials or biology pack would use for ``GPa``, ``eV/atom``, ``Da`` or
-``mM``. That ``[Eh]``, ``kcal/mol``, ``cm-1``, ``Ang`` and ``D`` arrive this
+``mM``. That ``[Eh]``, ``kcal/mol``, ``cm-1``, ``Ao`` and ``D`` arrive this
 way and not from core is the whole point of item 1 of the rework, and
 ``tests/test_the_ontology_core_names_no_domain_vocabulary.py`` reads core's
 source to keep it that way.
@@ -76,9 +76,13 @@ DEBYE_C_M = 1e-21 / SPEED_OF_LIGHT_M_S
 #: base precedes the units derived from it.
 CHEMISTRY_UNITS = (
     # ---- molar energy (base: J/mol, registered by core) -------------------
+    # UCUM does not define an atom for the hartree, so the code keeps its
+    # brackets and is declared under DELFIN's own vocabulary -- the grammar
+    # check of the core judges only codes labelled UCUM.
     UnitDef("[Eh]", "molar_energy", HARTREE_MOLAR_J,
-            derivation="delfin.common.units.HARTREE_TO_KJ_MOL (CODATA 2018), "
-                       "in J/mol"),
+            vocabulary="DELFIN",
+            derivation="the hartree (Eh), delfin.common.units."
+                       "HARTREE_TO_KJ_MOL (CODATA 2018), in J/mol"),
     UnitDef("eV", "molar_energy", EV_MOLAR_J,
             derivation="[Eh] / delfin.common.units.HARTREE_TO_EV "
                        "(CODATA 2018); equal to e * N_A"),
@@ -89,13 +93,15 @@ CHEMISTRY_UNITS = (
                        "calorie (exact), per mole"),
     UnitDef("cm-1", "molar_energy", WAVENUMBER_MOLAR_J,
             derivation="h * c * (100 m^-1) times N_A"),
-    # ---- length (base: m, registered by core) -----------------------------
-    UnitDef("Ang", "length", 1e-10, derivation="Angstrom = 1e-10 m"),
-    # ---- electric dipole moment (base: C m, registered by core) -----------
+    # UCUM v2 writes the angstrom as "Ao"; the old code "Ang" stays as an
+    # alias below so stored records keep resolving.
+    UnitDef("Ao", "length", 1e-10, derivation="the angstrom (UCUM code Ao) "
+                                              "= 1e-10 m"),
+    # ---- electric dipole moment (base: C.m, registered by core) -----------
     UnitDef("D", "electric_dipole_moment", DEBYE_C_M,
             derivation="Debye = 1e-18 statC cm = 3.335640952e-30 C m "
                        "= 1e-21 / c, c in m/s"),
-    # ---- first hyperpolarisability (base: C^3 m^3 J-2) --------------------
+    # ---- first hyperpolarisability (base: C3.m3.J-2) -----------------------
     # The SI product is the code, and it is the only code: a bare ``a.u.``
     # would say "atomic units" without saying which ones, and the atomic unit
     # of a length, an energy and a beta are three different units. A result
@@ -103,7 +109,9 @@ CHEMISTRY_UNITS = (
     # 3.2064e-53 C^3 m^3 J^-2) carries it as a CONDITION, the same way the
     # esu form does. No factor for it is stated here: no adapter converts a
     # beta yet, and a constant nothing reads is a number nobody checks.
-    UnitDef("C^3 m^3 J-2", "first_hyperpolarizability", 1.0, base=True,
+    # UCUM writes exponents without a caret and products with ".", so the
+    # code is "C3.m3.J-2"; the old "C^3 m^3 J-2" stays as an alias below.
+    UnitDef("C3.m3.J-2", "first_hyperpolarizability", 1.0, base=True,
             derivation="the SI product of charge^3, length^3 and energy^-2"),
 )
 
@@ -121,8 +129,12 @@ CHEMISTRY_ALIASES = (
     ("kcal mol-1", "kcal/mol"), ("kcal/mol-1", "kcal/mol"),
     ("cm^-1", "cm-1"), ("cm**-1", "cm-1"), ("cm\u207b\u00b9", "cm-1"),
     ("1/cm", "cm-1"), ("wavenumber", "cm-1"),
-    ("angstrom", "Ang"), ("angstroem", "Ang"), ("\u00c5", "Ang"),
+    ("angstrom", "Ao"), ("angstroem", "Ao"), ("\u00c5", "Ao"),
     ("debye", "D"),
+    # The codes registered before the UCUM correction, kept as aliases so a
+    # stored record that spells them still resolves (one lookup path, the
+    # core's canonical()).
+    ("Ang", "Ao"), ("C^3 m^3 J-2", "C3.m3.J-2"),
 )
 
 
