@@ -136,22 +136,29 @@ _FREQ_BLOCK = "VIBRATIONAL FREQUENCIES"
 _MODE_LINE = re.compile(r"^\s*\d+:\s*-?\d+\.\d+\s+cm\*\*-1")
 
 
+#: The start of a mode line, ``   6:`` -- a line cut in its middle keeps it.
+_MODE_START = re.compile(r"^\s*\d+\s*:")
+
+
 def _closed_list_end(text: str, at: int) -> int | None:
     """End of the frequency block that starts at ``at``, or ``None``.
 
-    The block is complete when its mode list is closed by a blank line;
-    it ends after that line.
+    The mode list is closed by the first whole line after it that is not
+    a mode line -- the blank line ORCA prints, or the next section. The
+    end of the text is no close (a cut at a line boundary), and neither is
+    a line without its newline or a broken mode line (a cut mid-line, with
+    text appended after it). The block ends after its last mode line.
     """
     pos = at
     in_list = False
     for line in text[at:].splitlines(keepends=True):
-        pos += len(line)
         if _MODE_LINE.match(line):
             in_list = True
         elif in_list:
-            if line.strip() == "" and line.endswith("\n"):
+            if line.endswith("\n") and not _MODE_START.match(line):
                 return pos
             return None
+        pos += len(line)
     return None
 
 
@@ -163,8 +170,8 @@ def last_frequency_block(text: str) -> str | None:
 
     ORCA 6.1.1 prints the header, a preamble (rule, blank, scaling factor,
     blank), the mode list ``0: ... cm**-1`` to ``3N-1: ...``, then two blank
-    lines and the ``NORMAL MODES`` table. The closing blank line is the
-    marker: a job killed during the print leaves the list unclosed, and its
+    lines and the ``NORMAL MODES`` table. The line that closes the list
+    is the marker: a job killed during the print leaves the list unclosed, and its
     tail holds only the modes printed so far (cut before mode 6, a saddle
     reads as a minimum). Such a block gives ``None``, as no block does: the
     count is unknown, never 0 (:func:`frequency_block_cut_off` tells the

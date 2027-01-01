@@ -20,6 +20,8 @@ _TERM = "ORCA TERMINATED NORMALLY\n"
 _ENERGY = "FINAL SINGLE POINT ENERGY     -1234.567890\n"
 _OPT = "GEOMETRY OPTIMIZATION CYCLE   12\nTHE OPTIMIZATION HAS CONVERGED\n"
 _FREQ = "VIBRATIONAL FREQUENCIES\n"
+#: a closed frequency list with real modes only: a minimum
+_FREQ_MIN = _FREQ + "   6:   250.00 cm**-1\n\n"
 
 
 def _spin_block(dev: float) -> str:
@@ -35,6 +37,7 @@ def _imag(*freqs) -> str:
     lines = [_FREQ]
     for i, f in enumerate(freqs, start=6):
         lines.append(f"   {i}:   {f:.2f} cm**-1   ***imaginary mode***\n")
+    lines.append("\n")          # ORCA closes the mode list with a blank line
     return "".join(lines)
 
 
@@ -50,7 +53,7 @@ def _codes(crits):
 
 def test_clean_minimum_is_all_ok(tmp_path):
     out = _write(tmp_path, "ok.out",
-                 _TERM + _ENERGY + _OPT + _FREQ + _spin_block(0.01))
+                 _TERM + _ENERGY + _OPT + _FREQ_MIN + _spin_block(0.01))
     crits = rc.critique_output(out)
     assert rc.worst_level(crits) == "ok"
     assert "no-imag" in _codes(crits)
@@ -79,7 +82,7 @@ def test_ts_needs_exactly_one_imaginary(tmp_path):
                  "OptTS\n" + _TERM + _ENERGY + _imag(-450.0))
     assert "ts-one-imag" in _codes(rc.critique_output(one))
 
-    none = _write(tmp_path, "ts0.out", "OptTS\n" + _TERM + _ENERGY + _FREQ)
+    none = _write(tmp_path, "ts0.out", "OptTS\n" + _TERM + _ENERGY + _FREQ_MIN)
     c0 = rc.critique_output(none)
     assert "ts-no-imag" in _codes(c0) and rc.worst_level(c0) == "warn"
 
@@ -119,7 +122,7 @@ def test_positive_energy_is_warn(tmp_path):
 
 
 def test_folder_report_and_never_raises(tmp_path):
-    _write(tmp_path, "a.out", _TERM + _ENERGY + _OPT + _FREQ)
+    _write(tmp_path, "a.out", _TERM + _ENERGY + _OPT + _FREQ_MIN)
     _write(tmp_path, "b.out", _imag(-300.0) + _TERM + _ENERGY)
     by_file = rc.critique_folder(tmp_path)
     assert set(by_file) == {"a.out", "b.out"}
@@ -157,7 +160,7 @@ def test_converged_opt_without_freq_is_a_warning(tmp_path):
 
 
 def test_opt_with_freq_scores_clean_again(tmp_path):
-    out = _write(tmp_path, "withfreq.out", _TERM + _ENERGY + _OPT + _FREQ)
+    out = _write(tmp_path, "withfreq.out", _TERM + _ENERGY + _OPT + _FREQ_MIN)
     crits = rc.critique_output(out)
     assert "opt-no-freq" not in _codes(crits)
 

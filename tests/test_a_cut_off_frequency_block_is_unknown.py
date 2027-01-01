@@ -68,8 +68,7 @@ CUT_IN_PREAMBLE = _upto(1893)
 #: fragment without its newline, not the blank line that closes the list
 CUT_IN_INDENT = _upto(1900, "     ")
 #: second block: cut mid-line (before ``cm**-1``), then a message a wrapper
-#: appended after the kill, set off by blank lines: the blank line after a
-#: broken line does not close the list
+#: appended after the kill: a broken mode line does not close the list
 CUT_THEN_MESSAGE = _upto(1900, "     6:    -520.08 cm\n\n"
                          "ORCA finished by error termination in Freq\n\n")
 #: second block: list closed, cut before the NORMAL MODES table

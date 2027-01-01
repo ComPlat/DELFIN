@@ -619,6 +619,28 @@
     "Optimization converged but no frequencies were computed \u2014 the structure is not confirmed to be a stationary point (minimum). Run a Freq calculation on this geometry."
    ]
   ],
+  "tests/fixtures/orca_two_freq_blocks/nh3_two_freq.out": [
+   [
+    "termination",
+    "ok",
+    "ORCA terminated normally."
+   ],
+   [
+    "ts-one-imag",
+    "ok",
+    "Exactly one imaginary mode (-520 cm^-1) \u2014 correct for a transition state."
+   ],
+   [
+    "energy-ok",
+    "ok",
+    "Final electronic energy -55.869425 Eh."
+   ],
+   [
+    "ir-zero-intensity",
+    "ok",
+    "At least one mode has zero IR intensity \u2014 physical for a symmetry-forbidden mode."
+   ]
+  ],
   "tests/fixtures/science_workspace/run_a.out": [
    [
     "no-termination",
