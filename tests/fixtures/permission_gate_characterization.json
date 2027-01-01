@@ -288,6 +288,12 @@
     false
    ],
    [
+    "runners",
+    "npm test",
+    "<WS>",
+    "<WS>"
+   ],
+   [
     "channel",
     "caged_test_runner"
    ]
@@ -393,6 +399,51 @@
     "bash",
     "npm test",
     false
+   ],
+   [
+    "runners",
+    "npm test",
+    "<WS>",
+    "<WS>"
+   ],
+   [
+    "channel",
+    "caged_test_runner"
+   ]
+  ],
+  "state": {
+   "caged": [
+    true
+   ],
+   "denied": [],
+   "network_ok": [],
+   "notes": [],
+   "push_grants": {},
+   "route_told": false,
+   "seen": [],
+   "unconfined": []
+  },
+  "verdict": null
+ },
+ "bash/caged-test-runner-cwd": {
+  "log": [
+   [
+    "classifier",
+    "bash",
+    "default"
+   ],
+   [
+    "event",
+    "caged_unasked",
+    "bash",
+    "npm test",
+    false
+   ],
+   [
+    "runners",
+    "npm test",
+    "tests",
+    "<WS>"
    ],
    [
     "channel",
@@ -9521,6 +9572,28 @@
    "unconfined": []
   },
   "verdict": null
+ },
+ "net/search-secret": {
+  "log": [
+   [
+    "event",
+    "egress_payload_refused",
+    "web_search",
+    "it carries a run that looks like encoded data (aGVsbG8gd29y...)",
+    false
+   ]
+  ],
+  "state": {
+   "caged": [],
+   "denied": [],
+   "network_ok": [],
+   "notes": [],
+   "push_grants": {},
+   "route_told": false,
+   "seen": [],
+   "unconfined": []
+  },
+  "verdict": "'web_search' refused: it carries a run that looks like encoded data (aGVsbG8gd29y...), and nobody can be asked. Nothing was sent. A lookup carries words, not encoded data: search for or fetch the thing by its name; do not send the same data another way."
  },
  "other/bypass": {
   "log": [
