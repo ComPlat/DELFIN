@@ -250,8 +250,10 @@ def _hook(sock_path):
     return {"VSCODE_IPC_HOOK_CLI": sock_path, "BROWSER": "/srv/browser.sh"}
 
 
-@pytest.mark.skipif(not hasattr(socket, "SO_PEERCRED"), reason="no SO_PEERCRED")
 def test_a_listener_of_this_user_in_another_process_is_sent_the_url(tmp_path, started):
+    """Runs on every host: with SO_PEERCRED the kernel names the listener;
+    without it (macOS) tmp_path is this user's and writable by no one else,
+    so the private-directory rule admits it too."""
     sock_path, out = str(tmp_path / "ipc.sock"), str(tmp_path / "got")
     proc = _peer_listener(sock_path, out)
     url = f"http://localhost:8866/?token={TOKEN}"
@@ -264,13 +266,14 @@ def test_a_listener_of_this_user_in_another_process_is_sent_the_url(tmp_path, st
     assert started == [] and not (tmp_path / "p.html").exists()
 
 
-@pytest.mark.skipif(not hasattr(socket, "SO_PEERCRED"), reason="no SO_PEERCRED")
 def test_a_listener_of_another_user_behind_an_own_socket_file_gets_nothing(
         tmp_path, monkeypatch, started):
     """The socket file passes (owned by "this" user); only the peer
     credentials the kernel reports for the real listener differ. No second
     uid here, so this user is given another uid: the file check is told the
-    same uid, the real SO_PEERCRED answer still names the real one."""
+    same uid, the real SO_PEERCRED answer still names the real one. Without
+    SO_PEERCRED the directory is owned by the real uid, not "this" one, so
+    the page is used on every host."""
     sock_path, out = str(tmp_path / "ipc.sock"), str(tmp_path / "got")
     proc = _peer_listener(sock_path, out)
     other = os.getuid() + 1
@@ -337,11 +340,21 @@ def test_without_peer_credentials_a_private_directory_is_sent_the_url(
     assert started == [] and not (tmp_path / "p.html").exists()
 
 
-@pytest.mark.skipif(not _sys.platform.startswith("linux"), reason="abstract sockets are Linux")
 def test_an_abstract_socket_gets_nothing(tmp_path, started):
+    """A hook naming an abstract socket (Linux namespace) never gets the URL.
+    Where the host has no abstract namespace nothing listens, and the same
+    page must be used."""
     name = f"\0delfin-test-{os.getpid()}"
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(name)
+    try:
+        srv.bind(name)
+    except OSError:                 # no abstract namespace on this host
+        srv.close()
+        url = f"http://localhost:8866/?token={TOKEN}"
+        assert browser_open.open_url(url, tmp_path / "p.html", _hook(name)) is True
+        assert started and _no_token_in(started)
+        assert (tmp_path / "p.html").exists()
+        return
     srv.listen(1)
     srv.settimeout(0.5)
     url = f"http://localhost:8866/?token={TOKEN}"
