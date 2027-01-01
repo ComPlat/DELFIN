@@ -1,0 +1,42 @@
+!rks
+!pbe0
+!zora
+!zora-def2-svp
+!d4
+!rijcosx
+!sarc/j
+!tightscf
+!esd(isc)
+%maxcore 1000
+%pal
+    nprocs 4
+end
+
+%tddft
+    dosoc true
+    sroot 1
+    troot 1
+    trootssl 0
+    nroots 15
+    maxdim 10
+    maxiter 500
+    tda True
+end
+
+%ESD
+  ISCISHESS       "S1.hess"
+  ISCFSHESS       "T1.hess"
+  USEJ            TRUE
+  DOHT            TRUE
+  LINES           LORENTZ
+  LINEW           50
+  INLINEW         250
+  TEMP            298.15
+END
+
+* xyz 0 1
+Gd             0.0000000000000000             0.0000000000000000             0.0000000000000000  NewGTO "SARC-ZORA-TZVP" end
+Cl             2.5000000000000000             0.0000000000000000             0.0000000000000000
+Cl            -1.2500000000000000             2.1650000000000000             0.0000000000000000
+Cl            -1.2500000000000000            -2.1650000000000000             0.0000000000000000
+*
