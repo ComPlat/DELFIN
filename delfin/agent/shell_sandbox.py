@@ -547,7 +547,11 @@ def _landlock_argv(plain: list[str], perms, extra_write=(), *,
         argv += ["--tmpdir", _private_tmp_dir()]
     argv += ["--write", _private_tmp_dir(), "--strict",
              "1" if strict else "0", "--"]
-    return argv + plain
+    # A member writes objects only into its private store: Landlock cannot
+    # bind it over objects/, so git is pointed at it (swarm.member_objects).
+    from .swarm import member_objects as _mo
+    words = _mo.cage_env_words(git_roots, git_reach)
+    return argv + (["/usr/bin/env", *words] if words else []) + list(plain)
 
 
 _LANDLOCK_ANNOUNCED = False
