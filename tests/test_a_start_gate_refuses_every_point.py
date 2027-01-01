@@ -276,39 +276,45 @@ def test_load_limit_not_a_number_refuses(tmp):
         start_gate.check({}, cfg=cfg)
 
 
-# -- point 4: orphans (rc 6) ---------------------------------------------------------
+# -- point 4: orphans are REPORTED, never a refusal ------------------------------------
 
-def test_orphan_run_refuses_rc6(tmp, monkeypatch):
-    """THE run about to start is an orphan (run_orphans.classify says
-    'orphan'): rc 6.
+def test_a_run_the_report_calls_orphan_is_not_refused(tmp, monkeypatch):
+    """``run_orphans.classify`` answering 'orphan' does NOT refuse a start.
 
-    The orphan rule is consumed, not re-derived: this test stubs
-    ``run_orphans.classify`` to answer 'orphan', so the gate's consumption of
-    the rule is what is measured, not the rule itself. The run name is passed
-    because the rule judges the run being started.
+    The measured defect, with the numbers: on ``84231e0b6`` (no start gate at
+    all) ``test_a_stopped_member_stays_stopped.py`` passes 10 of 12; on this
+    bundle 10 of its tests failed with ``wave start exited 6`` /
+    ``ERROR: 1 orphan run(s): <run> (stopped, no final, nothing queued)`` --
+    ``comm -13 base.txt branch.txt`` over the three biggest wave-infrastructure
+    suites gives exactly those ten. Every one of them stops a member mid-test
+    and then starts the run again, which is what a person does to resume it.
+
+    ``run_orphans`` exists to REPORT: its module docstring records that
+    refusing 7 wave starts over the jam report calling a run orphan was the
+    defect PR #1655 fixed, and ``mcp_server`` is the only product consumer --
+    it prints ``classify(run)["verdict"]`` for a human. No code in main turns
+    that verdict into an exit code. A gate that does invents a refusal the
+    operator never asked for and breaks every resume.
+
+    So the verdict is information, not a refusal: this run starts.
     """
     from delfin.agent.swarm import run_orphans
     monkeypatch.setattr(run_orphans, "classify",
                         lambda run: {"verdict": "orphan", "why": "stopped, no final"})
     cfg = _cfg(tmp, start_gate_load_limit_per_core=0)
     v = start_gate.check({}, run="orphan-run", cfg=cfg)
-    assert v.rc == start_gate.RC_ORPHAN == 6
-    assert "orphan-run" in v.reason
+    assert v.rc != 6, (
+        f"the gate refused a start over the orphan report ({v.reason}); the "
+        f"report is information, the resume must not be refused")
 
 
 def test_an_unrelated_orphan_run_does_not_refuse_this_start(tmp, monkeypatch):
     """An orphan run that is NOT the one being started does not refuse it.
 
-    This is the measured defect the earlier version of the file above could
-    not see: the gate scanned every run under the waves root, so a stopped
-    run left behind by an unrelated test refused a start of a different run
-    -- two wave-infrastructure suites that call ``wave start`` twice on the
-    same root were refused rc 6 before reaching their own assertions. The
-    rule is about the run being started (the per-run reading ``mcp_server``
-    reports), so a run that is not this one never speaks here.
-
-    Red on the previous code for the reason it names: the old rule walked
-    ``wave.runs()`` and returned a refusal for ANY orphan it found.
+    Red on the earlier code for the reason it names: that rule walked
+    ``wave.runs()`` and returned a refusal for ANY orphan it found, so a
+    stopped run left behind by an unrelated test refused a start of a
+    different run.
     """
     from delfin.agent.swarm import run_orphans
     asked: list[str] = []
@@ -323,9 +329,32 @@ def test_an_unrelated_orphan_run_does_not_refuse_this_start(tmp, monkeypatch):
     cfg = _cfg(tmp, start_gate_load_limit_per_core=0)
     v = start_gate.check({}, run="new-run", cfg=cfg)
     assert v.rc != 6, f"an unrelated orphan refused this start: {v.reason}"
-    assert asked == ["new-run"], (
-        f"the rule judged runs it should not: {asked} -- it must ask only "
-        f"about the run being started")
+    # And a start consults the report not at all: the verdict is information
+    # for ``mcp_server``, so a start path that asked would be re-inventing the
+    # refusal PR #1655 removed. (The earlier version of this assertion demanded
+    # ``["new-run"]`` -- that pinned a rule the product no longer has.)
+    assert asked == [], (
+        f"a start consulted the orphan report {asked}: the verdict is "
+        f"information, not a start rule")
+
+
+def test_orphan_verdict_reports_and_never_raises(monkeypatch):
+    """``orphan_verdict`` answers a caller who asks, and reports rather than raises.
+
+    The report is not a gate: a run whose classification blows up is answered
+    as ``unreadable`` with the reason in ``why``, so a reader of the report
+    still gets an answer and no start is affected by it.
+    """
+    from delfin.agent.swarm import run_orphans
+
+    def boom(run: str) -> dict:
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(run_orphans, "classify", boom)
+    got = start_gate.orphan_verdict("r1")
+    assert got["verdict"] == "unreadable", got
+    assert "disk on fire" in got["why"], got
+    assert start_gate.orphan_verdict("")["verdict"] == "skipped"
 
 
 def test_no_orphans_passes(tmp, monkeypatch):

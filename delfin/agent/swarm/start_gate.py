@@ -11,8 +11,10 @@ members never read it): before any member is launched it refuses
    any older than ``jam_max_age_days`` (3) -- rc 2; a lane whose spec ``owner``
    is not the manager is judged by that owner's unfinished runs, at most
    ``owner_max`` (4) instead;
-4. orphan runs (``run_orphans``: the one place that rule lives, PR #1655) --
-   rc 6;
+4. orphan runs are NOT a refusal here. ``run_orphans`` reports a jam; its
+   own docstring records that refusing starts over that report was the defect
+   PR #1655 fixed, so :func:`orphan_verdict` answers a caller who asks and no
+   rule below it refuses on that verdict;
 5. a spec of kind ``swarm-ops`` while ``swarm_ops_share`` (1/4) or more of the
    running runs are ``swarm-ops`` -- rc 3;
 6. a path in the spec claimed by another session (claims register) -- rc 8;
@@ -27,8 +29,7 @@ anything is started. A ``--force`` needs a recorded person approval
 (point 1), because the light is the host's own reading, not the wave's.
 
 Every rule reads its input through the repo's existing helpers: the light
-through ``host_headroom.read`` (the watch's own reader), orphans through
-``run_orphans.classify``, the running runs through ``wave.runs`` /
+through ``host_headroom.read`` (the watch's own reader), the running runs through ``wave.runs`` /
 ``wave.live_members``, the lock through ``wave._flock``. The limits, the
 register paths and the quiet window are settings under ``agent.swarm``
 (:data:`DEFAULTS`), documented there; nothing here names a machine, a home
@@ -95,7 +96,6 @@ DEFAULTS = {
 RC_LIGHT = 10
 RC_LOAD = 9
 RC_JAM = 2
-RC_ORPHAN = 6
 RC_SWARM_OPS = 3
 RC_CLAIM = 8
 RC_RULES = 4
@@ -268,33 +268,32 @@ def _jam_refusal(cfg: dict, spec: dict, now: float | None = None) -> str:
     return ""
 
 
-def _orphan_refusal(cfg: dict, run: str = "") -> str:
-    """Point 4: the run ABOUT TO START must not be an orphan -- through
-    ``run_orphans.classify``, the one place the orphan rule lives (PR
-    #1655). A run whose classification raises is NOT an orphan (no verdict
-    reached; ``run_orphans.main`` answers the same) -- but the failure is
-    named, fail closed: the gate refuses rather than wave through on an
-    error it cannot read.
+def orphan_verdict(run: str) -> dict:
+    """What :mod:`run_orphans` reports for RUN, for a caller that asks.
 
-    Only THIS run is judged, not every run under the waves root. ``classify``
-    is a report verb (``run_orphans.main`` prints one line per run under the
-    root and returns the count) and the jam/status readers call it per run --
-    ``mcp_server`` reports ``classify(run)["verdict"]`` for each run it lists.
-    Scanning the whole root here made an unrelated stopped run refuse this
-    start, which is not the rule: the gate decides whether THIS run may
-    start. A run that is not an orphan (``""``, or a name that cannot name a
-    directory) passes."""
+    This is INFORMATION, and deliberately not a refusal. ``run_orphans``
+    exists to report a jam: its module docstring records the measured defect
+    that 7 wave starts were refused (``wave_start.sh`` exit 6, "orphan runs")
+    because the jam report listed as ORPHAN runs whose members were merely
+    waiting -- the very bug PR #1655 fixed by giving the rule a home here.
+    The only product consumer is ``mcp_server``, which prints
+    ``classify(run)["verdict"]`` for a human to read.
+
+    A start gate that refused on this verdict re-invented that defect: a run
+    with a stopped member is exactly what a person resumes, so
+    ``test_a_stopped_member_stays_stopped.py`` lost 10 of its 12 tests to
+    ``wave start exited 6`` (measured against ``84231e0b6``, which has no
+    start gate and passes those 10). A verdict that cannot be read is
+    reported as such rather than raised: the report is not a gate.
+    """
     from . import run_orphans
     if not run:
-        return ""
+        return {"run": run, "verdict": "skipped", "why": "no run named"}
     try:
-        verdict = run_orphans.classify(run)
+        return run_orphans.classify(run)
     except Exception as exc:
-        raise GateError(f"the orphan rule cannot read run {run} "
-                        f"({type(exc).__name__}: {str(exc)[:160]})") from exc
-    if verdict.get("verdict") == "orphan":
-        return f"1 orphan run(s): {run} ({verdict.get('why', '')})"
-    return ""
+        return {"run": run, "verdict": "unreadable",
+                "why": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
 
 def _swarm_ops_refusal(cfg: dict, spec: dict) -> str:
@@ -417,7 +416,6 @@ def check(spec: dict, run: str = "", *, force_approval: dict | None = None,
         # they all run, in the script's order.
         for rc, why in (
             (RC_JAM, lambda: _jam_refusal(cfg, spec, now)),
-            (RC_ORPHAN, lambda: _orphan_refusal(cfg, run)),
             (RC_SWARM_OPS, lambda: _swarm_ops_refusal(cfg, spec)),
             (RC_CLAIM, lambda: _claim_refusal(cfg, spec, session)),
             (RC_RULES, lambda: _rules_refusal(cfg, spec)),
