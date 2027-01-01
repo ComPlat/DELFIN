@@ -49,6 +49,7 @@ from .registry import (
     get_oracle,
     get_selector,
 )
+from .screen import SCREENS, get_screen
 from .types import (
     BudgetExhausted,
     Candidate,
@@ -302,7 +303,7 @@ class RunConfig:
                  "parents_per_generation", "breed_retries", "seeds",
                  "work_root", "oracle_options", "mode", "archive_axes",
                  "archive_bins", "operators", "source_data",
-                 "forbidden", "protected", "gap_floor_ev")
+                 "forbidden", "protected", "gap_floor_ev", "screen")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
@@ -317,7 +318,8 @@ class RunConfig:
                  source_data: dict[str, str] | None = None,
                  forbidden: list[str] | None = None,
                  protected: list[str] | None = None,
-                 gap_floor_ev: float | None = None) -> None:
+                 gap_floor_ev: float | None = None,
+                 screen: str = "off") -> None:
         self.seed = int(seed)
         if self.seed < 0:
             # RDKit reads a negative embedding seed as "use randomness",
@@ -401,6 +403,17 @@ class RunConfig:
                     f"(got {gap_floor_ev}): a floor of zero or less refuses "
                     f"nothing, which is not a guard")
         self.gap_floor_ev = gap_floor_ev
+        # Which screen every PROPOSED product must pass before it is worth
+        # an oracle call (see delfin/chemdarwin/screen.py). Validated here,
+        # before anything is measured: a typo used to spend the budget and
+        # then fail in the first generation. "off" is the default, so every
+        # record written before this option keeps its bytes -- the screen
+        # section appears only where a screen was asked for.
+        if screen not in SCREENS:
+            raise ValueError(
+                f"unknown screen {screen!r}; the shipped screens are "
+                f"{', '.join(sorted(SCREENS))}")
+        self.screen = screen
         # Where an oracle that runs a binary writes its geometry and output.
         # The registry constructs a class with no arguments, so a registered
         # oracle that REQUIRES a destination cannot be built that way; the run
@@ -441,6 +454,7 @@ _REJECTION_CLASS_DOC = {
     "invalid_product": "raw products were returned, none a valid new "
                        "molecule",
     "duplicate": "the proposal is a molecule this run already scored",
+    "screened": "every product of the draw was refused by the screen",
     "children": "a valid new child kept for scoring",
     "describable_unselected": "a valid sibling the draw did not pick",
     "scored": "an oracle-measured candidate",
@@ -496,6 +510,11 @@ class Run:
         # the whole run instead of once per proposal.
         self.operators = {name: _resolve_operator(name, config)
                           for name in self.operator_names}
+        #: The screen every proposal must pass, built once per run. A
+        #: screen holds no counters (a shared one would carry a run into
+        #: the next record), so the per-rule tally lives here.
+        self.screen = get_screen(config.screen)
+        self.screened: dict[str, int] = {}
         self.population: list[Scored] = []
         self.generations: list[dict] = []
         self.failures: list[dict] = []
@@ -710,8 +729,23 @@ class Run:
                         "operator": name, "stage": "operator",
                         "reason": outcome.reason})
                 continue
-            pick = outcome.candidates[self.rng.randrange(
-                len(outcome.candidates))]
+            # The screen, before the draw and not after it: a product the
+            # screen refuses must not be able to win the draw and cost the
+            # generation its child while a valid sibling sat beside it.
+            # With the default screen ("off") this is one attribute read
+            # and the RNG sees exactly the candidates it saw before.
+            kept = outcome.candidates
+            if not self.screen.empty:
+                kept, refusals = self._screened(outcome.candidates)
+                if not kept:
+                    self.rejected_children += 1
+                    if self.archive is not None:
+                        self._count("screened")
+                    self.failures.append({
+                        "operator": name, "stage": "screen",
+                        "reason": refusals[0].text})
+                    continue
+            pick = kept[self.rng.randrange(len(kept))]
             if pick.smiles in known:
                 if self.archive is not None:
                     self._count("duplicate")
@@ -726,12 +760,12 @@ class Run:
                     # was new: this branch returned before counting them,
                     # so one known pick beside a novel sibling left that
                     # sibling's cell with no record of being reached.
-                    self._note_unselected(outcome.candidates, pick)
+                    self._note_unselected(kept, pick)
                 continue
             known.add(pick.smiles)
             if self.archive is not None:
                 self._count("children")
-                self._note_unselected(outcome.candidates, pick)
+                self._note_unselected(kept, pick)
             bred_from.setdefault(pick.smiles,
                                  [parent.smiles for parent in choice])
             # What this operator says it did to make this child. A source
@@ -745,6 +779,26 @@ class Run:
                     break
             children.append(pick)
         return (children, proposed, [p.smiles for p in parents], bred_from)
+
+    def _screened(self, candidates: list[Candidate]) -> tuple[
+            list[Candidate], list]:
+        """Split a proposal into what may be measured and why the rest may not.
+
+        Counting is here and not in the screen: a screen may be shared
+        between runs, so a rule that tallied anything would carry one run
+        into the record of the next.
+        """
+        kept: list[Candidate] = []
+        refusals: list = []
+        for candidate in candidates:
+            refusal = self.screen.refusal(candidate.smiles)
+            if refusal is None:
+                kept.append(candidate)
+                continue
+            refusals.append(refusal)
+            self.screened[refusal.rule] = (
+                self.screened.get(refusal.rule, 0) + 1)
+        return kept, refusals
 
     def _note_unselected(self, candidates: list[Candidate],
                          pick: Candidate) -> None:
@@ -957,6 +1011,21 @@ class Run:
             # reading the first "seed"-prefixed provenance it meets (a
             # descendant inherits that prefix, so the record named a child
             # as the run's seed).
+            # What the screen refused, per rule, and which rules were asked
+            # at all. Absent for a run that asked for no screen, so every
+            # record written before this option keeps its bytes; present
+            # with an empty count when a screen was asked for and refused
+            # nothing, which is the one case a reader must be able to tell
+            # apart from "nobody screened". The condition is the NAME the
+            # caller gave, not whether the screen holds rules: a registered
+            # screen with no rules was asked for, and reading the rule list
+            # made it indistinguishable from no screen at all.
+            **({"screen": {
+                "name": self.screen.name,
+                "rules": list(self.screen.rule_names),
+                "refused": {rule: self.screened[rule]
+                            for rule in sorted(self.screened)},
+            }} if self.config.screen != "off" else {}),
             "seeds": list(self.config.seeds),
             "population_size": len(self.population),
             "rejected_children": self.rejected_children,
@@ -975,7 +1044,7 @@ class Run:
         rc = dict(self.rejection_counts)
         draws = sum(rc.get(k, 0) for k in
                     ("children", "duplicate", "operator_empty",
-                     "invalid_product"))
+                     "invalid_product", "screened"))
         out.update({
             "mode": "archive",
             "proposal_counts": {"seeds_attempted": len(self.config.seeds),

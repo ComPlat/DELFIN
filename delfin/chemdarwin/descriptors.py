@@ -218,6 +218,46 @@ def _pi_graph(mol) -> dict[int, set[int]]:
     return adj
 
 
+def pi_system_sizes(mol) -> list[int]:
+    """Atoms per connected pi system of *mol*, largest first.
+
+    The pi definition is the one this module already uses (:func:`_is_pi`,
+    :func:`_pi_graph`): an atom is pi-connected when RDKit marks it aromatic
+    or it carries a double or triple bond. A bridge written with single
+    bonds is therefore not pi-connected however planar it is -- the
+    boron-nitrogen core of a multi-resonance emitter splits into its rings,
+    measured as three systems of six atoms (the two bridged rings and the
+    phenyl on boron) rather than one large one. Stated because a screen
+    reads this number as the question whether there is a chromophore here at
+    all (:class:`delfin.chemdarwin.screen.PiSystem`) and a bound above six
+    would refuse that core.
+
+    Args:
+        mol: a parsed, sanitised molecule. No conformer is needed and none
+            is built: this is graph work only.
+
+    Returns:
+        The component sizes, descending. Empty for a molecule with no pi
+        atom at all (an alkane, an alcohol).
+    """
+    adjacency = _pi_graph(mol)
+    seen: set[int] = set()
+    sizes: list[int] = []
+    for start in adjacency:
+        if start in seen:
+            continue
+        stack = [start]
+        component: set[int] = set()
+        while stack:
+            current = stack.pop()
+            if current in component:
+                continue
+            component.add(current)
+            stack.extend(adjacency[current] - component)
+        seen |= component
+        sizes.append(len(component))
+    return sorted(sizes, reverse=True)
+
 def _distances(adj: dict[int, set[int]], src: int) -> dict[int, int]:
     dist = {src: 0}
     queue: deque[int] = deque([src])

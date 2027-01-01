@@ -51,6 +51,7 @@ from .campaign import (
 from .descriptors import DEFAULT_SEED, backbone_twist, conjugated_span
 from .rules import load_pattern_file
 from .run import ARCHIVE_BINS_DEFAULT, Run, RunConfig, run_record
+from .screen import SCREENS
 from .space import (
     MAX_MOLECULES_DEFAULT,
     MODEL_PREFIX,
@@ -143,6 +144,21 @@ def build_parser() -> argparse.ArgumentParser:
                           "as the same geometry (default 0.5). It decides "
                           "how many conformers exist: measured on a "
                           "thiobarbituric acceptor, 2 at 0.5 and 5 at 0.1")
+    run.add_argument("--screen", default="off",
+                     choices=sorted(SCREENS),
+                     help="refuse a proposal that is not worth an oracle "
+                          "call before it is measured: 'sanity' checks "
+                          "elements, size, net charge, unpaired electrons "
+                          "and ring sizes (measured: it refuses none of "
+                          "the 17 published chromophores in the design "
+                          "document), 'chromophore' adds a pi system of "
+                          "at least one aromatic ring, 'push-pull' "
+                          "instead demands a measurable donor-acceptor "
+                          "path and refuses 11 of those 17, and "
+                          "'drug-like' adds the Lipinski/Veber window "
+                          "plus the PAINS and Brenk alert sets and "
+                          "refuses all 17 -- it is the comparison arm, "
+                          "not a recommendation. Default: off")
     run.add_argument("--seed", type=_seed_value, required=True,
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
@@ -542,6 +558,11 @@ def run_cli(argv: list[str]) -> int:
                                # run builds the guard around the measuring
                                # oracle (see run._guarded).
                                gap_floor_ev=args.gap_floor,
+                               # The screen on proposals, by name (see
+                               # delfin/chemdarwin/screen.py). "off" by
+                               # default, so a run that does not ask for
+                               # one measures exactly what it did before.
+                               screen=args.screen,
                                # Where an oracle that runs a binary writes.
                                # The run directory is the one the user asked
                                # for, so a measurement never lands in the
