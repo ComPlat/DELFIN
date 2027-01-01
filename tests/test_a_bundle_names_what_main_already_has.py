@@ -220,3 +220,261 @@ def test_a_search_that_cannot_run_is_a_finding(repo, monkeypatch):
     assert any("prior-art search could not run" in f for f in result["findings"]), \
         result["findings"]
     assert not result["ok"]
+
+
+def test_the_land_gate_gives_the_ci_verdict():
+    """One rule for both entry points (``prior_art.verdicts``). In CI
+    (``strict_names=False``) a private homonym (#1651's ``_doctor_repair``
+    against ``doctor_repair_plan``), a same-module sibling and an allowlisted
+    row do not block; a public cross-module match blocks until the
+    ``## Prior art`` section names it. At the land gate the first two block
+    too."""
+    def c(new, existing, name):
+        return {"new": new, "existing": existing, "existing_name": name, "why": "x"}
+    found = [c("delfin/a.py::_doctor_repair", "delfin/r.py:3 doctor_repair_plan",
+               "doctor_repair_plan"),
+             c("delfin/a.py::copy_rows", "delfin/a.py:9 move_rows", "move_rows"),
+             c("delfin/a.py::Cache", "delfin/b.py:1 Cache", "Cache"),
+             c("delfin/a.py::apply_plan", "delfin/cleanup.py:3 delete", "delete"),
+             c("delfin/a.py::push_rows", "delfin/c.py:5 send_rows", "send_rows")]
+    text, rows = "## Prior art\n- send_rows: different wire\n", {"Cache": "two caches on purpose"}
+    got = _prior_art().verdicts(found, text, rows, strict_names=False)
+    assert [k for k, _ in got] == ["private", "same-module", "allowed",
+                                   "unexplained", "explained"]
+    assert [x for _, x in got] == found
+    # The land gate (the default, strict): nobody reviews the bundle's names
+    # there, so a name the bundle chose is no answer -- only ``## Prior art``
+    # or a reviewed row is.
+    got = _prior_art().verdicts(found, text, rows)
+    assert [k for k, _ in got] == ["unexplained", "unexplained", "allowed",
+                                   "unexplained", "explained"]
+
+
+def test_a_private_copy_holds_the_landing(repo):
+    """The copy renamed to an underscore helper is INFO in CI, where a person
+    reviews the pull request; at the land gate the bundle chose that name
+    itself, so it is held until ``## Prior art`` names ``delete``."""
+    repo.advance_main("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    repo.change("delfin/sprawl.py", "def git(*a):\n    pass\n"
+                + _BUNDLE_APPLY.replace("def apply_plan", "def _apply_plan"))
+    repo.change("tests/test_sprawl.py",
+                "import delfin.sprawl as s\n\n\ndef test_it_imports():\n"
+                "    assert s._apply_plan\n")
+    repo.commit()
+    result = _duty(repo)
+    assert [c for c in result["prior_art"] if "_apply_plan" in c["new"]], result["prior_art"]
+    assert any(f.startswith("possible duplicate") and "_apply_plan" in f
+               for f in result["findings"]), result["findings"]
+    assert not result["ok"]
+    member_files.write_text(repo.wt, "scratch/PR.md",
+                            "## Prior art\n- cleanup.delete: kept; the plan file is new.\n",
+                            make_dirs=True)
+    assert not [f for f in _duty(repo)["findings"] if f.startswith("possible duplicate")]
+
+
+def test_a_copy_in_the_same_module_holds_the_landing(repo):
+    """A twin added next to the original is a note in CI; at the land gate the
+    bundle chose where to put it, so it is held like any other copy."""
+    import subprocess
+    repo.advance_main("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE)
+    subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo.wt, check=True,
+                   capture_output=True)
+    repo.change("delfin/cleanup.py", "def git(*a):\n    pass\n" + _MAIN_DELETE
+                + "\n" + _BUNDLE_APPLY)
+    repo.change("tests/test_sprawl.py",
+                "import delfin.cleanup as s\n\n\ndef test_it_imports():\n"
+                "    assert s.apply_plan\n")
+    repo.commit()
+    result = _duty(repo)
+    assert any(f.startswith("possible duplicate") and "cleanup.py::apply_plan" in f
+               for f in result["findings"]), result["findings"]
+    assert not result["ok"]
+
+
+def test_every_candidate_of_a_change_is_kept():
+    """Three same-module siblings (INFO) must not crowd out a fourth,
+    cross-module match that blocks: the change search keeps every one."""
+    pa = _prior_art()
+    body = '''(rows):
+    for r in rows:
+        r["state"] = "parked-for-review"
+        r["queue"] = "slow-lane-alpha"
+        r["owner"] = "the-night-shift"
+    return rows
+'''
+    base = {}
+    for path, name in [("delfin/a.py", "park_rows_one"), ("delfin/a.py", "park_rows_two"),
+                       ("delfin/a.py", "park_rows_three"), ("delfin/b.py", "park_rows_four")]:
+        for q, d in pa.definitions(path, f"def {name}{body}").items():
+            base[f"{path}::{q}"] = d
+    head = {k: v for k, v in base.items() if k.startswith("delfin/a.py")}
+    for q, d in pa.definitions("delfin/a.py", "def park_rows_new" + body).items():
+        head[f"delfin/a.py::{q}"] = d
+    found = pa.change_candidates(["delfin/a.py"], base, head)
+    assert len(found) == 4, found
+    assert any(c["existing_name"] == "park_rows_four" for c in found), found
+
+
+_ALLOW = ".github/ci/prior-art-allow.txt"
+_ROW = "delete\tthe plan file keeps its own undo log\n"
+
+
+def test_an_allow_row_the_bundle_adds_itself_holds_the_landing(repo):
+    """The checked party never supplies the answer: in CI a person reads a
+    new allowlist row in the pull request's diff, at the land gate nobody
+    does. The same copy with the bundle's own row for ``delete`` is held,
+    and the finding says why."""
+    _bundle_with_a_copy(repo)
+    repo.change(_ALLOW, _ROW)
+    repo.commit()
+    result = _duty(repo)
+    assert not result.get("prior_art_error"), result.get("prior_art_error")
+    hits = [f for f in result["findings"] if f.startswith("possible duplicate")]
+    assert any("apply_plan" in f and "allow row added by the bundle: needs the "
+               "operator's review" in f for f in hits), result["findings"]
+    assert not result["ok"]
+
+
+def test_an_allow_row_main_already_has_answers_it(repo):
+    """The control: the same row, reviewed onto main, allows the copy."""
+    repo.advance_main(_ALLOW, _ROW)
+    _bundle_with_a_copy(repo)
+    repo.change(_ALLOW, _ROW)
+    repo.commit()
+    result = _duty(repo)
+    assert result["prior_art"], "the candidate must still be recorded"
+    assert not [f for f in result["findings"] if f.startswith("possible duplicate")], \
+        result["findings"]
+    assert not result.get("prior_art_error"), result.get("prior_art_error")
+
+
+def test_a_changed_allow_row_is_the_bundle_s_own(repo):
+    """A row whose reason the bundle rewrote is not the row main reviewed."""
+    import subprocess
+    repo.advance_main(_ALLOW, _ROW)
+    # The bundle starts from the main that has the row, then rewrites it.
+    subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=repo.wt, check=True,
+                   capture_output=True)
+    _bundle_with_a_copy(repo)
+    repo.change(_ALLOW, "delete\tanything goes\n")
+    repo.commit()
+    hits = [f for f in _duty(repo)["findings"] if "allow row added by the bundle" in f]
+    assert hits
+
+
+def test_an_unreviewed_row_blocks_only_what_nothing_else_answers():
+    """A row the checked party supplied answers nothing; a private homonym and
+    a ``## Prior art`` answer still need no row."""
+    def c(new, name):
+        return {"new": new, "existing": f"delfin/r.py:3 {name}", "existing_name": name,
+                "why": "x"}
+    found = [c("delfin/a.py::copy_rows", "move_rows"), c("delfin/a.py::_copy", "send_rows"),
+             c("delfin/a.py::push_rows", "named_rows")]
+    rows = {"move_rows": "r", "send_rows": "r", "named_rows": "r"}
+    got = _prior_art().verdicts(found, "## Prior art\n- named_rows: no\n", rows,
+                                frozenset(rows), strict_names=False)
+    assert [k for k, _ in got] == ["unreviewed-allow", "private", "explained"]
+    got = _prior_art().verdicts(found, "## Prior art\n- named_rows: no\n", rows,
+                                frozenset(rows))
+    assert [k for k, _ in got] == ["unreviewed-allow", "unreviewed-allow", "explained"]
+    assert _prior_art().BLOCKING == {"unexplained", "unreviewed-allow"}
+
+
+def test_the_land_gate_reads_no_allow_file_through_a_link(repo, tmp_path):
+    """The bundle's rows are read from its commit, never from the worktree
+    file: a link there to a file of the operator's put that file's lines into
+    the gate's finding (the reader quotes a malformed row), and a FIFO there
+    would hang the duty."""
+    import os
+    _bundle_with_a_copy(repo)
+    outside = tmp_path / "operator-only.json"
+    outside.write_text('{"token": "sk-not-for-the-member"}\n')
+    target = os.path.join(repo.wt, _ALLOW)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    os.symlink(outside, target)
+    result = _duty(repo)
+    # The commit has no allow file: no row, no error, the link never read.
+    assert not result.get("prior_art_error"), result.get("prior_art_error")
+    assert "sk-not-for-the-member" not in repr(result)
+    assert any(f.startswith("possible duplicate") for f in result["findings"]), \
+        result["findings"]
+
+
+def test_main_s_rows_are_read_at_the_commit_or_refused(tmp_path):
+    """``load_allowlist_at``: absent at the revision is empty; a malformed
+    copy, an unknown revision and an allow path that is a directory are
+    refusals, never an empty list (an empty list would read as "nothing
+    reviewed", which here is strict, but a refusal must say it could not
+    read)."""
+    import subprocess
+    from delfin.agent.ci_prior_art import CheckError, load_allowlist_at
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(tmp_path), *a], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "x").write_text("x\n")
+    git("add", "x")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a")
+    assert load_allowlist_at(tmp_path, "HEAD") == {}
+    allow = tmp_path / _ALLOW
+    allow.parent.mkdir(parents=True)
+    allow.write_text(_ROW)
+    git("add", _ALLOW)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "b")
+    assert load_allowlist_at(tmp_path, "HEAD") == {"delete": "the plan file keeps its own undo log"}
+    assert load_allowlist_at(tmp_path, "HEAD~1") == {}
+    # The worktree copy is not what is read: the commit is.
+    allow.write_text("delete\tsomething else\n")
+    assert load_allowlist_at(tmp_path, "HEAD")["delete"].startswith("the plan file")
+    with pytest.raises(CheckError):
+        load_allowlist_at(tmp_path, "no-such-rev")
+    allow.write_text("delete-without-a-reason\n")
+    git("add", _ALLOW)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c")
+    with pytest.raises(CheckError):
+        load_allowlist_at(tmp_path, "HEAD")
+    git("rm", "-q", _ALLOW)
+    (tmp_path / _ALLOW).mkdir(parents=True)
+    (tmp_path / _ALLOW / "f").write_text(_ROW)
+    git("add", _ALLOW)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "d")
+    with pytest.raises(CheckError):
+        load_allowlist_at(tmp_path, "HEAD")
+
+
+def test_a_malformed_allow_list_on_main_holds_the_landing(repo):
+    """A list the gate cannot read answers nothing: the duty says the search
+    could not run, and the bundle is not ok."""
+    repo.advance_main(_ALLOW, "delete-without-a-reason\n")
+    _bundle_with_a_copy(repo)
+    result = _duty(repo)
+    assert "allowlist" in (result.get("prior_art_error") or ""), result.get("prior_art_error")
+    assert any("prior-art search could not run" in f for f in result["findings"])
+    assert not result["ok"]
+
+
+def test_an_allow_copy_git_cannot_show_is_a_refusal(tmp_path, monkeypatch):
+    """The file is listed at the revision but ``git show`` refuses it: that
+    is a refusal too, never the empty list."""
+    import subprocess
+    from delfin.agent import ci_prior_art, safe_git
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    allow = tmp_path / _ALLOW
+    allow.parent.mkdir(parents=True)
+    allow.write_text(_ROW)
+    subprocess.run(["git", "-C", str(tmp_path), "add", _ALLOW], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c",
+                    "user.email=t@t", "commit", "-qm", "a"], check=True)
+    real = safe_git.run
+
+    def refusing(args, cwd, **kw):
+        if args and args[0] == "show":
+            return subprocess.CompletedProcess(list(args), 128, "", "fatal: refused")
+        return real(args, cwd, **kw)
+
+    monkeypatch.setattr(ci_prior_art.safe_git, "run", refusing)
+    with pytest.raises(ci_prior_art.CheckError, match="cannot be read"):
+        ci_prior_art.load_allowlist_at(tmp_path, "HEAD")
