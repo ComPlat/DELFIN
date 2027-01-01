@@ -117,6 +117,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from delfin.weddell import _config
+from delfin.crystaltables import TableOverrideError, check_overrides
 
 # DATA root of the battery (reports/, results/ and the optional pools/ live below it); it
 # never holds code.  Set per run with ``--data-root``; ``main`` otherwise uses the parent
@@ -3502,6 +3503,9 @@ def _per_frame_metrics(xyz_block: str, smiles: str) -> Dict:
 
     Returns a dict of metric_name → number_of_violations  (0 = ok).
     """
+    # an installed embedded override is read before any detector runs: a
+    # malformed one raises here (slot + file), never a detector quietly None
+    check_overrides()
     metrics: Dict[str, float] = {}
 
     # --- nonbonded_vdw_check.py ---
@@ -3762,8 +3766,12 @@ def _per_frame_metrics(xyz_block: str, smiles: str) -> Dict:
                 _f = getattr(_m, _fn)
                 _r = _f(_syms, _P, smiles) if _needs_smi else _f(_syms, _P)
                 metrics[_key] = len(_r) if isinstance(_r, (list, tuple)) else None
+            except TableOverrideError:
+                raise                 # a broken override stops the run, never a silent None
             except Exception:
                 metrics[_key] = None
+    except TableOverrideError:
+        raise
     except Exception:
         for _key in _sk:
             metrics[_key] = None

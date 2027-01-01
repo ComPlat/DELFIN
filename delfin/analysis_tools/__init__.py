@@ -304,6 +304,22 @@ def get_xtb_python_version() -> str:
         return "installed"
 
 
+# ── tblite (GFN2/GFN1 in process) ─────────────────────────────────────
+
+def tblite_available() -> bool:
+    """Check if the tblite Python module is importable."""
+    return importlib.util.find_spec("tblite") is not None
+
+
+def get_tblite_version() -> str:
+    """Return the installed tblite version."""
+    try:
+        from importlib.metadata import version
+        return version("tblite")
+    except Exception:
+        return "installed"
+
+
 # ── summary ───────────────────────────────────────────────────────────
 
 def available_tools() -> list[str]:
@@ -329,6 +345,8 @@ def available_tools() -> list[str]:
         tools.append("packmol")
     if xtb_python_available():
         tools.append("xtb-python")
+    if tblite_available():
+        tools.append("tblite")
     return tools
 
 
@@ -356,6 +374,8 @@ def collect_analysis_summary() -> dict:
          "Packing molecules for MD simulation initial configurations"),
         ("xtb-python", xtb_python_available, get_xtb_python_version,
          "Python bindings for xTB (required by architector)"),
+        ("tblite", tblite_available, get_tblite_version,
+         "GFN2/GFN1-xTB in process: fast gradients for the viewer's live hand"),
     ]:
         ok = avail_fn()
         tools_info.append({

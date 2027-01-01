@@ -1,11 +1,13 @@
-"""Adversarial tests: OCCUPIER sequence-reference parsers and selection."""
-import pytest
+"""Adversarial tests: OCCUPIER sequence-reference parsers.
 
+The selection edge cases that lived here ran against OccupierSelector, a copy
+of the selection that nothing called; they now run against the live code in
+tests/test_the_occupier_report_says_why.py.
+"""
 from delfin.occupier import (
     _parse_dependency_indices,
     _resolve_primary_source,
 )
-from delfin.reporting.occupier_selection import OccupierSelector
 
 
 class TestResolvePrimarySource:
@@ -45,36 +47,3 @@ class TestParseDependencyIndices:
 
     def test_negative_ignored(self):
         assert _parse_dependency_indices("-1,2") == {2}
-
-
-class TestOccupierSelectorEdgeCases:
-    """Selection must not crash or misrank on degenerate inputs."""
-
-    def _sel(self, sequence, dev_cache=None, **cfg):
-        return OccupierSelector(
-            {"occupier_selection": "tolerance", **cfg},
-            sequence,
-            dev_cache or {},
-        )
-
-    def test_all_energies_none(self):
-        seq = [{"index": 1, "m": 3}, {"index": 2, "m": 5}]
-        assert self._sel(seq).select_candidates([None, None]) == (None, None)
-
-    def test_empty_sequence(self):
-        assert self._sel([]).select_candidates([]) == (None, None)
-
-    def test_picks_minimum_energy(self):
-        seq = [{"index": 1, "m": 3}, {"index": 2, "m": 5}]
-        idx, e = self._sel(seq).select_candidates([-10.0, -10.5])
-        assert idx == 2 and e == pytest.approx(-10.5)
-
-    def test_dev_max_filters_out_contaminated_candidate(self):
-        seq = [{"index": 1, "m": 3}, {"index": 2, "m": 5, "BS": "2,1"}]
-        dev = {1: 0.01, 2: 2.0}
-        # Without dev_max the contaminated lower energy wins; with dev_max=1.0
-        # it is excluded and FoB 1 is selected.
-        idx, _ = self._sel(seq, dev_cache=dev, dev_max=1.0).select_candidates(
-            [-10.5, -10.0]
-        )
-        assert idx == 1

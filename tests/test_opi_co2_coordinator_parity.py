@@ -56,9 +56,31 @@ from delfin.tools.co2_coordinator_opi import (  # noqa: E402
     write_co2_sp_opi_input,
 )
 
-# Patch the classic module's ORCA launch before importing its writers.
 import delfin.co2.CO2_Coordinator6 as classic  # noqa: E402
-classic.shutil.which = lambda *_a, **_k: None  # noqa: E731
+
+
+class _ShutilWithoutOrca:
+    """``shutil`` for the classic module only, with no ORCA to find.
+
+    ``classic.shutil`` IS the ``shutil`` module: assigning its ``which`` at
+    import replaced ``shutil.which`` for the whole session, so every later
+    test in the same process found no program at all (the MCP forwarder
+    test reported "the openssl program is missing").
+    """
+
+    def __getattr__(self, name):
+        import shutil
+        return getattr(shutil, name)
+
+    @staticmethod
+    def which(*_a, **_k):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _the_classic_writer_finds_no_orca(monkeypatch):
+    """The classic writers' ORCA launch is neutralised, for each test only."""
+    monkeypatch.setattr(classic, "shutil", _ShutilWithoutOrca())
 
 
 # A small metal-complex-like structure built from ideal geometry (never a

@@ -412,6 +412,10 @@ def test_a_check_that_raises_is_a_recorded_refusal_and_the_pass_goes_on(tmp_path
         raise RecursionError("maximum recursion depth exceeded")
 
     monkeypatch.setattr(pr_bot, "check", boom)
+    # The base as land() resolves it (refs/remotes/<base>): these tests are
+    # about what follows the resolution, so it answers one fixed commit.
+    monkeypatch.setattr(pr_bot, "_resolved_base",
+                        lambda *a, **k: {"sha": "0" * 40, "why": ""})
     results = pr_bot.land(["r1"], dry_run=True, log=lambda *a, **k: None)
     assert results and results[0]["outcome"] == "refused"
     assert "did not finish" in results[0]["why"] and "RecursionError" in results[0]["why"]

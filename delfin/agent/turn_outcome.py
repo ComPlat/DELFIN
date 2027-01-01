@@ -49,6 +49,8 @@ __all__ = [
     "LOCAL_REASON_CODES", "APPROVABLE_REASON_CODES",
     "PERMISSION_REQUEST_KEYS", "PERMISSION_DENIED_KEYS", "TurnObserver",
     "denied", "requested", "file_changed", "classify",
+    "ENGINE_STOP_WHY", "RESUMABLE_ENGINE_STOPS", "record_stop",
+    "stop_error_of", "engine_stop_of",
 ]
 
 #: Bumped when a key changes meaning or disappears; adding a key is not a
@@ -359,6 +361,85 @@ def classify(*, error: str, engine_stop_reason: str,
     return "done"
 
 
+#: Engine stops that ``classify`` folds to "error" although nothing raised:
+#: the engine ended the turn on purpose and said why only in a notice. Their
+#: ``error`` was "", so every reader of the ``chat -p`` result -- the swarm's
+#: final guard ("ended error: not final until a person ... decides"), the
+#: mass-failure alarm, a person -- saw an error with no reason (measured
+#: 2026-12-27..29: 33 member logs). :func:`record_stop` words it as
+#: ``"<stop>: <why>"``; the headless result reports it in ``error``;
+#: ``stop_reason`` and the key set are unchanged. ``_run_once``'s own dict
+#: keeps ``error`` "" on purpose: its callers (continuations, the job wait,
+#: the benchmark's scoring) read a non-empty error as a raised turn.
+ENGINE_STOP_WHY: dict[str, str] = {
+    "max_context": "the request exceeded the model's context window",
+    "no_progress_loop": ("the same tool call returned the same data five "
+                         "rounds in a row"),
+    "consecutive_identical_errors": ("the same tool call failed the same way "
+                                     "several rounds in a row"),
+    "error": "the engine ended the turn on an error it did not name",
+    "stopped": "the turn was stopped",
+}
+
+#: Words that mark a stop's OWN notice; the newest notice carrying them says
+#: more than the fixed text (the identical-errors abort names its last error).
+_STOP_NOTICE_MARK: dict[str, str] = {
+    "max_context": "context window",
+    "consecutive_identical_errors": "identical errors",
+}
+
+#: The clean engine stops a supervisor may resume once with a note: the
+#: engine, not a person or the endpoint, ended the turn.
+RESUMABLE_ENGINE_STOPS: frozenset[str] = frozenset({
+    "max_context", "no_progress_loop", "consecutive_identical_errors"})
+
+_STOP_ERROR_MAX = 160
+
+
+def stop_text(engine_stop_reason: str, error: str = "",
+              notices: Iterable[str] = ()) -> str:
+    """``"<stop>: <why>"`` (at most 160 chars) for a stop in
+    :data:`ENGINE_STOP_WHY` that :func:`classify` folds to "error" while
+    ``error`` is empty; "" otherwise. ``why`` is the newest of ``notices``
+    carrying the stop's mark, else the fixed text."""
+    stop = str(engine_stop_reason or "")
+    why = ENGINE_STOP_WHY.get(stop)
+    if error or why is None or _ENGINE_STOP.get(stop) != "error":
+        return ""
+    mark = _STOP_NOTICE_MARK.get(stop)
+    for text in reversed(list(notices or ())):
+        if mark and mark in str(text or ""):
+            why = str(text)
+            break
+    why = " ".join(why.split()).lstrip("\u26a0\ufe0f ")
+    return f"{stop}: {why}"[:_STOP_ERROR_MAX]
+
+
+def record_stop(engine: Any, engine_stop_reason: str, error: str = "",
+                notices: Iterable[str] = ()) -> None:
+    """Carry the turn's raw engine stop (``_turn_stop_reason_raw``) and its
+    :func:`stop_text` (``_turn_stop_error``) on ``engine``."""
+    for name, value in (("_turn_stop_reason_raw", str(engine_stop_reason or "")),
+                        ("_turn_stop_error",
+                         stop_text(engine_stop_reason, error, notices))):
+        try:
+            setattr(engine, name, value)
+        except (AttributeError, TypeError):
+            pass
+
+
+def stop_error_of(engine: Any) -> str:
+    """What :func:`record_stop` left on ``engine`` for the last turn, or ""."""
+    return str(getattr(engine, "_turn_stop_error", "") or "")
+
+
+def engine_stop_of(error: str) -> str:
+    """The resumable engine stop a result's ``error`` names (as
+    :func:`record_stop` wrote it), or ""."""
+    head = str(error or "").split(":", 1)[0].strip()
+    return head if head in RESUMABLE_ENGINE_STOPS else ""
+
+
 class TurnObserver:
     """Collect one turn's gate decisions; optionally stream them.
 
@@ -379,6 +460,7 @@ class TurnObserver:
         self._files: list[str] = []
         self._denied_since_tool_use = False
         self._current_tool = ""
+        self.notices: list[str] = []
 
     # -- lifetime --------------------------------------------------------
     def __enter__(self) -> "TurnObserver":
@@ -392,6 +474,13 @@ class TurnObserver:
                 _OBSERVERS.remove(self)
 
     # -- what the turn reports ------------------------------------------
+    def saw_notice(self, text: str) -> None:
+        """Harness speech of this turn; the newest few are kept for
+        :func:`record_stop`."""
+        if text:
+            with self._lock:
+                self.notices = [*self.notices[-7:], str(text)]
+
     def saw_tool_use(self, name: str = "") -> None:
         """A new tool call started; earlier refusals were not the last.
 

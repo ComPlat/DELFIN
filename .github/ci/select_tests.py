@@ -17,8 +17,10 @@ Output
          "seconds": float, "suite_seconds": float}
 
     ``files`` are the test files to run (``mode == "selected"``); ``active``
-    is how many of the N shards carry them (1..N): shards M+1..N have
-    nothing to run and say so (``ci_shards.py idle``). In full mode
+    is how many of the N shards carry them (1..N): the fewest whose
+    slowest planned shard fits ``SHARD_TARGET_SECONDS``, never more than
+    ``MAX_ACTIVE``; shards M+1..N have nothing to run and say so
+    (``ci_shards.py idle``). In full mode
     ``files`` is empty, ``active`` is N and the shards run the suite as on
     main.
 
@@ -55,6 +57,10 @@ Semantics
     other that way. This is the selection's one stated blind spot; the
     full run on main after the merge covers it.
 
+    A changed ``PACKAGING_FILES`` file (MANIFEST.in), or a pyproject.toml
+    changed only in its package-data tables, is reached by the Python files
+    that name it and by the tests that build a distribution.
+
     A non-Python file is reached by the Python files whose string literals
     name it: its path, a path suffix, its basename or the name of a
     directory above it (``tests`` and ``delfin`` excepted); a data file
@@ -63,10 +69,14 @@ Semantics
     Full suite instead, whenever the selection cannot be trusted:
 
     - a changed path matches ``FULL_SUITE_PATTERNS`` (conftest.py, the
-      build and dependency files, .github/, tests/support/);
+      build and dependency files, the workflow that runs the suite and
+      .github/ci/), or is a .github/ file that workflow names;
     - a changed file is executed when a conftest.py loads, or a changed
       non-Python file is named by one (every test loads it);
     - a changed non-Python file no Python file names;
+    - a changed path that is gone from HEAD's tree (deleted, or the old
+      side of a rename): HEAD's graph has no node for it, so the tests
+      that used it cannot be found;
     - the selection would carry ``FULL_ABOVE`` or more of the suite's
       measured seconds anyway;
     - any error while selecting (the command writes a full verdict and
@@ -89,7 +99,6 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
-import math
 import os
 import re
 import subprocess
@@ -102,27 +111,68 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import ci_shards  # noqa: E402
 
+#: The workflow whose shards run the suite: a change to it, or to a file
+#: it names (a reusable workflow, a script), runs the whole suite.
+SUITE_WORKFLOW = ".github/workflows/ci.yml"
+
 #: A changed path matching one of these runs the whole suite (fnmatch on
 #: the repository-relative path; ``*`` crosses ``/``).
+#:
+#: Not here since 2026-12-24 (replayed over 180 pull-request heads, every
+#: test that failed on them still selected; the pull request that narrowed
+#: them has the table): MANIFEST.in and package-data-only pyproject.toml
+#: changes (``PACKAGING_FILES``), a .github/ file other than the workflow
+#: that runs the suite, its files and .github/ci/, and tests/support/.
+#: They are mapped like any other file; a file nothing names still runs
+#: everything.
 FULL_SUITE_PATTERNS = (
     ("conftest.py", "a conftest.py changed"),
     ("*/conftest.py", "a conftest.py changed"),
-    (".github/*", "the CI definition or its tools changed"),
+    (SUITE_WORKFLOW, "the workflow that runs the suite changed"),
+    (".github/ci/*", "the CI tools that run the suite changed"),
+    (".github/actions/*", "a local action changed"),
     ("pyproject.toml", "the build or dependency definition changed"),
     ("setup.py", "the build or dependency definition changed"),
     ("setup.cfg", "the build or dependency definition changed"),
-    ("MANIFEST.in", "the build or dependency definition changed"),
     ("pytest.ini", "the pytest configuration changed"),
     ("tox.ini", "the pytest configuration changed"),
     ("*requirements*.txt", "a requirements or constraints file changed"),
     ("*constraints*.txt", "a requirements or constraints file changed"),
     ("*.lock", "a lock file changed"),
     ("env/*", "the reference environment changed"),
-    ("tests/support/*", "the shared test support changed"),
 )
+
+#: Files that decide only what a built distribution carries. The suite
+#: runs on an editable install, which imports from the checkout whatever
+#: they say, so a change reaches the tests that name the file and the
+#: tests that build a distribution (``DIST_BUILD``), not the rest.
+PACKAGING_FILES = frozenset({"MANIFEST.in"})
+#: pyproject.toml tables of the same kind: a change confined to them (and
+#: to comments) is mapped like MANIFEST.in, any other change runs
+#: everything (``packaging_only_change``).
+PACKAGING_TABLES = ("package-data", "exclude-package-data")
+DIST_BUILD = re.compile(r"""sdist|bdist_wheel|build_meta|egg_info|"""
+                        r"""["']wheel["']|-m build\b|["']-m["'],\s*["']build["']""")
 
 #: A selection carrying this share of the suite's seconds runs the suite.
 FULL_ABOVE = 0.6
+
+#: The planned seconds of tests one shard of a selection may carry. 20 min:
+#: a selected shard spends about 4 min more on checkout, install and
+#: collection (#1706, 2026-12-31: 31.3 min wall for 27.3 min of tests), so
+#: the slowest shard stays near 24 min of wall time against the job's
+#: 40-minute limit, the 1.3x margin for a slow runner included. The rule it
+#: replaced (one full-run shard's share of the suite per active shard) put
+#: #1706's 1788 files on 3 shards at 29-33 min of tests each, and one was
+#: cancelled at the limit.
+SHARD_TARGET_SECONDS = 1200.0
+
+#: The most shards a selection is spread over. Not more: the organisation
+#: shares 20 runners. Not fewer: a selection just under ``FULL_ABOVE`` of the
+#: measured suite (10016 s on 2026-12-31) carries about 6010 s, which needs
+#: six shards at ``SHARD_TARGET_SECONDS``; anything heavier runs the full
+#: suite on every shard of the matrix.
+MAX_ACTIVE = 6
 
 #: Directory names too general to count as naming the files below them.
 GENERIC_DIRS = frozenset({"tests", "delfin", ""})
@@ -430,18 +480,42 @@ def _full(reason: str, **extra) -> dict:
     return {"mode": "full", "reason": reason, "files": [], **extra}
 
 
+def active_shards(chosen: list[str], durations: dict[str, float],
+                  shards: int) -> int:
+    """How many shards carry the ``chosen`` files: the fewest k whose plan
+    (``ci_shards.plan``, weighted as the shards weight it) leaves no shard
+    above ``SHARD_TARGET_SECONDS``; ``min(shards, MAX_ACTIVE)`` when none
+    does. Never more shards than files, and at least one."""
+    cap = max(1, min(shards, MAX_ACTIVE, len(chosen) or 1))
+    default = ci_shards.unmeasured_weight(chosen, durations)
+    for k in range(1, cap):
+        assignment = ci_shards.plan(chosen, durations, k)
+        load = [0.0] * k
+        for f, shard in assignment.items():
+            load[shard - 1] += durations.get(f, default)
+        if max(load) <= SHARD_TARGET_SECONDS:
+            return k
+    return cap
+
+
 def select(changed: list[str], files: list[str], texts: dict[str, str],
            durations: dict[str, float], shards: int,
-           always_run: list[str]) -> dict:
+           always_run: list[str], suite_workflow: str = "",
+           packaging_only: frozenset[str] = frozenset()) -> dict:
     """The selection for ``changed`` over one commit's tracked ``files``.
 
-    ``texts`` holds the text of every tracked Python file. Pure: everything
+    ``texts`` holds the text of every tracked Python file,
+    ``suite_workflow`` the text of ``SUITE_WORKFLOW``, ``packaging_only``
+    the changed pyproject.toml whose change is confined to
+    ``PACKAGING_TABLES`` (``packaging_only_change``). Pure: everything
     git-shaped happens in the caller.
     """
     common = {"changed": changed, "shards": shards, "active": shards}
     if not changed:
         return _full("no changed file was found", **common)
     for path in changed:
+        if path in packaging_only:
+            continue
         for pattern, why in FULL_SUITE_PATTERNS:
             if _match(path, pattern):
                 return _full(f"{why} ({path})", **common)
@@ -456,11 +530,26 @@ def select(changed: list[str], files: list[str], texts: dict[str, str],
     under_conftest = graph.loaded_by(conftests)
 
     start: set[str] = set()
+    tracked = set(files)
+    packaging: set[str] = set()
     for path in changed:
+        if path not in tracked:
+            # Deleted, or the old side of a rename: HEAD's graph has no
+            # node for it, so no edge leads from it to the tests that used
+            # it (a test importing it inside a function stays green).
+            return _full(f"{path} is gone from HEAD's tree", **common)
         if path in under_conftest:
             return _full(f"{path} is loaded by a conftest.py", **common)
+        if path.startswith(".github/") and path in suite_workflow:
+            return _full(f"{path} is named by {SUITE_WORKFLOW}", **common)
         if path.endswith(".py"):
             start.add(path)
+            continue
+        if path in PACKAGING_FILES or path in packaging_only:
+            packaging.add(path)
+            start |= graph.namers_of(path, by_directory=False)
+            if graph.namers_of(path, by_directory=False) & conftests:
+                return _full(f"{path} is named by a conftest.py", **common)
             continue
         namers = graph.namers_of(path)
         if not namers:
@@ -479,6 +568,9 @@ def select(changed: list[str], files: list[str], texts: dict[str, str],
                       and SOURCE_SCAN.search(texts[f])
                       and "__file__" in texts[f]}
     scanners |= graph.tests_reaching(source_readers, tests)
+    builders = ({f for f in tests if DIST_BUILD.search(texts[f])}
+                if packaging else set())
+    reached |= builders
     chosen = sorted(reached | pinned | scanners)
 
     suite = sorted(tests)
@@ -491,14 +583,32 @@ def select(changed: list[str], files: list[str], texts: dict[str, str],
     if suite_seconds and seconds >= FULL_ABOVE * suite_seconds:
         return _full(f"the selection carries {seconds / suite_seconds:.0%} "
                      "of the suite", **common, **stats)
-    per_shard = suite_seconds / shards if shards else seconds
-    active = max(1, min(shards, math.ceil(seconds / per_shard)
-                        if per_shard else 1, len(chosen) or 1))
+    active = active_shards(chosen, durations, shards)
     return {"mode": "selected",
             "reason": f"{len(reached)} test files reach the "
                       f"{len(changed)} changed files; "
                       f"{len(pinned | scanners)} always run",
             "files": chosen, **common, "active": active, **stats}
+
+
+def packaging_only_change(before: str | None, after: str | None) -> bool:
+    """Whether two pyproject.toml texts differ only in
+    ``[tool.setuptools.<PACKAGING_TABLES>]`` and comments: both parse, and
+    they are equal with those tables removed. Anything else (a file added
+    or removed, one that does not parse, a dependency, an option, the build
+    system) is False."""
+    if before is None or after is None:
+        return False
+    try:
+        import tomllib
+        docs = [tomllib.loads(before), tomllib.loads(after)]
+    except Exception:  # noqa: BLE001 -- unreadable: not provably packaging
+        return False
+    for doc in docs:
+        tool = doc.get("tool", {}).get("setuptools", {})
+        for table in PACKAGING_TABLES:
+            tool.pop(table, None)
+    return docs[0] == docs[1]
 
 
 def select_commits(repo: Path, base: str, head: str, shards: int,
@@ -517,7 +627,14 @@ def select_commits(repo: Path, base: str, head: str, shards: int,
     durations = json.loads(read_blobs(
         repo, head_sha, [".github/ci/test-durations.json"])[
             ".github/ci/test-durations.json"])["files"]
-    out = select(changed, files, texts, durations, shards, always)
+    workflow = read_blobs(repo, head_sha, [SUITE_WORKFLOW]).get(
+        SUITE_WORKFLOW, "")
+    packaging_only = frozenset(
+        p for p in changed if p == "pyproject.toml" and packaging_only_change(
+            read_blobs(repo, base_sha, [p]).get(p),
+            read_blobs(repo, head_sha, [p]).get(p)))
+    out = select(changed, files, texts, durations, shards, always, workflow,
+                 packaging_only)
     out.update(base=base_sha, head=head_sha)
     return out
 

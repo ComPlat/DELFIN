@@ -135,7 +135,11 @@ class UploadRefused(RuntimeError):
 def _run_dir(run_id: str) -> Path:
     """Where a run's files live. Does NOT create the run: an upload of a run
     that does not exist must say so, not make an empty folder for it."""
-    return store.ensure_lab_dir() / "runs" / str(run_id)
+    from .workflow import run_path
+    try:
+        return run_path(run_id)
+    except ValueError as exc:
+        raise UploadRefused(str(exc), code="refused_bad_run_id") from None
 
 
 def load_record(run_id: str) -> tuple[dict, str, Path]:
@@ -238,10 +242,31 @@ def build_sequence(rec: dict, collection_id: int = 1, server: str = "") -> dict:
     is over the SENT sequence AND the server it is sent to: a person approves
     what will happen, where, and the skipped steps are reported in the refusal
     list of the same document.
+    The model comes through ``record.to_chemotion`` -- the SAME named model
+    ``write_import`` writes to ``chemotion_import.zip`` and the upload's
+    docstring names; calling ``chemotion.build_import`` directly here left
+    that wrapper without a product caller. The delegation is otherwise pure
+    (the control test in tests/test_a_wire_x6.py pins sent+refused == the
+    model's own requests), with one added gate: the sequence may only be
+    built from a model that NAMES the import format, so a wrong model can
+    never silently turn into a wrong sequence.
     """
-    from . import chemotion
+    from . import chemotion, record
 
-    model = chemotion.build_import(rec)          # ONE model, the file's too
+    model = record.to_chemotion(rec)             # ONE model, the file's too
+    if not isinstance(model, dict):
+        raise UploadRefused(
+            "record.to_chemotion did not return a mapping for "
+            f"{rec.get('run_id')!r} (got {type(model).__name__}); the "
+            "upload refuses to send a sequence it cannot name.",
+            code="refused_bad_model_type")
+    if model.get("format") != chemotion.IMPORT_FORMAT:
+        raise UploadRefused(
+            "record.to_chemotion did not return the "
+            f"'{chemotion.IMPORT_FORMAT}' import model for "
+            f"{rec.get('run_id')!r} (got {model.get('format')!r}); the "
+            "upload refuses to send a sequence of shapes it cannot name.",
+            code="refused_wrong_model_format")
     seq = chemotion.request_sequence(model, collection_id)
     requests, refused = [], []
     for n, req in enumerate(seq, start=1):

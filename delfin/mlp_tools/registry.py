@@ -5,7 +5,8 @@ Extends (does not replace) ``delfin/mlp_tools/calculators.py``: the legacy
 this module adds a registry with declared capabilities, availability
 reporting, an opt-in ``device="auto"`` policy and fail-closed charge/spin
 handling.  New behaviour is opt-in: nothing in calculators.py changes its
-defaults.
+defaults; the charge/spin refusal (``refuse_unsupported_charge_spin``) is
+shared with calculators.py, which applies it as well.
 
 Design rules (task m1):
 - A backend whose package or weights are missing reports
@@ -489,6 +490,15 @@ def check_availability(name: str) -> tuple[bool, str]:
     except ImportError as exc:
         return False, f"broken install: {exc}"
     if ok:
+        # Package importable is not usable: a backend whose factory raises
+        # NotImplementedError is not usable, so it is refused here with the
+        # reason, not advertised as available (the factory decides, not the
+        # package).
+        if not _has_implemented_factory(spec):
+            return False, (
+                f"backend '{spec.name}' has no implemented factory — "
+                f"create_calculator would raise NotImplementedError; "
+                f"refusing instead of advertising it as usable")
         return True, ""
     return False, "packages not importable"
 
@@ -597,6 +607,23 @@ def _cap_cpu_threads() -> None:
         pass
 
 
+def refuse_unsupported_charge_spin(backend: str, charge: int, mult: int) -> None:
+    """Raise ValueError when a nonzero charge or mult != 1 is requested
+    from a backend that cannot model charge or spin (only aimnet2 can).
+
+    Shared by this registry and the legacy ``calculators.create_calculator``
+    so the value is never silently dropped by a factory's ``**kwargs``.
+    """
+    spec = _SPECS[resolve(backend)]
+    if not spec.capabilities.charge_spin and (charge != 0 or mult != 1):
+        raise ValueError(
+            f"MLP backend '{spec.name}' does not support charge or spin "
+            f"multiplicity (charge={charge}, mult={mult} requested). "
+            f"Charge-aware backends: aimnet2. Refusing to compute "
+            f"silently wrong values."
+        )
+
+
 def create_calculator(
     backend: str,
     *,
@@ -630,13 +657,7 @@ def create_calculator(
             f"LICENSE_GUARD.md family 4."
         )
 
-    if not spec.capabilities.charge_spin and (charge != 0 or mult != 1):
-        raise ValueError(
-            f"MLP backend '{spec.name}' does not support charge or spin "
-            f"multiplicity (charge={charge}, mult={mult} requested). "
-            f"Charge-aware backends: aimnet2. Refusing to compute "
-            f"silently wrong values."
-        )
+    refuse_unsupported_charge_spin(spec.name, charge, mult)
 
     resolved = _resolve_device(device)
     logger.info("MLP registry: backend=%s device=%s charge=%d mult=%d",
@@ -648,13 +669,22 @@ def create_calculator(
     return _factory_for(spec)(device=resolved, charge=charge, mult=mult, **kwargs)
 
 
+def _has_implemented_factory(spec: BackendSpec) -> bool:
+    """True when ``_factory_for`` returns a real factory, not the stub that
+    raises NotImplementedError. The one predicate both the factory and
+    :func:`check_availability` read, so availability and creation agree."""
+    from delfin.mlp_tools import calculators as legacy
+
+    return spec.name in legacy._FACTORIES
+
+
 def _factory_for(spec: BackendSpec) -> Callable:
     """The real factory: dispatch to legacy calculators.py for the eight
     legacy backends (single implementation, no second copy); dedicated
     factories for the new state-of-the-art models."""
     from delfin.mlp_tools import calculators as legacy
 
-    if spec.name in legacy._FACTORIES:
+    if _has_implemented_factory(spec):
         return legacy._FACTORIES[spec.name]
 
     def _unsupported(*args, **kwargs):

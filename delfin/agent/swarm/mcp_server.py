@@ -29,7 +29,15 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import friction, guard, landing_state, resume_refusal, wave
+from . import (
+    friction,
+    guard,
+    landing_state,
+    resume_refusal,
+    run_gate,
+    run_orphans,
+    wave,
+)
 
 
 def _dumps(obj: Any) -> str:
@@ -60,6 +68,11 @@ def h_runs() -> str:
             out.append({"run": run, "priority": wave.priority(run),
                         "members": len(members), "states": states,
                         "final": sum("final" in m["marks"] for m in members),
+                        # The orphan rule's verdict for this run (run_orphans
+                        # is the one place that rule lives): a jam reader sees
+                        # here which runs the tick will start when a slot
+                        # frees, and which it will never touch.
+                        "flow": run_orphans.classify(run)["verdict"],
                         "landing": {k: land[k] for k in (
                             "refused", "classes", "oldest_refusal_age_min")}})
         return {"root": str(wave.root()), "runs": out,
@@ -82,6 +95,7 @@ def h_status(run: str) -> str:
     refused.
     """
     def status():
+        run_gate.require_started(run)    # an unknown run is not an empty one
         report = wave.status(run)
         land = landing_state.landing_state(run, report=report)
         by_id = {r["id"]: r for r in land["members"]}
@@ -123,7 +137,10 @@ def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
 
 
 def h_priority(run: str, n: int) -> str:
-    return _answer(wave.set_priority, run, n)
+    def priority():
+        run_gate.require_started(run)
+        return wave.set_priority(run, n)
+    return _answer(priority)
 
 
 def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
@@ -147,12 +164,21 @@ def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: di
 
 
 def h_add_tasks(run: str, tasks: list) -> str:
-    return _answer(wave.add_tasks, run, tasks)
+    def add():
+        run_gate.require_started(run)
+        run_gate.refuse_add_to_closed(run)
+        return wave.add_tasks(run, tasks)
+    return _answer(add)
 
 
 def h_watch(runs: list, timeout_s: float = 600, cursors: dict | None = None) -> str:
-    return _answer(wave.watch, list(runs or wave.runs()), timeout_s=min(float(timeout_s), 3600),
-                   cursors=cursors or {})
+    def watch():
+        for run in runs or ():           # an empty list means every run
+            run_gate.require_started(run)
+        return wave.watch(list(runs or wave.runs()),
+                          timeout_s=min(float(timeout_s), 3600),
+                          cursors=cursors or {})
+    return _answer(watch)
 
 
 def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
@@ -171,6 +197,7 @@ def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
     a second reason.
     """
     def resume():
+        run_gate.require_started(run)
         answer = wave.resume(run, member, note, fresh=fresh, wait_for_room=False,
                              after_stop=after_stop, ignore_caps=ignore_caps)
         if resume_refusal.is_refusal(answer):
@@ -180,7 +207,10 @@ def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
 
 
 def h_stop(run: str, member: str = "") -> str:
-    return _answer(wave.stop, run, member)
+    def stop():
+        run_gate.require_started(run)
+        return wave.stop(run, member)
+    return _answer(stop)
 
 
 def h_tick() -> str:
@@ -191,18 +221,35 @@ def h_emergency_stop(why: str) -> str:
     return _answer(guard.emergency_stop, why or "stopped by the orchestrator")
 
 
+def _persons(verb: str, fn):
+    """*fn* run only where a person runs it: lifting an emergency stop and
+    a model's hold are a person's decisions (the CLI help says so), so the
+    verb refuses inside an agent session, by the one rule every person-only
+    verb asks (``approval_guard.inside_agent_session``: the marker, or the
+    marker in this process's or an ancestor's start environment)."""
+    def run(*args):
+        from ..approval_guard import inside_agent_session
+        if inside_agent_session():
+            raise wave.WaveError(f"{verb} is a person's decision and is not "
+                                 "run from inside an agent session: ask the "
+                                 "user to run it")
+        return fn(*args)
+    return run
+
+
 def h_clear_stop() -> str:
-    return _answer(guard.clear_stop)
+    return _answer(_persons("clear-stop", guard.clear_stop))
 
 
 def h_release_hold(model: str, reason: str) -> str:
-    return _answer(guard.release_hold, model, reason)
+    return _answer(_persons("release-hold", guard.release_hold), model, reason)
 
 
 def h_review(run: str, member: str) -> str:
     """What a member produced: its write-up, its commits and diff size
     against its base, how its last session ended, its real runs."""
     def review():
+        run_gate.require_started(run)
         st = wave.load_state(run)
         a = st["agents"].get(member)
         if a is None:
@@ -240,6 +287,7 @@ def h_log(run: str, member: str, tail: int = 80) -> str:
     """The member's recent steps: tool calls, notices, refusals and its
     text, newest last (redacted)."""
     def log():
+        run_gate.require_started(run)
         a = wave.load_state(run)["agents"].get(member)
         if a is None:
             raise wave.WaveError(f"{run}/{member} was never started")
@@ -278,7 +326,11 @@ def h_log(run: str, member: str, tail: int = 80) -> str:
 
 
 def h_friction(runs: list | None = None, top: int = 30) -> str:
-    return _answer(friction.report, list(runs) if runs else None, top=int(top))
+    def report():
+        for run in runs or ():           # an empty list means every run
+            run_gate.require_started(run)
+        return friction.report(list(runs) if runs else None, top=int(top))
+    return _answer(report)
 
 
 def h_capacity() -> str:
@@ -302,6 +354,11 @@ def h_land(runs: list | None = None, member: str = "", push: bool = False) -> st
     happen."""
     def land_them():
         from . import land
+        # Every named run passes the run rule first, as at the CLI door:
+        # ``..`` or an absolute path would otherwise be read (and logged
+        # into) outside the waves root, and an unknown name crashed.
+        for run in runs or ():
+            run_gate.require_started(run)
         lines: list[str] = []
         results = land.land(list(runs) if runs else None, dry_run=not push,
                             only={member} if member else None, log=lines.append)
