@@ -44,8 +44,9 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
             ("SMILES converter",
              "Builds 3D coordinates from a SMILES: QUICK (one embedding, fast), "
              "NORMAL (multi-seed embedding + force-field refinement), MANTA "
-             "(metal-complex ensemble), or the external constructors "
-             + ", ".join(SMILES_CONVERTER_MODES[3:]) + ".",
+             "(metal-complex ensemble), the external constructors "
+             + ", ".join(m for m in SMILES_CONVERTER_MODES[3:] if m != "ETKDG")
+             + ", or ETKDG (metal-free organic conformer ensemble).",
              "smiles_converter, thdy_smiles_converter"),
             ("MANTA structure funnel",
              "Isomer-conformer ensemble of a metal complex: build, deduplicate, "
