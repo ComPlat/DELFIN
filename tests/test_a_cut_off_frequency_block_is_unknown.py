@@ -1,6 +1,7 @@
 """A frequency block that was cut off answers "unknown", never "0 imaginary".
 
-ORCA 6.1.1 prints a frequency block as (fixture lines 1890-1910)::
+ORCA 6.1.1 prints a frequency block as (the fixture's second block, from
+its header at line ``H2``)::
 
     -----------------------
     VIBRATIONAL FREQUENCIES
@@ -49,6 +50,14 @@ TEXT = FIXTURE.read_text(encoding="utf-8")
 LINES = TEXT.splitlines(keepends=True)
 
 
+#: 1-based line numbers of the two ``VIBRATIONAL FREQUENCIES`` headers. In
+#: the layout ORCA prints, the header is followed by a rule, a blank, the
+#: scaling line (H+3), a blank, modes 0..11 (H+5 .. H+16), two blanks and
+#: the ``NORMAL MODES`` title (H+20).
+H1, H2 = [i + 1 for i, ln in enumerate(LINES)
+          if ln.strip() == "VIBRATIONAL FREQUENCIES"]
+
+
 def _upto(line_no: int, extra: str = "") -> str:
     """The fixture up to and including 1-based ``line_no``, plus ``extra``."""
     return "".join(LINES[:line_no]) + extra
@@ -56,23 +65,23 @@ def _upto(line_no: int, extra: str = "") -> str:
 
 #: second block cut in the middle of its frequency list, before mode 6 (the
 #: imaginary one): the PR head read this tail as 0 imaginary, a minimum
-CUT_MID_SECOND = _upto(1900)
+CUT_MID_SECOND = _upto(H2 + 10)
 #: second block cut in the middle of its list, after mode 6 (mode 8 printed)
-CUT_MID_SECOND_AFTER_IMAG = _upto(1903)
+CUT_MID_SECOND_AFTER_IMAG = _upto(H2 + 13)
 #: first (only) block cut before its imaginary mode 6 is printed
-CUT_BEFORE_IMAG = _upto(923)
+CUT_BEFORE_IMAG = _upto(H1 + 10)
 #: second block: last mode line printed, the closing blank line not yet
-CUT_AT_LAST_MODE = _upto(1906)
+CUT_AT_LAST_MODE = _upto(H2 + 16)
 #: second block: cut in the middle of the last mode line
-CUT_MID_LINE = _upto(1905, "    11:    3857")
+CUT_MID_LINE = _upto(H2 + 15, "    11:    3857")
 #: second block: header and preamble printed, no mode yet
-CUT_IN_PREAMBLE = _upto(1893)
+CUT_IN_PREAMBLE = _upto(H2 + 3)
 #: second block: cut in the leading spaces of mode 6's line -- a blank-looking
 #: fragment without its newline, not the blank line that closes the list
-CUT_IN_INDENT = _upto(1900, "     ")
+CUT_IN_INDENT = _upto(H2 + 10, "     ")
 #: second block: cut mid-line (before ``cm**-1``), then a message a wrapper
 #: appended after the kill: a broken mode line does not close the list
-CUT_THEN_MESSAGE = _upto(1900, "     6:    -520.08 cm\n\n"
+CUT_THEN_MESSAGE = _upto(H2 + 10, "     6:    -520.08 cm\n\n"
                          "ORCA finished by error termination in Freq\n\n")
 #: second block: a killed run cut at a line boundary before mode 6, with the
 #: restart's banner appended after it. The blank line closes the list as
@@ -82,21 +91,21 @@ CUT_THEN_MESSAGE = _upto(1900, "     6:    -520.08 cm\n\n"
 RESTART_BANNER = ("\n                                 *****************\n"
                   "                                 * O   R   C   A *\n"
                   "                                 *****************\n\n")
-CUT_THEN_RESTART = _upto(1900) + RESTART_BANNER
+CUT_THEN_RESTART = _upto(H2 + 10) + RESTART_BANNER
 #: second block: list closed, cut before the NORMAL MODES table
-CUT_BEFORE_NORMAL_MODES = _upto(1907)
+CUT_BEFORE_NORMAL_MODES = _upto(H2 + 17)
 
 
 def test_the_cut_points_are_where_the_names_say():
-    assert LINES[1899].strip() == "5:       0.00 cm**-1"
-    assert "***imaginary mode***" in LINES[1900]
-    assert LINES[1902].strip() == "8:    1783.11 cm**-1"
-    assert LINES[922].strip() == "5:       0.00 cm**-1"
-    assert "***imaginary mode***" in LINES[923]
-    assert LINES[1905].strip() == "11:    3857.37 cm**-1"
-    assert LINES[1906].strip() == ""
-    assert LINES[1892].startswith("Scaling factor")
-    assert LINES[1909].strip() == "NORMAL MODES"
+    assert LINES[H2 + 9].strip() == "5:       0.00 cm**-1"
+    assert "***imaginary mode***" in LINES[H2 + 10]
+    assert LINES[H2 + 12].strip() == "8:    1783.11 cm**-1"
+    assert LINES[H1 + 9].strip() == "5:       0.00 cm**-1"
+    assert "***imaginary mode***" in LINES[H1 + 10]
+    assert LINES[H2 + 15].strip() == "11:    3857.37 cm**-1"
+    assert LINES[H2 + 16].strip() == ""
+    assert LINES[H2 + 2].startswith("Scaling factor")
+    assert LINES[H2 + 19].strip() == "NORMAL MODES"
 
 
 CUTS = {

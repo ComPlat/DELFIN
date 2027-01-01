@@ -8,14 +8,16 @@ one imaginary mode per pass was reported with two (``is_ts`` False).
 All of them now take the block from
 :func:`delfin.agent.energy_profile.last_frequency_block`.
 
-Fixture: ``tests/fixtures/orca_two_freq_blocks/nh3_two_freq.out`` is a real
-ORCA 6.1.1 output (host name and working directory replaced), made from
-``nh3_two_freq.inp`` beside it: planar NH3, job 1 HF/STO-3G Freq, then a
-``$new_job`` HF/3-21G Freq on the same geometry. Each job prints one block
-with one imaginary mode (the umbrella inversion): -1117.82 cm-1 at line 924
-and -520.08 cm-1 at line 1901. The single-block control is job 1 alone (the
-output cut before the ``JOB NUMBER 2`` banner), which every reader read the
-same way before the change.
+Fixture: ``tests/fixtures/orca_two_freq_blocks/nh3_two_freq.out`` is a
+synthetic fixture in the layout ORCA 6.1.1 prints for ``nh3_two_freq.inp``
+beside it: planar NH3, job 1 HF/STO-3G Freq, then a ``$new_job`` HF/3-21G
+Freq on the same geometry. It carries the numbers of that run and only the
+lines the readers use (a real output cannot ship: the licence guard refuses
+it). Each job prints one block with one imaginary mode (the umbrella
+inversion): -1117.82 cm-1 in job 1 and -520.08 cm-1 in job 2. The
+single-block control is job 1 alone (the output cut before the
+``JOB NUMBER 2`` banner), which every reader read the same way before the
+change.
 """
 from __future__ import annotations
 
@@ -29,6 +31,19 @@ from delfin import api, imag
 FIXTURE = (Path(__file__).resolve().parent / "fixtures" / "orca_two_freq_blocks"
            / "nh3_two_freq.out")
 JOB2_BANNER = "JOB NUMBER  2"
+
+
+def _line_of(needle: str) -> int:
+    """1-based line of the one fixture line holding ``needle``."""
+    hits = [n for n, ln in enumerate(
+        FIXTURE.read_text(encoding="utf-8").splitlines(), 1) if needle in ln]
+    assert len(hits) == 1, (needle, hits)
+    return hits[0]
+
+
+#: the imaginary mode of each job, as the readers must locate it
+JOB1_IMAG_LINE = _line_of("-1117.82 cm**-1  ***imaginary mode***")
+JOB2_IMAG_LINE = _line_of("-520.08 cm**-1  ***imaginary mode***")
 
 
 @pytest.fixture()
@@ -50,9 +65,11 @@ def one_pass(tmp_path: Path) -> Path:
     return folder
 
 
-def test_the_fixture_is_a_real_two_pass_output():
+def test_the_fixture_is_a_synthetic_two_pass_output():
     text = FIXTURE.read_text(encoding="utf-8")
-    assert "Program Version 6.1.1" in text
+    assert text.startswith(
+        "# SYNTHETIC test fixture written for DELFIN -- not ORCA output\n")
+    assert text.count("JOB NUMBER") == 2
     assert text.count("VIBRATIONAL FREQUENCIES") == 2
     assert text.count("***imaginary mode***") == 2
     assert text.count("****ORCA TERMINATED NORMALLY****") == 1
@@ -67,8 +84,8 @@ def test_imaginary_frequencies_count_the_last_pass_only(two_pass):
     assert res.is_ts is True
     assert res.is_minimum is False
     # the line is still counted from the start of the whole output
-    assert res.most_negative_line == 1901
-    line = FIXTURE.read_text(encoding="utf-8").splitlines()[1900]
+    assert res.most_negative_line == JOB2_IMAG_LINE
+    line = FIXTURE.read_text(encoding="utf-8").splitlines()[JOB2_IMAG_LINE - 1]
     assert "-520.08 cm**-1  ***imaginary mode***" in line
 
 
@@ -100,7 +117,7 @@ def test_a_single_pass_output_reads_as_before(one_pass):
     assert out.read_text(encoding="utf-8").count("VIBRATIONAL FREQUENCIES") == 1
     res = api.extract_imaginary_frequencies(str(one_pass))
     assert (res.n_imag, res.most_negative, res.most_negative_line, res.is_ts) \
-        == (1, -1117.82, 924, True)
+        == (1, -1117.82, JOB1_IMAG_LINE, True)
     vib = api.extract_vibrational_modes(str(one_pass))
     by_index = {m.mode_index: m for m in vib.modes}
     assert (vib.n_modes, by_index[6].frequency_cm, by_index[7].ir_intensity) \

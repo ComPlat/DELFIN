@@ -626,9 +626,9 @@
     "ORCA terminated normally."
    ],
    [
-    "ts-one-imag",
-    "ok",
-    "Exactly one imaginary mode (-520 cm^-1) \u2014 correct for a transition state."
+    "min-has-imag",
+    "error",
+    "1 imaginary frequency(ies) (-520 cm^-1 worst) on a structure expected to be a minimum \u2014 it is a saddle point, not a true minimum."
    ],
    [
     "energy-ok",

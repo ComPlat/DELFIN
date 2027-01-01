@@ -147,8 +147,9 @@ _N_ATOMS = re.compile(r"^\s*Number of atoms\s*\.+\s*(\d+)\s*$", re.MULTILINE)
 def _atoms_of_the_pass(text: str, at: int) -> int | None:
     """N of the pass whose frequency block starts at ``at``: the last
     ``Number of atoms`` line before it, or ``None`` when the output states
-    none. ORCA 6.1.1 prints the line in every pass (the real two-job
-    fixture tests/fixtures/orca_two_freq_blocks: 8 times, in both jobs).
+    none. ORCA 6.1.1 prints the line in every pass (the real two-job run
+    behind tests/fixtures/orca_two_freq_blocks: 8 times, in both jobs; the
+    synthetic fixture keeps one per job).
 
     The ``CARTESIAN COORDINATES`` block is not used as a second source: 124
     of the repo's 155 outputs with a frequency block are synthetic, print
