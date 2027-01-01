@@ -133,17 +133,18 @@ def test_a_file_name_that_is_not_utf8_is_fingerprinted(tmp_path):
     assert code_identity.changed_since(before, tmp_path)
 
 
-def test_the_server_starts_when_the_fingerprint_fails_in_any_way():
+def test_the_server_starts_when_the_fingerprint_fails_in_any_way(tmp_path):
     """Any failure at the start leaves ``STARTED_ON`` empty (never acts) and
     the server importable, so its emergency stop is there."""
     import subprocess
     import sys
+    from conftest import child_env
     code = ("from delfin.agent.swarm import code_identity as c\n"
             "def boom(*a, **kw):\n    raise ValueError('not a path')\n"
             "c.fingerprint = boom\n"
             "from delfin.agent.swarm import mcp_server as m\n"
             "print(repr(m.STARTED_ON), m._stale())\n")
     got = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                         text=True, timeout=120)
+                         text=True, timeout=120, env=child_env(tmp_path))
     assert got.returncode == 0, got.stderr[-800:]
     assert got.stdout.strip() == "'' True"
