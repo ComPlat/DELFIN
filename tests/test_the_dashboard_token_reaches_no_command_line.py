@@ -169,3 +169,31 @@ def test_a_vscode_error_answer_falls_back_to_the_page(tmp_path, started):
     assert got["body"]["uris"] == [url]
     assert started and _no_token_in(started)
     assert (tmp_path / "p.html").exists()
+
+
+def test_a_socket_of_another_user_is_not_sent_the_token(tmp_path, monkeypatch, started):
+    """A stale ``VSCODE_IPC_HOOK_CLI`` can name a path in a shared /tmp that
+    another user has bound a listener to since. The token goes only to a
+    socket whose owner, and whose listening peer, is this user."""
+    sock_path = str(tmp_path / "vscode-ipc.sock")
+    got: dict = {}
+    t = _ipc_server(sock_path, b"200 OK", got)
+    real_uid = os.getuid()
+    monkeypatch.setattr(browser_open.os, "getuid", lambda: real_uid + 1)
+    url = f"http://localhost:8866/?token={TOKEN}"
+    try:
+        assert browser_open.open_url(url, tmp_path / "p.html",
+                                     {"VSCODE_IPC_HOOK_CLI": sock_path,
+                                      "BROWSER": "/srv/browser.sh"}) is True
+    finally:
+        # Unblock the listener if nothing connected, so the thread ends.
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(sock_path)
+                s.sendall(b"GET / HTTP/1.1\r\nContent-Length: 2\r\n\r\n\"\"")
+        except OSError:
+            pass
+        t.join(5)
+    assert TOKEN not in json.dumps(got.get("body", ""))
+    assert started and _no_token_in(started)
+    assert (tmp_path / "p.html").exists()

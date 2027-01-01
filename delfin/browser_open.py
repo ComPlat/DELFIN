@@ -22,6 +22,8 @@ import json
 import os
 import shlex
 import socket
+import stat
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -30,9 +32,27 @@ from pathlib import Path
 _IPC_TIMEOUT_S = 5.0
 
 
+def _peer_is_this_user(sock: socket.socket, sock_path: str) -> bool:
+    """True when the socket file and, where the system reports it, the
+    process listening on it belong to this user. A stale
+    ``VSCODE_IPC_HOOK_CLI`` can name a path in a shared /tmp that another
+    user has bound a listener to since; that listener must not get the URL."""
+    uid = os.getuid()
+    st = os.lstat(sock_path)
+    if not stat.S_ISSOCK(st.st_mode) or st.st_uid != uid:
+        return False
+    if hasattr(socket, "SO_PEERCRED"):
+        fmt = "3i"
+        creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                struct.calcsize(fmt))
+        _pid, peer_uid, _gid = struct.unpack(fmt, creds)
+        return peer_uid == uid
+    return True
+
+
 def _vscode_open(url: str, sock_path: str) -> bool:
     """Ask the VS Code window behind *sock_path* to open *url*. True when it
-    answered 200; never raises."""
+    answered 200; never raises. Nothing is sent to a socket of another user."""
     try:
         body = json.dumps({"type": "openExternal", "uris": [url]}).encode("utf-8")
         request = (b"POST / HTTP/1.1\r\nHost: localhost\r\n"
@@ -42,6 +62,8 @@ def _vscode_open(url: str, sock_path: str) -> bool:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(_IPC_TIMEOUT_S)
             sock.connect(sock_path)
+            if not _peer_is_this_user(sock, sock_path):
+                return False
             sock.sendall(request)
             first = sock.recv(64)
         return first.split(b"\r\n", 1)[0].split(b" ")[1:2] == [b"200"]
