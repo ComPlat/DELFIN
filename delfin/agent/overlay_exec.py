@@ -98,13 +98,41 @@ def _enter_namespace() -> tuple[int, int]:
 UNSAFE = (",", ":", "\\", "\n")
 
 
+def _beneath(path: str, root: str) -> bool:
+    """Whether the directory *path* lies strictly beneath *root*, as the
+    kernel finds it: ``..`` is walked up from *path*'s own inode, each step
+    compared by ``(st_dev, st_ino)`` with *root*'s, until ``/``. No name is
+    resolved in user space, so a link loop or a name past PATH_MAX that a
+    textual ``realpath`` keeps where it sits cannot read a layer beneath
+    *root* as outside. What cannot be opened raises ``OSError``: the layer
+    is refused. (No DELFIN import here: ``delfin.common.paths`` is not
+    reachable from this helper.)"""
+    top = os.stat(root)
+    want = (top.st_dev, top.st_ino)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        while True:
+            up = os.open("..", flags, dir_fd=fd)
+            os.close(fd)
+            fd = up
+            parent = os.fstat(fd)
+            if (parent.st_dev, parent.st_ino) == want:
+                return True
+            if (parent.st_dev, parent.st_ino) == (st.st_dev, st.st_ino):
+                return False
+            st = parent
+    finally:
+        os.close(fd)
+
+
 def _overlay(root: str, upper: str, work: str) -> None:
     for p in (root, upper, work):
         if any(c in p for c in UNSAFE):
             raise OSError(0, f"path not expressible as an overlay option: {p!r}")
     for p in (upper, work):
-        if os.path.realpath(p).startswith(
-                os.path.realpath(root).rstrip(os.sep) + os.sep):
+        if _beneath(p, root):
             raise OSError(0, f"the layer {p} lies beneath {root}")
     # userxattr by name: the opaque and whiteout markers the apply reads
     # are user.overlay.*, as a mount in a user namespace requires.
