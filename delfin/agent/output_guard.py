@@ -35,6 +35,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from delfin.agent.secret_shapes import (  # noqa: F401  (re-exported)
+    _PRIVATE_KEY_BLOCK, _PRIVATE_KEY_DANGLING, _AWS_ACCESS_KEY, _GITHUB_TOKEN,
+    _SLACK_TOKEN, _GITLAB_TOKEN, _JWT, _NOT_AFTER_A_LETTER, _PROVIDER_API_KEY,
+    _BEARER_TOKEN, _ASSIGNMENT, _URL_PASSWORD, _NETRC_PASSWORD,
+    _SHORT_PASSWORD, _AT_A_BOUNDARY, _REST_OF_A_TOKEN, _URL_USER_TOKEN,
+    _SCHEMELESS_PASSWORD,
+)
+
 
 @dataclass
 class GuardResult:
@@ -44,103 +52,8 @@ class GuardResult:
 
 
 # ---------------------------------------------------------------------------
-# Secret patterns (precision over recall)
+# Secret patterns (precision over recall): the shapes live in secret_shapes
 # ---------------------------------------------------------------------------
-
-# Full PEM block (BEGIN..END) — non-greedy so it stops at the first END.
-_PRIVATE_KEY_BLOCK = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r".*?"
-    r"-----END [A-Z ]*PRIVATE KEY-----",
-    re.DOTALL,
-)
-
-# Dangling header (stream cut off before END): header plus following
-# base64 runs of PEM line length (>= 40 chars) only — ordinary prose words
-# after a stray header are never swallowed.
-_PRIVATE_KEY_DANGLING = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s*[A-Za-z0-9+/=]{40,})*"
-)
-
-_AWS_ACCESS_KEY = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
-
-_GITHUB_TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
-)
-
-_SLACK_TOKEN = re.compile(r"\bxox[bpars]-[A-Za-z0-9\-]{10,}\b")
-
-# GitLab tokens carry a type prefix: personal / project / group access
-# (glpat-), deploy (gldt-), runner (glrt-), pipeline trigger (glptt-), SCIM
-# (glsoat-), feed (glft-). The prefix is specific enough to need no entropy
-# check, like the GitHub one above.
-_GITLAB_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_\-])gl(?:pat|dt|rt|ptt|soat|ft|cbt|imt)-[A-Za-z0-9_\-]{20,}")
-
-# A JSON Web Token: three base64url parts, the first two JSON objects, so
-# both start with ``eyJ`` (``{"``). A bare one (a log line, a pasted cookie,
-# ``Authorization`` without ``Bearer``) carried no key name or prefix any
-# rule above anchors on. The third part may be empty (``alg: none``).
-# Both parts are required: a lone ``eyJ...`` header names no token. The
-# lookbehind (not ``\b``) starts a match only where a base64url run starts,
-# so ``eyJ-eyJ-...`` is one pass, not one rescan per ``-`` (linear time).
-_JWT = re.compile(
-    r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*")
-
-# Provider API keys in their own vendor-prefixed shape. The assignment
-# rule below only fires when a KEY NAME precedes the value, so a key that
-# simply appears in a traceback, a curl echo or an error body -- which is
-# how one actually leaks -- matched nothing at all. The vendor prefixes
-# are specific enough to need no entropy check: nothing else looks like
-# them. Anthropic is first because it is the one this project ships with.
-_PROVIDER_API_KEY = re.compile(
-    r"\b(?:"
-    r"sk-ant-[A-Za-z0-9\-_]{16,}"        # Anthropic
-    r"|sk-proj-[A-Za-z0-9\-_]{16,}"      # OpenAI project
-    r"|sk-[A-Za-z0-9]{32,}"              # OpenAI classic / compatible
-    r"|sk-[A-Za-z0-9_\-]{20,31}"         # LiteLLM virtual keys (KIT toolbox)
-    r"|AIza[0-9A-Za-z\-_]{30,}"          # Google
-    r"|hf_[A-Za-z0-9]{20,}"              # Hugging Face
-    r")\b"
-)
-
-# ``Bearer <token>`` in headers: only the token part is redacted, and only
-# when the candidate passes the high-entropy validation below (so prose
-# like "Bearer authentication requires ..." is never touched).
-_BEARER_TOKEN = re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._\-+/=]{16,})")
-
-# Generic ``api_key/token/password = <value>`` assignments.  The key name
-# anchors the match — bare high-entropy strings in prose never match, which
-# is what keeps git SHAs, DOIs and SMILES safe.
-_ASSIGNMENT = re.compile(
-    # A lookbehind, not \b: in OPENAI_API_KEY the character before "API"
-    # is an underscore, which IS a word character, so the boundary never
-    # matched and every PROVIDER_API_KEY=... assignment -- the commonest
-    # shape there is -- went unredacted. "not preceded by a letter or
-    # digit" keeps the same protection against matching inside a longer
-    # word while allowing the underscore-separated prefix.
-    r"(?i)(?<![A-Za-z0-9])("
-    r"api[_-]?key|apikey|access[_-]?key|secret[_-]?key|client[_-]?secret|"
-    r"auth[_-]?token|token|password|passwd|secret"
-    r")\b[\"']?\s*[:=]\s*[\"']?"
-    r"([A-Za-z0-9+/=_.\-]{16,})"
-)
-
-# A password inside a URL (``scheme://user:password@host``) and a .netrc
-# line (``machine h login u password p``). Neither has a key name the
-# assignment rule anchors on; both were missed (security review 2026-09-16).
-_URL_PASSWORD = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^/\s:@]+:([^@\s/]{3,})@")
-_NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
-
-# A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.
-# The assignment rule above wants 16 characters, which a human-chosen
-# password rarely has (``password=hunter2x`` passed). Precision comes from
-# the value, :func:`_plausible_password`: a path (``PWD=/work``), a shell or
-# template expansion (``$X``, ``${X}``, ``<pw>``), a call, an attribute
-# (``args.password``) or a placeholder (``****``) is not one.
-_SHORT_PASSWORD = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:password|passwd|passwort|pwd)\b[\"']?\s*[:=]\s*[\"']?"
-    r"([^\s\"'`,;|<>(){}\[\]\\]{6,128})")
 
 # Pure-hex strings of standard digest lengths are content hashes
 # (md5 / git sha1 / sha256), not credentials.
@@ -167,6 +80,17 @@ def _plausible_secret(value: str) -> bool:
     if len(set(value)) < 6:            # aaaa..., 1212... placeholders
         return False
     return True
+
+
+def _plausible_user_token(value: str) -> bool:
+    """True when the one-field userinfo of a URL (``https://<value>@host``)
+    reads as a token and not a user name: :func:`_plausible_secret`, or hex
+    of a digest's length with six distinct characters. A content hash has no
+    business in a URL's user field, and a classic token is 40 hex."""
+    if _plausible_secret(value):
+        return True
+    return (len(value) in _HEX_DIGEST_LENGTHS and len(set(value)) >= 6
+            and re.fullmatch(r"[0-9a-fA-F]+", value) is not None)
 
 
 _NOT_A_PASSWORD = re.compile(
@@ -205,6 +129,9 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
     """Replace each match (or match ``group``) with ``[redacted:<kind>]``,
     recording one finding per redaction."""
 
+    if pattern in _NEEDS_AN_AT and "@" not in text:
+        return text
+
     def repl(m: re.Match) -> str:
         whole = m.group(0)
         if group == 0:
@@ -213,6 +140,9 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
         candidate = m.group(group)
         if validate == "password":
             if not _plausible_password(candidate):
+                return whole
+        elif validate == "user-token":
+            if not _plausible_user_token(candidate):
                 return whole
         elif validate and not _plausible_secret(candidate):
             return whole
@@ -231,21 +161,47 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
 _SECRET_CHECKS: list[tuple[re.Pattern, str, int, bool]] = [
     (_PRIVATE_KEY_BLOCK, "private-key", 0, False),
     (_PRIVATE_KEY_DANGLING, "private-key", 0, False),
-    (_AWS_ACCESS_KEY, "aws-access-key", 0, False),
-    (_GITHUB_TOKEN, "github-token", 0, False),
-    (_SLACK_TOKEN, "slack-token", 0, False),
-    (_PROVIDER_API_KEY, "provider-api-key", 0, False),
+    (_AT_A_BOUNDARY["aws-access-key"], "aws-access-key", 0, False),
+    (_AT_A_BOUNDARY["github-token"], "github-token", 0, False),
+    (_AT_A_BOUNDARY["slack-token"], "slack-token", 0, False),
+    (_AT_A_BOUNDARY["provider-api-key"], "provider-api-key", 0, False),
     (_BEARER_TOKEN, "bearer-token", 1, True),
     (_ASSIGNMENT, "credential-assignment", 2, True),
-    (_URL_PASSWORD, "url-password", 1, False),
+    (_AT_A_BOUNDARY["url-password"], "url-password", 1, False),
     (_NETRC_PASSWORD, "netrc-password", 1, False),
     # After the rules whose kinds the tests and the findings already name
     # (a ``Bearer eyJ...`` stays a bearer-token, ``token=eyJ...`` an
     # assignment): these catch what none of them anchors on.
+    (_AT_A_BOUNDARY["gitlab-token"], "gitlab-token", 0, False),
+    (_AT_A_BOUNDARY["jwt"], "jwt", 0, False),
+    (_SHORT_PASSWORD, "password", 1, "password"),
+    # The rest of a token the old spelling cut short, then the same shapes
+    # inside a word (``tool_ghp_...``, ``abcAKIA...``) and ASIA, last: see
+    # ``_AT_A_BOUNDARY``.
+    (_REST_OF_A_TOKEN["slack-token"], "slack-token", 0, False),
+    (_REST_OF_A_TOKEN["provider-api-key"], "provider-api-key", 0, False),
+    (_REST_OF_A_TOKEN["url-password"], "url-password", 0, False),
+    (_AWS_ACCESS_KEY, "aws-access-key", 0, False),
+    (_GITHUB_TOKEN, "github-token", 0, False),
+    (_SLACK_TOKEN, "slack-token", 0, False),
+    (_PROVIDER_API_KEY, "provider-api-key", 0, False),
+    (_URL_PASSWORD, "url-password", 1, False),
+    # A URL's one-field userinfo when it reads as a token, and a
+    # ``user:password@host`` with no scheme: see ``secret_shapes``.
+    (_URL_USER_TOKEN, "url-token", 1, "user-token"),
+    (_SCHEMELESS_PASSWORD, "url-password", 1, False),
     (_GITLAB_TOKEN, "gitlab-token", 0, False),
     (_JWT, "jwt", 0, False),
-    (_SHORT_PASSWORD, "password", 1, "password"),
 ]
+
+
+#: The URL rows: every match of each holds a literal ``@``, so a text without
+#: one is not searched (the verdict is the same by construction). Over the
+#: 8,842 tracked text files, 5,098 hold no ``@``, every ORCA output and input
+#: among them, and the four rows cost about half as much with the check.
+_NEEDS_AN_AT = frozenset((_AT_A_BOUNDARY["url-password"], _URL_PASSWORD,
+                          _URL_USER_TOKEN, _SCHEMELESS_PASSWORD,
+                          _REST_OF_A_TOKEN["url-password"]))
 
 
 def _redact_secrets(text: str, findings: list,
@@ -648,6 +604,13 @@ def run_output_guards(text: str, *, config: dict | None = None) -> GuardResult:
                        changed=guarded != text)
 
 
+#: Home directory names that name nobody: the placeholders a document
+#: uses on purpose (``user``, ``you``, ``username``, ``me``), the CI runner's
+#: account (``runner``) and the Pi's service account (``delfin``). The one
+#: list: ``.github/ci/pr_hygiene.py`` reads it from this file, and the
+#: ``~<name>/`` rule below skips it.
+HOME_PLACEHOLDERS = ("user", "you", "runner", "username", "me", "delfin")
+
 #: A path that points inside somebody's home directory. Three layouts:
 #: Linux, macOS, and the parallel filesystems that put a site prefix in
 #: front of it (``/pfs/<store>/home/<group>/<account>``).
@@ -659,7 +622,8 @@ _HOME_PATH_RE = re.compile(
     # The name starts with a word character (``C:\Users\...`` is a
     # placeholder), and ``~chars/4`` -- prose for "about" -- is not a home.
     r"|\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)\w[\w.\-]*(?:(?:\\{1,2}|/)[\w.\-]+)*"
-    r"|(?<![\w~/.\-])~[A-Za-z_][\w.\-]*(?=/(?!\d+\b))(?:/[\w.\-]+)*"
+    r"|(?<![\w~/.\-])~(?!(?:" + "|".join(HOME_PLACEHOLDERS) + r")/)"
+    r"[A-Za-z_][\w.\-]*(?=/(?!\d+\b))(?:/[\w.\-]+)*"
     r"|(?i:%2F(?:home|Users)%2F)\w[\w.\-]*(?:(?i:%2F)[\w.\-]+)*"
 )
 

@@ -340,6 +340,47 @@ def growth_ratio(fn: Callable[[str], object], small: str,
     return worst
 
 
+#: The length factor between the two lines a ratio test compares: a linear
+#: pattern costs four times more on the longer one, a quadratic sixteen.
+GROWTH_FACTOR = 4
+
+
+def growth_ratio_above_floor(fn: Callable[[str], object],
+                             make: Callable[[int], str], n: int,
+                             factor: int = GROWTH_FACTOR,
+                             ) -> tuple[float, float, float, int]:
+    """``(ratio, small_seconds, large_seconds, n_used)`` for ``make(n)``
+    against ``make(factor * n)``, read only where BOTH sides reach the floor.
+
+    :func:`growth_ratio` skips a pair whose LARGE side is under
+    :data:`LINEAR_FLOOR_S`, but a pair whose SMALL side is under it is still
+    a quotient with the clock in its denominator: a linear pattern measured
+    0.17 ms -> 0.71 ms on an idle host and 0.32 ms -> 3.06 ms (x9.5) on a
+    loaded CI runner. When the small side is under the floor both lengths are
+    grown by the same factor until the small side reaches it, through
+    :func:`measurable_length` over at most ``len(MEASURABLE_LENGTHS)`` steps
+    (``factor * n``, ``factor**2 * n``, ...), and the ratio is measured again
+    there. A quadratic pattern still costs ``factor**2`` per step on the grown
+    pair, and a backtracking one raises :class:`PatternHangs` on it, so the
+    growth cannot excuse either.
+
+    When no step brings the small side to the floor the answer is the
+    ``0.0`` "not measurable" sentinel: the pattern costs under the floor on a
+    line ``factor**len(MEASURABLE_LENGTHS)`` times longer than the first one,
+    which is not a cost that grows with the line. ``n_used`` is the length
+    the reported reading was taken at.
+    """
+    ratio, t_small, t_large = growth_ratio(fn, make(n), make(factor * n))
+    if ratio == 0.0 or t_small >= LINEAR_FLOOR_S:
+        return ratio, t_small, t_large, n
+    steps = [n * factor ** k for k in range(1, len(MEASURABLE_LENGTHS) + 1)]
+    grown = measurable_length(fn, make, steps)
+    if grown is None:
+        return 0.0, t_small, t_large, n
+    ratio, t_small, t_large = growth_ratio(fn, make(grown), make(factor * grown))
+    return ratio, t_small, t_large, grown
+
+
 def corpus(n: int) -> list[str]:
     """Adversarial lines at scale ``n``, one per shape worth measuring.
 

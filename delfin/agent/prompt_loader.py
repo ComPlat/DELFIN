@@ -991,14 +991,14 @@ class PromptLoader:
 
     def _build_session_env_block(self) -> str:
         """A CLI-style orientation for the system prompt: cwd, git branch,
-        short status and recent commits, under ~12 lines. It names the
-        AGENT's workspace, not the DELFIN source tree (naming that tree
-        had the model build the user's project inside DELFIN's checkout).
-        Branch, file names and commit subjects are written by whoever
-        wrote the repository, so they arrive inside one untrusted fence
-        (``project_memory.fence_git_orientation``). Failures degrade quietly."""
+        short status and recent commits. It names the AGENT's workspace,
+        not the DELFIN source tree (naming that tree had the model build
+        the user's project in DELFIN's checkout). Git's lines arrive in one
+        untrusted fence (``project_memory.fence_git_orientation``), the
+        paths spelt out (``untrusted.spelt_path``). Failures degrade quietly."""
+        from .untrusted import spelt_path
         repo = Path(self.workspace_root or self.repo_root)
-        lines: list[str] = [f"cwd: {repo}"]
+        lines: list[str] = [f"cwd: {spelt_path(repo)}"]
         try:
             if (self.workspace_root
                     and Path(self.workspace_root).resolve()
@@ -1057,7 +1057,7 @@ class PromptLoader:
             if top and Path(top).resolve() != Path(repo).resolve():
                 lines.append(
                     f"project root (read from it, never build into it): "
-                    f"{top} — a repo-relative path such as "
+                    f"{spelt_path(top)} — a repo-relative path such as "
                     f"delfin/agent/cli.py is under THAT directory, not "
                     f"under your working directory.")
                 # ...and the one repo-relative path that means HERE.
@@ -1077,7 +1077,7 @@ class PromptLoader:
                     inside = None
                 if inside is not None and str(inside) != ".":
                     lines.append(
-                        f"…except {inside}/, which IS your working "
+                        f"…except {spelt_path(inside)}/, which IS your working "
                         f"directory. A request that names that path means "
                         f"HERE — write plain relative paths, and never "
                         f"repeat it as a prefix or pass the root as cwd.")

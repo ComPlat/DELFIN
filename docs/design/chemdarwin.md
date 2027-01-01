@@ -233,10 +233,11 @@ that remove more of the parent than they keep. The constraint, the minimum
 kept size and the cut count go into the record beside the library's digest,
 so a space built with a different filter is identifiable as a different space.
 
-**The libraries are data, and the machinery knows no property.** Five ship
+**The libraries are data, and the machinery knows no property.** Six ship
 under `delfin/chemdarwin/libraries/`, two domains among them:
 `nlo_acceptors.txt` (23), `nlo_donors.txt` (18), `nlo_bridges.txt` (20),
-`tadf_donors.txt` (14) and `tadf_acceptors.txt` (16). A bridge carries two
+`nlo_ring_systems.txt` (16), `tadf_donors.txt` (14) and
+`tadf_acceptors.txt` (16). A bridge carries two
 attachment points, an end group one, and the loader refuses an entry with
 none — with its file and 1-based line number, the same discipline the rule
 files have. Nothing in `fragments.py` or in `FragmentSource` names a
@@ -338,6 +339,337 @@ or amine in place of the vinylene). Offering a method and bounding a
 method are two different decisions, and the space keeps them apart: the
 source stays as wide as the published method, the gate carries the
 caller's chemistry, and the record carries both.
+
+## Isosteres and ladders — the replacements a synthesis actually makes
+
+`isosteres.txt` (24 rules) is the third shipped rule file beside
+`organic.txt` and `morphing_default.txt`, and it needed no new code at all:
+a curated reaction-SMARTS file is already a space source (`ruleset:<path>`)
+and already registers as GA operators. What it adds is the chemistry the
+other two do not carry.
+
+Two published bodies of work meet in it. The **ladders** come from the
+structure-property work on donor-acceptor chromophores (Kanis, Ratner and
+Marks, Chem. Rev. 94, 195 (1994); Marder et al., Science 263, 511 (1994);
+Bures, RSC Adv. 4, 58826 (2014); Dalton, Sullivan and Bale, Chem. Rev. 110,
+25 (2010)): one acceptor or donor is exchanged for the next of its kind, and
+each rule is a step a synthesis makes — an aldehyde condensed with
+malononitrile, a methoxy replaced by a dialkylamino. The **classic
+isosteres** come from the medicinal-chemistry replacement tables (Patani and
+LaVoie, Chem. Rev. 96, 3147 (1996); Meanwell, J. Med. Chem. 54, 2529
+(2011)), restricted to the ones that keep a chromophore conjugated.
+
+A rule file has one failure mode the loader cannot catch. A malformed line
+is refused with its line number; a line that compiles to a pattern matching
+nothing a chromophore has loads cleanly, registers as an operator, and
+contributes nothing to every space built from the file. So the suite fires
+each rule at the reference systems the header cites and fails the rule that
+reaches none of them: a dead rule cannot ship.
+
+### Measured: the ladder from DANS and from its aldehyde
+
+beta_HRS in 1e-30 esu, response chain of this package, 2026-12-31, single
+embedded conformer. Two seeds (DANS and the aldehyde that replaces its nitro
+group), one rule each, 25 products, every one measured:
+
+| product of one rule | beta_HRS |
+| --- | --- |
+| **thiobarbituric acceptor (from the aldehyde)** | **622.07** |
+| dicyanovinyl acceptor (Knoevenagel, from the aldehyde) | 373.07 |
+| imine bridge, donor nitrogen first (D-N=CH-A) | 353.57 |
+| diphenylamino donor | 315.94 |
+| thiophene-2,5-diyl instead of the vinylene bridge | 304.30 |
+| pyrrolidino donor | 255.01 |
+| tricyanofuran acceptor (from the aldehyde) | 246.44 |
+| morpholino donor | 237.84 |
+| DANS — the seed | 230.90 |
+| thiocarbonyl instead of the aldehyde | 229.71 |
+| cyanoacrylate ester (from the aldehyde) | 224.75 / 224.91 |
+| azo bridge | 222.78 |
+| ethynylene bridge | 167.42 |
+| the aldehyde — the second seed | 136.24 |
+| carbazol-9-yl donor | 115.55 |
+| nitrile acceptor | 98.85 |
+| imine bridge, acceptor nitrogen first (D-CH=N-A) | 76.31 |
+| methylsulfonyl acceptor | 63.74 |
+
+Four things in that table are worth more than the ordering.
+
+**The best product is 2.7 times the seed**, and it comes from two rules in
+series: the nitro group is replaced by an aldehyde (down to 136.24), and the
+aldehyde is condensed to the thiobarbituric acceptor (622.07). A ladder that
+goes down before it goes up is exactly what a single greedy step cannot
+find, and the rule file makes both steps available in one space.
+
+**One rule, two directions, a factor of 4.6.** The imine rule has two
+products on the same parent, because an imine is directional: with the
+nitrogen on the donor ring 353.57, with it on the acceptor ring 76.31. The
+rule does not choose; the space holds both and the oracle decides.
+
+**A standard TADF donor is a poor NLO donor, measured.** Carbazol-9-yl is
+the donor of half the TADF literature, and on this chromophore it measures
+115.55 — half the dimethylamino seed. The same reason explains both: the
+carbazole nitrogen is twisted out of the ring plane and conjugates weakly,
+which is what a small singlet-triplet gap wants and what a large first
+hyperpolarisability does not. One library serves both tasks because the
+oracle, not the library, says which exchange was good.
+
+**The chain agrees with itself across campaigns.** The dicyanovinyl product
+here measures 373.07, the same molecule measured 373.07 as a crossover
+parent in the section below, from a different seed and a different source.
+
+Two caveats stay with the table. Every value is one embedded conformer, so
+the flexible products (the cyanoacrylate ester, the tricyanofuran) deserve a
+conformer search before their numbers are quoted; the tricyanofuran acceptor
+at 246.44 is below where the published ordering would put it, and the longer
+bridge it brings is the first thing to check. And the response chain is a
+non-resonant estimate at 1064 nm on an xTB geometry: it ranks, it does not
+predict a measurement.
+
+The whole table was measured twice, in two work directories, and 26 of the
+27 values came back identical to every printed digit. The single exception
+is the cyanoacrylate ester, 224.75 against 224.91 (0.07 %), and it is the
+one flexible product in the set: its ester rotor lets the pre-optimisation
+settle in two places. Both numbers are given rather than one, because the
+spread is a property of the chain on that molecule, not noise to hide.
+
+### Measured: the two bridge rules drop the configuration, and it matters
+
+A reaction SMARTS does not carry E/Z across, so the azo and imine rules
+answer a bridge with no configuration at all. The record says so rather
+than inventing one, and `stereo:enumerate` is the source that assigns it --
+the two compose, and the suite proves it. What the assignment is worth,
+measured on the products above:
+
+| bridge, configured | beta_HRS | HOMO-LUMO gap |
+| --- | --- | --- |
+| imine, N on the donor ring, Z | 1824.01 | **0.151 eV** |
+| imine, N on the donor ring, E | 350.31 | 0.755 eV |
+| DANS — the seed | 230.90 | 0.983 eV |
+| azo, E | 224.03 | 0.322 eV |
+| azo, Z | 92.09 | 0.497 eV |
+| imine, N on the acceptor ring, E | 78.88 | 0.960 eV |
+| imine, N on the acceptor ring, Z | 34.92 | — |
+
+The top row is the most useful result in this section, and it is **not a
+find**. A beta of 1824 is eight times the seed, and the gap column says why
+it should not be believed: 0.151 eV is a closed gap, where the perturbative
+response diverges by construction and the semi-empirical ground state is
+outside its validity. The cis imine is also the geometry a single embedded
+conformer handles worst. So the campaign that optimises beta alone has a
+reachable maximum that is an artefact, one rule and one bond assignment away
+from the seed -- which is the measured case for a gap guard on the objective
+rather than an argument about one. Until that guard exists, a product whose
+gap falls under about 0.5 eV is to be read as the chain leaving its domain.
+
+## Scaffold hopping — a whole ring system, exchanged
+
+Replacing a ring system in the conjugated path needed **no new source and no
+new mechanism**: the matched-pair cutter already offers the double cut whose
+middle is a ring system, and the fragment source already grafts a two-point
+piece into it. What was missing was a library of rings with the context such
+a piece belongs in, which is why `nlo_ring_systems.txt` ships (16 entries).
+
+It is a separate file from `nlo_bridges.txt` on purpose, because the two
+declare different contexts. A conjugated BRIDGE may only sit between carbons:
+an ethynylene on a dialkylamino nitrogen is an ynamine, which nobody makes.
+An AROMATIC RING on that nitrogen is an aniline, and on a nitro nitrogen a
+nitroarene — the two motifs a push-pull chromophore is built from. So the
+ring file declares four attachment atoms (aromatic carbon, vinylic carbon,
+nitro nitrogen, dialkylamino nitrogen) and carries ring systems only.
+
+Measured on the seed: the three older NLO libraries reach 100 molecules with
+their contexts enforced; the ring library adds 75 of its own, 160 in union.
+Every one of its products is a chromophore motif — the ring exchanged on the
+acceptor side, on the donor side, or both — and none is an ynamine or an
+N-nitramine, which is what the narrower bridge context is there to prevent.
+
+### Measured: which ring is worth which response
+
+beta_HRS in 1e-30 esu, response chain of this package, 2026-12-31, single
+embedded conformer:
+
+| ring in the chain | beta_HRS |
+| --- | --- |
+| **thiophene-2,5-diyl in the DONOR ring** | **433.49** |
+| 2-cyano-1,4-phenylene (acceptor ring) | 344.98 |
+| thiophene-2,5-diyl (acceptor ring) | 292.43 |
+| pyridine-2,5-diyl (acceptor ring) | 256.38 |
+| furan-2,5-diyl (acceptor ring) | 253.45 |
+| 2,6-difluoro-1,4-phenylene (acceptor ring) | 244.96 |
+| 1,4-phenylene — the seed | 230.90 |
+| ethynylene instead of the vinylene bridge | 167.41 |
+| naphthalene-2,6-diyl (acceptor ring) | 108.93 |
+
+The ordering is the one the push-pull literature reports: lowering the
+aromatic stabilisation of the path raises the response (thiophene and furan
+above benzene), a fused ring lowers it (naphthalene), and an alkyne bridge is
+worse than a vinylene at equal length. That the chain reproduces those
+orderings unprompted is the evidence that it measures the right thing — and
+the best single ring exchange, thiophene in the DONOR ring at 1.9 times the
+seed, is one a single-parent method reaches in one step.
+
+## Configuration — the cheapest mutation, and not a small one
+
+`stereo:enumerate` and `stereo:flip` change the geometry about a double bond
+and nothing else. No other source in this package can do that: a rule, a
+graft, a recombination and an assembly all change connectivity, and the
+configuration they leave is whatever their product happened to carry.
+
+`enumerate` is the ARCHIVE case. An entry that arrives as a flat SMILES is
+not one molecule but two, and this source says which two — the property the
+loop measures belongs to one of them, not to the string. `flip` is the SEARCH
+case: it offers the other configuration of a bond that has one, so a loop can
+ask whether the isomer it was handed is the better of the pair instead of
+assuming it.
+
+### Measured: the configuration axis is worth more than it looks
+
+beta_HRS in 1e-30 esu, response chain of this package, 2026-12-31:
+
+| molecule | beta_HRS |
+| --- | --- |
+| stilbene seed, E | 230.90 |
+| stilbene seed, Z (one flip) | 113.05 |
+| best crossover child, E | 705.41 |
+| **the same child, Z (one flip)** | **884.18** |
+
+A flip costs one bond assignment and no chemistry, and it moved the best
+molecule of the whole campaign by a quarter — upwards, on the child, and
+downwards by half on the seed. A search that does not carry this axis
+measures whichever isomer its string happened to name.
+
+Two honest caveats. The values are single embedded conformers: a Z-stilbene
+bridge is sterically twisted, so its one conformer is a weaker claim than the
+planar E isomer's, and a Z number deserves a conformer search before it is
+believed. And the E child measured 705.41 here against 705.73 in the
+crossover run — the chain reproduces to about 0.05 percent, which is the
+resolution any comparison in this document has.
+
+## BRICS assembly — both parents taken apart and built back up
+
+`brics:build` cuts BOTH parents at the bonds medicinal chemistry breaks and
+reassembles molecules from the shared pool, under the published BRICS rules
+(Degen, Wagner, Lessel, Rarey, *ChemMedChem* **3**, 1503 (2008)) as RDKit
+implements them. It is the one source whose products may keep NEITHER parent
+whole: where the fragment source grafts one library piece into one cut and
+crossover exchanges one half for another, an assembly rebuilds the scaffold
+family itself — the biphenyl and terphenyl homologues of a stilbene, the
+swapped donor/acceptor pairings, the short direct push-pull.
+
+A rebuilt double bond comes back WITHOUT a configuration. RDKit cuts the
+stilbene bridge into two alkene halves and joins them as `C=C`, and a flat
+string folds the E and the Z molecule into one entry. Such a product is
+therefore entered as its configurations, each a molecule of its own, up to
+`MAX_BRICS_ISOMERS`; a product whose E isomer IS a parent contributes only
+its Z isomer, since no source returns a parent. On the molecule the builder
+hands over, RDKit answers no potential stereochemistry for the very bridge it
+has just rebuilt flat, so the product is read back through SMILES before its
+configurations are taken — without that, three of the measured products went
+into the space flat.
+
+### Measured: what an assembly of two chromophores is worth
+
+Seed and partner are the stilbene and its dicyanovinyl mutant; the pool is
+six BRICS pieces; the assembly answers 23 products. beta_HRS in 1e-30 esu on
+the response chain of this package (2026-12-31):
+
+| product | beta_HRS |
+| --- | --- |
+| parent, E-stilbene (seed) | 230.90 |
+| parent, dicyanovinyl mutant | 373.07 |
+| biphenyl bridge with the dicyanovinyl acceptor | 190.18 |
+| **Z isomer of the seed's own bridge** | **113.05** |
+| donor-biphenyl-nitro | 103.00 |
+| donor-terphenyl-nitro | 71.43 |
+| donor-quaterphenyl-nitro | 62.15 |
+| donor directly on dicyanovinyl | 50.43 |
+| 4-nitro-N,N-dimethylaniline | 27.36 |
+| 4,4'-dinitrostilbene (E) | 0.04 |
+| tetracyanoethylene | 0.01 |
+
+Two things to read from it. First, **no product beats either parent**: an
+assembly from a push-pull pool rebuilds the scaffold family, and 11 of the 23
+products are below 5 because the pool combines donor with donor and acceptor
+with acceptor as readily as donor with acceptor. BRICS earns its place as a
+source of BREADTH — scaffold homologues and pairings no single-parent method
+reaches — not as a source of better children; that is what crossover between
+two already-improved parents is for. A run that wants improvement pairs it
+with the gate or with a selector, which is the loop's business, not the
+source's.
+
+Second, the configuration is not a detail: **the Z isomer of the seed's own
+bridge measures 113.05 against the E isomer's 230.90**, a factor of two. A
+flat entry would have claimed one number for both molecules.
+
+## Crossover — two parents, one child
+
+Every source above proposes from ONE molecule. `crossover:graph` recombines two:
+each parent is cut at its own acyclic bonds by the same matched-pair cutter the
+fragment source uses, and the half one parent keeps is grafted onto the half the
+other gives up. This is the operator set of the graph-based genetic algorithm
+(Jensen, *Chem. Sci.* **10**, 3567 (2019)), which the benchmark literature
+measures every later method against, built from the two steps this package
+already has rather than from a second engine.
+
+Both directions are proposed, which is that paper's two children. Measured on
+4-dimethylamino-4'-nitrostilbene with 1,4-dicyanobenzene (2026-12-31): six
+products, three per direction, among them the seed with the partner's nitrile
+in place of its nitro group and 4-dimethylaminobenzonitrile, the partner
+carrying the seed's donor.
+
+One of those six is the N-cyanamide of the seed's dimethylamino donor, so the
+family takes the same declaration the fragment libraries take: a SMARTS the kept
+parent's exposed atom must match, given as `--source-data crossover:graph="[c]"`
+for the ring positions alone. Nothing is filtered by default -- the published
+operator filters nothing either -- and what the run did filter stands in the
+record beside the digest of everything else it read.
+
+Ring crossover, which cuts two bonds inside a ring and builds a new ring from
+the halves, is NOT this source: the cutter it reuses cuts acyclic bonds only, so
+a ring system moves whole or not at all. That operation belongs to a source of
+its own with its own guarantees.
+
+The gate reads the parent a product was grown FROM, which this source made
+visible: a recombination answers products from both sides of a pair in one
+proposal, and with the frontier molecule as the fixed reference, three of the
+six products entered a space whose protected nitro group they had lost.
+
+### Measured: crossover of two improved parents, beta as the objective
+
+The point of recombination is to put two beneficial changes from different
+parents into one child. Measured end to end on 2026-12-31 with the response
+chain of this package (xtb preopt, std2, 1064 nm, beta_HRS in 1e-30 esu), both
+parents themselves grown from the stilbene seed by the shipped NLO libraries:
+
+| molecule | beta_HRS |
+| --- | --- |
+| seed, 4-dimethylamino-4'-nitrostilbene | 230.89 |
+| parent 1, acceptor to dicyanovinyl | 373.07 |
+| parent 2, donor to pyrrolidin-1-yl | 255.01 |
+| **best child, cyano-nitro-vinyl acceptor** | **705.73** |
+| second child, dicyanovinyl on an extended polyene bridge | 643.91 |
+| third child, dicyanovinyl with the pyrrolidino donor | 423.36 |
+
+The best child
+(`CN(C)c1ccc(/C=C/c2ccc(C=C(C#N)[N+](=O)[O-])cc2)cc1`) carries parent 1's
+vinylic acceptor scaffold with parent 2's nitro group on it: 1.9 times the
+better parent and 3.1 times the seed, and a cyano-nitro-vinyl acceptor is a
+class the push-pull literature knows. 24 children came out of the one pair,
+4 of them above both parents; one child is the seed itself, which is what a
+true recombination of two of its own mutants should be able to give back.
+
+What the number is and is not: beta_HRS from the tight-binding response chain
+on ONE embedded conformer, with no solvent model and no vibrational
+contribution. The ORDERING is the claim -- the same chain puts benzene at 0.00
+and 1,4-dicyanobenzene, the centrosymmetric partner of the first measurement,
+at 0.00 as well.
+
+A second measurement says as much about the method: crossed with a WEAK
+partner (1,4-dicyanobenzene, beta 0.00) the same source answered 6 children,
+none above the seed and the best at 108. Recombination is worth its oracle
+calls between two parents that are already good, which is how the genetic
+literature uses it and how the loop's selector should feed it.
 
 ## The model level — the caller's program, under a contract
 
@@ -571,6 +903,69 @@ argument, so the command line's wall limit is passed only to an oracle whose
 signature declares it (`_accepts_keyword` in `delfin/chemdarwin/run.py`).
 All four move a measured beta, and a foundation that claimed them without
 running them would claim more than it measures.
+
+## The guard on the objective — when the method stops applying
+
+The response chain is a perturbative estimate on a semi-empirical ground
+state. It is defined where the frontier gap is open and it diverges, by
+construction, as that gap closes. A search that maximises the response alone
+does not know that, and the mutation space of DANS contains the
+counter-example: the cis imine with its nitrogen on the donor ring answers
+**beta_HRS 1824.01 at a gap of 0.151 eV**, eight times the seed, one rule and
+one bond assignment away from it. Nothing about that molecule is a better
+chromophore; the measurement left the range its method describes.
+
+`DomainGuardedOracle` wraps a measuring oracle and a cheap guard:
+
+```text
+chemdarwin run --oracle beta_hrs --gap-floor 0.25 --budget 200 ...
+```
+
+* The **guard is asked first**. One xTB single point costs 0.2 s; the
+  response costs a pre-optimisation and an excited-state chain, measured at
+  1.4 to 8.9 s a molecule. A refused candidate never reaches the second, so
+  the guard pays for itself on every refusal.
+* A refusal is an `OracleFailure`, which is this package's word for
+  **unmeasured** and not for bad. `Run._evaluate` counts it as a rejection
+  class, and the archive boundary keeps it out of the population, so an
+  out-of-domain candidate can never become an elite or a parent. The reason
+  names the measured gap and the floor it fell under.
+* The **budget meters the objective, not the guard**. `--budget` caps the
+  measurements the run was given a budget for; the guard is the cheap
+  precondition of each one and is not counted, so a budget of 200 still buys
+  200 response measurements.
+* When the objective IS the quantity the guard measures (`--oracle xtb_gap
+  --gap-floor ...`), it is measured ONCE and the same number answers both
+  questions. Measuring it twice ran the same binary over its own restart
+  files in the same directory, and the two answers straddled the floor
+  (measured on ethanol: 12.310325982426 eV passed the guard, 12.310315975556
+  eV was reported as the best, under a floor of 12.31032 eV) — a record that
+  said its champion had cleared a floor it had not.
+* The record carries `domain_guard` with the quantity, the unit, the floor,
+  the oracle the guard measured with, and the gap every ACCEPTED candidate
+  passed at — so a reported champion can state the gap it was accepted with.
+  The section is absent when no floor was given, which must never be read as
+  a guard that refused nothing.
+
+**There is no default floor.** The measured cases of this package separate at
+about 0.25 eV: the artefact at 0.151 eV below it, a plausible azo product at
+0.322 eV above it, the seed at 0.983 eV and the best real improvement of that
+campaign (the thiobarbituric acceptor, 622.07) at 0.708 eV. That is a
+judgement on seven molecules of one chemistry, so the floor is the caller's
+to state and the record's to carry; a floor nobody chose is a floor nobody
+reviewed. A run that names none measures exactly what it measured before.
+
+What this does NOT do: it does not repair the geometry side. Every number
+here is one embedded conformer, and a cis bridge is the case a single
+conformer handles worst. The guard refuses the molecule whose electronic
+structure is out of range; a conformer search is the separate piece of work,
+and until it exists a flexible product's number carries the spread this
+document quotes beside it. Nor does it repair the restart behaviour of the
+binaries: a guarded run repeated into the SAME work directory can record a
+gap in `passed_at` that differs in its last digits from the first run's,
+because xTB reads the restart file it left there. That predates the guard
+and is why each structure gets its own directory; a fresh work directory
+reproduces to every digit.
 
 ## The map's axes — the chromophore ones too
 

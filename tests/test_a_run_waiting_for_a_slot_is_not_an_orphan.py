@@ -208,6 +208,7 @@ def test_a_running_land_selfcheck_skips_its_run(tmp_path, monkeypatch):
     the run answers orphan instead of skipped."""
     root = _fake_root(tmp_path, monkeypatch)
     _run(root, "sc1", tasks=[], agents={}, events=[
+        {"t": NOW - 200, "kind": "started", "id": "zz-land"},
         {"t": NOW - 100, "kind": "land_selfcheck_started", "id": "zz-land",
          "pid": os.getpid()},
     ])
@@ -570,6 +571,7 @@ def test_main_prints_the_lines_wave_start_reads(tmp_path, monkeypatch, capsys):
     # orphan 2: held by the land selfcheck (no waiting task: the hold, not
     # a startable wait, is what the rule must catch)
     _run(root, "oo2", tasks=[], agents={}, events=[
+        {"t": NOW - 200, "kind": "started", "id": "zz-land"},
         {"t": NOW - 100, "kind": "land_selfcheck_held", "id": "zz-land"}])
     # waiting-slot: behind the live cap (a live member of another run)
     _run(root, "ws1", tasks=[
@@ -866,9 +868,75 @@ def test_a_truncated_tail_line_does_not_discard_the_event_history(tmp_path, monk
     root = _fake_root(tmp_path, monkeypatch)
     _run(root, "rC", tasks=[], agents={})
     (root / "rC" / "events.jsonl").write_text(
-        json.dumps({"t": NOW - 100, "kind": "resume_queued"}) + "\n"
+        json.dumps({"t": NOW - 200, "kind": "started", "id": "t1"}) + "\n"
+        + json.dumps({"t": NOW - 100, "kind": "resume_queued"}) + "\n"
         + '{"t": 2, "ki')
 
     r = run_orphans.classify("rC")
     assert r["verdict"] == "waiting-slot", r
     assert "resume" in r["why"], r
+
+
+# -- a run no member has started yet (the operator heredoc's WAITING-START) -------------
+
+def _unstarted(root, name, born, driven=None, events=()):
+    """A run whose reviewer waits on an integrator that never started: an
+    orphan by every other rule. ``events`` adds lines after the birth line."""
+    d = _run(root, name, tasks=[
+        {"id": "rev", "after": [f"{name}/int"], "provider": "p", "model": "m"},
+    ], agents={}, events=[{"t": born, "kind": "wave_created"},
+                                            *events])
+    if driven is not None:
+        st = json.loads((d / "state.json").read_text())
+        st["driven"] = driven
+        (d / "state.json").write_text(json.dumps(st))
+    return d
+
+
+def test_a_fresh_run_no_member_started_is_waiting_start(tmp_path, monkeypatch):
+    """Born an hour ago, undriven, nothing started: waiting-start, not orphan
+    (RED before: the module had no such rule and answered orphan)."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _unstarted(root, "fs1", NOW - 3600)
+    r = run_orphans.classify("fs1")
+    assert r["verdict"] == "waiting-start", r
+
+
+def test_an_undriven_unstarted_run_counts_after_12_hours(tmp_path, monkeypatch):
+    """The same run born 13 h ago is an orphan again: the 12 h window ends."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _unstarted(root, "fs2", NOW - 13 * 3600)
+    assert run_orphans.WAITING_START_S == 12 * 3600
+    assert run_orphans.classify("fs2")["verdict"] == "orphan"
+
+
+def test_a_driven_unstarted_run_waits_whatever_its_age(tmp_path, monkeypatch):
+    """A run the tick drives starts when a place frees: waiting-start at
+    13 h too; ``driven`` must be exactly True."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _unstarted(root, "fs3", NOW - 13 * 3600, driven=True)
+    _unstarted(root, "fs4", NOW - 13 * 3600, driven="yes")
+    assert run_orphans.classify("fs3")["verdict"] == "waiting-start"
+    assert run_orphans.classify("fs4")["verdict"] == "orphan"
+
+
+@pytest.mark.parametrize("kind", ["started", "ended"])
+def test_a_run_a_member_started_is_not_waiting_start(tmp_path, monkeypatch, kind):
+    """One started or ended member ends the start wait, even when fresh."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _unstarted(root, "fs5", NOW - 3600, events=[
+        {"t": NOW - 3000, "kind": kind, "id": "int", "stop_reason": "error"}])
+    assert run_orphans.classify("fs5")["verdict"] == "orphan"
+
+
+def test_main_names_waiting_start_on_stderr_and_does_not_count_it(tmp_path, monkeypatch, capsys):
+    """The jam report's line: ``<run> WAITING-START`` on stderr, off the count."""
+    root = _fake_root(tmp_path, monkeypatch)
+    _unstarted(root, "fs6", NOW - 3600)
+    _unstarted(root, "fs7", NOW - 13 * 3600)
+    run_orphans.main([])
+    out = capsys.readouterr()
+    assert out.out.splitlines() == [
+        "fs7 ORPHAN",
+        "ORPHANS 1 (stopped, no final, not closed: resume, recut or close)"], out.out
+    assert "fs6 WAITING-START\n" in out.err, out.err
