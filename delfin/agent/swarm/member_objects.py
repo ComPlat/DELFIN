@@ -69,7 +69,7 @@ from delfin.agent.safe_git import MEMBER_OBJECTS_ENV as ENV
 from delfin.agent.safe_git import MEMBER_SHARED_MOUNT as SHARED_MOUNT
 from delfin.agent.safe_git import MEMBER_SHARED_ENV as SHARED_ENV
 from delfin.agent.safe_git import MEMBER_WORKTREE_ENV as WORKTREE_ENV
-from delfin.agent.safe_git import _inside
+from delfin.common.paths import is_within
 
 #: The suffix of a member's private store beside its worktree in the run dir.
 SUFFIX = ".objects"
@@ -151,7 +151,7 @@ def cage_objects(common) -> str | None:
     try:
         priv, com = os.path.realpath(raw), os.path.realpath(str(common))
         if (not os.path.isdir(os.path.join(priv, SHARED_MOUNT))
-                or _inside(priv, com) or _inside(com, priv)):
+                or is_within(priv, com) or is_within(com, priv)):
             return None
         shared = os.environ.get(SHARED_ENV) or ""
         if shared and os.path.realpath(shared) != os.path.join(com, "objects"):

@@ -156,10 +156,6 @@ MEMBER_WORKTREE_ENV = "DELFIN_MEMBER_WORKTREE"
 MEMBER_SHARED_MOUNT = ".shared"
 
 
-def _inside(path: str, base: str) -> bool:
-    return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
-
-
 def member_object_env(cwd) -> dict:
     """Inside a swarm member's process, for git on the member's own worktree:
     ``GIT_OBJECT_DIRECTORY`` (its private store) and the shared store as
@@ -174,7 +170,8 @@ def member_object_env(cwd) -> dict:
     if not (priv and shared and wt and _swarm_member()):
         return {}
     try:
-        if not _inside(os.path.realpath(str(cwd)), os.path.realpath(wt)):
+        from delfin.common.paths import is_within
+        if not is_within(str(cwd), wt):
             return {}
         # The store's own alternates name only the in-cage mount point; one
         # the member rewrote would have this uncaged process read elsewhere.
