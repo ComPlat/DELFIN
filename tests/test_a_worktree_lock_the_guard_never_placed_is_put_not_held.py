@@ -207,7 +207,6 @@ def test_a_locked_member_gets_its_worktree_git_directory_writable(run, monkeypat
     assert str(_admin(run, "a") / "locked") in b
 
 
-@pytest.mark.xfail(strict=True, reason="needs the operator's api_client patch")
 def test_an_unlocked_member_gets_no_writable_worktree_git_directory(run, monkeypatch):
     """``--ro-bind-try`` skips a ``locked`` that does not exist, so a
     writable worktree git directory would let the member make its own lock:

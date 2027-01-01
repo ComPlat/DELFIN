@@ -31081,14 +31081,15 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     its own ref's directory (``member_refs``) + reflogs (git renames a lock
     beside the ref). Held read-only over itself: each sibling ref and reflog
     there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
-    first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own
-    branch: the harness's label, not HEAD. Fails closed (common dir ro)."""
-    if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
+    first) and the member's own ``locked`` (``wtlock``: no self-unlock; none
+    there, or any failure: common dir ro). Own branch: the harness's label, not HEAD."""
+    if (not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2
+            or str(git_roots[0]) == str(git_roots[1])):
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
-    if git_dir == common:
-        return []
     args = ["--ro-bind", common, common]
+    if not os.path.isfile(f"{git_dir}/locked"):   # --ro-bind-try would skip it
+        return args
     try:
         writable, held = [str(Path(common) / "objects"), git_dir], [f"{git_dir}/locked"]
         from .reversibility import _this_members_branch
