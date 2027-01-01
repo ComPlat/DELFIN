@@ -12,8 +12,10 @@ and a symlink loop — and pin the answer:
 * root equality counts as INSIDE, except at the write-target gate, whose
   rule is strictly inside (the workspace root is not a write target);
 * a symlink pointing out of the tree is OUTSIDE everywhere;
-* a symlink loop is OUTSIDE wherever inside grants something (Python
-  3.10-3.12). Red on the base: four copies let ``Path.resolve()``'s
+* a symlink loop is OUTSIDE wherever inside grants something, on every
+  Python 3.10-3.14 (3.13+ ``Path.resolve()`` no longer raises on a loop and
+  read it as inside until the owner followed the links itself). Red on the
+  base: four copies let ``Path.resolve()``'s
   ``RuntimeError`` crash the caller (the recalc planner, the caged runner
   gate, the reviewer verifier, the swarm timeline), the shell reachability
   face read the loop as inside through ``realpath``, and the write-target
@@ -83,15 +85,96 @@ class TestOwner:
         assert is_within(tree["root"] / "escape", tree["root"]) is False
 
     def test_a_link_loop_is_outside_not_a_crash(self, tree):
-        # Python 3.10-3.12: resolve() raises RuntimeError on a loop; the
-        # owner catches it and answers False. From 3.13 resolve(strict=False)
-        # no longer raises and the loop resolves where it sits (inside);
-        # requires-python is <3.13, so the pinned answer is the 3.12 one,
-        # and the 3.13 one is asserted so an upgrade is seen, not missed.
-        import sys
-        inside_on_this_python = sys.version_info >= (3, 13)
-        assert is_within(tree["root"] / "loop", tree["root"]) is inside_on_this_python
-        assert is_within(tree["root"] / "a2b", tree["root"]) is inside_on_this_python
+        # The same answer on every Python: 3.10-3.12 resolve() raises on a
+        # loop, 3.13+ resolve() returns it lexically (inside). The owner
+        # follows the links itself, so neither behaviour reaches the answer.
+        assert is_within(tree["root"] / "loop", tree["root"]) is False
+        assert is_within(tree["root"] / "a2b", tree["root"]) is False
+        assert is_within(tree["root"] / "loop" / "x", tree["root"]) is False
+        assert is_within(tree["root"] / "loop" / ".." / "sub",
+                         tree["root"]) is False
+
+    def test_resolve_links_agrees_with_realpath_off_the_loops(self, tree):
+        # The own walk must not move any answer that has no loop in it:
+        # a relative link, an absolute link, ``..`` after a link (which
+        # pops the TARGET's parent, not the link's), a dangling link, a
+        # missing tail, and a relative path.
+        from delfin.common.paths import resolve_links
+        root = tree["root"]
+        os.symlink("sub", str(root / "rel"))
+        os.symlink(str(tree["outside"]), str(root / "abs"))
+        os.symlink("nowhere/deeper", str(root / "dangling"))
+        os.symlink("../outside", str(root / "sub" / "up"))
+        for rel in ("rel", "rel/..", "abs", "abs/../root/file.txt",
+                    "dangling", "dangling/x", "sub/up", "sub/up/..",
+                    "ghost/../sub", "escape/./", "file.txt/x", "."):
+            got = resolve_links(root / rel)
+            assert str(got) == os.path.realpath(root / rel), rel
+        assert resolve_links("sub") == Path(os.path.realpath("sub"))
+        # Path() drops "." segments, so a string carries one to the walk.
+        for rel in ("sub/./..", "rel/./../sub", "./sub"):
+            text = f"{root}/{rel}"
+            assert str(resolve_links(text)) == os.path.realpath(text), rel
+        with pytest.raises(ValueError):
+            resolve_links(root / "a\0b")
+
+    def test_resolve_links_raises_on_every_loop_shape(self, tree):
+        import errno
+        from delfin.common.paths import resolve_links
+        for rel in ("loop", "a2b", "b2a", "loop/x", "loop/..", "sub/../a2b"):
+            with pytest.raises(OSError) as exc:
+                resolve_links(tree["root"] / rel)
+            assert exc.value.errno == errno.ELOOP, rel
+
+    def test_a_long_link_chain_below_the_limit_still_resolves(self, tree):
+        # 40 links, the Linux MAXSYMLINKS: the kernel follows this many on
+        # an open, so a gate must not refuse a chain the kernel would take.
+        from delfin.common.paths import resolve_links
+        root = tree["root"]
+        prev = "sub"
+        for i in range(40):
+            os.symlink(prev, str(root / f"c{i}"))
+            prev = f"c{i}"
+        assert resolve_links(root / prev) == Path(os.path.realpath(root / "sub"))
+        os.symlink(prev, str(root / "one-too-many"))
+        assert is_within(root / "one-too-many", root) is False
+
+    def test_a_root_through_a_loop_contains_nothing(self, tree):
+        # The root is walked too: ``loop/..`` reads lexically as the root on
+        # every Python's resolve(), but the kernel answers ELOOP for it, so
+        # a path that never touches the loop must not be inside it.
+        root = tree["root"]
+        assert is_within(root / "file.txt", f"{root}/loop/..") is False
+        assert is_within(root / "file.txt", f"{root}/a2b/..") is False
+
+    def test_a_link_the_walk_cannot_read_is_not_inside(self, tree):
+        # A link past PATH_MAX: readlink() on the absolute name fails with
+        # ENAMETOOLONG, so a lexical walk would read it as a plain name
+        # (inside), while a process standing deeper in the tree follows it
+        # out. A component that cannot be inspected must not grant.
+        import errno
+        from delfin.common.paths import resolve_links
+        root = tree["root"]
+        seg = "d" * 200
+        fds = [os.open(str(root), os.O_RDONLY)]
+        try:
+            for _ in range(22):
+                os.mkdir(seg, dir_fd=fds[-1])
+                fds.append(os.open(seg, os.O_RDONLY, dir_fd=fds[-1]))
+            os.symlink(str(tree["outside"]), "out", dir_fd=fds[-1])
+            far = f"{root}/" + "/".join([seg] * 22) + "/out/x"
+            with pytest.raises(OSError) as exc:
+                resolve_links(far)
+            assert exc.value.errno == errno.ENAMETOOLONG
+            assert is_within(far, root) is False
+        finally:
+            # Past PATH_MAX the tmp_path cleanup cannot remove it by name.
+            if len(fds) == 23:
+                os.unlink("out", dir_fd=fds[-1])
+            for i in range(len(fds) - 1, 0, -1):
+                os.close(fds[i])
+                os.rmdir(seg, dir_fd=fds[i - 1])
+            os.close(fds[0])
 
     def test_include_root_false_refuses_the_root_but_keeps_children(
             self, tree):
@@ -528,7 +611,10 @@ class TestAuditOwnership:
     def test_a_log_that_does_not_exist_yet_is_judged_by_where_it_would_be(
             self, home, tmp_path):
         from delfin.agent import audit_ownership as AO
-        assert AO._unresolvable(tmp_path / "not-yet" / "audit.log") is False
+        assert AO._inside(tmp_path / "not-yet" / "audit.log",
+                          tmp_path / "elsewhere") is False
+        assert AO._inside(tmp_path / "not-yet" / "audit.log",
+                          tmp_path) is True
 
 
 # ---------------------------------------------------------------------------
