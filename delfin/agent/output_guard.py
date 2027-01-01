@@ -129,6 +129,9 @@ def _redact(text: str, pattern: re.Pattern, kind: str, findings: list,
     """Replace each match (or match ``group``) with ``[redacted:<kind>]``,
     recording one finding per redaction."""
 
+    if pattern in _NEEDS_AN_AT and "@" not in text:
+        return text
+
     def repl(m: re.Match) -> str:
         whole = m.group(0)
         if group == 0:
@@ -190,6 +193,15 @@ _SECRET_CHECKS: list[tuple[re.Pattern, str, int, bool]] = [
     (_GITLAB_TOKEN, "gitlab-token", 0, False),
     (_JWT, "jwt", 0, False),
 ]
+
+
+#: The URL rows: every match of each holds a literal ``@``, so a text without
+#: one is not searched (the verdict is the same by construction). Over the
+#: 8,842 tracked text files, 5,098 hold no ``@``, every ORCA output and input
+#: among them, and the four rows cost about half as much with the check.
+_NEEDS_AN_AT = frozenset((_AT_A_BOUNDARY["url-password"], _URL_PASSWORD,
+                          _URL_USER_TOKEN, _SCHEMELESS_PASSWORD,
+                          _REST_OF_A_TOKEN["url-password"]))
 
 
 def _redact_secrets(text: str, findings: list,

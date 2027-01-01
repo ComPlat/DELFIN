@@ -149,11 +149,15 @@ _ASSIGNMENT = re.compile(
 # ``@`` follows before whitespace, a ``/``, a quote or ``< >``: each
 # lookahead reads up to the next ``@``, which the match then consumes, so
 # the pass stays linear.
+# The user may be empty (``redis://:PW@host``, Redis's own spelling of a
+# password with no user name). The password holds no ``[`` or ``]``: RFC 3986
+# keeps both out of the userinfo, and without them a regex in source code
+# (``ssh://(?:[^@/]+@)?``) is not read as a two-character password.
 _URL_SCHEME_SEP = r"(?:://|:\\/\\/)"
 _URL_PASSWORD = re.compile(
     r"(?i)(?<![a-z0-9+.\-])(?=[a-z0-9+.\-]*?[a-z])"
-    r"[a-z0-9+.\-]*" + _URL_SCHEME_SEP + r"[^/\s:@]+:(?!\[redacted:)"
-    r"((?:[^@\s/]|@(?=[^@\s/\"'<>]*@))+)@")
+    r"[a-z0-9+.\-]*" + _URL_SCHEME_SEP + r"[^/\s:@]*:(?!\[redacted:)"
+    r"((?:[^@\s/\[\]]|@(?=[^@\s/\"'<>]*@))+)@")
 
 # A URL whose userinfo is ONE field, no ``:``: ``https://TOKEN@host``. That
 # field is a user name (``ssh://git@host``) or a token used as one (GitHub,
@@ -168,26 +172,36 @@ _URL_USER_TOKEN = re.compile(
     r"[a-z0-9+.\-]*" + _URL_SCHEME_SEP + r"([a-z0-9_.~%+\-]{16,})@")
 
 # A ``user:password@host`` with no scheme, as a proxy variable spells it
-# (``HTTPS_PROXY=u:p@proxy:3128``, ``u:p@h1;v:p@h2``). No scheme anchors it,
-# so the shape around it does: it starts a token (the start of the text, or
-# after whitespace, a quote, ``=``, ``(``, ``,`` or ``;``); the user is of
-# the URL's unreserved alphabet, holds a letter (``10:30@home`` is a time)
-# and is not ``mailto``/``sip``/``xmpp``/``acct`` (``mailto:a@b.c`` names an
-# address); and a HOST follows, a name holding a lower-case letter (a matrix
-# product ``x:x@W`` has none), a dotted IPv4 or a bracketed IPv6, a numeric
-# port at most, then the end of the token. So an address (``a@b.c``), scp's
-# ``git@host:path``, an image digest (``img:1.2@sha256:...``),
-# ``--opt=X:ABC@123`` and a ``ref:abc123@main/x`` are left. The password runs to the last ``@`` as in
-# the URL rule. Linear: the user alphabet holds none of the start
-# characters, so every ``:`` is reached from at most one start, and the
-# password holds no ``:``, so the password runs of two starts never overlap.
+# (``HTTPS_PROXY=u:p@proxy:3128``, ``u:p@h1:3128;v:p@h2:3128``). No scheme
+# anchors it, so the shape around it does: it starts a token (the start of
+# the text, or after whitespace, a quote, ``=``, ``(``, ``,`` or ``;``); the
+# user is of the URL's unreserved alphabet, holds a letter (``10:30@home`` is
+# a time) and is not ``mailto``/``sip``/``xmpp``/``acct`` (``mailto:a@b.c``
+# names an address) or a mail header ``To:``/``Cc:``/``Bcc:``/``From:``; and
+# a proxy's HOST follows: a bracketed IPv6 (a zone id allowed), a dotted IPv4,
+# a name with a port, or a dotted name whose last label is letters (a
+# top-level domain); a name holds a lower-case letter (a matrix product
+# ``x:x@W`` has none) and is not ``sha<digits>``. Then a numeric port at most
+# and the end of the token (a ``/`` or a full stop may close it). So an
+# address (``a@b.c``), scp's ``git@host:path``, an image digest
+# (``img:1.2@sha256:...``), ``--opt=X:ABC@123`` and ``ref:abc123@main/x``
+# are left, and so is a host of one label with no port:
+# ``ecosystem:name@version`` (the MCP preflight's allow-list entries,
+# ``npm:x@1.0.0-beta.1``), a watch id ``ci:x@y``, a level of theory
+# ``method:B3LYP@def2-TZVP`` and ``lambda v:v@h`` have that shape. The cost:
+# a proxy value with neither a port nor a dot (``u:p@proxy``) is not taken.
+# The password runs to the last ``@`` as in the URL rule. Linear: the user
+# alphabet holds none of the start characters, so every ``:`` is reached from
+# at most one start, and the password holds no ``:``, so the password runs of
+# two starts never overlap.
 _SCHEMELESS_PASSWORD = re.compile(
-    r"(?:^|(?<=[\s\"'`=(,;]))(?!(?i:mailto|sips?|xmpp|acct):)"
+    r"(?:^|(?<=[\s\"'`=(,;]))(?!(?i:mailto|sips?|xmpp|acct|to|cc|bcc|from):)"
     r"(?=[A-Za-z0-9._~%+\-]*[A-Za-z])[A-Za-z0-9._~%+\-]+:(?!\[redacted:)"
     r"((?:[^\s@/:\"'`<>\[\]{}()\\]|@(?=[^\s@/:\"'`<>\[\]{}()\\]*@))+)@"
-    r"(?:\[[0-9A-Fa-f:.]+\]|(?!sha\d)(?=[A-Za-z0-9.\-]*[a-z])[A-Za-z0-9.\-]+"
-    r"|\d{1,3}(?:\.\d{1,3}){3})"
-    r"(?::\d{1,5})?(?=[\s\"'`,;)\]\\]|\Z)")
+    r"(?:\[[0-9A-Za-z:.%]+\]|\d{1,3}(?:\.\d{1,3}){3}"
+    r"|(?!sha\d)(?=[A-Za-z0-9.\-]*[a-z])"
+    r"(?:(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,63}|[A-Za-z0-9.\-]+(?=:\d)))"
+    r"(?::\d{1,5})?(?=\.?(?:[\s\"'`,;)\]\\/]|\Z))")
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
 
 # A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.

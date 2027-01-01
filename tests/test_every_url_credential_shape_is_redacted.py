@@ -33,7 +33,12 @@ LEAKED = {
     "json escaped slashes": ('{"u":"http:\\/\\/alice:PWs3cret@h1\\/x"}', "url-password"),
     "json escaped, short": ('{"u":"https:\\/\\/a:PW@h\\/x"}', "url-password"),
     "scheme-less proxy value": ("HTTPS_PROXY=u:PW1@proxy:3128", "url-password"),
-    "scheme-less list": ("u:PW1@h1;v:PW2@h2", "url-password"),
+    "scheme-less list": ("u:PW1@h1:3128;v:PW2@h2.example", "url-password"),
+    "scheme-less, trailing slash": ("HTTPS_PROXY=u:PW1@proxy:3128/", "url-password"),
+    "scheme-less, sentence end": ("set u:PW1@proxy.example.", "url-password"),
+    "scheme-less ipv6 zone": ("u:PW1@[fe80::1%eth0]:8080", "url-password"),
+    "empty user": ("redis://:PWs3cret@cache:6379/0", "url-password"),
+    "empty user, short": ("rediss://:PW@cache.example", "url-password"),
     "scheme-less in quotes": ('proxy = "svc:PWs3cret@10.0.0.7:8080"', "url-password"),
     "scheme-less ipv6": ("u:PW1@[::1]:3128", "url-password"),
     "scheme-less, raw at": ("u:pa55@PW@proxy:3128", "url-password"),
@@ -108,6 +113,14 @@ CONTROLS = [
     "--opt=X:ABCDEFG@123", '"ref:9ab12c345@main/x-y"', "10://u:pa55word9@h",
     "http://h1,http://h2", "https://h/x?a=b#c", "ERROR:x happened at a@b",
     "npm i @scope/pkg@1.2.3", "pip install pkg@git+https://example.org/r",
+    # ``name:x@y`` with a host of one label and no port: DELFIN's own
+    # ``ecosystem:name@version`` allow-list entries, a watch id, a level of
+    # theory, code. A proxy host has a port, a dot or an IP.
+    '"npm:left-pad@1.0.0-beta.1"', "pypi:torch@latest", "pypi:pkg@1.0.dev3", '"ci:x@y"',
+    "method:B3LYP@def2-TZVP", "energy:-76.4@b3lyp", "f = lambda v:v@h",
+    "job:42@node01", "tag:v1@repo", "python:3.11@main", "chown user:group@host",
+    "To:bob@example.com", "Cc:x@y.org",
+    "ssh://(?:[^@/]+@)?host",
 ]
 
 
@@ -137,6 +150,9 @@ _HOSTILE = {
     "bare host run": lambda n: "u:p@" + "a." * (n // 2) + "@",
     "bare ipv6": lambda n: "u:p@[" + ":" * n,
     "bare list": lambda n: "u:p@h;" * (n // 6),
+    "bare dotted host": lambda n: "u:p@" + "a-." * (n // 3) + "1",
+    "bare host, no port": lambda n: "u:p@" + "a" * n + ":",
+    "bare hosts in a row": lambda n: " u:p@a.b" * (n // 8) + ".1",
     "rest markers": lambda n: "[redacted:url-password]" + "@a" * (n // 2),
 }
 
