@@ -61,7 +61,7 @@ def test_every_converter_mode_maps_to_an_installer_tool():
 
     for mode in SMILES_CONVERTER_MODES:
         name = tool_install.converter_tool(mode)
-        if mode in ("QUICK", "NORMAL", "MANTA"):
+        if mode in ("QUICK", "NORMAL", "MANTA", "ETKDG"):   # DELFIN itself (ETKDG: RDKit, in-process)
             assert name is None
         else:
             assert installer.find(name) is not None, mode

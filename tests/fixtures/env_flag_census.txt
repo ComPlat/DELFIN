@@ -1,0 +1,53 @@
+# Environment flags read in more than one module of delfin/, as the census
+# measured them.
+#
+# Written by delfin/agent/env_flags.py (``delfin-dev envflags --write``) and
+# ratcheted by tests/test_the_env_flag_census_freezes_its_number.py, in the
+# shape of the clone census (tests/fixtures/duplication_census.txt): the
+# number may only go DOWN. A flag one module reads is not a row; a flag that
+# grows a second module fails until the second reader is merged into the
+# first or the row is reviewed. A row whose flag fell back to one module
+# fails as stale -- without that direction the fixture would outlive its
+# findings.
+#
+# One TAB-separated row per flag:  flag<TAB>module|module ...  (every reader
+# module; lines are left out so an unrelated edit does not move a row).
+
+DELFIN_AGENT_LABEL	delfin/agent/context_guard.py|delfin/agent/run_manifest.py
+DELFIN_AGENT_SESSION	delfin/agent/trust_store.py|delfin/orca.py|delfin/remote/__init__.py
+DELFIN_CACHE_DIR	delfin/analysis_tools/geometry_classification_tools.py|delfin/tools/_cache.py
+DELFIN_CO2_RECALC	delfin/cli.py|delfin/co2/CO2_Coordinator6.py
+DELFIN_CSP_TOOLS_ROOT	delfin/csp_tools/__init__.py|delfin/runtime_setup.py
+DELFIN_GLOBAL_LOG	delfin/cli.py|delfin/occupier.py
+DELFIN_GXTB_BINARY	delfin/dashboard/gfn_optimize.py|delfin/dashboard/gxtb_engrad.py
+DELFIN_KEEP_SESSIONS	delfin/cli_voila.py|delfin/dashboard/session.py
+DELFIN_LAB_DIR	delfin/lab/smoke.py|delfin/lab/store.py
+DELFIN_LAUNCH_CWD	delfin/cli_voila.py|delfin/dashboard/agent_sessions.py|delfin/dashboard/tab_agent.py
+DELFIN_MANTA2	delfin/cli_manta.py|delfin/smiles_converter.py
+DELFIN_MAXCORE	delfin/dashboard/local_runner.py|delfin/guppy_sampling.py|delfin/workflows/pipeline.py
+DELFIN_MAX_PROCESS_WORKERS	delfin/cluster_bench/manta_child.py|delfin/common/manta_settings.py
+DELFIN_MESSENGER_GATEWAY_PIDFILE	delfin/agent/service/bridge.py|delfin/messenger/__main__.py
+DELFIN_MESSENGER_LANG	delfin/messenger/lang.py|delfin/messenger/language.py
+DELFIN_MESSENGER_SOCKET	delfin/agent/service/bridge.py|delfin/messenger/activation.py|delfin/messenger/bridge_client.py
+DELFIN_MLP_TOOLS_ROOT	delfin/mlp_tools/__init__.py|delfin/runtime_setup.py
+DELFIN_OCC_ROOT	delfin/occupier_auto.py|delfin/occupier_sequences.py
+DELFIN_ORCA_BASE	delfin/dashboard/local_runner.py|delfin/runtime_setup.py
+DELFIN_ORCA_PROGRESS	delfin/dashboard/local_runner.py|delfin/orca.py
+DELFIN_PERSON	delfin/agent/remote_gate.py|delfin/lab/store.py
+DELFIN_PROCESS_GUARD	delfin/agent/boundaries.py|delfin/agent/process_guard.py
+DELFIN_QM_ROOT	delfin/qm_runtime.py|delfin/runtime_setup.py
+DELFIN_QM_TOOLS_ROOT	delfin/qm_runtime.py|delfin/runtime_setup.py
+DELFIN_RECALC	delfin/cli.py|delfin/esd_module.py|delfin/occupier.py|delfin/occupier_flat_extraction.py|delfin/smart_recalc.py|delfin/stability_constant.py|delfin/workflows/engine/occupier.py|delfin/xtb_crest.py
+DELFIN_RESUME_SESSION	delfin/cli_voila.py|delfin/dashboard/agent_sessions.py
+DELFIN_RUNTIME_DIR	delfin/agent/remote_gate.py|delfin/messenger/bridge_client.py
+DELFIN_SCRATCH	delfin/doctor.py|delfin/orca.py
+DELFIN_SCRATCH_STATE	delfin/agent/benchmark.py|delfin/agent/service/eventlog.py|delfin/agent/state_paths.py
+DELFIN_SETTINGS_DEFAULTS	delfin/agent/install_env.py|delfin/agent/remote_gate.py|delfin/agent/sandbox.py
+DELFIN_SLURM_PARTITIONS	delfin/dashboard/backend_slurm.py|delfin/slurm_submit.py
+DELFIN_SMART_RECALC	delfin/dashboard/local_runner.py|delfin/smart_recalc.py
+DELFIN_STATE	delfin/agent/longhorizon/handoff_replay.py|delfin/agent/state_paths.py
+DELFIN_SWARM_RUN	delfin/agent/api_client.py|delfin/agent/bypass_scope.py|delfin/agent/security_posture.py
+DELFIN_UI_INLINE	delfin/cluster_bench/manta_child.py|delfin/dashboard/input_processing.py
+DELFIN_UI_ISOLATE_TIMEOUT	delfin/dashboard/input_processing.py|delfin/guppy_sampling.py
+DELFIN_VOILA_PORT	delfin/agent/process_guard.py|delfin/dashboard/tab_settings.py
+DELFIN_VOILA_ROOT_DIR	delfin/cli_voila.py|delfin/dashboard/ketcher.py|delfin/dashboard/tab_calculations_browser.py|delfin/dashboard/tab_literature.py
