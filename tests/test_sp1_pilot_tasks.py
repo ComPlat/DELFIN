@@ -60,8 +60,8 @@ _FACTS = {
         ("delfin/agent/explore_pilot.py", 49, "check_delegate"),
     ],
     "sp1_control_parsing": [
-        ("delfin/config.py", 604, "parse_control_text"),
-        ("delfin/config.py", 705, "validate_control_text"),
+        ("delfin/config.py", 608, "parse_control_text"),
+        ("delfin/config.py", 709, "validate_control_text"),
     ],
     "sp1_benchmark_runner_entry": [
         ("delfin/agent/benchmark_runner.py", 1435, "run_task"),
