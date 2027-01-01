@@ -157,6 +157,10 @@ DEFAULT_TIMEOUT_S = 30.0
 #: The largest page the server will serve (``max_per_page: 100``).
 MAX_PER_PAGE = 100
 
+#: The most pages one listing reads, whatever the caller asks for. The
+#: server has no rate limit; a model's ``max_pages`` is held to this.
+MAX_PAGES = 40
+
 #: The ``selection`` a search sends when the caller gave none: every element
 #: of the type in the collection. The search route requires the key
 #: (``search_api.rb``: ``requires :selection, type: Hash``); without it a
@@ -852,7 +856,7 @@ class Client:
         """
         rows: list = []
         page = 1
-        while page <= max(1, int(max_pages)):
+        while page <= max(1, min(int(max_pages), MAX_PAGES)):
             got = self.search(element, query, per_page=per_page, page=page)
             rows.extend(got.rows)
             if got.total_pages is not None and page >= got.total_pages:
@@ -894,7 +898,7 @@ class Client:
         ``search_api.rb`` has no route for them; this list is the one way.
         """
         rows: list = []
-        for page in range(1, max(1, int(max_pages)) + 1):
+        for page in range(1, max(1, min(int(max_pages), MAX_PAGES)) + 1):
             answer = self._send("GET", "/api/v1/research_plans", query={
                 "collection_id": collection_id, "page": page,
                 "per_page": MAX_PER_PAGE})
