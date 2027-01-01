@@ -801,10 +801,13 @@ def test_a_held_store_lands_nothing(monkeypatch, tmp_path):
         {"repo": str(tmp_path), "agents": {"t1": {"worktree": str(tmp_path / "nowhere")}}}))
     monkeypatch.setattr(land, "ROOT", tmp_path)
     monkeypatch.setattr(MO, "import_run", lambda run, st: {})
-    monkeypatch.setattr(MO, "shared_store_held", lambda repo: "loose object x: forged")
+    roots = []                          # the record lies in land's own root
+    monkeypatch.setattr(MO, "shared_store_held",
+                        lambda repo, root=None: roots.append(root) or "loose object x: forged")
     got = land.land(["w999"], log=lambda *a: None)
     assert got == [{"run": "w999", "id": "t1", "outcome": "skipped",
                     "why": "loose object x: forged"}], got
+    assert roots == [tmp_path], roots
 
 
 def test_a_held_store_is_not_reviewed(monkeypatch, tmp_path):
