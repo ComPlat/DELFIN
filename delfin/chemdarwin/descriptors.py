@@ -225,12 +225,12 @@ def pi_system_sizes(mol) -> list[int]:
     :func:`_pi_graph`): an atom is pi-connected when RDKit marks it aromatic
     or it carries a double or triple bond. A bridge written with single
     bonds is therefore not pi-connected however planar it is -- the
-    boron-nitrogen core of a multi-resonance emitter splits into its two
-    rings, measured as two systems of six rather than one of fourteen.
-    Stated because a screen reads this number as the question whether there
-    is a chromophore here at all
-    (:class:`delfin.chemdarwin.screen.PiSystem`) and a bound above six would
-    refuse that core.
+    boron-nitrogen core of a multi-resonance emitter splits into its rings,
+    measured as three systems of six atoms (the two bridged rings and the
+    phenyl on boron) rather than one large one. Stated because a screen
+    reads this number as the question whether there is a chromophore here at
+    all (:class:`delfin.chemdarwin.screen.PiSystem`) and a bound above six
+    would refuse that core.
 
     Args:
         mol: a parsed, sanitised molecule. No conformer is needed and none

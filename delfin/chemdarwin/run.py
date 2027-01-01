@@ -930,17 +930,20 @@ class Run:
             # descendant inherits that prefix, so the record named a child
             # as the run's seed).
             # What the screen refused, per rule, and which rules were asked
-            # at all. Absent for a run with no screen, so every record
-            # written before this option keeps its bytes; present with an
-            # empty count when a screen was asked for and refused nothing,
-            # which is the one case a reader must be able to tell apart
-            # from "nobody screened".
+            # at all. Absent for a run that asked for no screen, so every
+            # record written before this option keeps its bytes; present
+            # with an empty count when a screen was asked for and refused
+            # nothing, which is the one case a reader must be able to tell
+            # apart from "nobody screened". The condition is the NAME the
+            # caller gave, not whether the screen holds rules: a registered
+            # screen with no rules was asked for, and reading the rule list
+            # made it indistinguishable from no screen at all.
             **({"screen": {
                 "name": self.screen.name,
                 "rules": list(self.screen.rule_names),
                 "refused": {rule: self.screened[rule]
                             for rule in sorted(self.screened)},
-            }} if not self.screen.empty else {}),
+            }} if self.config.screen != "off" else {}),
             "seeds": list(self.config.seeds),
             "population_size": len(self.population),
             "rejected_children": self.rejected_children,

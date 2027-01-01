@@ -775,10 +775,10 @@ real candidate until it has been paid for.
 | `size` | a fragment, or a molecule beyond the geometry work | 4 to 120 heavy atoms |
 | `charge` | a net charge no salt explains | ±2 |
 | `radicals` | unpaired electrons | none allowed |
-| `rings` | an implausible ring, or a welded ring system | largest 8, at most 6 fused |
+| `rings` | an implausible ring, or a welded ring system (a spiro centre is not a fusion) | largest 8, at most 6 fused |
 | `pi_system` | no pi system worth calling a chromophore | at least 6 atoms |
 | `conjugation` | no measurable donor-acceptor path | span at least 4 |
-| `properties` | the Lipinski/Veber window | MW 500, logP 5, 5 donors, 10 acceptors, 10 rotatable bonds |
+| `properties` | the Lipinski/Veber window | MW 500, logP 5, 5 donors, 10 acceptors, 10 rotatable bonds, PSA 140 |
 | `alerts` | a published alert collection (PAINS, Brenk, NIH, ZINC, ChEMBL) | off |
 
 Five presets compose them, and `--screen` names one. The defaults are not a
@@ -787,9 +787,13 @@ the classical push-pull dyes (p-nitroaniline, MNA, DANS, Disperse Red 1,
 methyl orange, a julolidine nitrostilbene, a dicyanovinyl thiophene, a TCF
 chromophore, DCM), the ionic ones (the DAST cation, a Brooker merocyanine)
 and the emitter families (4CzIPN, DMAC-TRZ, a phenoxazine triazine, 2CzPN,
-ACRSA, a multi-resonance NBN core). The fixture is in
+ACRSA, a boron-nitrogen emitter core). The fixture is in
 `tests/test_the_screen_refuses_what_is_not_worth_measuring.py` and every
-number below is one test per molecule, not a sentence:
+number below is one test per molecule, not a sentence. Where a compound has a
+constitutional isomer of the same formula the connectivity is checked as
+well: the first version of the fixture held the para-dicyano isomer of 4CzIPN
+and a DCM isomer with the dicyanomethylene beside the pyran oxygen, and a
+formula check passed both.
 
 | Preset | Rules | Of the 17 published chromophores it refuses |
 | --- | --- | --- |
@@ -805,8 +809,11 @@ The obvious way to keep junk out is a published alert set, and RDKit ships
 sixteen of them in `FilterCatalog` at no new dependency: PAINS (Baell and
 Holloway, J. Med. Chem. 53 (2010) 2719), the Brenk list (Brenk et al.,
 ChemMedChem 3 (2008) 435), the NIH and ZINC sets, the ChEMBL collections.
-Measured on the seventeen, a screen built from them refuses every single one,
-and it refuses them for the groups that make a chromophore work:
+Measured on the seventeen: PAINS and Brenk together refuse **12 of 17**, and
+the five they let through are exactly the TADF emitters, which the property
+window then refuses for mass or calculated logP -- so the `drug-like` arm
+refuses all seventeen, 12 by alert and 5 by window. The alerts fire on the
+groups that make a chromophore work:
 
 | Published system | First alert that fires | What the alert is |
 | --- | --- | --- |
@@ -816,8 +823,8 @@ and it refuses them for the groups that make a chromophore work:
 | a dicyanovinyl thiophene | Brenk `conjugated_nitrile_group` | the acceptor |
 | a Brooker merocyanine | Brenk `quaternary_nitrogen_1` | the cationic end |
 | Disperse Red 1 (NIH) | `azo_aryl` | the bridge |
-| a multi-resonance NBN core | Brenk `heavy_metal` | the boron |
-| 4CzIPN | the property window, at MW 789 | the four carbazole donors |
+| a boron-nitrogen emitter core | Brenk `heavy_metal` | the boron |
+| 4CzIPN | no alert; the property window, at MW 789 | the four carbazole donors |
 
 A screen assembled from medicinal-chemistry experience therefore throws away
 the target of the search. That is why the alert collections are offered by
@@ -926,6 +933,13 @@ section is present in the one case and absent in the other.
   screen must cost less than the oracle it protects.
 - No learned filter. A model that says "this looks like a dye" is a model
   source (`model:command`), judged as one, and not a silent gate.
+- No preset for macrocycles. A porphyrin is refused by every shipped preset
+  for its sixteen-membered ring, deliberately: the shipped methods and
+  oracles were not measured on one. A porphyrin search registers its own
+  screen -- `register_screen("porphyrin", lambda: Screen([Elements(),
+  Size(), Charge(), Radicals(), Rings(largest=16), PiSystem()],
+  name="porphyrin"))` -- which is the seam a contributed preset uses, and
+  `--screen porphyrin` then names it.
 
 ## The evidence record — what it may claim
 

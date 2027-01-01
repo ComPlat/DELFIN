@@ -18,9 +18,12 @@ junk is a published alert set: PAINS (Baell and Holloway, J. Med. Chem. 53
 (2010) 2719), the Brenk list (Brenk et al., ChemMedChem 3 (2008) 435), the
 NIH and ZINC sets and the ChEMBL collections -- sixteen of which RDKit ships
 in ``FilterCatalog``, so they cost no new dependency. Measured against
-sixteen published chromophores (the table in ``docs/design/chemdarwin.md``)
-they reject fourteen, and they reject them for the very groups that make a
-chromophore work: the nitro acceptor of DANS (Brenk ``nitro_group``), the
+seventeen published chromophores (the table in
+``docs/design/chemdarwin.md``), PAINS and Brenk together reject twelve, and
+the five they let through are the TADF emitters, which the property window
+then rejects for mass or calculated logP -- seventeen of seventeen between
+them. The alerts fire on the very groups that make a chromophore work: the
+nitro acceptor of DANS (Brenk ``nitro_group``), the
 dialkylaniline donor of nearly every push-pull dye (PAINS_A
 ``anil_di_alk_B``), the azo bridge of Disperse Red 1 (NIH ``azo_aryl``), the
 dicyanovinyl acceptor of a TCF dye (Brenk ``conjugated_nitrile_group``), the
@@ -196,8 +199,14 @@ class Elements:
         object.__setattr__(self, "allowed", frozenset(self.allowed))
 
     def reason(self, mol) -> str | None:
-        extra = sorted({atom.GetSymbol() for atom in mol.GetAtoms()}
-                       - self.allowed)
+        seen = {atom.GetSymbol() for atom in mol.GetAtoms()}
+        # Hydrogens are implicit in a parsed molecule and absent from
+        # GetAtoms(), so an allowed set that leaves H out used to accept
+        # methane. The shipped presets allow H, which is why only a
+        # hand-made element set ever saw this.
+        if any(atom.GetTotalNumHs() for atom in mol.GetAtoms()):
+            seen.add("H")
+        extra = sorted(seen - self.allowed)
         if extra:
             return "contains " + ", ".join(extra)
         return None
@@ -282,10 +291,16 @@ class Charge:
 def _fused_systems(rings: Sequence[Sequence[int]]) -> list[int]:
     """How many rings each fused system holds, largest first.
 
-    Two rings belong to one system when they share an atom, and the relation
-    is transitive: a union-find over the ring list, not a pairwise count,
-    because three rings can be fused in a chain where the first and the last
-    share nothing.
+    Two rings are FUSED when they share at least two atoms, which is to say a
+    bond. One shared atom is a spiro centre, not a fusion: spiro[4.5]decane
+    is two rings joined at a point, each of which a synthesist builds on its
+    own, and counting it as a two-ring system made the bound refuse a
+    molecule that is not welded at all. A bridged bicycle shares a path of
+    two or more atoms and stays one system.
+
+    The relation is transitive -- a union-find over the ring list, not a
+    pairwise count -- because three rings can be fused in a chain whose first
+    and last ring share nothing.
     """
     parent = list(range(len(rings)))
 
@@ -298,7 +313,7 @@ def _fused_systems(rings: Sequence[Sequence[int]]) -> list[int]:
     sets = [set(ring) for ring in rings]
     for i in range(len(rings)):
         for j in range(i + 1, len(rings)):
-            if sets[i] & sets[j]:
+            if len(sets[i] & sets[j]) >= 2:
                 a, b = root(i), root(j)
                 if a != b:
                     parent[a] = b
@@ -313,12 +328,20 @@ def _fused_systems(rings: Sequence[Sequence[int]]) -> list[int]:
 class Rings:
     """Refuse a ring no synthesist would draw, and a welded ring system.
 
-    The ring sizes are the ones RDKit reports as the smallest set of
-    smallest rings, which is what makes the bound meaningful: a porphyrin is
-    four five-membered rings and a sixteen-membered macrocycle, and only the
-    macrocycle trips ``largest``. Raising ``largest`` is how a macrocyclic
-    space is opened; turning the rule off also drops the fused-system bound,
-    which is the one that catches a product welded together by accident.
+    The ring set is the SYMMETRISED smallest set of smallest rings, computed
+    here rather than read off the molecule: ``GetRingInfo`` returns whatever
+    the last ring perception left behind, so a caller who had asked RDKit
+    for the plain SSSR got a different answer for the same graph (cubane:
+    six rings from the symmetrised set, five from the plain one, which is a
+    refusal either side of a bound of five). Asking for the symmetrised set
+    explicitly makes the rule a function of the molecule alone.
+
+    With that set a porphyrin is four five-membered rings and a
+    sixteen-membered macrocycle, and only the macrocycle trips ``largest``.
+    Raising ``largest`` is how a macrocyclic space is opened -- a porphyrin
+    search registers a screen with ``Rings(largest=16)`` -- while turning
+    the rule off also drops the fused-system bound, which is the one that
+    catches a product welded together by accident.
     """
 
     name = "rings"
@@ -334,7 +357,9 @@ class Rings:
                              + str(self.fused))
 
     def reason(self, mol) -> str | None:
-        rings = mol.GetRingInfo().AtomRings()
+        from rdkit import Chem
+
+        rings = [tuple(ring) for ring in Chem.GetSymmSSSR(mol)]
         if not rings:
             return None
         biggest = max(len(ring) for ring in rings)
@@ -359,8 +384,8 @@ class PiSystem:
 
     Six, because the pi definition counts only atoms RDKit marks aromatic or
     bearing a multiple bond: the boron-nitrogen core of a multi-resonance
-    emitter is two systems of six, not one of fourteen, and a bound above
-    six would refuse it
+    emitter is three systems of six atoms, not one large one, and a bound
+    above six would refuse it
     (:func:`delfin.chemdarwin.descriptors.pi_system_sizes`).
     """
 
@@ -441,9 +466,10 @@ class PropertyWindow:
     max_donors: int = 5
     max_acceptors: int = 10
     max_rotatable: int = 10
+    max_tpsa: float = 140.0
 
     def reason(self, mol) -> str | None:
-        from rdkit.Chem import Descriptors, Lipinski
+        from rdkit.Chem import Descriptors, Lipinski, rdMolDescriptors
 
         weight = Descriptors.MolWt(mol)
         if weight > self.max_weight:
@@ -465,6 +491,14 @@ class PropertyWindow:
         if rotatable > self.max_rotatable:
             return ("has " + str(rotatable) + " rotatable bonds, above "
                     + str(self.max_rotatable))
+        # The second half of the Veber pair, which the docstring named and
+        # the rule did not check: a window that cites a polar surface bound
+        # and then measures only rotatable bonds is not that window.
+        surface = rdMolDescriptors.CalcTPSA(mol)
+        if surface > self.max_tpsa:
+            return ("has a polar surface of " + format(surface, ".1f")
+                    + " square angstroms, above "
+                    + format(self.max_tpsa, ".1f"))
         return None
 
 

@@ -38,7 +38,12 @@ from delfin.chemdarwin.screen import (  # noqa: E402
 #: presets are measured against: a screen for this domain keeps every one of
 #: them. Formulas were checked against the published compositions (DANS
 #: C16H16N2O2, Disperse Red 1 C16H18N4O3, 4CzIPN C56H32N6, DMAC-TRZ
-#: C36H28N4, ACRSA C31H21NO2S).
+#: C36H28N4, ACRSA C31H21NO2S) -- and, where a constitutional isomer has the
+#: same formula, the connectivity is checked too
+#: (test_the_two_isomer_prone_fixtures_are_the_named_compounds): the first
+#: version of this fixture held the para-dicyano isomer of 4CzIPN and a DCM
+#: isomer with the dicyanomethylene beside the pyran oxygen, and both passed
+#: a formula check.
 CHROMOPHORES = {
     "p-nitroaniline": "Nc1ccc([N+](=O)[O-])cc1",
     "2-methyl-4-nitroaniline": "Cc1cc([N+](=O)[O-])ccc1N",
@@ -54,9 +59,9 @@ CHROMOPHORES = {
     "a Brooker merocyanine": "C[n+]1ccc(/C=C/c2ccc([O-])cc2)cc1",
     "a TCF chromophore":
         "CN(C)c1ccc(/C=C/C2=C(C#N)C(C)(C)OC2=C(C#N)C#N)cc1",
-    "DCM": "CC1=CC(=C(C#N)C#N)OC(=C1)/C=C/c1ccc(N(C)C)cc1",
+    "DCM": "CC1=CC(=C(C#N)C#N)C=C(O1)/C=C/c1ccc(N(C)C)cc1",
     "4CzIPN":
-        "N#Cc1c(-n2c3ccccc3c3ccccc32)c(-n2c3ccccc3c3ccccc32)c(C#N)"
+        "N#Cc1c(-n2c3ccccc3c3ccccc32)c(C#N)c(-n2c3ccccc3c3ccccc32)"
         "c(-n2c3ccccc3c3ccccc32)c1-n1c2ccccc2c2ccccc21",
     "DMAC-TRZ":
         "CC1(C)c2ccccc2N(c2ccc(-c3nc(-c4ccccc4)nc(-c4ccccc4)n3)cc2)"
@@ -66,7 +71,7 @@ CHROMOPHORES = {
     "2CzPN": "N#Cc1ccc(-n2c3ccccc3c3ccccc32)c(-n2c3ccccc3c3ccccc32)c1C#N",
     "ACRSA":
         "O=S1(=O)c2ccccc2C2(c3ccccc31)c1ccccc1N(c1ccccc1)c1ccccc12",
-    "a multi-resonance NBN core": "CN1c2ccccc2B(c2ccccc2)c2ccccc21",
+    "a boron-nitrogen emitter core": "CN1c2ccccc2B(c2ccccc2)c2ccccc21",
 }
 
 DANS = CHROMOPHORES["DANS"]
@@ -149,7 +154,7 @@ def test_the_pi_rule_separates_a_chromophore_from_an_alkane():
 
 
 def test_the_pi_bound_is_six_because_of_the_multi_resonance_core():
-    core = mol_from_smiles(CHROMOPHORES["a multi-resonance NBN core"])
+    core = mol_from_smiles(CHROMOPHORES["a boron-nitrogen emitter core"])
     # The boron-nitrogen bridge is written with single bonds, so the pi
     # graph splits the core into its two rings. A bound above six would
     # refuse a published emitter core.
@@ -288,7 +293,7 @@ def test_the_alerts_refuse_the_groups_a_chromophore_is_built_from():
         "disperse red 1": "anil_di_alk_A(478)",
         "a dicyanovinyl thiophene": "conjugated_nitrile_group",
         "a Brooker merocyanine": "quaternary_nitrogen_1",
-        "a multi-resonance NBN core": "heavy_metal",
+        "a boron-nitrogen emitter core": "heavy_metal",
     }
     for name, alert in expected.items():
         refusal = refusal_of("drug-like", CHROMOPHORES[name])
@@ -513,3 +518,84 @@ def test_the_command_line_offers_exactly_the_registered_screens():
             break
     else:
         pytest.fail("the run verb has no --screen flag")
+
+def test_the_two_isomer_prone_fixtures_are_the_named_compounds():
+    # A formula check cannot see a constitutional isomer, and both of these
+    # have one that a careless SMILES produces: 4CzIPN is
+    # benzene-1,3-dicarbonitrile (meta), not the para isomer, and DCM is the
+    # 4H-pyran-4-ylidene, not the 2-ylidene beside the ring oxygen.
+    from rdkit import Chem
+
+    four = mol_from_smiles(CHROMOPHORES["4CzIPN"])
+    nitriles = [hit[0] for hit in
+                four.GetSubstructMatches(Chem.MolFromSmarts("c-C#N"))]
+    assert len(nitriles) == 2
+    assert len(Chem.GetShortestPath(four, *nitriles)) - 1 == 2
+    assert len(four.GetSubstructMatches(
+        Chem.MolFromSmarts("n1c2ccccc2c2ccccc21"))) == 4
+    dcm = mol_from_smiles(CHROMOPHORES["DCM"])
+    oxygen = next(atom.GetIdx() for atom in dcm.GetAtoms()
+                  if atom.GetSymbol() == "O")
+    ylidene = dcm.GetSubstructMatch(
+        Chem.MolFromSmarts("[C;R]=C(C#N)C#N"))[0]
+    assert len(Chem.GetShortestPath(dcm, oxygen, ylidene)) - 1 == 3
+
+
+def test_a_spiro_centre_is_not_a_fusion():
+    # Two rings sharing ONE atom are joined at a point, not welded: each is a
+    # ring a synthesist builds on its own. Counting the pair as a two-ring
+    # system made the bound refuse spiro[4.5]decane.
+    assert Rings(fused=1).reason(mol_from_smiles("C1CCC2(CC1)CCCC2")) is None
+
+
+def test_a_bridged_bicycle_stays_one_system():
+    # Two rings sharing a path of two or more atoms ARE fused, and norbornane
+    # must not become two systems when the spiro case is excluded.
+    why = Rings(fused=1).reason(mol_from_smiles("C1CC2CCC1C2"))
+    assert why is not None and why.startswith("fuses 2 rings")
+
+
+def test_the_ring_set_does_not_depend_on_an_earlier_ring_perception():
+    # GetRingInfo returns whatever the last perception left behind: for
+    # cubane the symmetrised set has six rings and the plain SSSR five, which
+    # is a refusal on either side of a bound of five. The rule asks for the
+    # symmetrised set itself, so the answer is a function of the molecule.
+    from rdkit import Chem
+
+    mol = mol_from_smiles("C12C3C4C1C5C2C3C45")
+    before = Rings(fused=5).reason(mol)
+    Chem.GetSSSR(mol)
+    assert Rings(fused=5).reason(mol) == before
+    assert before is not None and before.startswith("fuses 6 rings")
+
+
+def test_hydrogen_counts_as_an_element():
+    # Hydrogens are implicit in a parsed molecule and absent from GetAtoms(),
+    # so an allowed set without H used to accept methane in both spellings.
+    assert Elements({"C"}).reason(mol_from_smiles("C")) == "contains H"
+    assert Elements({"C"}).reason(mol_from_smiles("[CH4]")) == "contains H"
+    assert Elements({"C", "H"}).reason(mol_from_smiles("C")) is None
+
+
+def test_the_property_window_checks_the_polar_surface_it_cites():
+    # The Veber pair is the rotatable bond bound AND the polar surface bound;
+    # a window that cites both and measures one is not that window.
+    crowded = mol_from_smiles("NC(=O)NC(=O)NC(=O)NC(=O)N")
+    why = PropertyWindow().reason(crowded)
+    assert why is not None and why.startswith("has a polar surface of 156.4")
+    assert PropertyWindow(max_tpsa=200.0).reason(crowded) is None
+
+
+def test_a_named_screen_with_no_rules_still_appears_in_the_record():
+    # "a screen was asked for" is the caller NAMING one, not the screen
+    # holding rules: reading the rule list made a registered empty screen
+    # indistinguishable from no screen at all.
+    try:
+        register_screen("test-empty-named", lambda: Screen((), name="test-empty-named"))
+        _run, record = a_run("test-empty-named", budget=8)
+    finally:
+        SCREENS.pop("test-empty-named", None)
+    assert record["screen"] == {"name": "test-empty-named", "rules": [],
+                                "refused": {}}
+    _plain, plain_record = a_run("off", budget=8)
+    assert "screen" not in plain_record
