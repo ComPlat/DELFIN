@@ -348,9 +348,11 @@ def test_the_agent_admits_delfin_recalc_on_an_old_manual_folder(tmp_path, monkey
     is admitted (the folder ran), plain delfin is refused as at Submit."""
     from delfin.agent import calc_policy
 
-    # The folder's CONTROL asks for 4 cores; the core limit is not what this
-    # test judges, so the machine is pinned (a 2-core CI runner refused it).
+    # The folder's CONTROL asks for 4 cores x 2000 MB; the machine limits are
+    # not what this test judges, so the machine is pinned (the CI runner
+    # refused it for 2 cores, then for 7991 MB of memory).
     monkeypatch.setattr(calc_policy, "_available_cpus", lambda: 8)
+    monkeypatch.setattr(calc_policy, "_memory_mb", lambda: 64000)
     folder = _old_manual_folder(tmp_path / "old_manual")
     _cores, _mc, problem = calc_policy.check_delfin_folder(folder)
     assert _EMPTY_OX2 in problem, problem
