@@ -170,11 +170,6 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
         "Automation & operation",
         "Driving many systems and reading the results.",
         (
-            ("Multi-run CONTROL (RUNS)",
-             "One CONTROL file drives many systems; GUPPY runs its search "
-             "more than once per system (GUPPY_RUNS), and unattended mode "
-             "runs without interaction. See docs/unattended_mode.md.",
-             "GUPPY_RUNS"),
             ("QMMM region splitting",
              "A ``$`` separator line splits QM and MM regions; preserved for "
              "follow-up jobs. No CONTROL key needed.",

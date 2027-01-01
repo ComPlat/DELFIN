@@ -117,6 +117,20 @@ class TestCollectDeclaredArtifacts:
         # the wiring rule reads the artifact key "hess" (delfin/tools/_wiring.py)
         assert artifacts.get("hess") == tmp_path / "calc.hess"
 
+    def test_declared_hessian_with_a_hess_file_is_not_missing(self, tmp_path):
+        # The .hess file is stored under the artifact key "hess"; the declared
+        # port is "hessian".  The port -> key map (_DECLARED_PORT_FILES) must
+        # be read, else a present Hessian is reported missing.
+        _fake_finished_opt_run(tmp_path)
+        _artifacts, missing = _collect(tmp_path, "calc", ("hessian",))
+        assert missing == ()
+
+    def test_declared_hessian_without_a_hess_file_is_missing(self, tmp_path):
+        (tmp_path / "calc.out").write_text("****ORCA TERMINATED NORMALLY****\n")
+        artifacts, missing = _collect(tmp_path, "calc", ("hessian",))
+        assert "hess" not in artifacts
+        assert missing == ("hessian",)
+
 
 class TestStepResultFrom:
     """step_result_from drives run_step's returned result (point D)."""
@@ -145,6 +159,29 @@ class TestStepResultFrom:
         # ... the declared port that is missing is reported, not absent.
         assert "property_json" not in result.artifacts
         assert result.data["missing_artifacts"] == ["property_json"]
+
+    def test_artifacts_only_in_res_survive_the_declared_collection(
+            self, tmp_path):
+        # step_result_from merges the declared collection into res.artifacts;
+        # a key the chain result carried that the disk scan does not produce
+        # must survive.
+        _fake_finished_opt_run(tmp_path)
+        extra = tmp_path / "calc.engrad"
+        extra.write_text("fake engrad\n")
+        res = OpiChainResult(
+            ok=True,
+            work_dir=tmp_path,
+            meaningful=True,
+            terminated_normally=True,
+            scf_converged=True,
+            energy_Eh=-76.58,
+            output_file=tmp_path / "calc.out",
+            artifacts={"engrad": extra},
+        )
+        adapter = _FakeAdapter(("gbw", "property_json"))
+        result = step_result_from(adapter, res, tmp_path, 0.0)
+        assert result.artifacts["engrad"] == extra
+        assert result.artifacts["gbw"] == tmp_path / "calc.gbw"
 
     def test_declared_artifacts_use_the_output_files_base_name(self, tmp_path):
         # The product adapters run with base_name="calc" by default but the

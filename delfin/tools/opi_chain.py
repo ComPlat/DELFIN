@@ -274,14 +274,16 @@ def collect_artifacts(work_dir: Path, base_name: str) -> dict:
     return artifacts
 
 
-#: The declared-port name -> the file ORCA writes for it.  ``qc_output`` is
-#: not here: the pipeline surfaces the step's ``output_file`` under that tag
-#: (delfin/tools/pipeline.py ``_result_artifacts``), so it is never collected
-#: from disk.
+#: The declared-port name -> (the file suffix ORCA writes for it, the
+#: artifact key the result stores it under).  ``hessian`` is stored under
+#: ``hess``, the key the wiring rule reads (delfin/tools/_wiring.py).
+#: ``qc_output`` is not here: the pipeline surfaces the step's
+#: ``output_file`` under that tag (delfin/tools/pipeline.py
+#: ``_result_artifacts``), so it is never collected from disk.
 _DECLARED_PORT_FILES = {
-    "gbw": ".gbw",
-    "hessian": ".hess",
-    "property_json": ".property.json",
+    "gbw": (".gbw", "gbw"),
+    "hessian": (".hess", "hess"),
+    "property_json": (".property.json", "property_json"),
 }
 
 
@@ -300,16 +302,20 @@ def collect_declared_artifacts(work_dir: Path, base_name: str,
     ``OpiChainResult.missing_artifacts``; the step result reports them in
     ``data['missing_artifacts']``.
     """
-    found = collect_artifacts(work_dir, base_name)
-    artifacts: dict = dict(found)
+    artifacts: dict = dict(collect_artifacts(work_dir, base_name))
     declared = set(produces or ())
-    prop = work_dir / f"{base_name}.property.json"
-    if "property_json" in declared and prop.is_file():
-        artifacts["property_json"] = prop
-    missing = tuple(sorted(
-        port for port in declared
-        if port not in artifacts and port != "qc_output"))
-    return artifacts, missing
+    missing = []
+    for port in sorted(declared):
+        if port == "qc_output":
+            continue
+        suffix, key = _DECLARED_PORT_FILES.get(port, (None, port))
+        if key not in artifacts and suffix is not None:
+            f = work_dir / f"{base_name}{suffix}"
+            if f.is_file():
+                artifacts[key] = f
+        if key not in artifacts:
+            missing.append(port)
+    return artifacts, tuple(missing)
 
 
 def read_chain_output(
@@ -513,7 +519,7 @@ def step_result_from(
             base_name = out.stem
         declared, missing = collect_declared_artifacts(
             Path(res.work_dir), base_name, adapter_produces)
-        artifacts = declared or artifacts
+        artifacts = {**res.artifacts, **declared}
         if missing:
             data["missing_artifacts"] = list(missing)
     ok = res.ok and (not res.scf_converged or res.meaningful)

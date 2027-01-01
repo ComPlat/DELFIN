@@ -49,15 +49,35 @@ def test_every_help_tab_key_exists_in_the_validator_specs():
         + ", ".join(bad))
 
 
-def test_the_multi_run_entry_names_a_key_that_exists():
-    """The multi-run row names GUPPY_RUNS — the key the validator knows."""
+def _is_known_key(token):
+    from delfin.config import _canonicalize_control_key
+    known = {spec.name for spec in CONTROL_FIELD_SPECS}
+    return token in known or _canonicalize_control_key(token) in known
+
+
+def test_no_displayed_label_names_a_control_key_that_does_not_exist():
+    """A sub-function label that names a key in parentheses -- the old
+    "Multi-run CONTROL (RUNS)" -- names a real CONTROL key.  The label is
+    what the user reads, so a phantom key there misleads as much as one in
+    the keys column."""
+    bad = []
     for _title, _summary, subs in tab_help._FEATURE_GROUPS:
-        for sub, _desc, keys_column in subs:
-            if "Multi-run" in sub:
-                assert "GUPPY_RUNS" in keys_column, keys_column
-                assert "RUNS," not in keys_column or "RUNS" not in keys_column.split(","), keys_column
-                return
-    raise AssertionError("the multi-run help entry vanished from _FEATURE_GROUPS")
+        for sub, _desc, _keys in subs:
+            for inner in re.findall(r"\(([^)]*)\)", sub):
+                for token in re.split(r"[,\s/]+", inner):
+                    if (re.fullmatch(r"[A-Z][A-Z0-9_]*", token)
+                            and not _is_known_key(token)):
+                        bad.append((sub, token))
+    assert not bad, f"Help tab labels name unknown CONTROL keys: {bad}"
+
+
+def test_the_multi_run_entry_is_gone():
+    """The multi-run row named a key no code reads and pointed at the
+    unrelated GUPPY_RUNS; it is removed (GUPPY_* stays covered as the legacy
+    spelling of the MANTA keys)."""
+    for _title, _summary, subs in tab_help._FEATURE_GROUPS:
+        for sub, _desc, _keys in subs:
+            assert "Multi-run" not in sub, sub
 
 
 def test_help_tab_keys_are_never_empty_tokens():

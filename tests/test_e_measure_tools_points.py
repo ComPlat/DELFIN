@@ -5,7 +5,6 @@ through the script's own main() (the real entry point, never a helper
 reached only by tests).
 """
 import importlib.util
-import io
 import json
 import subprocess
 import sys
@@ -58,32 +57,17 @@ def test_b_settings_keys_names_the_failed_import(tmp_path, monkeypatch):
         settings_keys(tmp_path)
 
 
-def test_c_r1_check_runs_through_the_runner(tmp_path):
-    """Point C: r1.check is wired -- the runner's r1-check verb reports
-    acceptance results through main()."""
-    work = tmp_path / "task"
-    work.mkdir()
-    (work / "final.xyz").write_text(
-        "3\nwater\nO 0.0 0.0 0.0\nH 0.9 0.0 0.0\nH -0.45 0.8 0.0\n",
-        encoding="utf-8")
-    spec = tmp_path / "spec.json"
-    spec.write_text(json.dumps({
-        "final": {"glob": "**/final.xyz", "kind": "xyz",
-                  "formula": "H2O"}}), encoding="utf-8")
-    base = [sys.executable, "-m", "scripts.docs_measure", "r1-check",
-            "--check-workdir", str(work), "--check-spec", str(spec)]
-    ok = subprocess.run(base, cwd=str(ROOT), capture_output=True,
-                        text=True, timeout=120)
-    assert ok.returncode == 0, ok.stderr
-    payload = json.loads(ok.stdout)
-    assert payload["passed"] is True
-    # the negative case: wrong formula -> the runner fails, not silently passes
-    (work / "final.xyz").write_text(
-        "2\nnot water\nO 0.0 0.0 0.0\nO 0.9 0.0 0.0\n", encoding="utf-8")
-    bad = subprocess.run(base, cwd=str(ROOT), capture_output=True,
-                         text=True, timeout=120)
-    assert bad.returncode == 1
-    assert json.loads(bad.stdout)["passed"] is False
+def test_c_docs_measure_has_no_uncalled_r1_check_verb(capsys):
+    """Point C: the runner carries no verb without a caller.  An ``r1-check``
+    verb was added with no caller: CI never runs docs_measure, and the R1
+    run needs a container runtime no CI host has.  ``r1.check`` stays the
+    acceptance evaluator its own tests drive; the runner refuses the verb."""
+    sys.path.insert(0, str(ROOT))
+    from scripts.docs_measure.__main__ import main
+    with pytest.raises(SystemExit) as exc:
+        main(["r1-check", "--check-workdir", ".", "--check-spec", "x.json"])
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
 def test_d_acetic_acid_gets_a_reference(tmp_path):

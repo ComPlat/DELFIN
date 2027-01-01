@@ -83,11 +83,6 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--workers", type=int, default=2)
     q.add_argument("--out", required=True)
     sub.add_parser("r1")
-    r1p = sub.add_parser("r1-check", help="run r1.check acceptance checks "
-                                            "in a task work directory")
-    r1p.add_argument("--check-workdir", required=True)
-    r1p.add_argument("--check-spec", required=True,
-                    help="JSON: {name: {glob, kind, [formula]}")
     a = ap.parse_args(argv)
     root = Path.cwd()
 
@@ -130,13 +125,6 @@ def main(argv: list[str] | None = None) -> int:
         binary, why = r1.runtime()
         print(json.dumps({"runtime": binary, "not_measured": why}))
         return 0 if binary else 2
-    if a.cmd == "r1-check":
-        spec = json.loads(Path(a.check_spec).read_text(encoding="utf-8"))
-        results = {name: r1.check(Path(a.check_workdir), one)
-                   for name, one in sorted(spec.items())}
-        print(json.dumps({"checked": {k: [ok, why] for k, (ok, why) in results.items()},
-                          "passed": all(ok for ok, _ in results.values())}))
-        return 0 if all(ok for ok, _ in results.values()) else 1
     return 2
 
 
