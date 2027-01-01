@@ -44,7 +44,7 @@ GOLDEN = {
     "build_remote_text_preview_command.dash": "b8a5c6d03427ad2d7b18f66540268cb893da5ca994c6a4dc9c69321750ce6fba",
     "build_remote_text_preview_command.edge": "6fdec8da52820a517d115bc8ea7295dae113f26adfca4be0d1ba011a5e0ff9db",
     "build_remote_text_preview_command.empty": "ada7861b3c3ed618d80d67ea7649df42cba0f35be61ec12d934a42a8e3069b4f",
-    "line_col_from_remote_file_offset.edge": "3effb5fb7b770443521e36f142d8a5129008af6e1a587d9221fc44346d2d7ba1",
+    "line_col_from_remote_file_offset.edge": "6bfaa675bc3aca8dd6266f46c8e20ec439102de7aa575bf39e6bf49fd5cdba8a",
     "list_remote_entries.edge": "2673d0199bb2702ba1b287ab4ff1280df0501afbf90d8d1c40d7bc8029e2cf40",
     "list_remote_entries.empty": "0657b9a7559eceae21b3bde7294b717b884622e3bf7ae248e8b51dfa00e8334a",
     "list_remote_folder_files.dash": "63a5358dbc749d49ddb23da6d9b205195469ac7736b2ede32794e723deb61126",

@@ -443,7 +443,7 @@ def line_col_from_remote_file_offset(host, user, remote_path, port, relative_pat
                     break
                 idx = 0
                 while True:
-                    nl = chunk.find(b"\n", idx)
+                    nl = chunk.find(b"\\n", idx)
                     if nl < 0:
                         break
                     line += 1
