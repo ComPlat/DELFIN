@@ -164,19 +164,20 @@ Where:
 
 ### 4. Relativity Treatment
 
-Relativistic effects are automatically applied based on metal composition:
+Relativistic effects are applied when a 4d, 5d, 4f or 5f metal is present
+(alone or next to a 3d metal); metal-free and 3d-only systems run without a
+Hamiltonian.
 
-```python
-# From utils.py:93-99
-def _should_use_rel(found_metals):
-    """Relativity for 4d/5d or mixed metal systems"""
-    return classify_tm_presence(found_metals) in ('4d5d', 'mixed')
-```
+**Available Hamiltonians** (every scalar-relativistic one of ORCA 6.1.1):
+- **ZORA**: Zeroth-order regular approximation (template default), with the ZORA-recontracted def2 and SARC bases.
+- **IORA**: Infinite-order regular approximation; ORCA has no IORA-contracted bases, so the ZORA families are used.
+- **DKH** (= DKH2) and **DKH1**: Douglas-Kroll-Hess to second / first order, with the DKH-recontracted def2 and SARC bases.
+- **X2C** and **DLU-X2C**: Exact two-component, ORCA's recommended Hamiltonian (analytic gradients), with the x2c-*all bases and x2c/J; DLU-X2C uses the diagonal local approximation to the decoupling.
+- **none**: def2 bases with the small-core def2-ECP on Rb-Rn.
 
-**Available Methods**:
-- **ZORA**: Zeroth-order regular approximation (default for relativistic systems)
-- **X2C**: Exact two-component method
-- **DKH**: Douglas-Kroll-Hess transformation
+Bases a CONTROL leaves at the template follow the Hamiltonian; spin-orbit
+coupling is refused while any atom carries an ECP. The user manual
+(*Relativistic treatment*) lists what is refused and why.
 
 ### 5. Solvent Effects
 
@@ -508,6 +509,11 @@ The methodology implemented in DELFIN builds upon established computational chem
 - **Spin-State Energetics**: Radoń, M. et al. *Chem. Sci.* **15**, 20189 (2024). doi:10.1039/d4sc04903d
 - **PBE0 Functional**: Adamo, C. & Barone, V. *J. Chem. Phys.* **110**, 6158 (1999). doi:10.1063/1.478522
 - **ZORA Relativistic Method**: van Lenthe, E. et al. *J. Chem. Phys.* **99**, 4597 (1993). doi:10.1063/1.466059
+- **IORA**: Dyall, K. G. & van Lenthe, E. *J. Chem. Phys.* **111**, 1366 (1999). doi:10.1063/1.479395
+- **DKH**: Hess, B. A. *Phys. Rev. A* **33**, 3742 (1986). doi:10.1103/PhysRevA.33.3742
+- **X2C**: Kutzelnigg, W. & Liu, W. *J. Chem. Phys.* **123**, 241102 (2005). doi:10.1063/1.2137315
+- **DLU-X2C**: Peng, D. & Reiher, M. *J. Chem. Phys.* **136**, 244108 (2012). doi:10.1063/1.4729788
+- **x2c bases**: Pollak, P. & Weigend, F. *J. Chem. Theory Comput.* **13**, 3696 (2017). doi:10.1021/acs.jctc.7b00593
 - **TD-DFT**: Petrenko, T. et al. *J. Chem. Phys.* **134**, 054116 (2011). doi:10.1063/1.3533441
 
 ### Solvation Models
