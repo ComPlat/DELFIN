@@ -68,8 +68,8 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               host_headroom, ref_guard, stall_reader, startable, wave,
-               worktree_config)
+               host_headroom, ref_guard, run_order, stall_reader, startable,
+               wave, worktree_config)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1230,9 +1230,16 @@ def _tick(start_tasks: bool) -> dict:
     # member's work and outranks a fresh start of a queued task for the
     # same place; otherwise the freed place went to the next run's start
     # loop and the queued resume waited behind a younger task (2026-12-01).
+    # One exception, bounded: ``run_order``'s minimum share goes first, and
+    # its ageing orders the loop (2026-12-30: new runs waited behind stages).
     did["resumes"] = []
     everyone, cfg = wave.live_members(), wave.settings()
-    for run in wave.runs_oldest_first():
+    fair = st.get("start_share")                     # the share's count, kept here
+    if not isinstance(fair, dict):
+        fair = st["start_share"] = {}
+    order, offer = run_order.plan(fair, cfg)
+    did["start_share"] = run_order.give(offer, everyone, cfg, fair) if start_tasks else []
+    for run in order:
         rd: dict = {}
         try:
             did["resumes"] += wave.drain_resumes()

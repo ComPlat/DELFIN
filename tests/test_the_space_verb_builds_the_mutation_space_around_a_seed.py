@@ -465,7 +465,8 @@ def test_control_the_sources_are_whatever_the_registry_holds():
         "importable, so the refusal can name them back to the caller")
     assert [n for n in names if not n.startswith("operator:")] == sorted([
         "crem:mutate", "crem:grow", "crem:link", "selfies:mutate",
-        "crossover:graph", "model:command", "ruleset:<path>",
+        "brics:build", "crossover:graph", "model:command", "ruleset:<path>",
+        "stereo:enumerate", "stereo:flip",
         "fragment:<path>"])
 
 
