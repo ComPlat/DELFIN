@@ -15,6 +15,9 @@ permissions (the refusal ledger, the push grant, the network approvals, the
 unconfined approvals, the route note flag) and in the three lists the
 native tool passes (caged admission, calculation notes, approvals seen).
 
+The recorder is replaced on ``shell_sandbox`` too, where the cage's
+probes record through their own name.
+
 Host facts the gate asks about are answered by the case, not by the
 machine: the cage, isolation, push readiness, the git role and branches,
 the login node, the calculation verdict, the permission rules, gh aliases,
@@ -91,6 +94,7 @@ def run_case(case: dict, tmp: Path, monkeypatch) -> dict:
     from delfin.agent import calc_policy as cp
     from delfin.agent import channels as ch
     from delfin.agent import shared_checkout as sc
+    from delfin.agent import shell_sandbox
     import delfin.user_settings as us
 
     home = tmp / "home"
@@ -118,6 +122,7 @@ def run_case(case: dict, tmp: Path, monkeypatch) -> dict:
         return None
 
     monkeypatch.setattr(A, "_record_security_event", sec)
+    monkeypatch.setattr(shell_sandbox, "_record_security_event", sec)
     monkeypatch.setattr(A, "_record_gate_refusal", refusal)
     monkeypatch.setattr(A._DocToolExecutor, "_classifier_second_opinion",
                         classifier)
