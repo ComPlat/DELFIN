@@ -1,0 +1,1153 @@
+{
+ "flat_stage": {
+  "first": {
+   "generator_calls": [
+    [
+     0,
+     "input.inp",
+     1,
+     1,
+     ""
+    ],
+    [
+     1,
+     "input2.inp",
+     1,
+     1,
+     "%scf\n  BrokenSym 1,1\nend"
+    ],
+    [
+     2,
+     "input3.inp",
+     1,
+     1,
+     "%scf\n  BrokenSym 2,2\nend"
+    ],
+    [
+     1,
+     "input4.inp",
+     1,
+     3,
+     ""
+    ],
+    [
+     4,
+     "input5.inp",
+     1,
+     3,
+     "%scf\n  BrokenSym 3,1\nend"
+    ],
+    [
+     5,
+     "input6.inp",
+     1,
+     3,
+     "%scf\n  BrokenSym 4,2\nend"
+    ],
+    [
+     4,
+     "input7.inp",
+     1,
+     5,
+     ""
+    ]
+   ],
+   "inputs": {
+    "input.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n* xyz 1 1\nFe 0 0 0\n*\n",
+    "input2.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 1,1\nend\n* xyz 1 1\nFe 0 0 0.1\n*\n",
+    "input3.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 2,2\nend\n* xyz 1 1\nFe 0 0 0.1\n*\n",
+    "input4.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n* xyz 1 3\nFe 0 0 0.1\n*\n",
+    "input5.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 3,1\nend\n* xyz 1 3\nFe 0 0 0.3\n*\n",
+    "input6.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 4,2\nend\n* xyz 1 3\nFe 0 0 0.3\n*\n",
+    "input7.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n* xyz 1 5\nFe 0 0 0.3\n*\n"
+   },
+   "orca_calls": [
+    "input.inp",
+    "input2.inp",
+    "input3.inp",
+    "input4.inp",
+    "input5.inp",
+    "input6.inp",
+    "input7.inp"
+   ],
+   "precomplete": {
+    "a_fob_1": false,
+    "a_fob_2": false,
+    "a_fob_3": false,
+    "a_fob_4": false,
+    "a_fob_5": false,
+    "a_fob_6": false,
+    "a_fob_7": false
+   }
+  },
+  "recalc": {
+   "generator_calls": [],
+   "inputs": {
+    "input.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n* xyz 1 1\nFe 0 0 0\n*\n",
+    "input2.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 1,1\nend\n* xyz 1 1\nFe 0 0 0.1\n*\n",
+    "input3.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 2,2\nend\n* xyz 1 1\nFe 0 0 0.1\n*\n",
+    "input4.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n* xyz 1 3\nFe 0 0 0.1\n*\n",
+    "input5.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 3,1\nend\n* xyz 1 3\nFe 0 0 0.3\n*\n",
+    "input6.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n%scf\n  BrokenSym 4,2\nend\n* xyz 1 3\nFe 0 0 0.3\n*\n",
+    "input7.inp": "! PBE0 def2-SVP OPT\n%pal nprocs 8 end\n* xyz 1 5\nFe 0 0 0.3\n*\n"
+   },
+   "orca_calls": [],
+   "precomplete": {
+    "a_fob_1": true,
+    "a_fob_2": true,
+    "a_fob_3": true,
+    "a_fob_4": true,
+    "a_fob_5": true,
+    "a_fob_6": true,
+    "a_fob_7": true
+   }
+  }
+ },
+ "resolver": {
+  "auto:-1": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 2,
+     "index": 3,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 5
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 5,
+     "m": 7
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 6
+    }
+   ]
+  },
+  "auto:-2": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 2,
+     "index": 3,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 5
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 5,
+     "m": 7
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 6
+    }
+   ]
+  },
+  "auto:-3": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 2,
+     "index": 3,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 5
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 5,
+     "m": 7
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 6
+    }
+   ]
+  },
+  "auto:0": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  },
+  "auto:1": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 5
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 7
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 6
+    }
+   ]
+  },
+  "auto:2": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 5
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 7
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 6
+    }
+   ]
+  },
+  "auto:3": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 5
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 4,
+     "m": 7
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 2,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 0,
+     "index": 3,
+     "m": 6
+    }
+   ]
+  },
+  "manually:-1": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  },
+  "manually:-2": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  },
+  "manually:-3": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  },
+  "manually:0": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  },
+  "manually:1": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  },
+  "manually:2": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  },
+  "manually:3": {
+   "even_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 1
+    },
+    {
+     "BS": "1,1",
+     "from": 1,
+     "index": 2,
+     "m": 1
+    },
+    {
+     "BS": "2,2",
+     "from": 2,
+     "index": 3,
+     "m": 1
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 3
+    },
+    {
+     "BS": "3,1",
+     "from": 4,
+     "index": 5,
+     "m": 3
+    },
+    {
+     "BS": "4,2",
+     "from": 5,
+     "index": 6,
+     "m": 3
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 5
+    }
+   ],
+   "odd_seq": [
+    {
+     "BS": "",
+     "from": 0,
+     "index": 1,
+     "m": 2
+    },
+    {
+     "BS": "2,1",
+     "from": 1,
+     "index": 2,
+     "m": 2
+    },
+    {
+     "BS": "3,2",
+     "from": 2,
+     "index": 3,
+     "m": 2
+    },
+    {
+     "BS": "",
+     "from": 1,
+     "index": 4,
+     "m": 4
+    },
+    {
+     "BS": "4,1",
+     "from": 4,
+     "index": 5,
+     "m": 4
+    },
+    {
+     "BS": "5,2",
+     "from": 5,
+     "index": 6,
+     "m": 4
+    },
+    {
+     "BS": "",
+     "from": 4,
+     "index": 7,
+     "m": 6
+    }
+   ]
+  }
+ },
+ "source": "origin/main snapshot"
+}

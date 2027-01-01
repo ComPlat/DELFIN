@@ -19,6 +19,8 @@ from delfin import smart_recalc
 from delfin.parallel_classic_manually import WorkflowJob, _update_pal_block, normalize_parallel_token
 from delfin.process_checker import check_and_warn_competing_processes
 from delfin.reporting import generate_summary_report_OCCUPIER
+from delfin.occupier_dcount import is_dcount_sequence
+from delfin.occupier_dcount_source import adopt_finished_candidate, dcount_mode, keep_output_aside
 from delfin.occupier import (
     read_and_modify_file_OCCUPIER,
     _resolve_primary_source,
@@ -423,7 +425,12 @@ def _create_occupier_fob_jobs(
         else None
     )
     recalc_enabled = str(os.environ.get("DELFIN_RECALC", "0")).lower() in ("1", "true", "yes", "on")
-    regenerate_inputs = recalc_enabled and bool(global_config.get("_recalc_regenerate_fob_inputs"))
+    # d-count candidates (OCCUPIER_candidates=dcount) are always decided by
+    # the input written now, as after a CONTROL edit: no input left on disk under
+    # their index decides them, and no pre-scheduling shortcut marks them done.
+    dcount_candidates_here = dcount_mode(global_config) and is_dcount_sequence(sequence)
+    regenerate_inputs = recalc_enabled and (
+        bool(global_config.get("_recalc_regenerate_fob_inputs")) or dcount_candidates_here)
     geometry_wait_timeout = _parse_geometry_wait(
         global_config.get("occupier_geometry_wait_s"), default=None
     )
@@ -758,6 +765,19 @@ def _create_occupier_fob_jobs(
                     with results_lock:
                         fspe_results[_idx] = energy
                     return
+
+                if dcount_candidates_here and recalc_enabled:
+                    # A d-count candidate is decided by what its input says:
+                    # the same calculation under another index (the fixed
+                    # sequence's) is taken over, a finished output of another
+                    # input is kept aside before this one runs.
+                    if adopt_finished_candidate(target_folder, _idx) is not None \
+                            and _should_skip_recalc(inp_path, out_path, recalc_enabled):
+                        energy = _parse_energy(out_path, use_gibbs)
+                        with results_lock:
+                            fspe_results[_idx] = energy
+                        return
+                    keep_output_aside(inp_path, out_path)
 
                 check_and_warn_competing_processes(str(inp_path))
 
