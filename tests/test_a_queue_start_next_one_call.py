@@ -16,6 +16,8 @@ import json
 import time
 from pathlib import Path
 
+from conftest import child_env
+
 import pytest
 
 from delfin.agent import cli_swarm
@@ -174,7 +176,7 @@ def test_quiet_window_refusal_carries_its_code(env, monkeypatch):
 
 # -- the lock -------------------------------------------------------------------------
 
-def test_two_calls_never_overlap(env, monkeypatch):
+def test_two_calls_never_overlap(env, monkeypatch, tmp_path):
     """The lock (wave._flock) is held for the whole call: two real
     processes never overlap. A thread cannot prove this -- flock is per
     open file description and two threads share the module-level fcntl --
@@ -206,8 +208,12 @@ def test_two_calls_never_overlap(env, monkeypatch):
          "from delfin.agent.swarm import start_gate;"
          "raise SystemExit(start_gate.cmd_queue_main([]))"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env={"PYTHONPATH": str(tmp), "HOME": str(tmp),
-             "PATH": os.environ.get("PATH", "")})
+        # The suite's own isolated child environment (conftest.child_env: a
+        # private HOME, DELFIN_SCRATCH_STATE, no credentials) -- this child
+        # imports start_gate, so without it the child resolves its ~/.delfin
+        # sinks against the real home. This test's own tmp keeps its
+        # settings file where the child reads it.
+        env={**child_env(tmp_path), "PYTHONPATH": str(tmp), "HOME": str(tmp)})
     # The child must NOT finish while the lock is held (it waits for the
     # lock; wave._flock default waits, it does not give up).
     try:
