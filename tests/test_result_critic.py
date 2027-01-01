@@ -77,19 +77,89 @@ def test_small_imaginary_is_warn_not_error(tmp_path):
     assert "numerical" in flag.reason
 
 
+def _echo(*lines) -> str:
+    """An ORCA 6 input echo section carrying *lines* as the input."""
+    body = "".join(f"| {i:2d}> {line}\n" for i, line in enumerate(lines, 1))
+    return ("=" * 80 + "\n" + " " * 39 + "INPUT FILE\n" + "=" * 80 + "\n"
+            "NAME = job.inp\n" + body
+            + f"| {len(lines) + 1:2d}> " + " " * 26 + "****END OF INPUT****\n"
+            + "=" * 80 + "\n\n")
+
+
+#: A contributors' line of the kind ORCA 6 prints in the header of every
+#: output, before the input echo (synthetic wording).
+_CREDITS = ("   A. Contributor  : VdW corrections, initial TS optimization, "
+            "DFT functionals\n")
+_OPTTS = _echo("! HF STO-3G OptTS Freq", "* xyz 0 1", "H 0 0 0", "H 0 0 0.74",
+               "*")
+
+
 def test_ts_needs_exactly_one_imaginary(tmp_path):
     one = _write(tmp_path, "ts1.out",
-                 "OptTS\n" + _TERM + _ENERGY + _imag(-450.0))
+                 _OPTTS + _TERM + _ENERGY + _imag(-450.0))
     assert "ts-one-imag" in _codes(rc.critique_output(one))
 
-    none = _write(tmp_path, "ts0.out", "OptTS\n" + _TERM + _ENERGY + _FREQ_MIN)
+    none = _write(tmp_path, "ts0.out", _OPTTS + _TERM + _ENERGY + _FREQ_MIN)
     c0 = rc.critique_output(none)
     assert "ts-no-imag" in _codes(c0) and rc.worst_level(c0) == "warn"
 
     many = _write(tmp_path, "ts2.out",
-                  "OptTS\n" + _TERM + _ENERGY + _imag(-450.0, -120.0))
+                  _OPTTS + _TERM + _ENERGY + _imag(-450.0, -120.0))
     c2 = rc.critique_output(many)
     assert "ts-many-imag" in _codes(c2) and rc.worst_level(c2) == "error"
+
+
+def test_the_credits_header_does_not_make_a_freq_run_a_ts_search(tmp_path):
+    """Named input that makes it fail: the contributors' header line
+    "initial TS optimization" ahead of a plain ``! HF Freq`` echo. Red on
+    12b8eb66f, whose job-kind reader searched the whole text for "ts
+    optimization" and passed the imaginary mode as ts-one-imag/ok."""
+    out = _write(tmp_path, "freq.out",
+                 _CREDITS + _echo("! HF STO-3G Freq", "* xyz 0 1", "H 0 0 0",
+                                  "H 0 0 0.74", "*")
+                 + _TERM + _ENERGY + _imag(-450.0))
+    crits = rc.critique_output(out)
+    flag = next(c for c in crits if c.rule.endswith("imag"))
+    assert (flag.rule, rc.finding_level(flag)) == ("min-has-imag", "error")
+
+
+def test_free_text_outside_the_echo_never_names_a_ts(tmp_path):
+    """"transition state" / "OptTS" in program text, with no echo at all
+    (a cut file): the kind is unknown, judged as a minimum, never as TS."""
+    text = (_CREDITS + "OptTS\nsearching for a transition state\n"
+            + _TERM + _ENERGY + _imag(-450.0))
+    assert "ts" not in rc._job_kind(text)
+    crits = rc.critique_output(_write(tmp_path, "cut.out", text))
+    assert "min-has-imag" in _codes(crits)
+
+
+@pytest.mark.parametrize("lines", [
+    ("! B3LYP def2-SVP OptTS Freq",),
+    ("! optts freq",),
+    ("! XTB ScanTS", "%geom Scan B 0 1 = 1.0, 2.0, 10 end end"),
+    ("! XTB NEB-TS Freq", '%neb NEB_End_XYZFile "p.xyz" end'),
+    ("! XTB FAST-NEB-TS",),
+    ("! XTB NEB-CI",),
+    ("! B3LYP def2-SVP Opt Freq", "%geom", "  TS_Mode {B 0 1} end", "end"),
+    ("! B3LYP def2-SVP Opt Freq", "%geom TS_Search EF end"),
+])
+def test_a_ts_search_is_read_from_the_input_echo(lines, tmp_path):
+    text = _CREDITS + _echo(*lines, "* xyz 0 1", "H 0 0 0", "H 0 0 0.74", "*")
+    assert "ts" in rc._job_kind(text)
+    out = _write(tmp_path, "ts.out", text + _TERM + _ENERGY + _imag(-450.0))
+    assert "ts-one-imag" in _codes(rc.critique_output(out))
+
+
+@pytest.mark.parametrize("lines", [
+    ("! B3LYP def2-SVP Opt Freq",),
+    ("! B3LYP def2-SVP Opt Freq  # OptTS later",),
+    ("! XTB NEB Freq",),
+    # TS_Mode outside %geom is no keyword ORCA reads as a TS search.
+    ("! B3LYP def2-SVP Freq", "%output TS_Mode end"),
+])
+def test_a_minimum_echo_is_not_a_ts_search(lines):
+    text = _CREDITS + _echo(*lines, "* xyz 0 1", "H 0 0 0", "*")
+    assert "ts" not in rc._job_kind(text)
 
 
 def test_spin_contamination_thresholds(tmp_path):

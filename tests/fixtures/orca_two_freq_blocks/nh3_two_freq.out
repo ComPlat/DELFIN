@@ -8,6 +8,11 @@
 # frequency block, IR table, termination line); no program text is reproduced.
 # Each pass prints one block with one imaginary mode (the umbrella
 # inversion): -1117.82 cm-1 in job 1, -520.08 cm-1 in job 2.
+# The one credits-style line below stands for the contributors' header ORCA 6
+# prints before the echo: it names "TS optimization" in every output, so a
+# job-kind reader that searches free text calls this plain Freq a TS search.
+
+   A. Contributor  : VdW corrections, initial TS optimization, DFT functionals
 
 ================================================================================
                                        INPUT FILE
