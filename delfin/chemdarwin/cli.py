@@ -108,6 +108,17 @@ def build_parser() -> argparse.ArgumentParser:
                      help="registered oracle name, e.g. qed")
     run.add_argument("--budget", type=int, required=True,
                      help="hard cap on real oracle evaluations")
+    run.add_argument("--gap-floor", type=float, default=None,
+                     metavar="EV",
+                     help="refuse a candidate whose frontier gap is under "
+                          "this many eV before the property is measured: "
+                          "the response chain diverges as the gap closes, "
+                          "so the largest number can be the molecule where "
+                          "the method stopped applying (measured on DANS: "
+                          "an artefact at 0.151 eV, the seed at 0.983 eV). "
+                          "Refused candidates are recorded as unmeasured, "
+                          "never as bad. No default: the floor is a "
+                          "judgement the run has to state")
     run.add_argument("--seed", type=_seed_value, required=True,
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
@@ -502,6 +513,10 @@ def run_cli(argv: list[str]) -> int:
                                protected=(load_pattern_file(
                                    args.protected_file)
                                    if args.protected_file else ()),
+                               # The frontier-gap floor, when asked for: the
+                               # run builds the guard around the measuring
+                               # oracle (see run._guarded).
+                               gap_floor_ev=args.gap_floor,
                                # Where an oracle that runs a binary writes.
                                # The run directory is the one the user asked
                                # for, so a measurement never lands in the
