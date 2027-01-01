@@ -55,13 +55,21 @@ FIXTURE_ROOTS = ("tests/fixtures/", "test-evidence/")
 #: Structured fixture suffixes and the parser each names.
 STRUCTURED = (".json", ".yaml", ".yml", ".toml")
 
-#: A program banner: the head of a file that reads as program output. Kept
-#: to names a header line carries, matched case-insensitively on the first
-#: lines of the file (a banner deep in a log is not a head).
+#: A program banner in a fixture's head: the names a program's own header
+#: line carries, matched case-insensitively (a banner deep in a log is not a
+#: head).
 _BANNER = re.compile(
     r"\b(?:ORCA|xtb|CREST|Gaussian|G16|Q-Chem|Turbomole|Psi4|NWChem)\b",
     re.IGNORECASE)
 _OUTPUT_SUFFIXES = (".out", ".log")
+#: A ``.out``/``.log`` additionally names its program, as a program's own
+#: header line does ("PROGRAM X", the program's version or a copyright). The
+#: suffix rule the spec states ("`.out`/`.log` with a program header") is
+#: therefore this rule and not the banner rule: a log with neither is not
+#: presented as program output, and the class that demands its provenance row
+#: does not fire on it.
+_PROGRAM_HEADER = re.compile(
+    r"\b(?:PROGRAM|VERSION|Copyright|\(C\))\b", re.IGNORECASE)
 _HEAD_LINES = 20
 #: Bytes read per file: a fixture is small; a heavy file is refused by the
 #: caller's size cap before it gets here, and this is the second bound.
@@ -233,11 +241,20 @@ def personal_data(repo: Path, rev: str, changed: list[str], new,
 
 
 def looks_like_program_output(name: str, text: str) -> bool:
-    """Whether a file sniffs as program output: a ``.out``/``.log`` with a
-    program banner in its head, or a banner within the head of any fixture."""
+    """Whether a file sniffs as program output -- the spec's two shapes.
+
+    * a ``.out``/``.log`` with a program header: the suffix names an output
+      file and its head names the program that wrote it ("ORCA", "xtb", a
+      PROGRAM/VERSION line). Either signal with the suffix is enough -- a
+      cut of an ORCA log keeps the banner; a log whose header only says
+      "VERSION 6.5" still is one.
+    * any other fixture whose head carries a banner: a cut of program output
+      saved under a neutral name is the same hand-typed number wearing a
+      different name, so the banner alone demands the provenance row.
+    """
     head = "\n".join(_lines_of(text)[:_HEAD_LINES])[:_HEAD_BYTES]
     if name.endswith(_OUTPUT_SUFFIXES):
-        return bool(_BANNER.search(head))
+        return bool(_BANNER.search(head) or _PROGRAM_HEADER.search(head))
     return bool(_BANNER.search(head))
 
 
