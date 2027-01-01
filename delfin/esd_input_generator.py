@@ -16,6 +16,7 @@ from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
 from delfin.common import tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
+from delfin.common.orca_input import broken_symmetry_sites, job_requests_broken_symmetry, split_jobs
 from delfin.utils import def2_ecp_tag, metal_basis_for_element, resolve_level_of_theory
 
 logger = get_logger(__name__)
@@ -229,8 +230,11 @@ def _parse_tddft_and_derive_deltascf(s0_out_path: Path, state: str) -> Optional[
         betaconf = "0"
         logger.info(f"{state}: Singlet config - ALPHACONF {alphaconf}, BETACONF {betaconf}")
     else:
-        # Beta excitation (fallback for other cases)
-        alphaconf = "0,1"  # Still promote alpha
+        # Beta excitation: the beta electron is the one promoted; the alpha
+        # channel stays in its ground configuration ("0", as BETACONF "0" in
+        # the alpha branch).  "0,1" here promoted an alpha electron as well:
+        # two excitations instead of one.
+        alphaconf = "0"
         betaconf = _single_excitation_conf(n, m)
         logger.info(f"{state}: Beta excitation - ALPHACONF {alphaconf}, BETACONF {betaconf}")
 
@@ -2510,6 +2514,74 @@ def create_phosp_input(
     return str(input_file)
 
 
+#: Switches ORCA's broken-symmetry machinery off for one job.
+BROKEN_SYM_OFF_LINE = "%scf BrokenSym 0,0 end"
+
+
+def appended_job_broken_sym_and_guess(inp_file: str, config: Dict[str, Any],
+                                      own_broken_sym: str = "") -> tuple[str, str]:
+    """The ``%scf BrokenSym`` line and the guess keyword a job appended to *inp_file* needs.
+
+    ORCA (6.1.1 and 7.0.0, measured) keeps ``%scf BrokenSym NA,NB`` for every
+    later ``$new_job`` job of the same file, and a later job starts from the
+    previous job's orbitals (manual 2.1.5).  After a broken-symmetry job
+    those are broken-symmetry orbitals.  So the broken-symmetry line is:
+
+    * the appended job's own line when its own state is broken symmetry;
+    * else ``BrokenSym 0,0`` when an earlier job of the file is broken symmetry;
+    * else nothing.
+
+    And when an earlier job is broken symmetry, the job starts from its own
+    guess: the CONTROL ``initial_guess`` keyword the main jobs use (PModel
+    when unset).  Then the job equals the same job run alone (measured on
+    both versions).  Without broken symmetry earlier in the file both are
+    empty, and the file stays byte-identical to before.
+
+    Read *inp_file* before the new job is appended.
+    """
+    try:
+        text = Path(inp_file).read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        text = ""
+    earlier = any(job_requests_broken_symmetry(job) for job in split_jobs(text))
+    own = str(own_broken_sym or "").strip()
+    line = own or (BROKEN_SYM_OFF_LINE if earlier else "")
+    guess = ""
+    if earlier:
+        guess = (str(config.get("initial_guess", "")).split() or [""])[0] or "PModel"
+    return line, guess
+
+
+def warn_ip_ea_ions_of_a_many_spin_broken_symmetry_parent(inp_file: str) -> bool:
+    """Warn when the IP/EA ions appended to *inp_file* may not be its parent's ions.
+
+    The appended IP/EA jobs are written as plain doublets (M=2) from a fresh
+    guess.  For a ``BrokenSym 1,1`` parent that is the vertical ion: one
+    electron removed or added leaves one unpaired electron.  For a parent with
+    NA + NB > 2 (``BrokenSym 3,1``, ``5,5``, ...) the vertical ion of the
+    broken-symmetry state is itself broken-symmetry-like, and an M=2 SCF from
+    a fresh guess may converge to another state.  The input is not changed;
+    this logs one WARNING and returns True.  Read *inp_file* before the ions
+    are appended: its first job is the parent.
+    """
+    try:
+        text = Path(inp_file).read_text(encoding="utf-8", errors="ignore")
+    except FileNotFoundError:
+        return False
+    jobs = split_jobs(text)
+    sites = broken_symmetry_sites(jobs[0]) if jobs else None
+    if sites is None or sum(sites) <= 2:
+        return False
+    logger.warning(
+        "%s: the parent job is broken symmetry BrokenSym %d,%d (NA+NB = %d > 2). The appended "
+        "IP/EA ions are computed as plain M=2 from a fresh guess and may not be the ion of the "
+        "parent's broken-symmetry state; check their <S**2> and spin populations. Planned: a "
+        "later restructure takes the IP/EA spin state from ox/red step 1.",
+        Path(inp_file).name, sites[0], sites[1], sum(sites),
+    )
+    return True
+
+
 def append_properties_of_interest_jobs(
     inp_file: str,
     xyz_file: str,
@@ -2593,6 +2665,13 @@ def append_properties_of_interest_jobs(
     # Build output blocks (same as main job)
     output_blocks = collect_output_blocks(config)
 
+    # The vertical ions are written as plain doublets: no broken symmetry of
+    # their own, but switched off, with their own guess, when the job before
+    # them was broken symmetry.  Right for a BrokenSym 1,1 parent; for one
+    # with NA+NB > 2 the vertical ion is itself broken-symmetry-like (warned).
+    warn_ip_ea_ions_of_a_many_spin_broken_symmetry_parent(inp_file)
+    broken_sym_line, guess = appended_job_broken_sym_and_guess(inp_file, config)
+
     # Append to input file
     with open(inp_file, 'a') as f:
         for prop_name, charge, mult in jobs_to_add:
@@ -2604,6 +2683,8 @@ def append_properties_of_interest_jobs(
             # Add solvation keyword only if model is set
             if solvation_kw:
                 keywords.append(solvation_kw)
+            if guess:
+                keywords.append(guess)
 
             f.write("! " + " ".join(k for k in keywords if str(k).strip()) + "\n")
 
@@ -2617,6 +2698,8 @@ def append_properties_of_interest_jobs(
 
             # SCF settings
             f.write(f"%scf maxiter {maxiter} end\n")
+            if broken_sym_line:
+                f.write(f"{broken_sym_line}\n")
 
             # Output blocks
             for block in output_blocks:
@@ -2657,7 +2740,10 @@ def append_reorganisation_energy_jobs(
     The appended job is the neutral species at the charged geometry, so it
     carries the neutral's spin state: ``neutral_multiplicity`` and, when the
     neutral is a broken-symmetry solution, ``neutral_broken_sym`` (an
-    ``%scf BrokenSym a,b end`` line, as the main inputs carry it).
+    ``%scf BrokenSym a,b end`` line, as the main inputs carry it).  Without
+    one, the job switches broken symmetry off if the charged job before it
+    was broken symmetry, and then starts from its own guess
+    (:func:`appended_job_broken_sym_and_guess`).
     """
     if not reorganisation_energy:
         return
@@ -2700,6 +2786,7 @@ def append_reorganisation_energy_jobs(
     xyz_filename = f"{Path(inp_file).stem}.xyz"
 
     logger.info("Adding reorganisation_energy job %s to %s", job_base, inp_file)
+    broken_sym_line, guess = appended_job_broken_sym_and_guess(inp_file, config, neutral_broken_sym)
 
     with open(inp_file, 'a', encoding='utf-8') as handle:
         handle.write("\n$new_job\n")
@@ -2707,12 +2794,13 @@ def append_reorganisation_energy_jobs(
         keywords = [functional, rel_token, main_basis, disp_corr, ri_jkx, aux_jk]
         if solvation_kw:
             keywords.append(solvation_kw)
+        if guess:
+            keywords.append(guess)
         handle.write("! " + " ".join(k for k in keywords if str(k).strip()) + "\n")
         handle.write(f'%base "{job_base}"\n')
         handle.write(f"%pal nprocs {pal} end\n")
         handle.write(f"%maxcore {maxcore}\n")
         handle.write(f"%scf maxiter {maxiter} end\n")
-        broken_sym_line = str(neutral_broken_sym or "").strip()
         if broken_sym_line:
             handle.write(f"{broken_sym_line}\n")
 
