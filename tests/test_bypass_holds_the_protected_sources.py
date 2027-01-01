@@ -92,6 +92,14 @@ def scene(monkeypatch):
     shutil.rmtree(top, ignore_errors=True)
 
 
+#: The hold is bubblewrap's, the refusal Landlock's: without the layer a case
+#: skips, and where the environment promised a cage (CI) it fails instead.
+bwrap_only = conftest.requires_a_cage_layer(
+    shell_sandbox._bwrap_functional(), "bubblewrap")
+landlock_only = conftest.requires_a_cage_layer(
+    shell_sandbox._landlock_functional(), "Landlock")
+
+
 def _run(scene, cmd: str) -> dict:
     raw = A._doc_executor.execute("bash", {"command": cmd}, scene.perms)
     try:
@@ -101,11 +109,10 @@ def _run(scene, cmd: str) -> dict:
 
 
 @requires_a_working_sandbox
+@bwrap_only
 @pytest.mark.parametrize("stem", TARGETS)
 @pytest.mark.parametrize("label", sorted(SPELLINGS))
 def test_a_protected_source_is_held_in_bypass(scene, label, stem):
-    if not shell_sandbox._bwrap_functional():
-        pytest.skip("bubblewrap does not run on this host")
     result = _run(scene, SPELLINGS[label].format(stem=stem))
     for s in TARGETS:
         assert (scene.agent / f"{s}.py").read_text() == ORIG, (
@@ -113,9 +120,8 @@ def test_a_protected_source_is_held_in_bypass(scene, label, stem):
 
 
 @requires_a_working_sandbox
+@bwrap_only
 def test_ordinary_files_are_still_written_in_bypass(scene):
-    if not shell_sandbox._bwrap_functional():
-        pytest.skip("bubblewrap does not run on this host")
     result = _run(scene, "sed -i 's/ORIG/DONE/' notes.tx* && "
                          "find delfin -name 'ordinary.py' -exec sed -i "
                          "'s/ORIG/DONE/' {} + && "
@@ -159,11 +165,10 @@ def test_git_metadata_is_left_to_its_own_binds(scene):
 
 
 def _landlock_only(monkeypatch):
-    if not shell_sandbox._landlock_functional():
-        pytest.skip("Landlock is not available on this host")
     monkeypatch.setattr(shell_sandbox, "_bwrap_functional", lambda: False)
 
 
+@landlock_only
 def test_landlock_only_bypass_refuses_where_a_source_is_protected(
         scene, monkeypatch):
     """Landlock only grants: a file inside a write root cannot be made
@@ -177,6 +182,7 @@ def test_landlock_only_bypass_refuses_where_a_source_is_protected(
         scene.perms, [str(scene.ws)])
 
 
+@landlock_only
 def test_landlock_only_bypass_start_asks_in_such_a_workspace(
         scene, monkeypatch):
     _landlock_only(monkeypatch)
@@ -243,12 +249,11 @@ LITERAL = {
 
 
 @requires_a_working_sandbox
+@bwrap_only
 @pytest.mark.parametrize("stem", TARGETS)
 @pytest.mark.parametrize("label", sorted(LITERAL))
 def test_a_literal_target_is_held_by_the_cage_alone(scene, gates_off, label,
                                                     stem):
-    if not shell_sandbox._bwrap_functional():
-        pytest.skip("bubblewrap does not run on this host")
     result = _run(scene, LITERAL[label].format(stem=stem))
     for s in TARGETS:
         p = scene.agent / f"{s}.py"

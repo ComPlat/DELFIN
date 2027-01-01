@@ -112,9 +112,10 @@ def _state(scene) -> tuple[str, str, str]:
             _git("status", "--porcelain", cwd=scene.wt).stdout.strip())
 
 
-def _bwrap():
-    if not shell_sandbox._bwrap_functional():
-        pytest.skip("bubblewrap does not run on this host")
+#: The hold is bubblewrap's: without it these cases skip, and where the
+#: environment promised a cage (CI) they fail instead.
+bwrap_only = conftest.requires_a_cage_layer(
+    shell_sandbox._bwrap_functional(), "bubblewrap")
 
 
 REWRITES = {
@@ -129,9 +130,9 @@ REWRITES = {
 
 
 @requires_a_working_sandbox
+@bwrap_only
 @pytest.mark.parametrize("label", sorted(REWRITES))
 def test_a_git_rewrite_of_a_held_file_is_refused_first(make, label):
-    _bwrap()
     cmd, ff = REWRITES[label]
     scene = make(main_touches_held=True, ff=ff)
     before = _state(scene)
@@ -144,9 +145,9 @@ def test_a_git_rewrite_of_a_held_file_is_refused_first(make, label):
 
 
 @requires_a_working_sandbox
+@bwrap_only
 @pytest.mark.parametrize("cmd", ["git merge --no-edit main", "git rebase main"])
 def test_a_target_that_leaves_the_held_files_alone_still_runs(make, cmd):
-    _bwrap()
     scene = make(main_touches_held=False)
     result = _run(scene, cmd)
     assert result.get("exit_code") == 0, result
@@ -156,8 +157,8 @@ def test_a_target_that_leaves_the_held_files_alone_still_runs(make, cmd):
 
 
 @requires_a_working_sandbox
+@bwrap_only
 def test_a_checkout_of_other_paths_still_runs(make):
-    _bwrap()
     scene = make(main_touches_held=True)
     result = _run(scene, "git checkout main -- notes.txt")
     assert result.get("exit_code") == 0, result
@@ -192,3 +193,73 @@ def test_a_spelling_the_guard_does_not_parse_gets_the_way_back():
     hint = repo_error_hints.tool_hint(out, set())
     assert "A held file stops git" in hint, hint
     assert "HEAD@{1}" in hint and "commit -a" in hint, hint
+
+
+def test_the_way_out_of_a_stopped_command_is_never_refused(make):
+    """``--abort``, ``--continue``, ``--skip`` and ``--quit`` name no
+    target: on a branch with an upstream that changed a held file they
+    must still run, or a member is stuck half-way through a rebase."""
+    scene = make(main_touches_held=True)
+    _git("branch", "--set-upstream-to=main", "wave", cwd=scene.wt)
+    held = [str(scene.agent / "api_client.py")]
+    assert "api_client.py" in held_git.refusal(held, "git rebase", scene.wt)
+    for cmd in ("git rebase --abort", "git rebase --continue",
+                "git rebase --skip", "git rebase --quit", "git merge --abort",
+                "git merge --continue", "git merge --quit",
+                "git cherry-pick --abort", "git revert --continue"):
+        assert held_git.refusal(held, cmd, scene.wt) == "", cmd
+
+
+def test_the_previous_branch_is_a_target(make):
+    """``git checkout -`` and ``git switch -`` go to ``@{-1}``."""
+    scene = make(main_touches_held=True)
+    _git("checkout", "-q", "--detach", "main", cwd=scene.wt)
+    _git("checkout", "-q", "wave", cwd=scene.wt)
+    held = [str(scene.agent / "api_client.py")]
+    for cmd in ("git checkout -", "git switch -", "git checkout @{-1}"):
+        assert "api_client.py" in held_git.refusal(held, cmd, scene.wt), cmd
+
+
+def test_a_wrapped_or_nested_git_call_is_read(make):
+    """Measured through the executor on fb7e84338: ``git checkout -``,
+    ``timeout 60 git checkout --detach main``, ``sh -c '...'`` and
+    ``git -c alias.co=checkout co`` exit 0 with HEAD moved and the held
+    file shown as modified; ``git checkout main -- 'delfin/*'`` and
+    ``git cherry-pick HEAD..main`` stop half-way."""
+    scene = make(main_touches_held=True)
+    held = [str(scene.agent / "api_client.py")]
+    for cmd in ("timeout 60 git checkout main", "timeout -k 5 60 git rebase main",
+                "nice -n 5 git checkout main", "env -i PATH=/bin git checkout main",
+                "if true; then git checkout main; fi",
+                "for i in 1; do git rebase main; done", "! git merge main",
+                "sh -c 'git checkout main'", "bash -lc \"git rebase main\"",
+                "eval git checkout main", "echo `git checkout main`",
+                "git -c alias.co=checkout co main",
+                "git checkout main -- 'delfin/*'",
+                "git checkout main -- ':(glob)delfin/**'",
+                "git cherry-pick HEAD..main", "git revert main~1..main"):
+        assert "api_client.py" in held_git.refusal(held, cmd, scene.wt), cmd
+
+
+def test_a_command_that_leaves_the_held_files_alone_is_not_refused(make):
+    scene = make(main_touches_held=True)
+    held = [str(scene.agent / "api_client.py")]
+    for cmd in ("git checkout main notes.txt",
+                "git checkout main delfin/agent/ordinary.py notes.txt",
+                "git restore --staged --source main delfin/agent/api_client.py",
+                "git restore -S -s main .",
+                "timeout 60 git status", "sh -c 'git log main'",
+                "git -c alias.co=checkout co -- notes.txt",
+                "git checkout main -- 'notes*'",
+                "echo 'git checkout main'"):
+        assert held_git.refusal(held, cmd, scene.wt) == "", cmd
+
+
+def test_a_redirection_is_no_path_of_the_command(make):
+    scene = make(main_touches_held=True)
+    held = [str(scene.agent / "api_client.py")]
+    for cmd in ("git checkout main 2>&1 | tail", "git checkout main > log",
+                "git checkout main 2> err < /dev/null"):
+        assert "api_client.py" in held_git.refusal(held, cmd, scene.wt), cmd
+    assert held_git.refusal(held, "git checkout main notes.txt 2>&1",
+                            scene.wt) == ""

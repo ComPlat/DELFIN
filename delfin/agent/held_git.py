@@ -27,12 +27,20 @@ this decides, and a spelling it does not parse (``eval``, a script) still
 meets only EBUSY. Any failure to tell answers "" (run it).
 
 Which git commands: ``checkout``/``switch`` (against HEAD, restricted to
-the paths after ``--``), ``reset --hard|--merge|--keep``, ``rebase``
-(against HEAD), ``merge``/``pull`` (what the other side changed since the
-merge base and HEAD does not already have), ``cherry-pick``/``revert``
-(what the commit itself changes), ``restore --source``. A target that is
-not named is the branch's upstream (``@{upstream}``). Read on the host
-through :mod:`safe_git` (no program the repository names runs).
+the paths after ``--`` or after the commit; ``-`` is ``@{-1}``),
+``reset --hard|--merge|--keep``, ``rebase`` (against HEAD), ``merge``/``pull``
+(what the other side changed since the merge base and HEAD does not already
+have), ``cherry-pick``/``revert`` (what the commit or range itself changes),
+``restore --source`` unless only the index is restored. A target that is
+not named is the branch's upstream (``@{upstream}``); ``--abort``,
+``--continue``, ``--skip`` and ``--quit`` name none and always run. Read
+through: ``VAR=x``, the wrappers (``env``, ``timeout``, ``nice``, ...) with
+their options, the shell's ``if``/``then``/``do``/``!``, ``sh -c`` and
+``eval`` (three levels), backquotes, ``$( )``, and an alias given with
+``-c alias.x=...``. An alias in a configuration file, ``xargs``, a script,
+and ``bisect``/``am``/``apply``/``read-tree`` are not read: they meet
+EBUSY. Read on the host through :mod:`safe_git` (no program the repository
+names runs).
 
 Cost: nothing for a command without one of these verbs; about 5 ms per
 git call with one (3-5 calls for one target).
@@ -40,6 +48,7 @@ git call with one (3-5 calls for one target).
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shlex
@@ -57,71 +66,175 @@ _GLOBAL_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree",
 _SEPARATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "{", "}",
                          "|&", ";;"})
 
-#: What may stand before the program word of a simple command.
+#: What may stand before the program word of a simple command: an
+#: assignment, a shell keyword, a wrapper; after a wrapper its options, and
+#: the value of those in :data:`_WRAPPER_VALUE` (``timeout`` also takes its
+#: duration).
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_WRAPPERS = frozenset({"command", "exec", "env", "nice", "nohup", "time",
-                       "builtin"})
+_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until",
+                       "!", "time"})
+_WRAPPER_VALUE = {
+    "command": frozenset(), "builtin": frozenset(), "nohup": frozenset(),
+    "exec": frozenset({"-a"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"}),
+}
+
+#: Shells whose ``-c`` argument is itself a command line, and how deep such
+#: nesting (``sh -c``, ``eval``) is read.
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
+_MAX_DEPTH = 3
+
+#: Options that continue or end a stopped command: no target, no refusal.
+_WAY_OUT = frozenset({"--abort", "--continue", "--skip", "--quit"})
 
 #: Most target words looked up per command.
 _MAX_TARGETS = 8
 
 
-def _commands(cmd: str) -> list[list[str]]:
+def _commands(cmd: str, depth: int = 0) -> list[list[str]]:
     """The simple commands of *cmd* as word lists ([] when it does not
-    split)."""
+    split), those inside ``sh -c`` and ``eval`` included. A backquote
+    outside quotes ends a command as ``$(`` does."""
     try:
-        lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True,
-                          punctuation_chars=True)
+        lex = shlex.shlex(cmd.replace("\n", " ; ").replace("`", " ; "),
+                          posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         words = list(lex)
     except ValueError:
         return []
     out: list[list[str]] = [[]]
+    redirect = False
     for w in words:
-        if w in _SEPARATORS:
+        if redirect:
+            redirect = False                    # the redirection's target
+        elif w in _SEPARATORS:
             out.append([])
+        elif set(w) <= set("<>&") and set(w) & set("<>"):
+            # `2>&1`, `> log`: the operator, its target and a file
+            # descriptor before it are no words of the command.
+            redirect = True
+            if out[-1] and out[-1][-1].isdigit():
+                out[-1].pop()
         else:
             out[-1].append(w)
-    return [c for c in out if c]
+    found: list[list[str]] = []
+    for c in out:
+        c = _program(c)
+        if not c:
+            continue
+        inner = _nested(c)
+        if inner is not None:
+            if depth < _MAX_DEPTH:
+                found += _commands(inner, depth + 1)
+            continue
+        found.append(c)
+    return found
+
+
+def _program(words: list[str]) -> list[str]:
+    """*words* from the program word on: assignments, keywords and wrappers
+    (with their options) dropped."""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if _ASSIGN.match(w) or w in _KEYWORDS:
+            i += 1
+            continue
+        takes = _WRAPPER_VALUE.get(os.path.basename(w))
+        if takes is None:
+            break
+        i += 1
+        while i < len(words) and (words[i].startswith("-")
+                                  or _ASSIGN.match(words[i])):
+            i += 2 if words[i] in takes else 1
+        if os.path.basename(w) == "timeout" and i < len(words):
+            i += 1                                  # the duration
+    return words[i:]
+
+
+def _nested(words: list[str]) -> str | None:
+    """The command line ``eval`` or ``sh -c`` runs, or None."""
+    prog = os.path.basename(words[0])
+    if prog == "eval":
+        return " ".join(words[1:])
+    if prog in _SHELLS:
+        for k, w in enumerate(words[1:-1], 1):
+            if not w.startswith("-") or w.startswith("--"):
+                break
+            if "c" in w[1:]:
+                return words[k + 1]
+    return None
 
 
 def _git_call(words: list[str], cwd: str) -> tuple[str, str, list[str]] | None:
-    """(directory, verb, arguments) of a ``git`` call among *words*."""
-    i = 0
-    while i < len(words) and (_ASSIGN.match(words[i])
-                              or words[i] in _WRAPPERS):
-        i += 1
-    if i >= len(words) or os.path.basename(words[i]) != "git":
+    """(directory, verb, arguments) of a ``git`` call: *words* from the
+    program word on (:func:`_program`). An alias given with ``-c
+    alias.<name>=<value>`` is expanded; one starting ``!`` is a command
+    line, read for its own git call."""
+    if not words or os.path.basename(words[0]) != "git":
         return None
-    j, where = i + 1, cwd
+    j, where = 1, cwd
+    aliases: dict[str, str] = {}
     while j < len(words) and words[j].startswith("-"):
         opt = words[j]
         if opt in _GLOBAL_WITH_VALUE and j + 1 < len(words):
             if opt == "-C":
                 where = os.path.join(where, words[j + 1])
+            elif opt == "-c" and words[j + 1].lower().startswith("alias."):
+                name, _, value = words[j + 1][6:].partition("=")
+                aliases[name.lower()] = value
             j += 2
             continue
         j += 1
-    if j >= len(words) or words[j] not in _VERBS:
+    if j >= len(words):
         return None
-    return where, words[j], words[j + 1:]
+    verb, args = words[j], words[j + 1:]
+    value = aliases.get(verb.lower())
+    if value is not None:
+        if value.startswith("!"):
+            for c in _commands(value[1:] + " " + shlex.join(args), 1):
+                call = _git_call(c, where)
+                if call is not None:
+                    return call
+            return None
+        try:
+            parts = shlex.split(value)
+        except ValueError:
+            return None
+        if not parts:
+            return None
+        verb, args = parts[0], parts[1:] + args
+    if verb not in _VERBS:
+        return None
+    return where, verb, args
 
 
 def _targets(verb: str, args: list[str]) -> tuple[list[str], list[str], bool]:
     """(target words, pathspecs, writes the tree) for one call."""
     paths: list[str] = []
-    if "--" in args:
+    dashdash = "--" in args
+    if dashdash:
         k = args.index("--")
         args, paths = args[:k], args[k + 1:]
+    if _WAY_OUT & set(args):
+        return [], [], False
     if verb == "reset" and not {"--hard", "--merge", "--keep"} & set(args):
         return [], [], False
     if verb == "restore":
-        # Only --source names a commit; the other words are paths.
+        # Only --source names a commit; the other words are paths. Only
+        # --staged (without --worktree) leaves the working tree alone.
         srcs = [args[i + 1] for i, a in enumerate(args[:-1])
                 if a in ("-s", "--source")]
         srcs += [a.split("=", 1)[1] for a in args if a.startswith("--source=")]
         specs = [a for a in args if not a.startswith("-") and a not in srcs]
-        return srcs, paths + specs, bool(srcs)
+        short = "".join(a[1:] for a in args
+                        if a.startswith("-") and not a.startswith("--"))
+        staged = "S" in short or "--staged" in args
+        tree = "W" in short or "--worktree" in args
+        return srcs, paths + specs, bool(srcs) and (tree or not staged)
     words: list[str] = []
     skip = False
     for a in args:
@@ -130,8 +243,13 @@ def _targets(verb: str, args: list[str]) -> tuple[list[str], list[str], bool]:
         elif verb in ("checkout", "switch") and a in ("-b", "-B", "-c", "-C",
                                                       "--orphan"):
             skip = True
+        elif verb in ("checkout", "switch") and a == "-":
+            words.append("@{-1}")
         elif not a.startswith("-"):
             words.append(a)
+    if verb == "checkout" and not dashdash and len(words) >= 2:
+        # `checkout <commit> <path>...`: the paths follow the commit.
+        words, paths = words[:1], words[1:]
     if verb == "pull" and len(words) >= 2:
         # `pull <remote> <branch>`: the remote's tracking ref, or the local
         # branch for the repository itself (`.`).
@@ -157,10 +275,33 @@ def _changed(a: str, b: str, rels: list[str], cwd: str) -> list[str]:
     return r.stdout.split() if r.returncode == 0 else []
 
 
+def _plain(spec: str) -> tuple[str, bool]:
+    """(the path of a pathspec without its magic, whether it is relative
+    to the top: ``:/``, ``:(top)``)."""
+    if spec.startswith(":("):
+        magic, _, rest = spec[2:].partition(")")
+        return rest, "top" in magic.split(",")
+    if spec.startswith(":/"):
+        return spec[2:], True
+    return spec, False
+
+
 def _under(rel: str, specs: list[str]) -> bool:
-    return any(s in (".", "") or rel == s.rstrip("/")
-               or rel.startswith(s.rstrip("/") + "/")
-               or s.startswith(rel.rstrip("/") + "/") for s in specs)
+    """Whether a pathspec of *specs* reaches *rel*: the path, a directory
+    above or below it, or (a wildcard in it) the text before the first
+    wildcard as a prefix of *rel* -- more than git's glob matches, never
+    less."""
+    for s in specs:
+        cut = min((s.find(ch) for ch in "*?[" if ch in s), default=-1)
+        if cut >= 0:
+            if rel.startswith(s[:cut]) or fnmatch.fnmatchcase(rel, s):
+                return True
+            continue
+        if (s in (".", "") or rel == s.rstrip("/")
+                or rel.startswith(s.rstrip("/") + "/")
+                or s.startswith(rel.rstrip("/") + "/")):
+            return True
+    return False
 
 
 def refusal(held: Iterable[str], cmd: str, cwd) -> str:
@@ -193,7 +334,9 @@ def _one(held: list[str], where: str, verb: str, args: list[str]) -> str:
     top_real = os.path.realpath(top.stdout.strip())
     # Pathspecs below are relative to the top, and so are the paths after
     # `--` (relative to where git runs).
-    specs = [os.path.relpath(os.path.join(where, s), top_real) for s in specs]
+    specs = [os.path.relpath(os.path.join(top_real if top else where, s),
+                             top_real) if s else "."
+             for s, top in map(_plain, specs)]
     where = top_real
     rels = sorted({os.path.relpath(p, top_real) for p in held
                    if p.startswith(top_real.rstrip("/") + "/")})
@@ -204,10 +347,22 @@ def _one(held: list[str], where: str, verb: str, args: list[str]) -> str:
     head = _commit("HEAD", where)
     if not head:
         return ""
+    hit: list[str] = []
+    if verb in ("cherry-pick", "revert"):
+        # A range `a..b` (or `a...b`): what it changes, from its base.
+        for t in targets:
+            a, dots, b = t.partition("...") if "..." in t else t.partition("..")
+            if not dots:
+                continue
+            a, b = _commit(a or "HEAD", where), _commit(b or "HEAD", where)
+            base = (_run(["merge-base", a, b], where).stdout.strip()
+                    if a and b else "")
+            if base:
+                hit += _changed(base, b, rels, where)
+        targets = [t for t in targets if ".." not in t]
     commits = [c for c in (_commit(t, where) for t in targets) if c]
     if not targets and verb in ("merge", "pull", "rebase"):
         commits = [c for c in [_commit("@{upstream}", where)] if c]
-    hit: list[str] = []
     for c in commits:
         if verb in ("cherry-pick", "revert"):
             hit += _changed(f"{c}^", c, rels, where)
