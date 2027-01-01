@@ -60,6 +60,25 @@ def test_the_pin_holds_every_kind_of_verdict():
                for r in PINNED.values())
 
 
+def test_every_case_sets_only_permissions_that_exist():
+    """A misspelt permission is set as a new attribute nobody reads, and the
+    case then pins a different branch than the one it names."""
+    from delfin.agent import api_client as A
+    perms = A.KitToolPermissions(workspace=Path("."))
+    wrong = [(c["id"], k) for c in pgc.cases() for k in c.get("perms", {})
+             if not k.startswith("_") and not hasattr(perms, k)]
+    assert not wrong, wrong
+
+
+def test_the_broker_reason_reaches_the_refusal_and_the_memory():
+    """A no with a reason: the refusal carries it and the refusal memory
+    keeps it (the two side effects a dialog leaves besides the ledger)."""
+    rec = PINNED["bash/dialog/no-reason"]
+    assert "not now, the build is broken" in rec["verdict"]
+    assert rec["state"]["remembered"] == [
+        ["bash", "make build", "not now, the build is broken"]]
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
 def test_the_gate_gives_the_pinned_record(case, tmp_path, monkeypatch):
     got = pgc.run_case(case, tmp_path, monkeypatch)
