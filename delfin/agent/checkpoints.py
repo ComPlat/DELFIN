@@ -74,6 +74,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from delfin.common.paths import is_within
+
 from . import change_journal as _cj
 from . import session_store as _ss
 from . import step_journal as _sj
@@ -458,11 +460,7 @@ def plan(session_id: str, target: str, *,
                           "the restore to",
             })
             continue
-        try:
-            inside = path.resolve().is_relative_to(Path(workspace).resolve())
-        except (OSError, RuntimeError):
-            inside = False
-        if not inside:
+        if not is_within(path, workspace):
             out.conflicts.append({
                 "path": key,
                 "reason": "outside the session workspace",

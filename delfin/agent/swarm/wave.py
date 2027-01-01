@@ -55,8 +55,7 @@ from typing import Any, Iterable
 
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
-from . import worktree_config
+from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard, spec  # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 from .wtlock import unlock_member_worktree
@@ -122,7 +121,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice properties, headroom, temp
+    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice, headroom, temp, run order
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
@@ -336,6 +335,7 @@ def validate_tasks(tasks: Any) -> list[dict]:
       ``attach``        files copied into ``scratch/``
       ``hide``          paths the member's cage hides besides ~/.delfin
       ``no_realrun``    the stage asks for no real run (a reviewer)
+      ``owned``         its write globs: never a protected path (spec.check_owned_scope)
 
     Raises WaveError with every problem named."""
     if not isinstance(tasks, list) or not tasks:
@@ -355,6 +355,8 @@ def validate_tasks(tasks: Any) -> list[dict]:
         seen.add(tid)
         if not str(t.get("brief") or "").strip():
             problems.append(f"{where}: brief is empty")
+        if why := spec.owned_scope_problem(t, f"task '{tid or i}'"):
+            problems.append(why)
         for key in ("after", "collect"):
             refs = t.get(key) or []
             if not isinstance(refs, list) or not all(isinstance(r, str) and _REF.match(r) for r in refs):
@@ -858,11 +860,12 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
         return {"run": run, "id": tid, "resumed": False, "why": "still running"}
     if stopped_by_a_person(run, tid) and not after_stop:
         return {"run": run, "id": tid, "resumed": False, "why": "stopped by a person"}
-    # The resume door asks the roster question too (roster): a member
-    # restarted on a model the endpoint stopped serving ends on the same 404
-    # at once. A model that cannot be answered about is started (fail-open).
+    # The resume door asks the roster question too (roster): a member restarted on a model the
+    # endpoint stopped serving ends on the same 404 at once. Unanswerable: started (fail-open).
     from . import roster as _roster
     _task = load_state(run)["agents"][tid].get("task") or {}
+    if _why := spec.owned_scope_problem(_task, f"task '{tid}'"):
+        raise WaveError(_why)         # before the final is parked: a resume grants no scope
     _why = _roster.held_by_roster(str(_task.get("provider") or ""),
                                   str(_task.get("model") or ""))
     if _why:
@@ -874,8 +877,7 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
     sid = "" if fresh else str(res.get("session_id") or "")
     task = dict(a["task"])
     base_s = int(task.setdefault("base_seconds", task.get("seconds", cfg["seconds"])))
-    # The session's run clock continues across a resume: grant the base
-    # allotment again on top of what was used.
+    # The session's run clock continues across a resume: the base allotment again on top.
     task["seconds"] = int(task.get("seconds", base_s)) + base_s
     brief = task.setdefault("orig_brief", task["brief"])
     lead = ("You take over a task in this worktree. Read `git log` and `git status` first: "
@@ -1297,26 +1299,26 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
 
 def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     refuse_launch(run)                # a held staged rework wave launches nothing
+    if why := spec.owned_scope_problem(task, f"task '{task.get('id')}'"):
+        raise WaveError(why)          # every launch: start, tick, resume, drain
     _reap_children()                             # a member of OURS that ended
     cfg = settings()
-    tid = task["id"]
-    d = run_dir(run)
+    tid, d = task["id"], run_dir(run)
     wt = d / tid
     branch = member_refs.branch_for(run, tid, repo)   # wave/<run>/<tid>/head on a new run
     base = str(task.get("base") or "origin/main")
+    from . import member_files, member_spawn, member_tools, worktree_config
     if not wt.exists():
         _worktree_back(repo, wt, branch, base)
-    # Lock the worktree the harness made, so no git command can delete its
-    # registration while a member works in it, and check the run's refs and
-    # locks (``ref_guard``: what Landlock cannot hold). The cage
-    # (api_client._member_git_binds) is the control, this is the belt.
+        worktree_config.record(run, tid, wt)    # what git made, before the member runs
+    # Lock the worktree the harness made, so no git command can delete its registration while
+    # a member works in it, and check the run's refs and locks (``ref_guard``: what Landlock
+    # cannot hold). The cage (api_client._member_git_binds) is the control, this is the belt.
     ref_guard.at_launch(repo, wt, run, tid, branch, _git)
-    # A member commits; its push goes nowhere (the cage holds no credential
-    # either): the orchestrator reviews the branch and pushes it.
+    # A member commits; its push goes nowhere (no credential in its cage): the orchestrator pushes.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     # The member's own config.worktree, never through a link it planted there.
     worktree_config.set_member_key(repo, wt, "remote.origin.pushurl", _PUSH_NOWHERE, git=_git)
-    from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():
@@ -1336,8 +1338,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     for name in list(env):
         if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
-    # The provider keys of the OTHER providers go before ``pick_key`` hands
-    # this member its own, so the one it is started on survives (RT-05).
+    # The OTHER providers' keys go before ``pick_key`` hands this member its own (RT-05).
     for name in _provider_keys_not_this_members(str(task.get("provider") or "")):
         env.pop(name, None)
     # The thread pin the member's start inherits, from the one source that
@@ -1372,16 +1373,14 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         else:
             key = ""
     with open(log, "ab") as fh:
-        # cwd is the run root, not the worktree: ``python -m`` puts the cwd
-        # first on sys.path, and a member must run the installed DELFIN,
-        # never the tree it edits. Detached: no child of this process (member_spawn).
+        # cwd is the run root, not the worktree: ``python -m`` puts the cwd first on sys.path,
+        # and a member must run the installed DELFIN, never the tree it edits. Detached (member_spawn).
         proc = member_spawn.spawn(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
                                   cwd=str(root()), env=env, stdout=fh, stderr=subprocess.STDOUT)
         _keep_child(proc)            # the fixtures' launch hook; the reaper drops it (ECHILD)
     host_headroom.after_spawn(cfg, proc.pid)          # slice properties, once in the slice
     from .. import proc_identity
-    # The process fingerprint is the member's identity (``member_alive``):
-    # its pid alone is handed out again once it ends.
+    # The process fingerprint is the member's identity (``member_alive``): its pid is reused.
     return {"pid": proc.pid, "branch": branch, "worktree": str(wt), "log": str(log), "key": key,
             "started": time.time(), "proc_start": proc_identity.process_start(proc.pid),
             "task": task}
@@ -1540,11 +1539,12 @@ def _write_task_list(d: Path, tasks: list[dict]) -> None:
 
 
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
-          wait: bool = True, poll_s: float = 30.0) -> dict:
+          wait: bool = True, poll_s: float = 30.0, share: bool = False) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
     time and within each provider's cap; with ``wait`` until every task has
     started. A task already in the state is not started twice, so a start
-    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
+    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``.
+    ``share`` (the tick's minimum share, ``run_order``): one launch, ahead of queued resumes."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
     refuse_launch(run)                       # the one start path, every caller
@@ -1623,7 +1623,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         # the head when the place is there; a start loop in a process
         # without the tick lock waits instead of racing it.
         queued_for = _queue_providers()
-        if queued_for:
+        if queued_for and not share:
             queue = [t for t in queue
                      if str(t.get("provider") or "") not in queued_for]
         if (len(running) < parallel and (not max_live or len(everyone) < max_live)
@@ -1707,7 +1707,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                 host_room.note_room(run, room_ok, room_why, launched,
                                     any(ready(t) for t in queue))
                 break
-            continue
+            if share:        # one launch; else on to the next (deadline unused)
+                break
         if not launched:
             left = wait_deadline - time.monotonic()
             if left <= 0.0:

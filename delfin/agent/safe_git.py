@@ -30,8 +30,8 @@ with the user's rights and outside every sandbox layer.
 - ``--no-optional-locks``: a read never takes the session's index lock;
 - the environment carries no inherited ``GIT_*`` variable that points git
   elsewhere or names a program, no terminal prompt and no optional locks,
-  and ``GIT_NO_REPLACE_OBJECTS``: an object reads as itself, whatever
-  ``refs/replace`` says;
+  and no substitution: an object reads as itself, whatever
+  ``refs/replace`` or a graft file says;
   stdin is ``/dev/null`` unless the caller hands git its input.
 
 Never raises: a failure is a ``CompletedProcess`` with a non-zero return
@@ -159,6 +159,21 @@ _KEPT_ENV = frozenset({
 })
 
 
+#: Set on every command, after the caller's own variables: git reads every
+#: object as itself. ``refs/replace/<id>`` makes git read one object as
+#: another; the refs are the repository's, writable by whatever runs in it,
+#: so a replaced base commit would read as a commit of the writer's choice to
+#: every diff, merge and scan DELFIN makes against it. A repository's
+#: ``core.useReplaceRefs`` can only turn them off, never back on.
+#: ``GIT_GRAFT_FILE`` names a path that cannot exist, because git 2.43 still
+#: reads the deprecated ``info/grafts`` under ``GIT_NO_REPLACE_OBJECTS``:
+#: measured, a one-line graft file cut main's history to one commit.
+_NO_OBJECT_SUBSTITUTION = {
+    "GIT_NO_REPLACE_OBJECTS": "1",
+    "GIT_GRAFT_FILE": os.path.join(os.devnull, "no-grafts"),
+}
+
+
 class Refused(Exception):
     """The repository names a program in a way an override cannot reach."""
 
@@ -173,14 +188,10 @@ def _env(extra: Optional[dict] = None) -> dict:
         "GIT_EDITOR": ":",
         "GIT_ASKPASS": "",
         "SSH_ASKPASS": "",
-        # ``refs/replace/<id>`` makes git read one object as another; the
-        # refs are the repository's, writable by whatever runs in it, so a
-        # replaced base commit would read as a commit of the writer's choice
-        # to every diff, merge and scan DELFIN makes against it.
-        "GIT_NO_REPLACE_OBJECTS": "1",
     })
     if extra:
         env.update(extra)
+    env.update(_NO_OBJECT_SUBSTITUTION)
     return env
 
 
