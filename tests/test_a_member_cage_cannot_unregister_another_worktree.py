@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent.swarm import wtlock
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bwrap") is None or not A._bwrap_functional(),
@@ -68,6 +69,11 @@ def world(tmp_path, monkeypatch):
     g("commit", "-qm", "base", cwd=repo)
     own = tmp_path / "own"
     g("worktree", "add", "-q", "-b", "wave/w999/t1", str(own), cwd=repo)
+    # Locked as the harness locks a member's worktree (wtlock): the cage
+    # binds the worktree git directory writable only over a lock to hold.
+    wtlock.lock_member_worktree(repo, own, "w999", "t1",
+                                lambda cwd, *a: g(*a, cwd=cwd))
+    assert (repo / ".git" / "worktrees" / "own" / "locked").is_file()
     g("branch", "wave/w999/t2", cwd=repo)      # a sibling member's branch
     # The operator's worktree under /tmp: hidden inside the cage, as it was.
     other = Path(tempfile.mkdtemp(prefix="cage-other-", dir="/tmp")) / "wt"
