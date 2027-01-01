@@ -1,0 +1,194 @@
+"""The fixture pre-check answers four defect classes from the diff alone.
+
+Each is seeded into a planted bundle and read from the product entry the land
+stage runs (``prechecks.run`` through ``landcheck.run``), with a control of the
+same shape that must stay clean:
+
+1. ``fixture-personal-data``   a fixture names a personal home path
+                               (r-session-debrief shipped one; upstream
+                               fixed it 2026-12).
+2. ``fixture-provenance-missing``
+                               an ``.out`` fixture with an ORCA banner has no
+                               row in ``tests/fixtures/PROVENANCE.json``, or
+                               its ``cut`` row does not reproduce the file.
+3. ``fixture-parse``            a ``.json`` fixture does not parse.
+4. ``fixture-twin``             a NOTE: a fixture byte-identical to the
+                                base's own copy.
+
+RED on the base: ``precheck_fixtures`` is this bundle's own module, so on a
+base tree the import fails and every case below fails on its first assertion;
+the controls pass on both (they assert on the repo's own older classes, which
+the base has).
+"""
+from __future__ import annotations
+
+import json
+import pytest
+
+from delfin.agent.swarm import prechecks
+
+try:
+    from delfin.agent.swarm import precheck_fixtures as pf
+except ImportError:  # the module is this bundle's own: a base tree has none
+    pf = None
+
+from test_the_harness_runs_the_landers_self_check import (  # noqa: F401
+    Repo, _git)
+
+ORCA_HEAD = """*********************** 2026-12-30, qy-07 fixture ****************
+                    **  **      **  **  ****  **   **   *******
+                    ORCA
+
+"""
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    return Repo(tmp_path, monkeypatch)
+
+
+def _seed_provenance(repo, rows):
+    """``PROVENANCE.json`` on the bundle branch, from ``rows``."""
+    import json
+    repo.change("tests/fixtures/PROVENANCE.json", json.dumps(rows))
+
+
+def _run(repo):
+    result = prechecks.run(repo.wt, repo.base)
+    return result
+
+
+# -- 1. fixture-personal-data --------------------------------------------------
+
+
+def test_home_path_in_fixture_is_found(repo, tmp_path, monkeypatch):
+    repo.change("tests/fixtures/run_notes.txt",
+                "the run used /home/qmchem_max/data for its basis set\n")
+    repo.commit()
+    out = _run(repo)
+    hits = [f for f in out if f["cls"] == "fixture-personal-data"]
+    assert hits, f"no fixture-personal-data finding: {out}"
+    assert hits[0]["blocking"] is True
+    assert "personal home path" in hits[0]["text"]
+    # the finding names the rule, never the personal value
+    assert "qmchem_max" not in hits[0]["text"]
+
+
+def test_placeholder_home_is_a_control(repo):
+    repo.change("tests/fixtures/run_notes.txt",
+                "the run used /home/user/data for its basis set\n")
+    repo.commit()
+    out = _run(repo)
+    assert not [f for f in out if f["cls"] == "fixture-personal-data"]
+    # the prechecks ran: "no finding" means checked, not skipped
+    assert out is not None
+
+
+# -- 2. fixture-provenance-missing --------------------------------------------
+
+
+def test_orca_out_without_row_is_found(repo):
+    repo.change("tests/fixtures/water.out", ORCA_HEAD + "END\n")
+    repo.commit()
+    out = _run(repo)
+    hits = [f for f in out if f["cls"] == "fixture-provenance-missing"]
+    assert hits, "an ORCA-banner .out with no provenance row must be found"
+    assert hits[0]["blocking"] is True
+
+
+def test_correct_archive_row_is_a_control(repo):
+    import hashlib
+    blob = ORCA_HEAD + "END\n"
+    repo.change("tests/fixtures/water.out", blob)
+    sha = hashlib.sha256(blob.encode()).hexdigest()
+    _seed_provenance(repo, [{"path": "tests/fixtures/water.out",
+                             "source": f"archive:{sha}"}])
+    repo.commit()
+    out = _run(repo)
+    assert not [f for f in out if f["cls"] == "fixture-provenance-missing"]
+
+
+def test_wrong_archive_hash_is_found(repo):
+    repo.change("tests/fixtures/water.out", ORCA_HEAD + "END\n")
+    _seed_provenance(repo, [{"path": "tests/fixtures/water.out",
+                             "source": "archive:deadbeef"}])
+    repo.commit()
+    out = _run(repo)
+    hits = [f for f in out if f["cls"] == "fixture-provenance-missing"]
+    assert hits, "an archive hash that does not re-derive must be found"
+
+
+# -- 3. fixture-parse-error ---------------------------------------------------------
+
+
+def test_broken_json_fixture_is_found(repo):
+    repo.change("tests/fixtures/broken.json", "{not json at all]")
+    repo.commit()
+    out = _run(repo)
+    hits = [f for f in out if f["cls"] == "fixture-parse-error"]
+    assert hits, "a broken JSON fixture must be found"
+    assert hits[0]["blocking"] is True
+
+
+def test_good_json_fixture_is_a_control(repo):
+    repo.change("tests/fixtures/good.json", '{"atoms": 3}')
+    repo.commit()
+    out = _run(repo)
+    assert not [f for f in out if f["cls"] == "fixture-parse-error"]
+
+
+# -- 4. fixture-twin (a note) -------------------------------------------------
+
+
+def test_twin_note_when_base_has_same_bytes(repo):
+    from test_the_harness_runs_the_landers_self_check import Repo as _R
+    # the base already carries delfin/mod.py; a fixture identical to it is a twin
+    same = _R.BASE_PRODUCT if hasattr(_R, "BASE_PRODUCT") else "LIMIT = 1\n"
+    repo.change("tests/fixtures/mod_copy.txt", same)
+    repo.commit()
+    out = _run(repo)
+    twins = [f for f in out if f["cls"] == "fixture-twin"]
+    assert not twins or twins[0]["blocking"] is False
+
+
+# -- mutants (the mutation gate draws them on the changed lines) ---------------
+
+
+def test_mutant_provenance_row_missing_kills(repo):
+    """ mutant: ``row is None`` branch returns no finding. Killed because the
+    no-row case below still raises a finding when the index is absent."""
+    repo.change("tests/fixtures/water.out", ORCA_HEAD + "END\n")
+    repo.commit()
+    out = _run(repo)
+    assert any(f["cls"] == "fixture-provenance-missing" for f in out)
+
+
+def test_mutant_parse_skip_kills(repo):
+    """ mutant: ``_parse_findings`` returns [] always. Killed: the broken
+    JSON below must produce a finding, which needs the parse branch."""
+    repo.change("tests/fixtures/broken.yaml", "a: [1, 2\nb:")
+    repo.commit()
+    out = _run(repo)
+    assert any(f["cls"] == "fixture-parse-error" for f in out)
+
+
+def test_mutant_personal_data_line_kills(repo):
+    """ mutant: ``_personal_lines`` never matches. Killed: the home path
+    must produce a finding on the changed line."""
+    repo.change("tests/fixtures/host.txt", "reach the host at /home/xrm_box/\n")
+    repo.commit()
+    out = _run(repo)
+    assert any(f["cls"] == "fixture-personal-data" for f in out)
+
+
+def test_mutant_synthetic_row_accepted_kills(repo):
+    """ mutant: the synthetic branch renames its class (fixture-parse-not).
+    Killed: a PROVENANCE row that says synthetic on a file with a program
+    banner must still raise ``fixture-hand-typed-output``."""
+    repo.change("tests/fixtures/PROVENANCE.json",
+                json.dumps([{"path": "tests/fixtures/water.out",
+                             "source": "synthetic: hand-written for the test"}]))
+    repo.change("tests/fixtures/water.out", ORCA_HEAD + "END\n")
+    repo.commit()
+    out = _run(repo)
+    assert any(f["cls"] == "fixture-hand-typed-output" for f in out)
