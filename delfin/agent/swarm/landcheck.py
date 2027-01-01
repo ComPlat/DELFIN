@@ -352,9 +352,8 @@ def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
         return {f"{path}::{q}": d for path, src in sources.items()
                 for q, d in pa.definitions(path, src).items()}
 
-    before = _sources_at(worktree_config.operator_repo_of(wt) or wt, base)   # main's own
-    return pa.change_candidates(changed, records(before),
-                                records(_sources_at(wt, rev, changed)))
+    return pa.change_candidates(changed, records(_sources_at(worktree_config.operator_repo_of(wt) or wt, base)),
+                                records(_sources_at(wt, rev, changed)))   # base: main's own
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:
