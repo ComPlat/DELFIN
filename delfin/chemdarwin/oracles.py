@@ -48,8 +48,8 @@ from .types import BudgetExhausted, Candidate, OracleFailure, OracleUnavailable
 
 from delfin.tools._types import StepStatus
 
-__all__ = ["BetaHrsOracle", "BudgetedOracle", "OracleCall", "PenalisedLogP",
-           "QEDOracle",
+__all__ = ["BetaHrsOracle", "BudgetedOracle", "DomainGuardedOracle",
+           "OracleCall", "PenalisedLogP", "QEDOracle",
            "XtbGapOracle"]
 
 
@@ -555,3 +555,128 @@ class BetaHrsOracle:
         path = _embed_geometry(key, self.work_root)
         self._geometries[key] = path
         return path
+
+
+class DomainGuardedOracle:
+    """A measuring oracle that refuses what its own method cannot describe.
+
+    The response chain of this package is a perturbative estimate on a
+    semi-empirical ground state: it is defined where the frontier gap is open
+    and it diverges by construction as that gap closes. So the molecule with
+    the largest number is not always the best chromophore -- it can be the one
+    where the method stopped applying. Measured on the mutation space of DANS
+    (docs/design/chemdarwin.md): the cis imine with its nitrogen on the donor
+    ring answers beta_HRS 1824.01, eight times the seed, at a HOMO-LUMO gap of
+    0.151 eV, while the seed sits at 0.983 eV and the best real improvement of
+    that campaign at 0.708 eV. One rule and one bond assignment from the seed,
+    an objective that maximises the response alone has a reachable maximum
+    that is an artefact of the method rather than a chromophore.
+
+    This wrapper puts the cheap question before the expensive one. The guard
+    is scored first (one xTB single point), and only a candidate that passes
+    reaches the property (a pre-optimisation and an excited-state chain,
+    measured at 1.4 to 8.9 s a molecule against 0.2 s for the gap), so the
+    guard pays for itself on every candidate it refuses.
+
+    A refusal is an :class:`OracleFailure`, which is the package's word for
+    UNMEASURED and not for bad: ``Run._evaluate`` counts it as a rejection
+    class and the archive boundary keeps it out of the population, so an
+    out-of-domain candidate can never become an elite or a parent. The reason
+    names the measured value and the floor it fell under.
+
+    There is NO default floor. The measured cases above separate at about
+    0.25 eV -- the artefact at 0.151 eV below it, a plausible azo product at
+    0.322 eV above it -- but that is a judgement on seven molecules of one
+    chemistry, and a floor the caller did not choose is a floor nobody
+    reviewed. The caller states it; the record carries it.
+
+    ``name``, ``quantity_words`` and ``method_words`` are delegated to the
+    measuring oracle, because the quantity the run reports is still that
+    oracle's: a campaign manifest that names the measurement still matches a
+    guarded run, and the guard shows up in the record and in the refusals.
+    """
+
+    def __init__(self, oracle, *, guard, floor: float,
+                 quantity: str = "HOMO-LUMO gap", unit: str = "eV") -> None:
+        floor = float(floor)
+        if not math.isfinite(floor):
+            raise ValueError(
+                f"a domain floor must be a finite number (got {floor!r}): a "
+                f"guard that cannot be compared against refuses everything "
+                f"or nothing, and neither is a guard")
+        self.oracle = oracle
+        self.guard = guard
+        self.floor = floor
+        self.quantity = quantity
+        self.unit = unit
+        #: The guard value of every candidate that passed, by canonical
+        #: SMILES. The run record reads it to say what the guard measured,
+        #: not only what it refused: a campaign that reports its champion
+        #: can state the gap that champion was accepted at.
+        self.passed: dict[str, float] = {}
+
+    @property
+    def name(self) -> str:
+        """The measuring oracle's name: the quantity reported is still its."""
+        return getattr(self.oracle, "name", type(self.oracle).__name__)
+
+    @property
+    def quantity_words(self) -> tuple[str, ...]:
+        return tuple(getattr(self.oracle, "quantity_words", ()))
+
+    @property
+    def method_words(self) -> tuple[str, ...]:
+        return tuple(getattr(self.oracle, "method_words", ()))
+
+    def __getattr__(self, attribute: str):
+        """Everything else about this oracle is the measurement's own.
+
+        ``Run.record`` reads ``property_name`` and ``policy_decisions`` off
+        the oracle the budget wrapper holds, which is this wrapper once a
+        floor is given. Answering only this class's own attributes made a
+        guarded run report a null property and no policy decision at all:
+        the same measurement, a poorer record. Only an attribute this class
+        does not define reaches here, so the guard's own state is never
+        shadowed by the measurement's.
+        """
+        oracle = self.__dict__.get("oracle")
+        if oracle is None or attribute.startswith("__"):
+            raise AttributeError(attribute)
+        return getattr(oracle, attribute)
+
+    def score(self, candidate: Candidate) -> float:
+        """The property, once the guard says the method still applies.
+
+        Raises :class:`OracleFailure` when the guard value is under the floor,
+        naming both numbers. A guard that itself fails or is unavailable
+        raises in its own words -- this wrapper invents no number for a
+        candidate whose guard could not be measured either.
+        """
+        measured = self.guard.score(candidate)
+        if (isinstance(measured, bool)
+                or not isinstance(measured, (int, float))
+                or not math.isfinite(float(measured))):
+            raise OracleFailure(
+                f"the {self.quantity} guard answered {measured!r} for "
+                f"{candidate.smiles!r}, which is not a number to compare "
+                f"against the floor of {self.floor} {self.unit}")
+        measured = float(measured)
+        if measured < self.floor:
+            raise OracleFailure(
+                f"{candidate.smiles}: {self.quantity} {measured:.3f} "
+                f"{self.unit} is under the floor of {self.floor:.3f} "
+                f"{self.unit}, where the {self.name} measurement is outside "
+                f"the range its method describes -- this candidate is "
+                f"unmeasured, not bad")
+        key = canonical(candidate.smiles) or candidate.smiles
+        self.passed[key] = measured
+        if self.guard is self.oracle:
+            # The objective IS the quantity the guard measures, so one
+            # measurement answers both questions. Measuring it twice ran the
+            # same binary over its own restart files and the two answers
+            # straddled the floor (measured on CCO: 12.310325982426 passed
+            # the guard, 12.310315975556 was reported as the best, under a
+            # floor of 12.31032), so the record said the champion had
+            # cleared a floor it had not.
+            return measured
+        return self.oracle.score(candidate)
