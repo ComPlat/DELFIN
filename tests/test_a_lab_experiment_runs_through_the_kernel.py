@@ -608,6 +608,9 @@ def test_every_tool_the_specialist_is_offered_actually_dispatches(lab):
 
     unreachable = []
     for name in preset.tools:
+        if name.startswith("eln_"):
+            continue    # served by the tool server, see
+            # test_the_lab_mode_reaches_the_notebook.py
         out = call(lab, name, benign.get(name, {}), mode="bypassPermissions")
         err = str(out.get("error") or "")
         if "Unknown tool" in err:
