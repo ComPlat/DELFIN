@@ -16,11 +16,12 @@ and on every tick, on both cages (one function, :func:`check_run`):
 * LOCK. A live member's (or one live at the last check) ``locked`` must hold
   the harness's reason ``swarm member <run>/<tid>``. Missing or changed, it
   is written back and the member is held -- once this check has verified
-  or put that lock (``locked`` in the snapshot). A member whose lock this
-  check never saw and whose worktree carries none (launched before the
-  harness locked worktrees, or first seen idle and never locked) is locked,
-  recorded (``worktree_lock_put``), not held. A lock with another reason is
-  held at first sight too.
+  or put that lock (``locked`` in the snapshot, kept once set) or saw the
+  member live at its last look. A member whose lock this check never saw
+  and whose worktree carries none (launched before the harness locked
+  worktrees, or first seen idle and never locked) is locked, recorded
+  (``worktree_lock_put``), not held; its refs are still compared. A lock
+  with another reason is held at first sight too.
 * REFS. Every member ref of the run is compared with the harness's snapshot,
   taken when that member last wrote it legitimately. A ref that moved is the
   owner's own move when the owner's HEAD log -- in the owner's worktree git
@@ -251,18 +252,22 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
                 from .wtlock import lock_member_worktree, unlock_member_worktree
                 unlock_member_worktree(Path(repo), Path(wt), wave._git)
                 lock_member_worktree(Path(repo), Path(wt), run, tid, wave._git)
-                ever, s["locked"] = bool(s.get("locked")), _lock_of(admin) == _reason(run, tid)
+                # Verified once stays verified (a relock that does not stick
+                # is no licence); live at the last look, it was put then.
+                ever = bool(s.get("locked")) or was_live
+                s["locked"] = ever or _lock_of(admin) == _reason(run, tid)
                 if not ever and not have:
                     # This check never saw or put the lock, and there is
                     # none: a member a harness without the lock launched
                     # (the deploy), or one first seen idle whose worktree
                     # was never locked -- not a lifted lock. Locked now;
-                    # held once the lock is verified and then lifted.
+                    # held once the lock is verified and then lifted. The
+                    # refs below are still compared.
                     wave.record(run, "worktree_lock_put", tid)
-                    continue
-                hold(tid, f"{run}/{tid}: the harness lock on its worktree was "
-                          f"{'changed' if have else 'removed'} from inside the cage; "
-                          "put back")
+                else:
+                    hold(tid, f"{run}/{tid}: the harness lock on its worktree was "
+                              f"{'changed' if have else 'removed'} from inside the "
+                              "cage; put back")
         # REFS: moved since the harness's snapshot?
         if first:
             continue
@@ -322,14 +327,16 @@ def at_launch(repo: Path, wt: Path, run: str, tid: str, branch: str, git) -> Non
     lock). The lock is read back: a linked worktree whose git directory has
     no ``locked`` after the lock and one retry is not launched
     (``worktree_lock_failed``, ``wave.WaveError``) -- the cage hands a
-    member its worktree git directory writable only over a lock to hold. No
-    ``<wt>/.git`` file naming one: no such directory to hold, nothing read."""
+    member its worktree git directory writable only over a lock to hold (an
+    empty one, locked without a reason, holds too; the check puts the
+    reason). No ``<wt>/.git`` file naming one: no such directory to hold,
+    nothing read."""
     from . import wave
     from .wtlock import lock_member_worktree
     admin = _admin_dir(wt)
     for _ in range(2):
         lock_member_worktree(repo, wt, run, tid, git)
-        if admin is None or _lock_of(str(admin)):
+        if admin is None or (admin / "locked").is_file():
             break
     else:
         wave.record(run, "worktree_lock_failed", tid, admin=str(admin or ""))

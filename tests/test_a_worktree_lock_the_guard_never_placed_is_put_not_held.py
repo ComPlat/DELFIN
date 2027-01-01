@@ -216,3 +216,77 @@ def test_an_unlocked_member_gets_no_writable_worktree_git_directory(run, monkeyp
     writable, b = _binds(run, "b", monkeypatch)
     assert str(_admin(run, "b")) not in writable, b
     assert writable == [], b
+
+
+# --- (4) review of the exemption: what it must not excuse ---------------------
+
+
+def _snap():
+    return json.loads((wave.run_dir(RUN) / ref_guard._SNAPSHOT).read_text())
+
+
+def _unputtable(w, tid):
+    """``locked`` made a directory: no reason reads back, and git neither
+    unlocks nor locks it (the relock below cannot succeed)."""
+    lk = _admin(w, tid) / "locked"
+    lk.unlink(missing_ok=True)
+    lk.mkdir()
+
+
+def test_a_verified_lock_that_cannot_be_put_back_stays_held_at_every_look(run):
+    """Once verified, a lock stays verified: a relock that does not stick
+    must not turn the next look into the never-locked exemption."""
+    _lock(run, "a")
+    _lock(run, "b")
+    ref_guard.check_run(RUN, live={"a", "b"}, stop=False)
+    _unputtable(run, "b")
+    for _ in range(2):
+        (wave.run_dir(RUN) / f"b.{ref_guard.MARKER}").unlink(missing_ok=True)
+        holds = ref_guard.check_run(RUN, live={"a", "b"}, stop=False)
+        assert [h["id"] for h in holds] == ["b"], holds
+    assert "worktree_lock_put" not in _kinds()
+
+
+def test_a_member_live_at_the_last_look_is_not_excused_as_never_locked(run):
+    """A snapshot entry live at the last look (written before ``locked`` was
+    recorded) had its lock put or verified then: missing now, it is held."""
+    _lock(run, "a")
+    _lock(run, "b")
+    ref_guard.check_run(RUN, live={"a", "b"}, stop=False)
+    snap = _snap()
+    for v in snap.values():
+        v.pop("locked", None)                      # the format before this change
+    (wave.run_dir(RUN) / ref_guard._SNAPSHOT).write_text(json.dumps(snap))
+    (_admin(run, "b") / "locked").unlink()
+    holds = ref_guard.check_run(RUN, live={"a", "b"}, stop=False)
+    assert [h["id"] for h in holds] == ["b"], holds
+    assert "worktree_lock_put" not in _kinds()
+
+
+def test_the_never_locked_exemption_still_compares_the_refs(run, monkeypatch):
+    """Excusing a missing lock excuses the lock only: a sibling that moved the
+    member's branch meanwhile is found at that same look."""
+    _lock(run, "a")
+    ref_guard.check_run(RUN, live={"a"}, stop=False)     # b snapshotted idle
+    wt_a, branch_b = run["dir"] / "a", f"wave/{RUN}/b/head"
+    (wt_a / "x").write_text("x\n")
+    _git(wt_a, "add", "x")
+    _git(wt_a, "commit", "-qm", "x")
+    _git(run["repo"], "update-ref", f"refs/heads/{branch_b}",
+         _git(wt_a, "rev-parse", "HEAD"))
+    monkeypatch.setattr(ref_guard.member_refs, "covers",
+                        lambda w, b: w.endswith("/a/head") and b == branch_b)
+    holds = ref_guard.check_run(RUN, live={"a", "b"}, stop=False)
+    assert "worktree_lock_put" in _kinds()
+    assert [h["id"] for h in holds] == ["a"], holds
+
+
+def test_a_launch_onto_a_lock_without_a_reason_goes_on(run):
+    """``git worktree lock`` without ``--reason`` leaves an empty ``locked``:
+    the worktree IS locked (the cage holds the file), so the launch goes on
+    and the check puts the harness's reason."""
+    _git(run["repo"], "worktree", "lock", str(run["dir"] / "b"))
+    assert (_admin(run, "b") / "locked").read_text() == ""
+    ref_guard.at_launch(run["repo"], run["dir"] / "b", RUN, "b",
+                        f"wave/{RUN}/b/head", wave._git)
+    assert "worktree_lock_failed" not in _kinds()
