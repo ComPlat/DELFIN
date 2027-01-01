@@ -24,6 +24,7 @@ import zlib
 from pathlib import Path
 
 import pytest
+from conftest import requires_a_cage_layer
 
 from delfin.agent import api_client as A
 from delfin.agent import safe_git
@@ -31,9 +32,9 @@ from delfin.agent import shell_sandbox as S
 from delfin.agent.swarm import member_objects as MO
 
 CAGE_HOLDS = "member_objects" in inspect.getsource(A._member_git_binds)
-needs_bwrap = pytest.mark.skipif(
-    shutil.which("bwrap") is None or not A._bwrap_functional(),
-    reason="needs a functional bwrap: the claim is about the mount")
+# The claim is about the mount: a functional bwrap (a skip only where no cage is promised).
+needs_bwrap = requires_a_cage_layer(
+    shutil.which("bwrap") is not None and A._bwrap_functional(), "bubblewrap")
 until_the_cage_holds = pytest.mark.xfail(
     not CAGE_HOLDS, strict=True,
     reason="the protected cage change (member_objects in _member_git_binds) is not applied")
@@ -145,7 +146,7 @@ def _landlock_runs() -> bool:
         return False
 
 
-needs_landlock = pytest.mark.skipif(not _landlock_runs(), reason="needs Landlock")
+needs_landlock = requires_a_cage_layer(_landlock_runs(), "Landlock")
 
 
 @needs_landlock
