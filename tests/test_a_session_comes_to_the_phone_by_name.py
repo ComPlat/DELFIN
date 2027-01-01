@@ -211,7 +211,8 @@ def test_an_agent_process_cannot_pair(monkeypatch, tmp_path):
     assert "Refused" in said[-1] and not (tmp_path / "pairing").exists()
     monkeypatch.delenv(ENV_MARKER)
     assert pairing.cli_main(["pair"], out=said.append, timeout=0) == 1     # control: asks
-    assert list((tmp_path / "pairing").glob("req-*.json"))
+    assert "nothing picked the request up" in said[-1]
+    assert (tmp_path / "pairing").is_dir()                     # asked, and withdrawn after the wait
 
 
 def test_the_pairing_directory_is_hidden_from_agents():

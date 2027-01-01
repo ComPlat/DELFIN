@@ -323,16 +323,31 @@ def _closed_to_us(directory: Path) -> bool:
     return not os.access(directory, os.X_OK)
 
 
+def _listening() -> set | None:
+    """The paths of this host's listening Unix sockets, or None where
+    /proc/net/unix does not say. Read, not tried: a connection to a bridge
+    from a process it does not serve is an event it may record."""
+    try:
+        with open('/proc/net/unix', encoding='utf-8', errors='replace') as table:
+            rows = [line.split(None, 7) for line in table]
+    except OSError:
+        return None
+    # Num RefCount Protocol Flags Type St Inode Path; 00010000: listening.
+    return {row[7].rstrip('\n') for row in rows[1:] if len(row) == 8 and row[3] == '00010000'}
+
+
 def messenger_running() -> bool:
     """Whether a messenger bridge serves on this machine: its socket exists
-    (_bridge_sockets). The unit removes the socket's directory when the
-    bridge stops, so a bridge that crashes or never started has none.
-    Never raises."""
+    (_bridge_sockets) and a process listens on it. The root install's unit
+    removes the socket's directory when the bridge stops; one that was
+    killed elsewhere (the rootless setup, a bridge started by hand) leaves
+    its socket file behind, and /pair would wait for nobody. Never raises."""
+    listening = _listening()
     candidates = _bridge_sockets()
     import stat
     for path in filter(None, candidates):
         try:
-            if stat.S_ISSOCK(os.stat(path).st_mode):
+            if stat.S_ISSOCK(os.stat(path).st_mode) and (listening is None or str(path) in listening):
                 return True
         except OSError:
             continue

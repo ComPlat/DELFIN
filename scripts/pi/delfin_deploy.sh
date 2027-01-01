@@ -22,7 +22,9 @@ set -euo pipefail
 #     never as root;
 #   - the agent account's own part (its settings, wrappers, services, lab
 #     units) runs as the agent account and reads the installation only.
-# A deploy ends with a check that the agent account owns nothing in it.
+# A deploy checks that the agent account owns nothing in it, and ends with a
+# report for the admin (delfin_deploy_report.py): who still runs older code,
+# a pending reboot, waiting updates. It changes nothing.
 # ============================================================================
 
 CONF="${DELFIN_ACCOUNTS_CONF:-/etc/delfin/accounts.conf}"
@@ -172,7 +174,18 @@ root_tools() {
     fi
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_people.sh" "$LIB/delfin-people"
     install -m 755 -o root -g root "$ROOT/src/scripts/pi/delfin_accounts.sh" /usr/local/sbin/delfin-accounts
+    if [[ -f "$ROOT/src/scripts/pi/delfin_deploy_report.py" ]]; then
+        install -m 644 -o root -g root "$ROOT/src/scripts/pi/delfin_deploy_report.py" "$LIB/delfin_deploy_report.py"
+        install -m 644 -o root -g root "$ROOT/src/delfin/build_marker.py" "$LIB/build_marker.py"
+    fi
     if [[ -f "$ROOT/src/scripts/pi/delfin_review.py" ]]; then review_setup; fi
+}
+
+# The last words of a deploy, from root's copy. $swapped: when src/ became the
+# new tree. The deploy is done: a report that fails does not fail it.
+report() {
+    [[ -f "$LIB/delfin_deploy_report.py" ]] || return 0
+    python3 -I "$LIB/delfin_deploy_report.py" "$ROOT" "$swapped" || echo "warning: no report after this deploy" >&2
 }
 
 # The admin's redacted, logged copy of every account's agent chats
@@ -222,10 +235,12 @@ build_and_finish() {
     fi
     if [[ "$run_tests" == "--test" ]]; then
         echo "==> pytest (not slow), as $AGENT"
-        as_agent bash -c "source '$ROOT/.venv/bin/activate' && cd '$ROOT/src' && python -m pytest -q -m 'not slow' -p no:cacheprovider"
+        as_agent bash -c "source '$ROOT/.venv/bin/activate' && cd '$ROOT/src' && python -m pytest -q -m 'not slow' -p no:cacheprovider" || tests_rc=$?
     fi
 }
 
+swapped=0
+tests_rc=0
 cmd="${1:-}"
 case "$cmd" in
 install)
@@ -246,17 +261,23 @@ install)
     rm -rf "$ROOT/src.prev"
     [[ -d "$ROOT/src" ]] && mv "$ROOT/src" "$ROOT/src.prev"
     mv "$ROOT/src.new" "$ROOT/src"
+    swapped="$(date +%s.%N)"
     build_and_finish "$run_tests"
     echo "==> deployed $version (shared installation $ROOT)"
+    [[ "$tests_rc" == 0 ]] || echo "warning: the tests failed (exit $tests_rc), see above" >&2
+    report
+    exit "$tests_rc"
     ;;
 rollback)
     cd "$ROOT"
     [[ -d "$ROOT/src.prev" ]] || die "no src.prev to roll back to"
     mv "$ROOT/src" "$ROOT/src.bad"
     mv "$ROOT/src.prev" "$ROOT/src"
+    swapped="$(date +%s.%N)"
     mv "$ROOT/src.bad" "$ROOT/src.prev"
     as_installer bash "$ROOT/src/scripts/pi/pi_install.sh" carry-tui "$ROOT/src.prev" "$ROOT/src"
     build_and_finish
+    report
     ;;
 status)
     cat "$ROOT/src/DEPLOYED_VERSION" 2>/dev/null || echo "nothing deployed"

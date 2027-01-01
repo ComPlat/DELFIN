@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from pathlib import Path
 
 from . import people
@@ -100,6 +101,18 @@ class Bridges:
         self._client = client or PeerCheckedClient
         self.group = group or os.environ.get("DELFIN_MESSENGER_PEOPLE_GROUP", "").strip() or people.PEOPLE_GROUP
         self.path = getattr(legacy, "path", None)
+        #: bridge name -> why its last poll was left out ("" none).
+        self._left_out: dict[str, str] = {}
+
+    def _note(self, name: str, why: str) -> None:
+        """Say once in the gateway's log when a bridge is left out of the
+        pairing poll, and once when it answers again: that person's /pair
+        finds nobody meanwhile."""
+        if self._left_out.get(name, "") == why:
+            return
+        self._left_out[name] = why
+        print(f"[gateway] pairing requests of {name}: "
+              + (f"not read, {why}" if why else "read again"), file=sys.stderr, flush=True)
 
     # -- which account bridges exist -------------------------------------------------
 
@@ -170,6 +183,8 @@ class Bridges:
         if self.legacy is not None:
             try:
                 reply = self.legacy.ask(command) or {}
+                self._note("the service account", "its bridge answered with an error"
+                           if reply.get("error") else "")
                 # The service account's bridge never speaks for an account
                 # person: only their own bridge (below) does.
                 found += [item for item in reply.get("requests") or []
@@ -177,15 +192,21 @@ class Bridges:
                                   and str(item.get("person") or "").startswith(people.ACCOUNT_PREFIX))]
                 answered += 1
             except (BridgeDown, OSError, ValueError) as exc:
+                self._note("the service account", f"its bridge does not answer ({type(exc).__name__})")
                 errors.append(exc)
         for name in self.accounts():
             client = self.bridge_of(name)
             if client is None:
+                self._note(name, "no active person of that name, or their bridge directory is "
+                                 "not theirs alone")
                 continue
             try:
                 reply = client.ask(command) or {}
-            except (BridgeDown, OSError, ValueError):
-                continue                      # one bridge down never stops the others
+            except (BridgeDown, OSError, ValueError) as exc:
+                # one bridge down never stops the others
+                self._note(name, f"their bridge does not answer ({type(exc).__name__})")
+                continue
+            self._note(name, "their bridge answered with an error" if reply.get("error") else "")
             answered += 1
             for item in reply.get("requests") or []:
                 # In their own bridge the person is its owner; anything
