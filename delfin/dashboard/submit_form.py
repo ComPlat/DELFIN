@@ -590,12 +590,16 @@ def suggest_job_name(formula: str, taken: Callable[[str], bool] = lambda _n: Fal
 
 #: The build methods behind the one BUILD button: (label, value, the editor
 #: button it presses, the CONTROL smiles_converter that builds the same way
-#: in a submitted job -- None where none does).
+#: in a submitted job -- None where none does).  Convert and Convert + UFF are
+#: previews only (user, 31.12.2026): no job converter builds what they show
+#: (Convert's NORMAL built a different single frame, 0 of 5 equal), so they
+#: write nothing into the builder line and the job builds with the CONTROL's
+#: builder (submit_plan.builder_into).
 BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("AUTO - best of several builders (recommended)", "AUTO", "auto_button", "AUTO"),
     ("Quick - one structure, fast", "QUICK", "convert_smiles_quick_button", "QUICK"),
-    ("Convert - isomer search", "CONVERT", "convert_smiles_button", "NORMAL"),
-    ("Convert + UFF", "UFF", "convert_smiles_uff_button", None),
+    ("Convert - isomer search (preview only)", "CONVERT", "convert_smiles_button", None),
+    ("Convert + UFF (preview only)", "UFF", "convert_smiles_uff_button", None),
     ("BEST - best MANTA", "BEST", "best_button", "BEST"),
     ("MANTA - metal-complex ensemble", "MANTA", "manta_button", "MANTA"),
     ("Architector", "ARCHITECTOR", "architector_button", "ARCHITECTOR"),

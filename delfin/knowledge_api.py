@@ -41,20 +41,27 @@ _DELFIN_FEATURES: dict[str, dict] = {
             "geom_opt, charge, multiplicity, PAL, maxcore, "
             "redox_steps, parallel_workflows. Relativistic variants "
             "carry a `_rel` suffix (main_basisset_rel etc.) and only "
-            "fire when `relativity` is set (ZORA/X2C/DKH)."
+            "fire when `relativity` is set (ZORA, IORA, DKH, DKH1, X2C, "
+            "DLU-X2C)."
         ),
         "see_also": ["delfin/common/control_validator.py"],
     },
     "relativistic_methods": {
         "category": "methodology",
         "summary": (
-            "Three Hamiltonians supported: ZORA (zeroth-order regular "
-            "approximation), X2C (exact two-component), DKH (Douglas-"
-            "Kroll-Hess). When `relativity` is set, the `*_rel` keys "
-            "select matching basis sets — ZORA wants ZORA-def2-TZVP / "
-            "SARC-ZORA-TZVP, X2C wants x2c-TZVPall / x2c-QZVPPall, "
-            "and aux_jk_rel is empty for X2C (def2/J works) but "
-            "SARC/J for ZORA. The non-rel keys stay as-is."
+            "Every scalar-relativistic Hamiltonian of ORCA 6.1.1: ZORA "
+            "and IORA (regular approximations; IORA runs on the ZORA "
+            "bases, ORCA has no IORA-contracted sets), DKH (= DKH2) and "
+            "DKH1 (Douglas-Kroll-Hess), X2C and DLU-X2C (exact two-"
+            "component; ORCA's recommended Hamiltonian). When "
+            "`relativity` is set, the `*_rel` keys select the basis "
+            "sets: ZORA-def2-* / SARC-ZORA-* / SARC/J for ZORA and IORA, "
+            "DKH-def2-* / SARC-DKH-* / SARC/J for DKH, x2c-*all / x2c/J "
+            "for X2C. A *_rel key left at the template follows the "
+            "Hamiltonian (relativity_basis=auto). def2/J is fitted for "
+            "ECP cores and wrong with all-electron heavy atoms under any "
+            "Hamiltonian (about 190 Eh in the RI-J energy). The non-rel "
+            "keys stay as-is."
         ),
         "see_also": ["delfin/utils.py"],
     },

@@ -266,6 +266,32 @@ def validate_json_kind(path: Path, kind: str,
     return [f"{path.name}: {e}" for e in errs] if errs else []
 
 
+def read_yaml_document(path: Path, root: Path | None,
+                       what: str) -> tuple[object, list[str]]:
+    """(decoded document, []) or (None, errors) for one YAML file.
+
+    The ONE read of a plugin YAML file: the text comes through
+    :func:`_read_plugin_file` (containment, ``O_NOFOLLOW``, size cap) when
+    ``root`` is given, else :func:`_read_regular_text`, and is decoded by
+    ``yaml.safe_load`` -- the call ``prompt_loader._parse_yaml`` makes.
+    ``what`` names the file kind in the missing-pyyaml message.
+    """
+    try:
+        text = (_read_plugin_file(path, root) if root is not None
+                else _read_regular_text(path))
+    except Unreadable as exc:
+        return None, [f"{path.name}: {exc}"]
+    try:
+        from .prompt_loader import yaml as _yaml
+        if _yaml is None:
+            raise ImportError("pyyaml is not installed")
+        return _yaml.safe_load(text), []
+    except ImportError:
+        return None, [f"{path.name}: pyyaml is required to validate a {what}"]
+    except Exception as exc:                # malformed YAML
+        return None, [f"{path.name}: not valid YAML: {exc}"]
+
+
 def validate_manifest(path: Path, root: Path | None = None) -> list[str]:
     """``manifest.yaml`` against pack_manifest, through the SAME YAML
     reader the pack loader uses.
@@ -277,20 +303,10 @@ def validate_manifest(path: Path, root: Path | None = None) -> list[str]:
     defect this function had: a symlinked manifest was read from outside
     the plugin directory and its contents echoed in the error lines.
     """
-    try:
-        text = (_read_plugin_file(path, root) if root is not None
-                else _read_regular_text(path))
-    except Unreadable as exc:
-        return [f"{path.name}: {exc}"]
-    try:
-        from .prompt_loader import yaml as _yaml
-        if _yaml is None:
-            raise ImportError("pyyaml is not installed")
-        data = _yaml.safe_load(text) or {}
-    except ImportError:
-        return [f"{path.name}: pyyaml is required to validate a manifest"]
-    except Exception as exc:                # malformed YAML
-        return [f"{path.name}: not valid YAML: {exc}"]
+    data, errs = read_yaml_document(path, root, "manifest")
+    if errs:
+        return errs
+    data = data or {}
     if not isinstance(data, dict):
         return [f"{path.name}: manifest must be a mapping"]
     errs = validate("pack_manifest", data)
@@ -371,7 +387,38 @@ def validate_dir(directory: Path) -> tuple[list[str], int]:
             rel = f"{sub}/{f.relative_to(d)}"
             lines.append(f"{rel}: " + ("ok" if not errs else "; ".join(errs)))
 
+    stations = root / "stations"
+    if stations.is_dir():
+        from .stations.spec import load_station_file
+        for f in _yaml_files(stations):
+            errors = load_station_file(f, root)
+            errs = errors if isinstance(errors, list) else []
+            n_errors += bool(errs)
+            rel = f"stations/{f.relative_to(stations)}"
+            lines.append(f"{rel}: " + ("ok" if not errs else "; ".join(errs)))
+
     return lines, n_errors
+
+
+def _yaml_files(d: Path) -> list[Path]:
+    """The ``stations/*.yaml`` candidates, in the shape the loader reads.
+
+    A name that is not a directory is taken as a file whether or not it
+    exists: a dangling link is then refused BY NAME by the containment
+    check (``load_station_file`` -> ``_read_plugin_file``) instead of
+    silently vanishing from the one list a person reads.
+    """
+    out: list[Path] = []
+    try:
+        children = sorted(d.iterdir())
+    except OSError:
+        return []
+    for child in children:
+        if child.is_dir():
+            continue
+        if child.suffix in (".yaml", ".yml") or child.is_symlink():
+            out.append(child)
+    return out
 
 
 def list_plugins(workspace: Path | None) -> list[str]:

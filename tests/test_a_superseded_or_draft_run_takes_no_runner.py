@@ -110,7 +110,10 @@ def test_a_draft_starts_no_job_but_the_ones_ci_keeps(name):
 
 def test_the_draft_rule_is_the_one_ci_yml_uses():
     shard = _load("ci.yml")["jobs"]["test-shard"]
-    assert shard["if"] == DRAFT
+    # The draft term, beside the push-to-main reuse of a tested tree
+    # (tests/test_a_push_to_main_reuses_only_a_tested_tree.py).
+    assert shard["if"] == ("${{ !cancelled() && " + DRAFT_TERM
+                           + " && needs.reuse.outputs.full != 'false' }}")
     assert _on(_load("ci.yml"))["pull_request"]["types"] == TYPES
 
 
@@ -274,6 +277,9 @@ def _job_ctx(event: str, reached: bool = False, planner: str = "success",
                 "needs.changes.result": "success",
                 "needs.changes.outputs.covered": "true",
                 "needs.test.result": "success",
+                # `reuse` runs on a push to main only; elsewhere it is skipped
+                # and its output is empty.
+                "needs.reuse.outputs.full": "",
                 "needs.side-jobs.result": planner if member else "skipped"})
     for out in REACH_OUTPUT.values():
         ctx[out] = ("true" if reached else "false") if member and planner == "success" else ""

@@ -34,7 +34,7 @@ tasks:
     max_tool_calls: 12
 
   # verified: parse_control_text at delfin/config.py:608;
-  # validate_control_text at 709.
+  # validate_control_text at 711.
   - id: sp1_control_parsing
     task_class: pilot
     mode: solo

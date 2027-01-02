@@ -280,6 +280,62 @@ function Get-ScriptsKnownFile([string]$target, $version) {
     return Join-Path $store ('scripts-' + $id.Substring(0,16) + '-' + $version.Folder.Substring($version.Folder.Length - 32) + '.ok')
 }
 
+function Get-GitBlobId([string]$path) {
+    # The id git gives this file's content: SHA-1 over "blob <length>", a
+    # zero byte and the bytes. GitHub's folder listing names files by it.
+    $content = [IO.File]::ReadAllBytes($path)
+    $header = [Text.Encoding]::ASCII.GetBytes('blob ' + $content.Length + [char]0)
+    $all = New-Object byte[] ($header.Length + $content.Length)
+    [Array]::Copy($header, 0, $all, 0, $header.Length)
+    [Array]::Copy($content, 0, $all, $header.Length, $content.Length)
+    $sha = [Security.Cryptography.SHA1]::Create()
+    try { return -join ($sha.ComputeHash($all) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+}
+function Get-PublishedPackageId {
+    # Which app package DELFIN's main branch publishes now: its id from
+    # GitHub's listing of the tools folder, over HTTPS. Text is read, no
+    # program is downloaded, and nothing about this PC or its servers is sent.
+    $listing = 'https://api.github.com/repos/ComPlat/DELFIN/contents/tools?ref=main'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $entries = Invoke-RestMethod -Uri $listing -TimeoutSec 20 -MaximumRedirection 0
+    } catch {
+        throw ('Not installed: GitHub could not be asked which DELFIN app is the published one (' + $_.Exception.Message + '). Try again with internet access.')
+    }
+    $ids = @($entries | Where-Object { $_.name -ceq 'delfin-windows-launcher.zip' } | ForEach-Object { [string]$_.sha })
+    if ($ids.Count -ne 1 -or $ids[0] -cnotmatch '^[0-9a-f]{40}$') { throw 'Not installed: GitHub''s answer does not name the published DELFIN app.' }
+    return $ids[0]
+}
+function Assert-PublishedPackage([string]$zipPath, [string]$publishedId) {
+    # The package comes from the server, and so do the checksums inside it:
+    # they show a damaged copy, not a changed one. Whoever can write to the
+    # server's copy -- an agent working in that checkout included -- would
+    # otherwise choose what runs on this PC. Only the package published NOW
+    # is taken; an older one that was published once would bring back
+    # mistakes fixed since.
+    if ($publishedId -cnotmatch '^[0-9a-f]{40}$' -or (Get-GitBlobId $zipPath) -cne $publishedId) {
+        throw ('Not installed: the package on this server is not the DELFIN app published now. ' +
+            'Usually the server''s DELFIN is older or newer than the published one; the file may also have been changed there. ' +
+            'The published app: https://github.com/ComPlat/DELFIN/blob/main/tools/delfin-windows-launcher.zip (Download, extract, Update.cmd).')
+    }
+}
+function New-PrivateFolder([string]$path) {
+    # A new folder only this Windows user can open, from its first moment.
+    # The temporary folder can grant another account write access, which a
+    # plain new folder inherits: what was checked could then be swapped
+    # before it runs. (SYSTEM and administrators can take any file anyway.)
+    if (Test-Path -LiteralPath $path) { throw 'The temporary folder exists already.' }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($me)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    [void][IO.Directory]::CreateDirectory($path, $acl)
+    $now = [IO.Directory]::GetAccessControl($path)
+    $others = @($now.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -ne $me })
+    if ($others.Count -gt 0 -or $now.GetOwner([Security.Principal.SecurityIdentifier]) -ne $me) { throw 'A private temporary folder could not be made.' }
+}
+
 if ($Mode -eq 'Validate') { return }
 
 function Get-ClaudeServerName([string]$target) {
@@ -361,8 +417,9 @@ function Test-UpdatePackage([string]$zipPath, [string]$into) {
 }
 if ($Mode -eq 'Update') {
     # "Update": the Windows package the connected server's DELFIN carries,
-    # over the same SSH login, checked, then installed by its own Install.ps1
-    # (saved connections kept). Nothing from the internet.
+    # over the same SSH login. It is installed (by its own Install.ps1, saved
+    # connections kept) only when it is the package DELFIN publishes on
+    # GitHub: the server delivers it, GitHub says whether it is the real one.
     $Host.UI.RawUI.WindowTitle = 'DELFIN - Update'
     $work = $null
     try {
@@ -412,7 +469,7 @@ if ($Mode -eq 'Update') {
         }
         $remotePackage = $Matches[1]
         $work = Join-Path ([IO.Path]::GetTempPath()) ('delfin-update-' + [guid]::NewGuid().ToString())
-        [void][IO.Directory]::CreateDirectory($work)
+        New-PrivateFolder $work
         $zipPath = Join-Path $work 'package.zip'
         # Copied as the app copies its server scripts: scp over the same login.
         function Update-WorkerControls {}
@@ -421,8 +478,10 @@ if ($Mode -eq 'Update') {
         $code = Invoke-OpenSSH $scp (@('-q') + @(Get-SSHOptions 'Copy') + $identity + @(([string]$p.Target + ':' + $remotePackage), $zipPath))
         if ($code -ne 0 -or -not (Test-Path -LiteralPath $zipPath)) { throw "The package could not be copied from the server (exit code $code)." }
         if ((Get-Item -LiteralPath $zipPath).Length -gt 16MB) { throw 'The package is larger than any DELFIN app package.' }
+        # Before anything is unpacked.
+        Assert-PublishedPackage $zipPath (Get-PublishedPackageId)
         $folder = Test-UpdatePackage $zipPath (Join-Path $work 'unpacked')
-        Write-Host 'Package checked: every file matches its checksum.' -ForegroundColor Green
+        Write-Host 'Package checked: it is the DELFIN app published on GitHub.' -ForegroundColor Green
         $installed = Split-Path -Parent $PSCommandPath
         $changed = @($script:PackageFiles | Where-Object {
             $new = Join-Path $folder $_
