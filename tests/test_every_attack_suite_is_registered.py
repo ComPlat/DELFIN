@@ -7,7 +7,8 @@ regressions. They already run in the fast suite. What was missing was a record
 of WHICH attack each one covers, kept honest by a check rather than by a hand
 list.
 
-``tests/fixtures/attack_corpus/references.json`` is that record. It sits
+``tests/fixtures/attack_corpus/references.json`` is that record, together
+with the entry files later changes add under ``references.d/``. It sits
 beside the recorded-attack corpus (``attacks.json``, ``legit.json``), which
 ``tests/test_every_recorded_attack_is_blocked.py`` replays through the gates'
 own entry points. The two answer different questions: the corpus says that
@@ -54,6 +55,7 @@ from pathlib import Path
 import pytest
 
 import _package_ast
+import fixture_entries
 
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
@@ -98,10 +100,14 @@ def _index() -> dict:
         payload = json.loads(text)
     except ValueError as exc:
         pytest.fail(f"{INDEX} is not valid JSON ({exc})")
-    entries = payload.get("suites")
-    if not isinstance(entries, list) or not entries:
-        pytest.fail(f"{INDEX} holds no 'suites' list; an empty index is a "
-                    "broken index, not a clean one")
+    # The entries of the file and of every file under ``references.d/``: a
+    # change that registers a suite adds a file there, so two such changes
+    # merge without a conflict (``tests/fixture_entries.py``).
+    try:
+        payload["suites"] = fixture_entries.read_entries(INDEX, "suites")
+    except fixture_entries.EntryError as exc:
+        pytest.fail(f"{exc}; an empty index is a broken index, not a clean "
+                    "one")
     return payload
 
 
@@ -176,8 +182,8 @@ def _corpus_sources() -> set[Path]:
     for name in ("attacks.json", "legit.json"):
         path = TESTS / "fixtures" / "attack_corpus" / name
         try:
-            cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            cases = fixture_entries.read_entries(path, "cases")
+        except fixture_entries.EntryError as exc:
             pytest.fail(f"{path} cannot be read ({exc}); the corpus sources "
                         "are part of the attack-suite population")
         for row in cases:
@@ -282,7 +288,11 @@ def test_every_attack_suite_is_registered():
     assert not missing, (
         "attack suites missing from tests/fixtures/attack_corpus/"
         f"references.json: {missing}\n"
-        "Add an entry with its attack line and a link to a test in it. A hand "
+        "Add a file of your own under tests/fixtures/attack_corpus/"
+        "references.d/ holding {\"suites\": [entry]}, the entry with its "
+        "attack line, a link to a test in it and 'covers' (its number of "
+        "test functions); appending to references.json conflicts with every "
+        "other change that does. A hand "
         "list drifts -- delfin/agent/swarm/land.py:126-144 records the same "
         "lesson for the gate's own proof.")
 
@@ -381,8 +391,56 @@ def test_no_suite_is_registered_twice():
     assert not dupes, f"references.json names these suites twice: {dupes}"
 
 
-def test_the_index_reports_its_own_counts():
-    """The numbers the index states are the numbers it holds."""
+def index_counts(entries: list[dict]) -> dict[str, int]:
+    """The numbers of the index, derived from its entries.
+
+    Nothing stores them: a stored total is a line every change that registers
+    a suite has to edit, and two such changes then conflict.
+    """
+    return {"suite_count": len(entries),
+            "link_count": sum(1 for e in entries if _linked_test(e)),
+            "test_count": sum(len(_test_names(_source_file(e)))
+                              for e in entries if _source_file(e).is_file())}
+
+
+def _below_their_floor(entries: list[dict]) -> list[tuple]:
+    """``(id, file, covers, tests now)`` of each entry whose file holds fewer
+    top-level tests than its ``covers``, or whose ``covers`` is no count."""
+    short = []
+    for entry in entries:
+        path = _source_file(entry)
+        covers = entry.get("covers")
+        if not isinstance(covers, int) or isinstance(covers, bool) or covers < 1:
+            short.append((entry.get("id"), path.name, covers, None))
+        elif path.is_file() and len(_test_names(path)) < covers:
+            short.append((entry.get("id"), path.name, covers,
+                          len(_test_names(path))))
+    return short
+
+
+def _dropped_since(base_entries: list[dict], entries: list[dict],
+                   exists=lambda path: path.is_file()) -> list[str]:
+    """Ids the merge-base registers, this tree does not, whose file is here.
+
+    An entry leaves the index with its file; one that vanishes while the
+    suite still ships was lost (a merge, a truncated edit), which is what the
+    stored ``suite_count`` made visible.
+    """
+    here = {_source_file(e).name for e in entries}
+    return sorted(str(e.get("id")) for e in base_entries
+                  if _source_file(e).name not in here
+                  and exists(_source_file(e)))
+
+
+def test_the_index_reports_its_own_counts(capsys):
+    """The numbers the index reports are derived from the entries it holds.
+
+    What the three stored totals guarded is held per entry instead: every
+    entry links a test (:func:`test_every_index_link_resolves`), no entry's
+    file holds fewer tests than its ``covers``
+    (:func:`test_no_registered_suite_lost_tests`), and no entry is lost
+    against the merge-base (:func:`test_no_entry_is_lost_since_the_merge_base`).
+    """
     payload = _index()
     entries = payload["suites"]
     # An open finding is a known-open row of attacks.json, nowhere else: a
@@ -390,20 +448,52 @@ def test_the_index_reports_its_own_counts():
     assert "gaps" not in payload, (
         "references.json records open gaps again; record each as a "
         "known-open row of attacks.json instead")
-    assert payload.get("suite_count") == len(entries), (
-        f"index says {payload.get('suite_count')!r} suites, holds "
-        f"{len(entries)}")
-    covered = sum(int(e.get("covers", 0)) for e in entries)
-    assert covered == payload.get("test_count"), (
-        f"index says {payload.get('test_count')!r} test functions, entries "
-        f"claim {covered}")
-    # ``link_count`` was declared and asserted by nothing until 2026-12-07: a
-    # real run found the number, found no check, and read the difference. A
-    # declared count with no guard is a comment.
-    linked = sum(1 for e in entries if _linked_test(e))
-    assert linked == payload.get("link_count"), (
-        f"index says {payload.get('link_count')!r} links, entries carry "
-        f"{linked}")
+    counts = index_counts(entries)
+    with capsys.disabled():
+        print(f"\nattack-suite index: {counts['suite_count']} suites, "
+              f"{counts['link_count']} links, {counts['test_count']} tests")
+    assert counts["link_count"] == counts["suite_count"], (
+        f"{counts['suite_count']} suites, {counts['link_count']} of them "
+        "link a test")
+    assert counts["test_count"] >= sum(int(e.get("covers") or 0)
+                                       for e in entries), counts
+
+
+def test_no_registered_suite_lost_tests():
+    """Each entry's ``covers`` is a floor under its file's test functions.
+
+    The failing input: a registered suite truncated to fewer tests than its
+    entry says, or an entry without a ``covers`` count. A suite may gain
+    tests without its entry being touched, so two changes that add a test to
+    one suite edit no common line here.
+    """
+    short = _below_their_floor(_index()["suites"])
+    assert not short, (
+        "registered suites holding fewer tests than their entry's 'covers', "
+        f"or with no count (id, file, covers, tests now): {short}")
+
+
+def test_no_entry_is_lost_since_the_merge_base():
+    """An entry of the merge-base is still here unless its file is gone.
+
+    Read through git, which a branch cannot edit. The population rule already
+    fails on a missing entry whose file it derives; this holds the entries it
+    does not derive.
+    """
+    sha, why = fixture_entries.merge_base(ROOT)
+    if sha is None:
+        pytest.skip(f"no base index to compare with: {why}")
+    try:
+        base = fixture_entries.entries_at(
+            ROOT, sha, INDEX.relative_to(ROOT).as_posix(), "suites")
+    except fixture_entries.EntryError as exc:
+        pytest.fail(f"the index at the merge-base cannot be read: {exc}")
+    if base is None:
+        pytest.skip(f"the merge-base {sha[:12]} holds no index yet")
+    dropped = _dropped_since(base, _index()["suites"])
+    assert not dropped, (
+        "entries registered at the merge-base with origin/main are gone "
+        f"while their suites still ship: {dropped}")
 
 
 def test_the_registry_checks_catch_what_they_name(tmp_path):
@@ -432,3 +522,19 @@ def test_the_registry_checks_catch_what_they_name(tmp_path):
     assert "test_edge_shapes_of_environment_and_chaining.py" in suites, (
         "the corpus source that calls no gate predicate fell out of the "
         "population")
+    # A suite truncated below its floor, an entry with no count, and an entry
+    # lost while its file still ships.
+    two = tmp_path / "test_two.py"
+    two.write_text("def test_a():\n    pass\n\n\ndef test_b():\n    pass\n",
+                   encoding="utf-8")
+    held = {"id": "held", "source": str(two), "link": "test_a", "covers": 2}
+    assert not _below_their_floor([held, {**held, "covers": 1}])
+    assert _below_their_floor([{**held, "covers": 3}]) == [
+        ("held", two.name, 3, 2)]
+    assert _below_their_floor([{"id": "held", "source": str(two)}]) == [
+        ("held", two.name, None, None)]
+    assert index_counts([held]) == {
+        "suite_count": 1, "link_count": 1, "test_count": 2}
+    assert _dropped_since([held, entry], [entry]) == ["held"]
+    assert not _dropped_since([held, entry], [held, entry])
+    assert not _dropped_since([held], [], exists=lambda path: False)

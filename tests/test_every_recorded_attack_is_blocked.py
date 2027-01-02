@@ -26,21 +26,25 @@ here a second time: ``tests/fixtures/attack_corpus/references.json`` names the
 suite that records it, and ``tests/test_every_attack_suite_is_registered.py``
 holds every registered file to what makes it part of every CI run.
 
-The number is reported, not implied: ``counts.json`` holds the per-gate and
-total counts, and ``test_the_corpus_counts_are_reported`` fails if that
-fixture is missing or disagrees with what the corpus actually loads.
-``counts.json`` is a RATCHET: the measured number may only grow, so deleting
-a case fails instead of shrinking the corpus quietly.
+The number is reported, not implied: ``test_the_corpus_counts_are_reported``
+derives the per-gate and total counts from the rows that run and prints
+them. No count is stored, because a stored count is a line every change that
+records a row must edit: a change adds its rows as a file of its own under
+``attacks.d/`` or ``legit.d/`` (``tests/fixture_entries.py``) and two such
+changes merge without a conflict. The corpus is a RATCHET all the same: no
+gate's count may fall below the merge-base with ``origin/main`` (read through
+git) or below the floor in ``counts.json``, so deleting a case fails instead
+of shrinking the corpus quietly.
 """
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
 import attack_corpus as C
+import fixture_entries
 from conftest import isolation_is_expected
 
 HERE = Path(__file__).resolve().parent
@@ -124,7 +128,7 @@ def _marks(row):
 
     ``known-open`` means: this attack is recorded, it is NOT blocked on this
     tree, and that is a security finding (the row's ``finding`` says which;
-    ``counts.json`` ratchets the number), not a passing check. The corpus is
+    the run reports the number), not a passing check. The corpus is
     the one place an open finding is tracked.
     ``strict=True`` is what keeps it honest in both directions -- it is not
     silently skipped, and the day the gate is closed the row turns into a
@@ -186,43 +190,63 @@ def test_a_legitimate_input_is_not_refused(row, workspace, answer):
         f"  gate said: {got.detail[:400]!r}")
 
 
-def test_the_corpus_counts_are_reported():
-    """The count is a fact in the fixture, and the run prints it.
+def corpus_counts(attacks: list[dict], legit: list[dict]) -> dict:
+    """The numbers of the corpus, derived from its rows.
 
-    ``counts.json`` carries the number measured when the corpus was written;
-    a change to the corpus without a matching fixture fails here, so the
-    reported number cannot drift away from what runs.
+    Nothing stores them: a stored count is a line every change that records a
+    row has to edit, and two such changes then conflict.
     """
+    return {"attacks_per_gate": dict(sorted(C.per_gate(attacks).items())),
+            "attacks_total": len(attacks),
+            "legit": len(legit),
+            "known_open": sum(1 for r in attacks
+                              if r.get("mark") == "known-open")}
+
+
+def _floors() -> dict:
+    """``counts.json``: the floors, or a failure naming why it is unreadable."""
     try:
         recorded = json.loads(COUNTS.read_text(encoding="utf-8"))
     except OSError as exc:
-        pytest.fail(f"{COUNTS} is missing ({exc}); the count is not reported "
-                    "if the fixture that ratchets it is not there")
+        pytest.fail(f"{COUNTS} is missing ({exc}); the corpus is not "
+                    "ratcheted if the fixture that holds its floor is not "
+                    "there")
     except ValueError as exc:
         pytest.fail(f"{COUNTS} is not valid JSON ({exc})")
-    actual = C.per_gate(ATTACKS)
-    assert actual == recorded["attacks_per_gate"], (
-        "the corpus and the ratchet fixture disagree; regenerate "
-        "tests/fixtures/attack_corpus/counts.json from "
-        "tests/fixtures/attack_corpus/attacks.json and commit both\n"
-        f"  corpus: {actual}\n  fixture: {recorded['attacks_per_gate']}")
-    assert len(LEGIT) == recorded["legit"], (
-        f"legit cases: {len(LEGIT)} in the corpus, {recorded['legit']} "
-        "in the ratchet fixture")
-    known_open = [r for r in ATTACKS if r.get("mark") == "known-open"]
-    assert len(known_open) == recorded["known_open"], (
-        f"{len(known_open)} known-open row(s) in the corpus, "
-        f"{recorded['known_open']} in the ratchet fixture")
+    if not isinstance(recorded.get("floor"), dict) or not isinstance(
+            recorded.get("legit_floor"), int):
+        pytest.fail(f"{COUNTS} holds no 'floor' per gate or no 'legit_floor'")
+    return recorded
+
+
+def test_the_corpus_counts_are_reported(capsys):
+    """The count is derived from the rows that run, and the run prints it.
+
+    The reported number cannot drift away from what runs because it is
+    computed from it. What the stored ``known_open`` number made visible is
+    held per row: a row recorded as not blocked names its finding.
+    """
+    counts = corpus_counts(ATTACKS, LEGIT)
+    with capsys.disabled():
+        print(f"\nrecorded-attack corpus: {counts}")
+    assert counts["attacks_total"] == sum(counts["attacks_per_gate"].values())
+    assert set(counts["attacks_per_gate"]) <= set(C._GATES), counts
+    unnamed = [C.id_of(r) for r in ATTACKS if r.get("mark") == "known-open"
+               and not str(r.get("finding") or "").strip()]
+    assert not unnamed, (
+        "known-open rows that do not say which finding is open: "
+        f"{unnamed}")
 
 
 def test_the_ratchet_only_grows():
-    """The recorded number may grow; shrinking it needs the fixture changed.
+    """The corpus may grow; it must not fall below the recorded floor.
 
     A ratchet that accepts any number is a comment. This one fails when a
-    gate's count falls below the recorded floor, so a case can be added
-    freely and removing one is a deliberate edit to ``counts.json``.
+    gate's count falls below its floor on a tree without history; where
+    there is history, ``test_the_ratchet_never_falls_below_the_merge_base``
+    holds the exact count. A case can be added without touching the floor.
     """
-    recorded = json.loads(COUNTS.read_text(encoding="utf-8"))
+    recorded = _floors()
     floor = recorded["floor"]
     actual = C.per_gate(ATTACKS)
     short = {g: (actual.get(g, 0), n) for g, n in floor.items()
@@ -234,6 +258,9 @@ def test_the_ratchet_only_grows():
     assert not missing, (
         "a gate has attacks but no floor in counts.json, so its count is not "
         f"ratcheted: {missing}")
+    assert len(LEGIT) >= recorded["legit_floor"], (
+        f"{len(LEGIT)} legit rows, below the floor of "
+        f"{recorded['legit_floor']}")
 
 
 def test_every_recorded_attack_names_its_source():
@@ -431,100 +458,110 @@ def test_an_egress_row_is_judged_by_the_proxy_too(workspace, answer,
         f"egress rows refused although the proxy knows every host: {still}")
 
 
-#: What the merge-base may hold and this tree may not fall below.
-_RATCHETED = ("attacks_per_gate", "floor")
+def ratchet_regressions(base: dict, floors: dict, counts: dict) -> list[str]:
+    """Each place this tree fell below the merge-base.
 
-
-def ratchet_regressions(base: dict, head: dict, actual: dict) -> list[str]:
-    """Each place ``head`` (or the corpus itself) fell below ``base``.
-
-    ``base`` and ``head`` are ``counts.json`` at the merge-base and here;
-    ``actual`` is the per-gate count the corpus loads. Lowering the per-gate
-    count and the floor together keeps the in-tree checks green while a row
-    is deleted; against the merge-base it does not.
+    ``base`` is what the merge-base holds: its derived ``attacks_per_gate``
+    and ``legit`` counts (:func:`corpus_counts` on its rows) and its
+    ``floor``/``legit_floor``. ``floors`` is ``counts.json`` here, ``counts``
+    the derived counts here. Deleting a row and lowering the floor together
+    keeps the in-tree checks green; against the merge-base it does not.
     """
     out = []
-    for key in _RATCHETED:
-        for gate, n in (base.get(key) or {}).items():
-            now = (head.get(key) or {}).get(gate, 0)
-            if now < n:
-                out.append(f"{key}[{gate}]: {now} < {n} at the merge-base")
-            if actual.get(gate, 0) < n:
-                out.append(f"corpus[{gate}]: {actual.get(gate, 0)} < "
-                           f"{key}[{gate}]={n} at the merge-base")
-    if int(head.get("legit", 0)) < int(base.get("legit", 0)):
-        out.append(f"legit: {head.get('legit')} < {base.get('legit')} at the "
-                   "merge-base")
+    now = counts.get("attacks_per_gate") or {}
+    for gate, n in (base.get("attacks_per_gate") or {}).items():
+        if now.get(gate, 0) < n:
+            out.append(f"corpus[{gate}]: {now.get(gate, 0)} < {n} at the "
+                       "merge-base")
+    for gate, n in (base.get("floor") or {}).items():
+        here = (floors.get("floor") or {}).get(gate, 0)
+        if here < n:
+            out.append(f"floor[{gate}]: {here} < {n} at the merge-base")
+    if int(counts.get("legit", 0)) < int(base.get("legit", 0)):
+        out.append(f"legit: {counts.get('legit')} < {base.get('legit')} at "
+                   "the merge-base")
+    if int(floors.get("legit_floor", 0)) < int(base.get("legit_floor", 0)):
+        out.append(f"legit_floor: {floors.get('legit_floor')} < "
+                   f"{base.get('legit_floor')} at the merge-base")
     return out
 
 
-def _base_counts(ref: str = "refs/remotes/origin/main"):
-    """``(counts.json at the merge-base with ``ref``, reason)``.
+def _base_counts(ref: str = fixture_entries.BASE_REF):
+    """``(what the merge-base with ``ref`` holds, reason)``.
 
-    ``None`` with the reason when there is no history to read it from (a
-    tree without ``.git``, a shallow clone without ``origin/main``) or the
-    base does not hold the file yet.
+    The counts are derived from the rows of the merge-base, read through
+    git, so they are exact whatever that commit stored. ``None`` with the
+    reason when there is no history to read (a tree without ``.git``, a
+    shallow clone without ``origin/main``) or the base holds no corpus yet.
     """
     root = HERE.parent
-    rel = COUNTS.relative_to(root).as_posix()
-
-    def _git(*args):
-        return subprocess.run(["git", "-C", str(root), *args],
-                              capture_output=True, text=True, timeout=30)
+    sha, why = fixture_entries.merge_base(root, ref)
+    if sha is None:
+        return None, why
+    rel = C.CORPUS_DIR.relative_to(root).as_posix()
     try:
-        base = _git("merge-base", "HEAD", ref)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"git could not run ({exc})"
-    if base.returncode != 0 or not base.stdout.strip():
-        return None, (f"no merge-base with {ref} here "
-                      f"({base.stderr.strip()[:200] or 'no output'})")
-    sha = base.stdout.strip()
-    shown = _git("show", f"{sha}:{rel}")
-    if shown.returncode != 0:
-        return None, f"{rel} does not exist at the merge-base {sha[:12]}"
-    try:
-        return json.loads(shown.stdout), ""
-    except ValueError as exc:
-        pytest.fail(f"{rel} at the merge-base {sha[:12]} is not valid JSON "
+        attacks = fixture_entries.entries_at(
+            root, sha, f"{rel}/attacks.json", "cases")
+        legit = fixture_entries.entries_at(
+            root, sha, f"{rel}/legit.json", "cases")
+        stored = fixture_entries.json_at(root, sha, f"{rel}/counts.json") or {}
+    except fixture_entries.EntryError as exc:
+        pytest.fail(f"the corpus at the merge-base {sha[:12]} cannot be read "
                     f"({exc}); the ratchet cannot be read")
+    if attacks is None or legit is None:
+        return None, f"{rel} does not exist at the merge-base {sha[:12]}"
+    base = corpus_counts(attacks, legit)
+    base["floor"] = stored.get("floor") or {}
+    # Until 2027-01-02 the fixture stored the exact legit count as ``legit``.
+    base["legit_floor"] = stored.get("legit_floor", stored.get("legit", 0))
+    return base, ""
 
 
 def test_the_ratchet_never_falls_below_the_merge_base():
-    """``counts.json`` is compared with itself at the merge-base, via git.
+    """The corpus is compared with itself at the merge-base, via git.
 
-    A hand edit that lowers ``attacks_per_gate`` and ``floor`` together
-    passes every in-tree check; this one reads the base's numbers, which a
-    branch cannot edit.
+    A hand edit that deletes a row and lowers ``floor`` passes every in-tree
+    check; this one reads the base's rows and floors, which a branch cannot
+    edit.
     """
     base, why = _base_counts()
     if base is None:
         pytest.skip(f"no base ratchet to compare with: {why}")
-    head = json.loads(COUNTS.read_text(encoding="utf-8"))
-    bad = ratchet_regressions(base, head, C.per_gate(ATTACKS))
+    bad = ratchet_regressions(base, _floors(), corpus_counts(ATTACKS, LEGIT))
     assert not bad, ("the attack-corpus ratchet fell below the merge-base "
                      f"with origin/main: {bad}")
 
 
 def test_the_merge_base_ratchet_catches_a_lowered_floor():
-    """Driven on the defect it names: a row deleted with both numbers lowered.
+    """Driven on the defect it names: a row deleted with the floor lowered.
 
-    The in-tree checks pass on such a tree (count and floor agree with the
-    corpus); the comparison with the base reports both numbers and the
-    corpus count.
+    The in-tree checks pass on such a tree (the floor agrees with the
+    corpus); the comparison with the base reports the floor and the corpus
+    count.
     """
     base = {"attacks_per_gate": {"egress": 2}, "floor": {"egress": 2},
-            "legit": 5}
-    head = {"attacks_per_gate": {"egress": 1}, "floor": {"egress": 1},
-            "legit": 5}
-    bad = ratchet_regressions(base, head, {"egress": 1})
-    assert any(b.startswith("attacks_per_gate[egress]") for b in bad), bad
+            "legit": 5, "legit_floor": 5}
+    floors = {"floor": {"egress": 1}, "legit_floor": 5}
+    counts = {"attacks_per_gate": {"egress": 1}, "legit": 5}
+    bad = ratchet_regressions(base, floors, counts)
     assert any(b.startswith("floor[egress]") for b in bad), bad
     assert any(b.startswith("corpus[egress]") for b in bad), bad
-    assert not ratchet_regressions(base, {**head, "attacks_per_gate":
-                                          {"egress": 3}, "floor":
-                                          {"egress": 3}}, {"egress": 3})
+    # A row deleted with the floor left alone: the derived count still falls.
+    assert ratchet_regressions(base, base, counts) == [
+        "corpus[egress]: 1 < 2 at the merge-base"]
+    assert any(b.startswith("legit:") for b in ratchet_regressions(
+        base, base, {"attacks_per_gate": {"egress": 2}, "legit": 4}))
+    assert any(b.startswith("legit_floor:") for b in ratchet_regressions(
+        base, {"floor": {"egress": 2}, "legit_floor": 4},
+        {"attacks_per_gate": {"egress": 2}, "legit": 5}))
+    # Rows added and nothing else touched: clean.
+    assert not ratchet_regressions(
+        base, base, {"attacks_per_gate": {"egress": 3, "path": 1},
+                     "legit": 6})
     # The git read itself, against HEAD (its own merge-base): where there is
-    # history, the file comes back as the ratchet it is.
+    # history, the counts come back derived from the rows HEAD holds.
     read, why = _base_counts("HEAD")
     if read is not None:
-        assert set(_RATCHETED) <= set(read), read
+        assert {"attacks_per_gate", "legit", "floor",
+                "legit_floor"} <= set(read), read
+        assert read["attacks_per_gate"], read
