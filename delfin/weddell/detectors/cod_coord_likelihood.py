@@ -44,7 +44,8 @@ licence holder, from a CSD export); P999 by ``delfin.weddell.tools.calibration.c
 
 Stable reading functions (the WEDDELL bench readers import these names): ``get_table``,
 ``CodCoordTable``, ``score_frame``, ``score_frame_detail``, ``frame_score``, ``rx_graph``,
-``coord_angle``.
+``coord_angle``; ``cached_frame_detail`` is the per-frame reading the score and the fine order
+(``cod_fine``, ``WEDDELL2_FINE_ORDER``) share.
 """
 from __future__ import annotations
 
@@ -512,13 +513,14 @@ def order_value(score: Any) -> float:
     return v if math.isfinite(v) else 0.0
 
 
-def frame_score(syms: Sequence[str], P, table=None, threshold: Optional[float] = None
-                ) -> Optional[Dict[str, Any]]:
+def frame_score(syms: Sequence[str], P, table=None, threshold: Optional[float] = None,
+                detail: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """The score record of one frame, or None when it cannot be judged (no table, a NaN/inf coordinate).
 
     ``{score, n_beyond, max_s, n, unjudged, ill_defined, threshold, beyond}``: ``score`` is the
     excess surprise beyond the line (rounded to SCORE_DECIMALS; 0.0 when every coordinate lies
-    within it), ``beyond`` the rows (typ, atoms, value, s, level) above the line."""
+    within it), ``beyond`` the rows (typ, atoms, value, s, level) above the line.  *detail*: the
+    frame's :func:`score_frame_detail` against the same table, when it was read already."""
     arr = np.asarray(P, float)
     if arr.ndim != 2 or not np.isfinite(arr).all():
         return None                                         # a NaN/inf coordinate: cannot judge
@@ -526,7 +528,7 @@ def frame_score(syms: Sequence[str], P, table=None, threshold: Optional[float] =
     if tab is None:
         return None
     line = float(P999 if threshold is None else threshold)
-    rec = score_frame_detail(tab, list(syms), arr)
+    rec = score_frame_detail(tab, list(syms), arr) if detail is None else detail
     rows = rec["rows"]
     beyond = sorted((r for r in rows if r[3] > line), key=lambda r: (-r[3], r[0], r[2]))
     return {"score": round(math.fsum(r[3] - line for r in beyond), SCORE_DECIMALS),
@@ -536,6 +538,24 @@ def frame_score(syms: Sequence[str], P, table=None, threshold: Optional[float] =
 
 
 _LAST: List[Any] = [None, None]          # (key, record) of the last frame scored in this process
+_DETAIL: List[Any] = [None, None, None]  # (table, key, detail) of the last frame read in this process
+
+
+def cached_frame_detail(table, syms, P) -> Dict[str, Any]:
+    """:func:`score_frame_detail` of (syms, P) against *table*, read once per frame and table.
+
+    The frame score and the fine order (``cod_fine``) read the same rows of the same frame: one
+    :func:`rx_coords` per frame when both switches are on.  The rows are shared, never changed.
+    The rows returned are always this frame's: the slot is read once into a local, so a second
+    thread that fills the slot in between cannot hand over another frame's rows."""
+    arr = np.ascontiguousarray(np.asarray(P, float))
+    key = (tuple(syms), arr.shape, arr.tobytes())
+    slot = tuple(_DETAIL)
+    if slot[0] is table and slot[1] == key:
+        return slot[2]
+    rec = score_frame_detail(table, list(syms), arr)
+    _DETAIL[:] = [table, key, rec]
+    return rec
 
 
 def _cached_frame_score(syms, P) -> Optional[Dict[str, Any]]:
@@ -550,7 +570,8 @@ def _cached_frame_score(syms, P) -> Optional[Dict[str, Any]]:
             tab = get_table()
             if tab is None and not _resolve_table_path():
                 _warn_no_table_once()
-            rec = None if tab is None else frame_score(syms, arr, tab)
+            rec = None if tab is None else frame_score(syms, arr, tab,
+                                                        detail=cached_frame_detail(tab, syms, arr))
         _LAST[0], _LAST[1] = key, rec
     return _LAST[1]
 

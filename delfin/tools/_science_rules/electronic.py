@@ -77,7 +77,7 @@ def lint_electronic(label: str, kwargs: Dict[str, Any]) -> List[ScienceFinding]:
             out.append(ScienceFinding(
                 label, "warning", "relativistic-required",
                 f"metals {metals} are 4d/5d/4f/5f (or mixed): relativistic "
-                "treatment required — set relativity (ZORA/X2C/DKH) and a "
+                "treatment required — set relativity (ZORA/IORA/DKH/X2C/DLU-X2C) and a "
                 "recontracted basis, or use a def2 basis with its def2-ECP "
                 "(Rb-Rn)"))
 

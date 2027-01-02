@@ -1,0 +1,44 @@
+!rks
+!pbe0
+!dkh
+!dkh-def2-svp
+!d4
+!rijcosx
+!sarc/j
+!tightscf
+!esd(isc)
+%maxcore 1000
+%pal
+    nprocs 4
+end
+
+%tddft
+    dosoc true
+    sroot 1
+    troot 1
+    trootssl 0
+    nroots 15
+    maxdim 10
+    maxiter 500
+    tda True
+end
+
+%ESD
+  ISCISHESS       "S1.hess"
+  ISCFSHESS       "T1.hess"
+  USEJ            TRUE
+  DOHT            TRUE
+  LINES           LORENTZ
+  LINEW           50
+  INLINEW         250
+  TEMP            298.15
+END
+
+* xyz 0 1
+Fe             0.0000000000000000             0.0000000000000000             0.0000000000000000  NewGTO "DKH-def2-TZVP" end
+Ru             2.7999999999999998             0.0000000000000000             0.0000000000000000  NewGTO "SARC-DKH-TZVP" end
+Cl             1.3999999999999999             1.6000000000000001             0.0000000000000000
+Cl             1.3999999999999999            -1.6000000000000001             0.0000000000000000
+Cl            -2.2000000000000002             0.0000000000000000             0.0000000000000000
+Cl             5.0499999999999998             0.0000000000000000             0.0000000000000000
+*

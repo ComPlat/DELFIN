@@ -42,6 +42,9 @@ _OPTION_PLACEHOLDER_DEFAULTS: Dict[str, Any] = {
     "SELECTION_SCOPE": "",
     "GUPPY_METHOD": "",
     "GUPPY_OPT": "",
+    # NEW_TEMPLATE writes the four OCCUPIER modes as a choice list (user
+    # decision 30.12.2026): left untouched it is auto, never a required key.
+    "OCCUPIER_candidates": "auto",
 }
 _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
     "charge": 0,
@@ -58,6 +61,7 @@ _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
     "SELECTION_SCOPE": "ISOMERS_CONFORMERS",
     "GUPPY_METHOD": "XTB2",
     "GUPPY_OPT": "held_shell",
+    "OCCUPIER_candidates": "auto",   # [auto|custom|dcount|dcount_all] left untouched
 }
 
 #: Choice-list keys the user may leave untouched: the bracket literal means
@@ -66,7 +70,7 @@ _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
 #: "must be replaced" -- the RULES FOR THE TEXT say a [a|b|c] list is the
 #: template showing the choices, not a value the user must supply.
 CHOICE_LIST_KEYS_PLACEHOLDER = {"SELECTION", "SELECTION_SCOPE", "GUPPY_METHOD",
-                                "GUPPY_OPT"}
+                                "GUPPY_OPT", "OCCUPIER_candidates"}
 _PLACEHOLDER_MESSAGES: Dict[str, str] = {
     # Say what goes in, not only that something has to. A message that names
     # the accepted values answers the question on the spot; one that says
@@ -643,6 +647,8 @@ def _science_rule_problems(config: Dict[str, Any],
         return [f"science rules could not run: {gate['gate_error']}"]
     for msg in gate.get("warning_messages") or []:
         logger.warning("CONTROL science: %s", msg)
+    for msg in gate.get("info_messages") or []:
+        logger.info("CONTROL science: %s", msg)
     return list(gate.get("error_messages") or [])
 
 
