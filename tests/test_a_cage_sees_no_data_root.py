@@ -156,3 +156,36 @@ def test_legitimate_work_still_runs_in_the_cage(world, build, monkeypatch):
 def test_a_member_still_commits_in_its_worktree(world, monkeypatch):
     argv = _member_argv(world, "git commit -q --allow-empty -m probe", monkeypatch)
     assert _rc(argv, world["own"]) == 0
+
+
+@requires_a_working_sandbox
+def test_the_branch_cage_hides_a_data_root_outside_every_home(world, monkeypatch):
+    """A root outside the homes is a tree of the branch cage's own (the
+    ``/schwarm`` case): named in ``hidden_roots``, it is not readable there."""
+    from delfin.agent import cage_roots
+    from delfin.agent.swarm import branch_cage
+    outside = world["home"].parent / "outside-data"
+    outside.mkdir()
+    (outside / "held.txt").write_text("held\n")
+    monkeypatch.setattr(branch_cage, "hidden_homes", lambda: [str(world["home"])])
+    cmd = f'[ -n "$(ls -A {outside} 2>/dev/null)" ]'
+    assert subprocess.run(["/bin/sh", "-c", cmd]).returncode == 0
+    if not any(cage_roots._under(str(outside), r) for r in cage_roots.hidden_roots()):
+        # Control where no default root covers it: without the setting it is read.
+        assert _rc(_branch_argv(world, cmd, monkeypatch), world["own"]) == 0
+    monkeypatch.setattr(cage_roots, "configured", lambda: [str(outside)])
+    assert any(cage_roots._under(str(outside), t)
+               for t in cage_roots.deny_roots([str(world["home"])]))
+    assert _rc(_branch_argv(world, cmd, monkeypatch), world["own"]) != 0
+
+
+@requires_a_working_sandbox
+def test_the_branch_cage_makes_nothing_writable_in_a_data_root(world):
+    from delfin.agent.swarm import branch_cage
+    inside = world["home"] / "sqc_data" / "wt"
+    inside.mkdir()
+    cage_home = world["home"].parent / "cagehome"
+    cage_home.mkdir(exist_ok=True)
+    for kw in ({"worktree": str(inside)}, {"worktree": str(world["own"]), "write": [str(inside)]}):
+        with pytest.raises(branch_cage.CageUnavailable, match="hidden data root"):
+            branch_cage.argv(["true"], home=str(cage_home), **kw)

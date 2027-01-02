@@ -364,12 +364,13 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
 OPERATOR_DIRS = (".operator", "ops", "reviews")
 
 
-def operator_paths(cfg: dict[str, Any]) -> list[Path]:
+def operator_paths(cfg: dict[str, Any], base: Path | None = None) -> list[Path]:
     """The absolute operator directories under the waves root: the shipped
     :data:`OPERATOR_DIRS` plus the entries of ``agent.swarm.operator_dirs``.
     An entry is a relative path below the root; anything else -- a non-list,
     an empty, absolute or ``..`` entry -- is refused (``WaveError``) rather
-    than read as "hide less"."""
+    than read as "hide less". ``base``: the waves root when the caller has
+    it without ``wave.settings`` (``cage_roots.operator_roots``)."""
     from .wave import WaveError, root
     own = cfg.get("operator_dirs", OPERATOR_DIRS)
     if not isinstance(own, (list, tuple)):
@@ -381,8 +382,9 @@ def operator_paths(cfg: dict[str, Any]) -> list[Path]:
         if rel is None or rel.is_absolute() or ".." in rel.parts:
             raise WaveError(f"agent.swarm.operator_dirs: {name!r} is not a path "
                             "relative to the waves root")
-        if root() / rel not in out:
-            out.append(root() / rel)
+        top = base if base is not None else root()
+        if top / rel not in out:
+            out.append(top / rel)
     return out
 
 

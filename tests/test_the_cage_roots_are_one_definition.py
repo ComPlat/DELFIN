@@ -75,7 +75,7 @@ def test_past_the_limit_the_rest_is_hidden_whole(tmp_path):
         (root / f"d{i}").mkdir(parents=True)
     (root / "d0" / "keep").mkdir()
     got = cage_roots.complement([str(root)], [str(root / "d0" / "keep")], limit=3)
-    assert sorted(got) == sorted(os.path.realpath(root / f"d{i}") for i in range(10))
+    assert got == [os.path.realpath(root)]          # one mask, within the limit
 
 
 def test_the_data_roots_outside_the_homes_are_trees_of_their_own(home, tmp_path):
@@ -85,7 +85,8 @@ def test_the_data_roots_outside_the_homes_are_trees_of_their_own(home, tmp_path)
     trees = cage_roots.deny_roots([str(home)])
     assert str(home) in trees and str(outside) in trees
     assert str(home / "sqc_data") not in trees        # under the home's tmpfs
-    assert str(home / "sqc_data") in cage_roots.nested_roots(trees)
+    assert str(home / "sqc_data") in cage_roots.nested_roots(trees, [str(home)])
+    assert str(outside) not in cage_roots.nested_roots(trees, [str(home)])
 
 
 def test_the_member_hide_list_masks_the_run_siblings_and_the_data_roots(home, monkeypatch):
@@ -114,3 +115,48 @@ def test_the_shell_cage_default_deny_is_a_members_alone(home, monkeypatch):
     assert ["--remount-ro", tmpfs[0]] == tail[:2]
     if not str(home).startswith("/tmp/"):
         assert str(home / ".gitconfig") in bound and str(home / "sqc_data") in bound
+
+
+def test_the_complement_never_returns_more_than_its_limit(tmp_path):
+    """A root with more entries than the limit is one mask, not one per
+    entry: the list travels in one environment string (128 KiB per string)."""
+    root = tmp_path / "r"
+    (root / "keep" / "me").mkdir(parents=True)
+    for i in range(30):
+        (root / f"d{i}").mkdir()
+    got = cage_roots.complement([str(root)], [str(root / "keep" / "me")], limit=10)
+    assert len(got) <= 10 and got == [os.path.realpath(root)]
+
+
+def test_the_user_prefix_is_bound_back_as_programs_only(home, monkeypatch):
+    monkeypatch.setenv(cage_roots.MEMBER_ENV, "r1")
+    for part in ("bin", "lib", "share/app", "state"):
+        (home / ".local" / part).mkdir(parents=True)
+    head, _ = cage_roots.bwrap_deny([str(home / ".local")])
+    bound = [head[i + 1] for i, a in enumerate(head) if a == "--ro-bind"]
+    if not str(home).startswith("/tmp/"):
+        assert str(home / ".local" / "bin") in bound and str(home / ".local" / "lib") in bound
+        assert not any(b in (str(home / ".local"), str(home / ".local" / "share"),
+                             str(home / ".local" / "state")) for b in bound)
+
+
+def test_the_user_prefix_is_kept_as_its_programs_alone(home):
+    """``~/.local`` (granted whole by ``~/.local/bin`` on PATH) is kept as
+    ``bin``, ``lib`` and ``lib64``: its ``share`` and ``state`` are other
+    applications' stores."""
+    got = cage_roots._programs_only([str(home / ".local"), str(home / "repo")], [str(home)])
+    assert got == [str(home / ".local" / p) for p in cage_roots.USER_PREFIX_PARTS] + [
+        str(home / "repo")]
+
+
+def test_the_operator_directories_come_from_their_one_definition(home, monkeypatch):
+    from delfin.agent.swarm import launch, wave
+    waves = home / "elsewhere"
+    _settings(home, {"waves_root": str(waves)})
+    ops = [str(p) for p in launch.operator_paths(wave.settings())]
+    for p in ops:
+        os.makedirs(p, exist_ok=True)
+    got = cage_roots.hidden_roots()
+    assert all(os.path.realpath(p) in got for p in ops) and len(ops) >= 3
+    _settings(home, {"waves_root": str(waves), "hide_ops": False})
+    assert cage_roots.operator_roots() == []

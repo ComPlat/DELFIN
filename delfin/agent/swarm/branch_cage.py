@@ -1319,10 +1319,13 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     # whole home back, and never one under a mask (a mask covers only what
     # lies under a bind, so a bind under it would not be masked).
     masks = masked_paths(homes)
-    # Data roots under a tree (~/sqc_data): masked again where a bind brings
+    # Data roots under a home (~/sqc_data): masked again where a bind brings
     # them back, unless the caller's ``read`` or the git metadata names them.
     explicit = {_real(p) for p in read} | set(_git_metadata(wt))
-    data_masks = cage_roots.nested_roots(trees)
+    data_masks = cage_roots.nested_roots(trees, homes)
+    for p in rw:        # a writable bind inside one would open it
+        if any(_under(p, m) for m in data_masks):
+            raise CageUnavailable(f"the cage cannot make {p} writable: it lies in a hidden data root")
 
     def needed(p: str) -> bool:
         return ((os.path.isdir(p) or os.path.isfile(p))

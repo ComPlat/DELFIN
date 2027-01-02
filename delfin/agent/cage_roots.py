@@ -40,10 +40,11 @@ from delfin.common.paths import is_within as _under
 
 #: Roots every cage hides where they exist: the SQC queue data, keys, drafts
 #: and cross-check tree, the shared scratch disk (held-out stores, other
-#: sessions' data) and the operator's approvals under the waves root.
+#: sessions' data). The waves root's operator directories are added from
+#: their one definition (:func:`operator_roots`).
 DEFAULT_HIDDEN_ROOTS: tuple[str, ...] = (
     "~/sqc_data", "~/.sqc", "~/draft_SQC", "~/sqc-xc",
-    "/schwarm", "/schwarm/tmp", "~/delfin-swarm/.operator",
+    "/schwarm", "/schwarm/tmp",
 )
 
 #: The most entries :func:`complement` returns before it stops descending
@@ -73,11 +74,33 @@ def configured() -> list[str]:
             and (e.strip().startswith("~") or os.path.isabs(e.strip()))]
 
 
+def operator_roots() -> list[str]:
+    """The waves root's operator directories, from the one definition every
+    member cage already hides (``launch.operator_paths``: ``.operator``,
+    ``ops``, ``reviews`` and ``agent.swarm.operator_dirs`` under
+    ``waves_root``). Those keys are gate names, so they are read, like
+    ``wave.settings`` reads them, from the person's own file alone -- raw,
+    never through ``load_settings``, which writes the file back. Empty with
+    ``hide_ops: false``, the person's switch for exactly these."""
+    try:
+        from delfin.agent.swarm import gate_ratchet, launch, wave
+        own = gate_ratchet.person_swarm()
+        cfg = {k: own.get(k, wave._DEFAULTS.get(k)) for k in
+               ("waves_root", "hide_ops", "operator_dirs") if k in own or k in wave._DEFAULTS}
+        if cfg.get("hide_ops") is False:
+            return []
+        base = Path(str(cfg.get("waves_root") or "~/delfin-waves")).expanduser()
+        return [str(p) for p in launch.operator_paths(cfg, base)]
+    except Exception:
+        return []
+
+
 def hidden_roots(extra: Iterable[str] = ()) -> list[str]:
-    """:data:`DEFAULT_HIDDEN_ROOTS`, :func:`configured` and ``extra``:
-    existing paths, resolved, once each. Never ``/``."""
+    """:data:`DEFAULT_HIDDEN_ROOTS`, :func:`operator_roots`,
+    :func:`configured` and ``extra``: existing paths, resolved, once each.
+    Never ``/``."""
     out: list[str] = []
-    for e in (*DEFAULT_HIDDEN_ROOTS, *configured(), *extra):
+    for e in (*DEFAULT_HIDDEN_ROOTS, *operator_roots(), *configured(), *extra):
         try:
             r = _real(str(e).strip())
         except (OSError, ValueError):
@@ -98,12 +121,15 @@ def deny_roots(homes: Iterable[str], extra: Iterable[str] = ()) -> list[str]:
     return minimal([*[_real(h) for h in homes], *hidden_roots(extra)])
 
 
-def nested_roots(trees: Iterable[str]) -> list[str]:
-    """The :func:`hidden_roots` that lie under one of ``trees`` without
-    being one: a cage that replaced the trees masks these again after a
-    bind that brings one back."""
-    ts = list(trees)
-    return [r for r in hidden_roots() if r not in ts and any(_under(r, t) for t in ts)]
+def nested_roots(trees: Iterable[str], homes: Iterable[str]) -> list[str]:
+    """The :func:`hidden_roots` that lie under one of ``homes`` without being
+    one of ``trees`` (``~/sqc_data`` under the home's tmpfs): a cage that
+    replaced the trees masks these again after a bind that brings one back,
+    and binds nothing writable inside one. A root under a data-root tree
+    (``/schwarm/tmp`` under ``/schwarm``) is not one: that tree hides it
+    whole, and what is bound into it is there by name (a worktree)."""
+    ts, hs = list(trees), [_real(h) for h in homes]
+    return [r for r in hidden_roots() if r not in ts and any(_under(r, h) for h in hs)]
 
 
 def account_homes() -> list[str]:
@@ -174,9 +200,12 @@ def complement(roots: Iterable[str], keep: Iterable[str],
     stack = [r for r in reversed(minimal(_real(r) for r in roots))]
     while stack:
         d = stack.pop()
-        if any(_under(d, k) for k in keep):
+        # Both sides are real paths already (``_real``, and every entry the
+        # walk adds is a non-link entry of a real directory): compared as
+        # text, not resolved again -- the walk visits thousands of entries.
+        if any(d == k or d.startswith(k.rstrip("/") + "/") for k in keep):
             continue                          # kept whole
-        inside = [k for k in keep if _under(k, d)]
+        inside = [k for k in keep if k.startswith(d.rstrip("/") + "/")]
         if not inside or len(out) + len(stack) >= limit:
             out.append(d)
             continue
@@ -185,13 +214,21 @@ def complement(roots: Iterable[str], keep: Iterable[str],
         except OSError:
             out.append(d)
             continue
+        kids = []
         for e in entries:
             try:
                 if e.is_symlink():
                     continue
             except OSError:
                 pass
-            stack.append(e.path)
+            kids.append(e.path)
+        # Descend only while the whole answer stays within ``limit``: every
+        # entry pushed is one more mask, so a directory with more entries than
+        # the rest of the limit is masked whole (its kept path with it).
+        if len(out) + len(stack) + len(kids) > limit:
+            out.append(d)
+            continue
+        stack.extend(kids)
     return out
 
 
@@ -213,6 +250,23 @@ def bwrap_deny(keep: Iterable[str]) -> tuple[list[str], list[str]]:
     head: list[str] = []
     for t in trees:
         head += ["--tmpfs", t]
-    for p in bind_back([*keep, *home_readable(homes)], trees):
+    for p in bind_back([*_programs_only(keep, homes), *home_readable(homes)], trees):
         head += ["--ro-bind", p, p]
     return head, [a for t in trees for a in ("--remount-ro", t)]
+
+
+#: What of a home's user prefix (``~/.local``) a command runs with: its
+#: programs and their libraries. The rest of it (``share``, ``state``) is the
+#: XDG data and state of every application -- stores, not programs.
+USER_PREFIX_PARTS = ("bin", "lib", "lib64")
+
+
+def _programs_only(keep: Iterable[str], homes: Iterable[str]) -> list[str]:
+    """``keep`` with each home's ``.local`` (granted whole when its ``bin``
+    is on PATH) replaced by :data:`USER_PREFIX_PARTS` of it."""
+    local = {os.path.join(h, ".local") for h in homes}
+    out: list[str] = []
+    for k in keep:
+        r = _real(k)
+        out += [os.path.join(r, part) for part in USER_PREFIX_PARTS] if r in local else [r]
+    return out
