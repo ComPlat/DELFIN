@@ -400,14 +400,14 @@ def sh(args, cwd=None, timeout=1800):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
-def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), setenv=None):
+def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), setenv=None, hide=()):
     """Run ``cmd`` -- code from a member's branch -- in ``tree``, caged.
 
     Input: an argv list (a test interpreter and its arguments, a grader
     script), the directory it runs in (the member's worktree or an archive
     of its base), variables to add (filtered; see ``branch_cage.scrub_env``),
     a timeout, ``write``, further directories the command may write (a
-    report directory of the gate's), ``read`` paths it may read, ``setenv``. Output: the ``CompletedProcess``
+    report directory of the gate's), ``read`` paths it may read, ``setenv``, ``hide`` (``branch_cage.argv``). Output: the ``CompletedProcess``
     with text output.
 
     The one way this gate executes what a member wrote: through
@@ -418,7 +418,7 @@ def run_branch_code(cmd, tree, *, env=None, timeout=1800, write=(), read=(), set
     a refusal, never into an uncaged run."""
     from . import branch_cage, land_base  # every child: thread pools pinned
     return branch_cage.run(list(cmd), worktree=Path(tree), env=land_base.pinned(env), timeout=timeout,
-                           write=list(write), read=list(read), setenv=setenv,
+                           write=list(write), read=list(read), setenv=setenv, hide=hide,
                            wrap=lambda argv: ["nice", "-n", "15", "ionice", "-c3", *argv])
 
 

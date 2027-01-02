@@ -87,6 +87,7 @@ from urllib.parse import urlsplit
 
 from delfin.agent import mcp_credentials
 from delfin.agent.swarm.branch_cage_spread import Spread as _Spread
+from delfin.agent.swarm.branch_cage_spread import _RawInflate, _compressed_start
 
 #: Connections the endpoint forwarder serves at once; one above it is
 #: answered 503 and closed. A branch can open the proxy's socket directly
@@ -238,56 +239,6 @@ def _json_body(types: Sequence[str]) -> bool:
         media.startswith("application/") and media.endswith("+json"))
 
 
-def _compressed_start(data: bytes) -> bool:
-    """Whether ``data`` begins the way a gzip or a zlib stream does: such a
-    body is compressed whatever its ``Content-Encoding`` says, and no scan
-    reads through it."""
-    return data[:2] == b"\x1f\x8b" or (
-        data[:1] == b"\x78" and data[1:2] in (b"\x01", b"\x5e", b"\x9c", b"\xda"))
-
-
-class _RawInflate:
-    """A body read as a raw deflate stream as it arrives -- the compression
-    with no header and no first bytes to know it by -- so that what it
-    inflates to is scanned like the body. Text that is not deflate fails
-    within its first bytes (measured: 4 to 17 on JSON and event-stream
-    text) and is read no further; ``over`` once the inflated size passes
-    ``limit``."""
-
-    _PIECE = 64
-
-    def __init__(self, limit: int) -> None:
-        import zlib
-        self._d = zlib.decompressobj(-15)
-        self.live = True
-        self.over = False
-        self.size = 0
-        self.limit = limit
-
-    def feed(self, data: bytes) -> bytes:
-        import zlib
-        out = []
-        while self.live and data:
-            # In pieces: zlib raises at the first bad byte and drops what
-            # that one call inflated, so one piece is all an error can hide.
-            piece, data = data[:self._PIECE], data[self._PIECE:]
-            try:
-                got = self._d.decompress(piece)
-            except zlib.error:
-                self.live = False
-                break
-            self.size += len(got)
-            out.append(got)
-            if self.size > self.limit:
-                self.over, self.live = True, False
-                break
-            if self._d.eof:
-                # A second stream may follow the first.
-                data = self._d.unused_data + data
-                self._d = zlib.decompressobj(-15)
-        return b"".join(out)
-
-
 class Injection:
     """One target the forwarder answers itself and sends on with a
     credential the caged command never holds.
@@ -309,15 +260,21 @@ class Injection:
     (:class:`_Spread`). On both paths a compressed answer is refused: a
     ``Content-Encoding`` other than identity, a body that starts as gzip
     or zlib does, and a body whose raw-deflate reading holds the value
-    (:class:`_RawInflate`). Values never appear in a ``repr``."""
+    (:class:`_RawInflate`). Values never appear in a ``repr``. ``meter``,
+    when given, hears each relayed exchange once it is done: a dict of
+    ``method``, ``path``, ``status``, the ``request`` body and the relayed
+    ``response`` (its first ``_METER_BYTES``; ``response_bytes`` the whole
+    length); it must not raise."""
 
     __slots__ = ("host", "port", "tls", "header", "value", "routes", "secret", "scan",
-                 "stream", "spellings")
+                 "stream", "spellings", "meter")
 
     def __init__(self, host: str, port: int, *, header: str, value: str,
                  routes: Sequence, secret: str, tls: bool = True,
                  scan: Optional[Callable[[str], str]] = None,
-                 stream: bool = False, spellings: Sequence[str] = ()) -> None:
+                 stream: bool = False, spellings: Sequence[str] = (),
+                 meter: Optional[Callable[[dict], None]] = None) -> None:
+        self.meter = meter
         self.host = str(host).lower()
         self.port = int(port)
         if not 0 < self.port < 65536:
@@ -624,6 +581,7 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
                 return
             sock.sendall(top + (b"" if no_body else f"Content-Length: {len(got)}\r\n".encode())
                          + b"Connection: close\r\n\r\n" + got)
+            _metered(inj, method, path, resp.status, body, [got], len(got))
             return
         if enc != "identity":
             why = (f"the response from {inj.host}:{inj.port} was encoded ({enc[:40]}); "
@@ -645,6 +603,8 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
         # it goes out.
         keep = 8 * len(inj.secret.encode("utf-8", "surrogateescape")) + 64
         held = start = inflated = b""
+        seen: list = []
+        total = 0
         raw = _RawInflate(_MAX_BODY)
         spread = _Spread(inj.spellings)
         while True:
@@ -672,9 +632,13 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
             if send:
                 spread.relayed(send)
                 sock.sendall(b"%x\r\n" % len(send) + send + b"\r\n")
+                total += len(send)
+                if inj.meter is not None and total - len(send) < _METER_BYTES:
+                    seen.append(send)
             if not chunk:
                 break
         sock.sendall(b"0\r\n\r\n")
+        _metered(inj, method, path, resp.status, body, seen, total)
     except (OSError, http.client.HTTPException, ValueError) as exc:
         _answer(sock, 502, f"the request to {inj.host}:{inj.port} failed "
                            f"({type(exc).__name__})")
@@ -684,6 +648,18 @@ def _serve_injected(sock, inj: Injection, data: bytes, connector: Callable,
                 hc.close()
             except Exception:
                 pass
+
+
+#: How much of one relayed response an injection's ``meter`` is handed.
+_METER_BYTES = 8 << 20
+
+
+def _metered(inj: Injection, method: str, path: str, status: int, body: bytes,
+             parts: list, total: int) -> None:
+    """Hand one finished exchange to ``inj.meter`` (see :class:`Injection`)."""
+    if inj.meter is not None:
+        inj.meter({"method": method, "path": path, "status": int(status), "request": body,
+                   "response": b"".join(parts)[:_METER_BYTES], "response_bytes": total})
 
 
 def _endpoint_proxy(url: str, connector: Optional[Callable] = None,
@@ -741,7 +717,7 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None,
             super().__init__(allowed_domains=names,
                              allowed_ports=sorted({int(port), *(p for _, p in extra)}),
                              upload_ask_bytes=0, upload_domains=names,
-                             connector=connector or _public_connect)
+                             connector=connector or _public_connect, on_refusal=self._note)
             self.endpoint = (host.lower(), int(port))
             if self.injected:
                 try:
@@ -1275,7 +1251,7 @@ def masked_paths(homes: Iterable) -> list[str]:
 def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
          read: Iterable = (), network: bool = False, cwd=None,
          env: Optional[Mapping[str, str]] = None, status_fd: int = -1,
-         setenv: Optional[Mapping[str, str]] = None) -> list[str]:
+         setenv: Optional[Mapping[str, str]] = None, hide: Iterable = ()) -> list[str]:
     """The bubblewrap argv that runs ``cmd`` in the cage (see the module).
 
     Input: the command; the member's ``worktree`` (read-write); the cage's
@@ -1288,7 +1264,9 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     entries are bound back read-only where a fresh mount hides them);
     ``status_fd``, a pipe the launcher (``_ANNOUNCE``, the harness
     interpreter under ``-I``) writes ``started`` to and closes right before
-    it becomes the command (see :func:`run`; -1: none). Raises ``CageUnavailable``
+    it becomes the command (see :func:`run`; -1: none); ``hide``, further
+    directories replaced like a home (a fresh tmpfs, only the binds brought
+    back), for trees ``/`` would otherwise show. Raises ``CageUnavailable``
     when a writable directory would re-expose a hidden home (a worktree at
     $HOME), or a path does not exist."""
     exe = _bwrap()
@@ -1297,7 +1275,7 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     cmd = list(cmd)
     if status_fd >= 0:
         cmd = [sys.executable, "-I", "-c", _ANNOUNCE, str(int(status_fd)), *cmd]
-    homes = hidden_homes()
+    homes = hidden_homes() + [h for h in map(_real, hide) if os.path.isdir(h) and h != "/"]
     wt = _real(worktree)
     rw = [wt, _real(home)] + [_real(p) for p in write]
     for p in rw:
@@ -1359,7 +1337,10 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
             f = os.path.join("/run/systemd/resolve", name)
             if os.path.isfile(f):
                 args += ["--ro-bind", f, f]
-    for h in homes:
+    # One fresh mount per outermost tree: a home inside a hidden tree is
+    # already behind that tree's mount, and a second mount on it fails.
+    tops = [h for h in homes if not any(o != h and _under(h, o) for o in homes)]
+    for h in tops:
         if not _under(h, "/tmp"):
             args += ["--tmpfs", h]
         else:
@@ -1386,7 +1367,7 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
             args += ["--tmpfs", m]
         elif os.path.isfile(m):
             args += ["--ro-bind", "/dev/null", m]
-    for h in homes:
+    for h in tops:
         if not _under(h, "/tmp"):
             args += ["--remount-ro", h]
     for var in _OUTER_ONLY_ENV:
@@ -1425,7 +1406,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
         timeout: Optional[float] = None,
         wrap: Optional[Callable[[list], list]] = None,
         outer_env: Optional[Mapping[str, str]] = None,
-        setenv: Optional[Mapping[str, str]] = None) -> subprocess.CompletedProcess:
+        setenv: Optional[Mapping[str, str]] = None, hide: Iterable = (),
+        notes: Optional[list] = None) -> subprocess.CompletedProcess:
     """Run branch code ``cmd`` in the cage; the harness's only way to do so.
 
     Input: ``cmd`` an argv list; ``worktree`` the member's tree; ``write``
@@ -1441,7 +1423,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
     forwarder's CA, ``SSL_CERT_FILE``, and nothing else); ``network`` to share the host's network instead (never
     together with ``endpoint``); ``wrap`` a function that puts an outer
     wrapper around the finished argv (a ``systemd-run --scope``), whose
-    own variables ``outer_env`` reach only it. Output: the
+    own variables ``outer_env`` reach only it; ``hide`` see :func:`argv`;
+    ``notes`` a list the forwarder's refusal reasons are added to. Output: the
     ``CompletedProcess`` with text output, as
     ``subprocess.run(capture_output=True, text=True)`` gives it; raises
     ``subprocess.TimeoutExpired`` after ending the whole group.
@@ -1513,7 +1496,7 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                                       "adds for it; the code was not run")
         cage = argv(cmd, worktree=worktree, home=home, write=write, read=read,
                     network=network, cwd=cwd, env=full_env, status_fd=announce,
-                    setenv=setenv)
+                    setenv=setenv, hide=hide)
         full = list(wrap(cage)) if wrap is not None else cage
         popen_env = dict(full_env)
         for k in _OUTER_ONLY_ENV:
@@ -1541,6 +1524,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                 except OSError:
                     pass
         if proxy is not None:
+            if notes is not None:
+                notes.extend(proxy.notes)
             proxy.close()
         if made:
             remove_tree(made)

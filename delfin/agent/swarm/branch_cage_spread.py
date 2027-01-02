@@ -3,7 +3,9 @@
 Split out of :mod:`delfin.agent.swarm.branch_cage` (its module budget) and
 used there alone, as ``branch_cage._Spread``: a response that carries an
 injected credential back is not relayed, and this finds a value spread
-with separators across the relayed stream.
+with separators across the relayed stream. The forwarder's two readings of
+a compressed body (``_compressed_start``, ``_RawInflate``) moved here from
+the same module for the same budget, unchanged.
 """
 from __future__ import annotations
 
@@ -81,3 +83,53 @@ class Spread:
         text, self._rest = self._text(sent, False)
         stripped, self._escape = self._strip(text, self._escape)
         self._tail = (self._tail + stripped.lower())[-self._width:]
+
+
+def _compressed_start(data: bytes) -> bool:
+    """Whether ``data`` begins the way a gzip or a zlib stream does: such a
+    body is compressed whatever its ``Content-Encoding`` says, and no scan
+    reads through it."""
+    return data[:2] == b"\x1f\x8b" or (
+        data[:1] == b"\x78" and data[1:2] in (b"\x01", b"\x5e", b"\x9c", b"\xda"))
+
+
+class _RawInflate:
+    """A body read as a raw deflate stream as it arrives -- the compression
+    with no header and no first bytes to know it by -- so that what it
+    inflates to is scanned like the body. Text that is not deflate fails
+    within its first bytes (measured: 4 to 17 on JSON and event-stream
+    text) and is read no further; ``over`` once the inflated size passes
+    ``limit``."""
+
+    _PIECE = 64
+
+    def __init__(self, limit: int) -> None:
+        import zlib
+        self._d = zlib.decompressobj(-15)
+        self.live = True
+        self.over = False
+        self.size = 0
+        self.limit = limit
+
+    def feed(self, data: bytes) -> bytes:
+        import zlib
+        out = []
+        while self.live and data:
+            # In pieces: zlib raises at the first bad byte and drops what
+            # that one call inflated, so one piece is all an error can hide.
+            piece, data = data[:self._PIECE], data[self._PIECE:]
+            try:
+                got = self._d.decompress(piece)
+            except zlib.error:
+                self.live = False
+                break
+            self.size += len(got)
+            out.append(got)
+            if self.size > self.limit:
+                self.over, self.live = True, False
+                break
+            if self._d.eof:
+                # A second stream may follow the first.
+                data = self._d.unused_data + data
+                self._d = zlib.decompressobj(-15)
+        return b"".join(out)
