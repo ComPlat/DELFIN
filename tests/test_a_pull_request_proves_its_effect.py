@@ -161,7 +161,6 @@ def test_a_named_test_that_imports_the_changed_module_is_the_mention(repo):
     {"README.md": "text\n"},
     {"tests/test_new.py": "def test_x():\n    assert True\n",
      "tests/fixtures/data.json": "{}\n"},
-    {"delfin/agent/tests/test_inner.py": "def test_y():\n    assert True\n"},
 ])
 def test_documentation_and_test_only_changes_are_exempt(repo, files):
     root, _base, head = repo
@@ -174,10 +173,13 @@ def test_documentation_and_test_only_changes_are_exempt(repo, files):
     {"delfin/agent/test_runner.py": "def run_all():\n    return 1\n"},
     {"delfin/agent/pack/skills/pr.md": "Run the helper, then open the PR.\n"},
     {"delfin/agent/prompts/system.rst": "You are careful.\n"},
+    {"delfin/agent/tests/test_inner.py": "def test_y():\n    assert True\n"},
+    {"delfin/agent/tests/conftest.py": "import pytest\n"},
 ])
 def test_product_code_that_looks_like_a_test_or_a_document_is_charged(repo, files):
-    """A ``test_*.py`` outside a test directory is a product module, and
-    Markdown under ``delfin/`` is a skill or a prompt."""
+    """Everything under ``delfin/`` is charged: a ``test_*.py`` there is a
+    product module, Markdown a skill or a prompt, and a ``tests`` directory
+    ships with the product."""
     root, _base, head = repo
     new = _commit(root, files, "product")
     failures, _info = poe.findings(root, head, new, "no section at all")

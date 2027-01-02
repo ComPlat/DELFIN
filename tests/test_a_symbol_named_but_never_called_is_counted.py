@@ -253,6 +253,35 @@ def test_a_listed_symbol_passes_and_a_stale_row_fails(tmp_path):
     assert out.returncode == 1 and "called again or gone" in out.stdout
 
 
+def test_a_new_dead_function_with_a_reasoned_row_still_fails(tmp_path, monkeypatch):
+    """The bypass the row count closes: a ledger already at its limit, one
+    more dead function and one more row with a reason. Count and rows agree,
+    and the check fails on the number of rows.
+
+    The fixture ledger is filled to the product's own limit with rows for
+    real dead functions of the fixture tree, so nothing is patched."""
+    from delfin.agent import ci_proof_of_effect
+
+    limit = ci_proof_of_effect._UNCALLED_MAX_ROWS
+    dead = "".join(f"def idle_{i:03d}():\n    return {i}\n\n" for i in range(limit))
+    rows = "".join(f"# recorded before the rule\nfunction\t"
+                   f"delfin/agent/feature.py::idle_{i:03d}\n" for i in range(limit))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    at_limit = _population(tmp_path / "a", dead)
+    (at_limit / "tests/fixtures/uncalled_symbols.txt").write_text(rows)
+    control = _script(at_limit)
+    assert control.returncode == 0, control.stdout + control.stderr
+    one_more = _population(tmp_path / "b", dead + PLANTED)
+    (one_more / "tests/fixtures/uncalled_symbols.txt").write_text(
+        rows + "# reached in a way the scan cannot read, says the author\n"
+        "function\tdelfin/agent/feature.py::render_preview\n")
+    out = _script(one_more)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert f"holds {limit + 1} rows and may hold {limit}" in out.stdout
+    assert "newly" not in out.stdout and "called again" not in out.stdout
+
+
 def test_a_row_without_its_reason_is_refused_not_accepted(tmp_path):
     tree = _population(tmp_path, PLANTED)
     (tree / "tests/fixtures/uncalled_symbols.txt").write_text(

@@ -591,7 +591,8 @@ def uncalled_report(root: "Path | str") -> "tuple[int, list[str]]":
     terminal client); this is its one text, read by ``delfin-agent metrics
     report`` and by the pull-request check ``.github/ci/effect_check.py``.
     Returns ``(code, lines)``: 0 clean, 1 a symbol its ledger does not hold,
-    or a stale ledger row (the count must equal the ledger's rows), 2 a root
+    a stale ledger row (the count must equal the ledger's rows) or a
+    ledger with more rows than ``ci_proof_of_effect._UNCALLED_MAX_ROWS``, 2 a root
     that was not measured or a ledger row without its reason.
     """
     from . import commit_metrics
@@ -616,6 +617,13 @@ def uncalled_report(root: "Path | str") -> "tuple[int, list[str]]":
                      "again or gone: remove the row")
     lines.append(f"dead-code backlog (named, never called): {row['uncalled']} "
                  f"of {row['symbols_defined']} symbols, {row['ceiling']} ledger rows")
+    from .ci_proof_of_effect import _UNCALLED_MAX_ROWS
+    if row["ceiling"] > _UNCALLED_MAX_ROWS:
+        lines.append(
+            f"FAIL: {ledger} holds {row['ceiling']} rows and may hold "
+            f"{_UNCALLED_MAX_ROWS}: a row was added. Wire or delete the "
+            "symbol instead; a row that must stay needs _UNCALLED_MAX_ROWS in "
+            "delfin/agent/ci_proof_of_effect.py raised, with the reason")
     failed = len(lines) > 1
     lines.append("dead-code check: " + (
         "findings" if failed else "no new symbol without a caller"))

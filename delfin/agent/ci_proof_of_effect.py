@@ -58,6 +58,14 @@ FIELDS = (
 #: final review). 0 enforces on every one; a run without a number is enforced.
 ENFORCED_FROM_PR = 1840
 GIT_TIMEOUT_S = 120
+#: How many rows the uncalled ledger (tests/fixtures/uncalled_symbols.txt,
+#: ``commit_metrics.uncalled``) may hold: 79 on 2027-01-02. A new dead symbol
+#: with a reasoned row is one row more and fails the pull-request check
+#: until this number is raised. It lives here, not beside the scan, because
+#: this module is a gate file a member branch cannot change. Lower it with
+#: every row that leaves; raise it only with the reason written here, as a
+#: module's size budget is raised.
+_UNCALLED_MAX_ROWS = 79
 _FIELD_LINE = re.compile(r"^\s*(?:[-*+]\s*)?\**\s*([A-Za-z/ ]+?)\s*\**\s*:\**\s*(.*)$")
 _PLACEHOLDER = re.compile(r"^[\s`*_<>.\-]*(?:n/?a|none|todo|tbd|\.\.\.|<[^>]*>)?[\s`*_<>.\-]*$",
                           re.I)
@@ -83,11 +91,14 @@ def is_test_path(path: str) -> bool:
 
 def is_exempt_path(path: str) -> bool:
     """True for a file whose change needs no proof of effect: a test or a
-    fixture (:func:`is_test_path`) and documentation -- ``docs/``, and
-    ``*.md``/``*.rst`` outside ``delfin/``. Markdown under ``delfin/`` is a
-    skill or a prompt: product behaviour, not documentation."""
+    fixture (:func:`is_test_path`) and documentation -- ``docs/``,
+    ``*.md``/``*.rst`` -- in both cases OUTSIDE ``delfin/``. Everything under
+    ``delfin/`` is charged: Markdown there is a skill or a prompt, and a
+    ``tests`` directory there ships with the product."""
+    if path.startswith("delfin/"):
+        return False
     return (is_test_path(path) or path.startswith("docs/")
-            or (path.endswith(_DOC_SUFFIXES) and not path.startswith("delfin/")))
+            or path.endswith(_DOC_SUFFIXES))
 
 
 def section_text(body: str) -> str | None:

@@ -400,10 +400,17 @@ def test_the_uncalled_list_holds_no_symbol_that_is_called_again(uncalled_row):
 def test_the_uncalled_count_only_goes_down(uncalled_row):
     """79 on 2027-01-02: 24 functions, 2 classes, 21 methods, 23 modules and
     9 exports of the terminal client. The ledger's row count is the ceiling
-    and the count must EQUAL it; this number is how many rows the ledger may
-    hold. Paid down, not raised: lower it with every row that leaves."""
-    assert uncalled_row["ceiling"] <= 79, (
-        f"the uncalled ledger holds {uncalled_row['ceiling']} rows, against 79")
+    and the count must EQUAL it; ``ci_proof_of_effect._UNCALLED_MAX_ROWS`` is
+    how many rows the ledger may hold, and the pull-request check fails on
+    one more. Paid down, not raised: lower it with every row that leaves."""
+    from delfin.agent import ci_proof_of_effect
+
+    most = ci_proof_of_effect._UNCALLED_MAX_ROWS
+    assert most <= 79, (
+        f"_UNCALLED_MAX_ROWS is {most}: it was 79 on 2027-01-02 and is "
+        "lowered, not raised")
+    assert uncalled_row["ceiling"] <= most, (
+        f"the uncalled ledger holds {uncalled_row['ceiling']} rows, against {most}")
     assert uncalled_row["uncalled"] == uncalled_row["ceiling"], (
         f"{uncalled_row['uncalled']} symbols nothing calls, and "
         f"{uncalled_row['ceiling']} ledger rows: they must be the same")

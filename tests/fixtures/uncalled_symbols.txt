@@ -17,9 +17,11 @@
 # to use it and show the run, or delete it. A symbol reached in a way the
 # scan cannot read (a name built at run time, a file run by path) gets a row
 # saying how it is reached -- a deliberate act, in the pull request that adds
-# the symbol, together with the number in commit_metrics._UNCALLED_CEILING. A
-# row whose symbol is called again or gone must be removed, and the number
-# lowered: the count must equal it.
+# the symbol. The list may hold at most ci_proof_of_effect._UNCALLED_MAX_ROWS
+# rows: one more row fails the check until that number is raised, with the
+# reason, in a gate file a member branch cannot change. A row whose symbol is
+# called again or gone must be removed (the count must equal the rows), and
+# the number lowered with it.
 #
 # EVERY row has its reason in the '#' line directly above it; the reader
 # refuses a row without one. The reasons below were measured 2027-01-02 on
