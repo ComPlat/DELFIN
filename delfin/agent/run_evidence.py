@@ -15,6 +15,7 @@ orca_recovery.py:485), so a walltime kill is distinguishable.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,12 @@ from delfin.config import parse_control_text
 
 ORCA_TERMINATED_NORMALLY = "ORCA TERMINATED NORMALLY"
 XTB_TERMINATED_NORMALLY = "normal termination of xtb"
+#: CREST's own end-of-run line, the last line of a run that ended by
+#: itself (CREST 2.x and 3.x; tests/fixtures/crest_real holds a real
+#: CREST 3.0.2 output that ends with it). Across the 59 CREST 3.0.2 runs of
+#: an organic measurement it was the last line of all 28 normally ended
+#: outputs and absent from all 31 killed or still running ones.
+CREST_TERMINATED_NORMALLY = "CREST terminated normally."
 
 #: xtb's end-of-run lines, each matched as a whole line. A plain substring
 #: test is wrong: "abnormal termination of xtb" contains the normal phrase.
@@ -31,6 +38,13 @@ XTB_NORMAL_END = re.compile(
     r"^\s*" + re.escape(XTB_TERMINATED_NORMALLY) + r"\s*$", re.M)
 XTB_ABNORMAL_END = re.compile(
     r"^\s*ab" + re.escape(XTB_TERMINATED_NORMALLY) + r"\s*$", re.M)
+#: CREST's end-of-run line, whole line. CREST runs xTB underneath, so its
+#: log also carries xtb's own termination lines; only CREST's own line says
+#: the CREST search itself finished. The optional trailing period keeps the
+#: documented "CREST terminated normally." spelling and the bare form
+#: matched, both as whole lines.
+CREST_NORMAL_END = re.compile(
+    r"^\s*" + re.escape(CREST_TERMINATED_NORMALLY.rstrip(".")) + r"\.?\s*$", re.M)
 
 
 def xtb_log_ended_normally(text: str) -> bool:
@@ -38,6 +52,52 @@ def xtb_log_ended_normally(text: str) -> bool:
     abnormal termination anywhere."""
     return (XTB_NORMAL_END.search(text) is not None
             and "abnormal termination" not in text)
+
+
+def crest_log_ended_normally(text: str) -> bool:
+    """True when a CREST log carries its normal-termination line, matched
+    as a whole line (#1682's rule: a substring test would also match an
+    abnormal end that mentions the normal phrase). A truncated or killed
+    CREST.out lacks it, and an xtb line inside the log does not stand in
+    for it."""
+    return CREST_NORMAL_END.search(text) is not None
+
+
+#: How many trailing bytes of a CREST output :func:`crest_terminated_normally`
+#: reads. The termination line is the last line of a normal run, and the
+#: output of a long search runs to megabytes, so the file is never read
+#: whole. A marker earlier than this window is not accepted (the caller
+#: runs the stage again: the safe side).
+CREST_TAIL_BYTES = 64 * 1024
+
+
+def crest_terminated_normally(out_path) -> bool:
+    """True when the last :data:`CREST_TAIL_BYTES` of a CREST output hold
+    CREST's own whole-line normal-termination statement
+    (:data:`CREST_TERMINATED_NORMALLY`).
+
+    The one reader of that line: the recalc skip and the recalc guard in
+    xtb_crest, the CREST adapter and the tadf_xtb CREST stage all ask it.
+    CREST writes crest_best.xyz while the search runs, so a killed run
+    leaves a result file but not this line. Fail-closed: a missing or
+    unreadable output has no termination line. When the window starts
+    inside a line, that partial line is dropped, so a fragment of a longer
+    line is never taken for the marker.
+    """
+    try:
+        with Path(out_path).open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            start = max(0, size - CREST_TAIL_BYTES)
+            # From one byte before the window: the first newline then ends
+            # either that byte or the partial line the window starts in.
+            handle.seek(start - 1 if start > 0 else 0)
+            tail = handle.read()
+    except OSError:
+        return False
+    if start > 0:
+        tail = tail.partition(b"\n")[2]
+    return crest_log_ended_normally(tail.decode("utf-8", errors="replace"))
+
 
 #: ORCA's own statement of how long it ran, read the same way
 #: delfin/reporting/delfin_collector.py:211 reads it. An engine that

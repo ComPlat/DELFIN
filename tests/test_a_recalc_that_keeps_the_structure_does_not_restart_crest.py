@@ -108,7 +108,7 @@ def test_set_aside_never_overwrites_an_earlier_set(tmp_path):
     work = tmp_path
     (work / "crest_best_aborted_1.xyz").write_text("first", encoding="utf-8")
     (work / "crest_best.xyz").write_text("second", encoding="utf-8")
-    moved = xtb_crest._set_aside_unfinished_crest(work)
+    moved = xtb_crest.set_aside_unfinished_crest(work)
     assert [p.name for p in moved] == ["crest_best_aborted_2.xyz"]
     assert (work / "crest_best_aborted_1.xyz").read_text(encoding="utf-8") == "first"
     assert (work / "crest_best_aborted_2.xyz").read_text(encoding="utf-8") == "second"
