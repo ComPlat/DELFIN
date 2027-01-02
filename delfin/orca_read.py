@@ -69,10 +69,10 @@ SHADOW_TOL = 1e-6
 #: Geometry shadow-check tolerance, Angstrom (see _geometries_agree).
 GEOMETRY_SHADOW_TOL = 1e-6
 
-#: Minimum ORCA version OPI supports (its own contract).
-_MIN_ORCA_VERSION = (6, 1, 1)
+#: Minimum ORCA version whose output DELFIN hands to OPI (OPI 2's own
+#: contract; OPI 3 asks for ORCA 7 and is told to skip its check).
+from delfin.opi_compat import MIN_ORCA_VERSION as _MIN_ORCA_VERSION  # noqa: E402
 
-_VERSION_RE = re.compile(r"Program\s+Version\s+(\d+)\.(\d+)(?:\.(\d+))?")
 
 
 class Quantity(Enum):
@@ -160,11 +160,11 @@ def _opi_importable() -> bool:
 
 
 def _out_header_version(text: str) -> Optional[tuple]:
-    """ORCA version from the .out header, e.g. (6, 1, 1); None if absent."""
-    m = _VERSION_RE.search(text)
-    if not m:
-        return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+    """ORCA version from the .out header, e.g. (6, 1, 1); None if absent
+    (read by :func:`delfin.orca_knowledge.versions.banner_version`)."""
+    from delfin.orca_knowledge.versions import banner_version
+
+    return banner_version(text)
 
 
 def _version_at_least(version: Optional[tuple], minimum: tuple) -> bool:
@@ -270,11 +270,11 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
     why ``read_gbw_json=False`` removes nothing the property half asks for.
     Measured 2026-11-26.
     """
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     result: dict = {}
     try:
-        out = Output(base_name, working_dir=work_dir, version_check=False)
+        out = output_reader(base_name, work_dir)
         out.parse(read_gbw_json=False)
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -291,11 +291,9 @@ def _opi_values(work_dir: Path, base_name: str) -> dict:
     result["charge"] = get("get_charge", int)
     result["mult"] = get("get_mult", int)
 
-    try:
-        s2 = out.get_s2()
-    except Exception:
-        s2 = None
-    result["s2"] = s2
+    from delfin.opi_compat import s2
+
+    result["s2"] = s2(out)
 
     result["geometry"] = None
     try:
@@ -488,7 +486,18 @@ _GEOMETRY_DONE_PATTERNS = (
     "OPTIMIZATION RUN DONE",
     "THE OPTIMIZATION HAS CONVERGED",
 )
+#: The done patterns that ARE a convergence verdict. ``OPTIMIZATION RUN
+#: DONE`` marks that a pass ended, not what it achieved (manual 6.1.1,
+#: 4.1.12; measured by delfin.reporting.delfin_collector), so an explicit
+#: negative outranks it wherever the two sit in the text.
+_GEOMETRY_DONE_VERDICTS = ("THE OPTIMIZATION HAS CONVERGED",)
 _GEOMETRY_FAILED_PATTERNS = (
+    # Case-folded comparison (see _geometry_converged_text), so these
+    # upper-case phrases also match ORCA's mixed-case warning
+    # "The optimization did not converge but reached the maximum number
+    # of optimization cycles." -- the manual's verdict for a run stopped
+    # at the cycle limit (6.1.1, 4.1.12), which prints INSTEAD of the
+    # converged banner. One list, used by every reader that imports it.
     "OPTIMIZATION DID NOT CONVERGE",
     "FAILED TO CONVERGE THE GEOMETRY OPTIMIZATION",
 )
@@ -496,11 +505,34 @@ _GEOMETRY_FAILED_PATTERNS = (
 
 def _geometry_converged_text(text: str) -> Optional[bool]:
     """Optimization convergence from a bounded tail (delfin.api
-    parse_orca_output semantics: True/False markers, None when absent)."""
-    if any(p in text for p in _GEOMETRY_DONE_PATTERNS):
+    parse_orca_output semantics: True/False markers, None when absent).
+
+    Case-folded: the cycle-limit warning (manual 6.1.1, 4.1.12) is mixed
+    case, and an optimisation stopped at the cycle limit must read as not
+    converged however ORCA spells it.
+
+    The optimiser's verdicts follow the rule delfin.reporting
+    .delfin_collector measures and documents: an explicit negative
+    outranks the phase marker ``OPTIMIZATION RUN DONE`` wherever the two
+    sit (that marker says a pass ended, not what it achieved), and
+    between the two explicit kinds the LAST one decides, because a
+    restarted optimisation prints one verdict per pass. With no explicit
+    verdict but the phase marker present the run is treated as converged
+    -- the behaviour delfin.api and every prior reader had.
+    """
+    up = text.upper()
+
+    def _last(patterns) -> int:
+        return max((up.rfind(p.upper()) for p in patterns), default=-1)
+
+    failed = _last(_GEOMETRY_FAILED_PATTERNS)
+    converged = _last(_GEOMETRY_DONE_VERDICTS)
+    if failed >= 0:
+        return converged > failed
+    if converged >= 0:
         return True
-    if any(p in text for p in _GEOMETRY_FAILED_PATTERNS):
-        return False
+    if _last(_GEOMETRY_DONE_PATTERNS) >= 0:
+        return True   # phase marker only: the established reading
     return None
 
 
@@ -555,8 +587,11 @@ def _final_geometry_text(out_path: Path) -> Optional[list]:
     return atoms
 
 
+#: Anchored at the line start: a comment or prose that quotes the
+#: spelling (``# * xyz 0 1``) is not the header.
 _COORD_HEADER_RE = re.compile(
-    r"\*\s*(?:xyz|xyzfile)\b\s+(-?\d+)\s+(\d+)", re.IGNORECASE)
+    r"^[ \t]*\*[ \t]*(?:xyz|xyzfile)\b[ \t]+(-?\d+)[ \t]+(\d+)\b",
+    re.IGNORECASE | re.MULTILINE)
 
 
 def coord_header_text(text: str):
@@ -832,10 +867,17 @@ def _geometries_agree(text_geom, opi_geom) -> bool:
 
 
 def _opi_s2_deviation(s2) -> Optional[float]:
-    """OPI's (expected, ideal) tuple as DELFIN's deviation value."""
+    """OPI's (expected, ideal) tuple as DELFIN's deviation value.
+
+    ``_opi_values`` reads it through :func:`delfin.opi_compat.s2`, which
+    answers ``None`` for a restricted run or an unknown value on both OPI
+    versions; a pair with a missing component also reads as no deviation.
+    """
     if not s2:
         return None
     expected, ideal = s2
+    if expected is None or ideal is None:
+        return None
     return float(expected) - float(ideal)
 
 

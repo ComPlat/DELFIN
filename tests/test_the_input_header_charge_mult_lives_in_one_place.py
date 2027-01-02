@@ -66,6 +66,18 @@ def test_coord_header_text_reads_every_spelling(header, expected):
     assert orca_read.coord_header_text(_inp(header)) == expected
 
 
+def test_a_commented_or_quoted_header_is_not_the_header():
+    """Only a line that STARTS with ``*`` is the geometry header.
+
+    A comment ``# * xyz 0 1`` or prose that mentions the spelling carries
+    no charge: the header below it does. Unanchored, the first match won.
+    """
+    text = ("! PBE0 def2-SVP\n# was: * xyz 0 1\n"
+            "%base \"run * xyz 0 1\"\n* xyz 2 3\nC 0 0 0\n*\n")
+    assert orca_read.coord_header_text(text) == (2, 3)
+    assert orca_read.coord_header_text("# * xyz 0 1\n") is None
+
+
 def test_coord_header_returns_none_without_a_two_number_header(tmp_path):
     p = tmp_path / "input.inp"
     p.write_text(MISSING, encoding="utf-8")
