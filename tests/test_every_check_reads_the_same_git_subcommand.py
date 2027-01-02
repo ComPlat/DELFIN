@@ -34,7 +34,7 @@ LINES = [
     ("--shallow-file x switch main", "switch"),
     ("--super-prefix sub/ switch main", "switch"),
     ("-C d --no-pager switch main", "switch"),
-    ("-P --literal-pathspecs -c a=b --git-dir=.git --work-tree=. switch main",
+    ("-P --no-literal-pathspecs -c a=b --git-dir=.git --work-tree=. switch main",
      "switch"),
     ("--namespace ns --git-dir .git --work-tree . switch main", "switch"),
     ("--exec-path=/x switch main", "switch"),
@@ -45,7 +45,27 @@ LINES = [
     # `git --help switch` is `git help switch`.
     ("--help switch main", "help"),
     ("-v switch main", "version"),
+    # Reads, for the two allow-lists (plan mode, Bypass reads).
+    ("log", "log"),
+    ("--no-pager log", "log"),
+    ("-P --no-optional-locks log", "log"),
+    ("-C d log", "log"),
+    ("-C --no-pager log", "log"),       # -C takes `--no-pager` as its dir
+    ("-c core.pager=X log", "log"),
+    ("--config-env core.pager=X log", "log"),
+    ("--no-pager --attr-source HEAD log", "log"),
+    ("--exec-path x log", ""),
+    ("--help log", "help"),
 ]
+
+#: The read lines each allow-list admits, by its own rule: plan mode takes
+#: `--no-pager` and `-C dir` only, the Bypass reader `--no-pager`, `-P` and
+#: `--no-optional-locks` only. Every other line is refused by both.
+ADMITS = {
+    "plan_readonly": {"log", "--no-pager log", "-C d log",
+                      "-C --no-pager log"},
+    "bypass_scope": {"log", "--no-pager log", "-P --no-optional-locks log"},
+}
 
 _IDS = [line for line, _ in LINES]
 
@@ -55,9 +75,14 @@ def _shell_words(rest):
     return _git_subcommand(rest)
 
 
-def _patch_targets(rest):
-    from delfin.agent.patch_targets import _git_subcommand
-    return _git_subcommand(rest)
+def _plan_readonly(rest):
+    from delfin.agent.plan_readonly import _plan_segment_read_only
+    return "log" if _plan_segment_read_only(["git"] + rest) else "(refused)"
+
+
+def _bypass_scope(rest):
+    from delfin.agent.bypass_scope import _reader_args_ok
+    return "log" if _reader_args_ok("git", rest) else "(refused)"
 
 
 def _reversibility(rest):
@@ -83,9 +108,13 @@ def _api_client(rest):
     return _git_subcommand(rest)
 
 
-def _expected_for(site, sub):
+def _expected_for(site, line, sub):
     """What *site* answers when git runs *sub*: the two guards answer only
-    for the verbs they read."""
+    for the verbs they read, the two allow-lists only for a read they
+    admit (:data:`ADMITS`)."""
+    if site in (_plan_readonly, _bypass_scope):
+        admitted = line in ADMITS[site.__name__.lstrip("_")]
+        return sub if admitted and sub == "log" else "(refused)"
     if site is _held_git:
         from delfin.agent.held_git import _VERBS
         return sub if sub in _VERBS else "(not a verb it reads)"
@@ -94,15 +123,15 @@ def _expected_for(site, sub):
     return sub
 
 
-SITES = [_shell_words, _patch_targets, _reversibility, _held_git,
-         _shared_checkout]
+SITES = [_shell_words, _reversibility, _held_git, _shared_checkout,
+         _plan_readonly, _bypass_scope]
 
 
 @pytest.mark.parametrize("site", SITES, ids=lambda f: f.__name__.lstrip("_"))
 @pytest.mark.parametrize("line,sub", LINES, ids=_IDS)
 def test_every_reader_names_the_subcommand_git_runs(site, line, sub):
     rest = line.split()
-    assert site(rest) == _expected_for(site, sub), line
+    assert site(rest) == _expected_for(site, line, sub), line
 
 
 @pytest.mark.parametrize("line,sub", LINES, ids=_IDS)
@@ -120,6 +149,16 @@ def test_the_protected_client_reads_the_same_subcommand():
     assert not wrong, wrong
 
 
+def test_the_reflog_guard_reads_help_as_the_help_command():
+    """``git --help reflog expire ...`` runs ``git help reflog``: nothing
+    to refuse. The guard reads ``--help`` as the ``help`` command, as git
+    does, and still refuses the real call."""
+    from delfin.agent.reversibility import git_history_refusal
+    assert git_history_refusal(
+        "git --help reflog expire --expire=now --all") == ""
+    assert git_history_refusal("git reflog expire --expire=now --all")
+
+
 def test_a_moved_work_tree_is_seen_past_every_option():
     """``patch_targets._git_tree`` reads ``-C`` and ``--work-tree`` among
     the same options: an option it did not know ended its walk early and
@@ -134,8 +173,8 @@ def test_a_moved_work_tree_is_seen_past_every_option():
 
 
 #: Modules that still spell the option list themselves: the regular
-#: expression grammar of the deny list (to read LONG_VALUE_NAMES once the
-#: open grammar change lands) and the protected client (patch pending).
+#: expression grammar of the deny list (to read the table once the open
+#: grammar change lands) and the protected client (patch pending).
 _NOT_YET = {"delfin/agent/shell_deny.py", "delfin/agent/swarm/policy.py",
             "delfin/agent/api_client.py",
             "delfin/agent/git_global_options.py"}

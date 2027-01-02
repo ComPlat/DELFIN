@@ -5,9 +5,10 @@ Every check that asks "which subcommand does this git call run" walks past
 these words first. Before this module each check walked them with its own
 list, and the lists differed (measured 2027-01-02 on main 93d247963):
 ``git --config-env core.pager=X switch main`` read as the subcommand
-``core.pager=X`` in four of them, ``git --attr-source HEAD switch main`` as
-``HEAD`` in all of them, and a branch switch hidden that way was not seen by
-the shared-checkout guard or the held-path guard.
+``core.pager=X`` in the shell-word parser, the shared-checkout guard and the
+client's own copy; ``git --attr-source HEAD switch main`` read as ``HEAD`` in
+those three and in the reflog and held-path guards, so a branch switch
+hidden that way was not seen by the shared-checkout or the held-path guard.
 
 The table is git's own (``git help git``, OPTIONS, git 2.43; the parser is
 ``handle_options`` in git's ``git.c``), plus ``--shallow-file``, which that
@@ -15,9 +16,11 @@ parser reads without documenting it, and ``--super-prefix``, which git 2.40
 dropped and older ones still read. Measured against git 2.43:
 
 * ``-C``, ``-c``, ``--shallow-file`` take the NEXT word only; ``-Cdir``,
-  ``-cname=value`` and ``--shallow-file=x`` are "unknown option". The reader
-  still takes ``-cname=value`` as a configuration, so a check that refuses a
-  configuration key refuses that spelling too.
+  ``-cname=value`` and ``--shallow-file=x`` are "unknown option" and git
+  runs nothing. The reader is stricter than git there: it takes
+  ``-cname=value`` as a configuration (a check that refuses a configuration
+  key refuses that spelling too) and ``--shallow-file=x`` as the option with
+  its value, and reads on to the subcommand.
 * ``--git-dir``, ``--work-tree``, ``--namespace``, ``--config-env``,
   ``--attr-source`` (and ``--super-prefix``) take the next word or an
   attached ``=value``. The value may start with ``-``: git takes the next
@@ -29,12 +32,16 @@ dropped and older ones still read. Measured against git 2.43:
 * ``--help``/``-h`` and ``--version``/``-v`` end the options and become the
   ``help`` and ``version`` commands (``git --help stash`` is ``git help
   stash``).
-* Every other word that starts with ``-`` is one word: a flag
-  (:data:`FLAGS`) or an option git refuses.
+* Every other word that starts with ``-`` is one word: one of git's flags
+  (``-p``/``--paginate``, ``-P``/``--no-pager``, ``--bare``,
+  ``--no-replace-objects``, ``--literal-pathspecs``,
+  ``--no-literal-pathspecs``, ``--glob-pathspecs``, ``--noglob-pathspecs``,
+  ``--icase-pathspecs``, ``--no-optional-locks``; ``--no-lazy-fetch`` and
+  ``--no-advice`` in later gits) or an option git refuses.
 
-A leaf (``typing`` only): the word reader in ``shell_words`` and the
-regular-expression grammar of the deny list (``shell_deny``) can both read
-:data:`LONG_VALUE_NAMES` without loading anything else.
+A leaf (``typing`` only), so the regular-expression grammar of the deny
+list (``shell_deny``) can read the same table without loading anything
+else.
 """
 
 from __future__ import annotations
@@ -52,10 +59,6 @@ VALUE_OPTIONS = frozenset({
 ATTACHED_VALUE_OPTIONS = frozenset(
     {o for o in VALUE_OPTIONS if o.startswith("--")} | {"--exec-path"})
 
-#: The long value options without their dashes, for a regular expression
-#: that reads the same words (``shell_deny``'s git grammar).
-LONG_VALUE_NAMES = tuple(sorted(o[2:] for o in ATTACHED_VALUE_OPTIONS))
-
 #: Options after which git runs nothing: it prints and exits.
 EXIT_OPTIONS = frozenset({"--exec-path", "--html-path", "--man-path",
                           "--info-path", "--list-cmds"})
@@ -63,15 +66,6 @@ EXIT_OPTIONS = frozenset({"--exec-path", "--html-path", "--man-path",
 #: Options that end the options and name the command git runs.
 COMMAND_OPTIONS = {"--help": "help", "-h": "help",
                    "--version": "version", "-v": "version"}
-
-#: git's documented flags (no value). Any other dash word is read the same
-#: way: one word.
-FLAGS = frozenset({
-    "-p", "--paginate", "-P", "--no-pager", "--bare", "--no-replace-objects",
-    "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs",
-    "--icase-pathspecs", "--no-optional-locks", "--no-lazy-fetch",
-    "--no-advice",
-})
 
 GitOption = tuple[str, Optional[str]]
 
