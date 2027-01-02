@@ -123,10 +123,21 @@ def account_homes() -> list[str]:
     return out
 
 
-#: Home files a shell command reads for itself and that name no secret: git's
-#: own configuration (the identity a member commits with; a credential lives
-#: in ``.git-credentials`` and a helper, both masked) and its ignore file.
-HOME_READABLE: tuple[str, ...] = (".gitconfig", ".config/git")
+#: The variable the swarm launcher sets for a member's agent process
+#: (``wave._launch``): where it is set, the shell cage's default-deny of the
+#: homes applies (:func:`bwrap_deny`). A command in the cage cannot change
+#: its agent's environment.
+MEMBER_ENV = "DELFIN_SWARM_RUN"
+
+
+def home_readable(homes: Iterable[str]) -> list[str]:
+    """The home files a command of ordinary work reads for itself and that
+    hold no credential: ``unasked_read_kept.CAGE_READABLE`` (shell start-up
+    files and their drop-ins, the configuration of git, pip and conda) under
+    each of ``homes``. What of them a run hides (``~/.delfin``, the waves
+    root's ``ops``) is masked again after the binds (``DELFIN_CAGE_HIDE``)."""
+    from delfin.agent.unasked_read_kept import CAGE_READABLE
+    return [os.path.join(h, rel) for h in homes for rel in CAGE_READABLE]
 
 
 def bind_back(paths: Iterable[str], trees: Iterable[str]) -> list[str]:
@@ -185,21 +196,23 @@ def complement(roots: Iterable[str], keep: Iterable[str],
 
 
 def bwrap_deny(keep: Iterable[str]) -> tuple[list[str], list[str]]:
-    """The default-deny of a bubblewrap cage that binds ``/`` read-only:
-    ``(head, tail)``. ``head`` goes right after the ``/`` bind: a fresh tmpfs
-    over each of :func:`deny_roots` of :func:`account_homes` (one under
-    ``/tmp`` is behind the cage's fresh ``/tmp`` already), then ``keep`` and
-    :data:`HOME_READABLE` bound back read-only (:func:`bind_back`). Every
-    later bind and mask comes after it and holds as before. ``tail`` goes
-    after the last bind: each tmpfs remounted read-only. Raises when a part
-    cannot be read; the caller refuses the command."""
+    """The default-deny of a swarm member's bubblewrap shell cage, which
+    binds ``/`` read-only: ``(head, tail)``; both empty outside a member
+    (:data:`MEMBER_ENV` unset). ``head`` goes right after the ``/`` bind: a
+    fresh tmpfs over each of :func:`deny_roots` of :func:`account_homes`
+    (one under ``/tmp`` is behind the cage's fresh ``/tmp`` already), then
+    ``keep`` and :func:`home_readable` bound back read-only
+    (:func:`bind_back`). Every later bind and mask comes after it and holds
+    as before. ``tail`` goes after the last bind: each tmpfs remounted
+    read-only. Raises when a part cannot be read; the caller refuses the
+    command."""
+    if not str(os.environ.get(MEMBER_ENV) or "").strip():
+        return [], []
     homes = account_homes()
     trees = [t for t in deny_roots(homes) if not _under(t, "/tmp")]
-    keep = [*keep, *(os.path.join(h, rel) for h in homes for rel in HOME_READABLE)]
     head: list[str] = []
     for t in trees:
         head += ["--tmpfs", t]
-    for p in bind_back(keep, trees):
+    for p in bind_back([*keep, *home_readable(homes)], trees):
         head += ["--ro-bind", p, p]
     return head, [a for t in trees for a in ("--remount-ro", t)]
-

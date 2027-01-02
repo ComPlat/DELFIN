@@ -111,6 +111,7 @@ def _member_argv(w, cmd: str, monkeypatch) -> list[str]:
     from delfin.agent import egress_proxy
     from delfin.agent.swarm import launch, wave
     monkeypatch.setattr(egress_proxy, "network_mode", lambda: "none")
+    monkeypatch.setenv("DELFIN_SWARM_RUN", "r1")         # as wave._launch sets it
     monkeypatch.setenv("DELFIN_CAGE_HIDE", launch.cage_hide_env(
         {"id": "a"}, "r1", wave.settings(), w["repo"]))
     perms = A.KitToolPermissions(mode="bypassPermissions", workspace=str(w["own"]))

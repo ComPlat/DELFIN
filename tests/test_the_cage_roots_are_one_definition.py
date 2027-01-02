@@ -99,3 +99,18 @@ def test_the_member_hide_list_masks_the_run_siblings_and_the_data_roots(home, mo
     assert str(waves / "r1" / "a") not in got
     for rel in ("sqc_data", ".sqc", "draft_SQC", "sqc-xc"):
         assert str(home / rel) in got
+
+
+def test_the_shell_cage_default_deny_is_a_members_alone(home, monkeypatch):
+    monkeypatch.delenv(cage_roots.MEMBER_ENV, raising=False)
+    assert cage_roots.bwrap_deny([]) == ([], [])
+    monkeypatch.setenv(cage_roots.MEMBER_ENV, "r1")
+    (home / ".gitconfig").write_text("[user]\n\tname = x\n")
+    head, tail = cage_roots.bwrap_deny([str(home / "sqc_data")])
+    tmpfs = [head[i + 1] for i, a in enumerate(head) if a == "--tmpfs"]
+    bound = [head[i + 1] for i, a in enumerate(head) if a == "--ro-bind"]
+    assert tmpfs == [t for t in cage_roots.deny_roots(cage_roots.account_homes())
+                     if not t.startswith("/tmp/")]
+    assert ["--remount-ro", tmpfs[0]] == tail[:2]
+    if not str(home).startswith("/tmp/"):
+        assert str(home / ".gitconfig") in bound and str(home / "sqc_data") in bound
