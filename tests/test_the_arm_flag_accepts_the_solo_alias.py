@@ -46,8 +46,7 @@ def test_the_arm_flag_accepts_the_solo_alias():
 def test_the_solo_alias_resolves_to_full_on_the_dispatch_path():
     """``resolve_run_arm`` reads ``bench_arm`` and returns ``full``.
 
-    The product caller is ``cli_bench.cmd_bench`` (delfin/agent/
-    cli_bench.py:309), which calls ``bench_arms.resolve_run_arm`` — the
+    The product caller is ``cli_bench.cmd_bench``, which calls ``bench_arms.resolve_run_arm`` — the
     same resolution this asserts, through the alias table, not a
     second copy of it.
     """

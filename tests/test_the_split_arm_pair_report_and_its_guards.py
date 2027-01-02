@@ -181,6 +181,54 @@ def test_the_executors_tool_results_are_forwarded_to_the_callback(
     assert [c["name"] for c in out["tool_calls"]] == ["read_file"]
 
 
+def test_a_failing_callback_is_counted_not_dropped(monkeypatch):
+    """A scorer callback that raises does not end the arm mid-turn; the
+    failure is counted in ``split_turns`` so a lost hint collection is
+    visible on the result."""
+    ex = sa.SubagentResult(
+        subagent_type=ba.SPLIT_EXECUTOR, description="",
+        final_text="did it",
+        tool_calls=[{"name": "read_file", "input": "a", "output": "x"},
+                    {"name": "read_file", "input": "b", "output": "y"}])
+    fake, _calls = _scripted_delegate({
+        ba.SPLIT_PLANNER: '{"tasks": ["only task"]}',
+        ba.SPLIT_EXECUTOR: ex,
+        ba.SPLIT_AGGREGATOR: "final answer",
+    })
+    monkeypatch.setattr(sa, "run_subagent", fake)
+
+    def broken(_n, _o):
+        raise KeyError("scorer bug")
+
+    out = ba.split_run_once(_engine(), "the request", on_tool_result=broken)
+    assert out["text"] == "final answer"
+    assert out["tool_results"] == ["x", "y"]
+    assert out["split_turns"]["callback_errors"] == 2, out["split_turns"]
+
+
+def test_a_type_error_mid_turn_is_not_retried_by_the_runner(monkeypatch):
+    """The runner retries a ``TypeError`` from ``run_once`` as an old
+    signature without callbacks. A ``TypeError`` inside the arm's turn
+    surfaces as ``RuntimeError`` instead, so the delegates do not run a
+    second time."""
+    calls: list[str] = []
+
+    def fake(*, subagent_type: str, prompt: str, **kw):
+        calls.append(subagent_type)
+        if subagent_type == ba.SPLIT_EXECUTOR:
+            raise TypeError("int() argument must be a string")
+        return sa.SubagentResult(subagent_type=subagent_type,
+                                 description="",
+                                 final_text='{"tasks": ["t"]}')
+
+    monkeypatch.setattr(sa, "run_subagent", fake)
+    with pytest.raises(RuntimeError, match="split arm failed mid-turn"):
+        ba.split_run_once(_engine(), "the request",
+                          on_tool_result=lambda n, o: None,
+                          on_permission_denied=lambda n: None)
+    assert calls == [ba.SPLIT_PLANNER, ba.SPLIT_EXECUTOR], calls
+
+
 # ---------------------------------------------------------------------------
 # the interval and metric arithmetic the report quotes
 # ---------------------------------------------------------------------------

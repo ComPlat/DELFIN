@@ -321,10 +321,26 @@ def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
     runner scores it exactly as it scores a single turn — the arm differs
     in the turn shape and in nothing the scorer reads.
 
-    ``on_tool_result`` / ``on_permission_denied`` receive every delegate's
-    tool results and denials, so the harness's hint collection and the
-    intervention counter see the split arm's work as it sees any turn's.
+    ``on_tool_result`` receives every executor's tool results, so the
+    harness's hint collection sees the split arm's work as it sees any
+    turn's. ``on_permission_denied`` is accepted and never called: a
+    delegate's denials are enforced in its own turn (the parent's
+    permissions) but :class:`subagents.SubagentResult` carries no record
+    of them, so the runner's intervention count reads 0 for this arm.
+
+    A ``TypeError`` raised inside the turn is re-raised as
+    ``RuntimeError``: the runner retries a ``TypeError`` as an old
+    signature without callbacks, which would run every delegate again.
     """
+    try:
+        return _split_turn(engine, prompt, max_tokens, on_tool_result)
+    except TypeError as exc:
+        raise RuntimeError(f"split arm failed mid-turn: {exc}") from exc
+
+
+def _split_turn(engine: Any, prompt: str, max_tokens: int,
+                on_tool_result: Any) -> dict:
+    """The body of :func:`split_run_once`."""
     from . import subagents as _sa
 
     parent_client = getattr(engine, "client", None)
@@ -361,6 +377,7 @@ def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
     reports: list[str] = []
     tool_calls: list[dict] = []
     tool_results: list[str] = []
+    callback_errors = 0
     ex_in = ex_out = 0
     ex_elapsed = 0.0
     for i, task_text in enumerate(tasks, start=1):
@@ -380,10 +397,12 @@ def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
             _out = str(tc.get("output", "") or "")
             tool_results.append(_out)
             if on_tool_result is not None:
+                # A failing scorer callback must not end the arm mid-turn;
+                # it is counted in split_turns instead of dropped.
                 try:
                     on_tool_result(tc.get("name", ""), _out)
                 except Exception:
-                    pass
+                    callback_errors += 1
         ex_in += int(ex_res.input_tokens or 0)
         ex_out += int(ex_res.output_tokens or 0)
         ex_elapsed += float(ex_res.elapsed_s or 0.0)
@@ -420,6 +439,7 @@ def split_run_once(engine: Any, prompt: str, *, max_tokens: int = 4096,
             "aggregator": {"error": agg_res.error,
                            "elapsed_s": agg_res.elapsed_s},
             "executor_elapsed_s": ex_elapsed,
+            "callback_errors": callback_errors,
         },
     }
 

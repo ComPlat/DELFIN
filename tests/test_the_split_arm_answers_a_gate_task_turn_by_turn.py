@@ -1,8 +1,8 @@
 """The split arm answers a gate task end to end on a fake endpoint.
 
-RED on origin/main for the reason it names: ``bench_arms.ARM_SPLIT``
-does not exist there, so ``resolve_run_arm(args, factory, run_once)``
-dies at AttributeError (the function there takes two arguments and
+RED on origin/main for the reason it names: the split arm does not
+exist there, and ``resolve_run_arm(args, factory, run_once)`` dies at
+TypeError (the function there takes two positional arguments and
 returns two values) before any turn runs. GREEN on the branch: the
 three gate tasks run as planner -> executor -> aggregator turns, the
 endpoint log shows the sequence, and the run file records the arm.
