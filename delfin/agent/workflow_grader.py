@@ -275,7 +275,7 @@ def _relativistic_reason(request: str, steps: List[dict]) -> Optional[str]:
             return None
     return (f"the metal set {sorted(set(metals))} needs a relativistic "
             f"Hamiltonian by DELFIN's policy (_should_use_rel): set "
-            f"relativity to zora/dkh/x2c with a matching recontracted basis")
+            f"relativity to zora/iora/dkh/x2c/dlu-x2c with a matching recontracted basis")
 
 
 def _word_in(text: str, word: str) -> bool:

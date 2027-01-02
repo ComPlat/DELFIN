@@ -195,11 +195,12 @@ class OrcaTsFreqCheckAdapter(StepAdapter):
         success = _run_orca_job(inp_path, out_path, work_dir, timeout=kwargs.get("timeout"))
 
         # --- the verdict ---
-        modes: list = []
+        modes: list | None = []
         if out_path.is_file():
             from delfin.imag import collect_imaginary_modes
             modes = collect_imaginary_modes(str(out_path))
-        n_imag = len(modes)
+        # None: the frequency block was cut off -- unknown, not a TS verdict
+        n_imag = None if modes is None else len(modes)
         data: dict[str, Any] = {"n_imag": n_imag}
         if modes:
             data["imag_mode"] = modes[0][1]
@@ -215,6 +216,9 @@ class OrcaTsFreqCheckAdapter(StepAdapter):
             error=None if verdict_ok else (
                 f"not a TS: {n_imag} imaginary mode(s) found "
                 f"(expected exactly 1); ORCA success={success}"
+                if n_imag is not None else
+                "TS not confirmed: the frequency block is cut off, the "
+                f"imaginary modes are unknown; ORCA success={success}"
             ),
         )
 

@@ -58,7 +58,8 @@ def test_parse_returns_every_known_key_and_unknown_separately(run_dir):
     # Every key DELFIN knows must not leak into "unknown".
     assert "charge" in config and "PAL" in config
     # Aliases are canonicalised: NAME is in CONTROL_FIELD_SPECS as NAME.
-    assert config["NAME"] == "Test System"
+    # Its value is the molecule's identity and is not recorded.
+    assert config["NAME"] == "<name>"
 
 
 def test_parse_missing_file_raises(tmp_path):
@@ -215,3 +216,34 @@ def test_outcome_ignores_slurm_wrapper_and_old_outputs(run_dir):
     assert oc["orca_steps_normal"] == 2
     assert oc["failed_steps"] == []
     assert oc["finished"] is True
+
+
+def test_survey_records_no_molecule_identity_and_no_path(tmp_path):
+    """NAME, SMILES and paths without a known extension used to pass
+    verbatim; a symlinked input.xyz was read from outside ROOT."""
+    root = tmp_path / "archive"
+    d = root / "runY"
+    d.mkdir(parents=True)
+    (d / "CONTROL.txt").write_text(
+        "NAME=fake_lot_42\n"
+        "SMILES=CC(=O)Oc1ccccc1C(=O)O\n"
+        "xyz_file=/data/fake_private_client/compound_17\n"
+        "aux_note=~/fake_project/run\n"
+        "aux_jk=def2/J\n"
+        "charge=0\n")
+    outside = tmp_path / "outside.xyz"
+    outside.write_text("2\nc\nFe 0 0 0\nCl 1 0 0\n")
+    os.symlink(outside, d / "input.xyz")
+    out = tmp_path / "survey.jsonl"
+    assert cs.survey(str(root), str(out)) == 1
+    blob = out.read_text()
+    for leaked in ("fake_lot_42", "c1ccccc1", "fake_private_client",
+                   "compound_17", "fake_project"):
+        assert leaked not in blob
+    rec = json.loads(blob.splitlines()[0])
+    assert rec["control"]["NAME"] == "<name>"
+    assert rec["control"]["SMILES"] == "<smiles>"
+    assert rec["unknown"]["xyz_file"] == "<path>"
+    assert rec["control"]["aux_jk"] == "def2/J"  # a setting, not a path
+    # The symlinked structure was not read.
+    assert rec["system"]["elements"] == [] and rec["system"]["n_atoms"] is None

@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional
 
+from delfin.common import relativity_table
+
 __all__ = [
     "control_config_to_spec",
     "calc_description_to_spec",
@@ -402,7 +404,7 @@ def control_config_to_spec(config: Mapping[str, Any], *,
 # calc_description (api.orca_check_input) -> spec
 # ---------------------------------------------------------------------------
 
-_REL_WORDS = frozenset({"zora", "dkh", "dkh2", "x2c"})
+_REL_WORDS = frozenset(kw.lower() for kw in relativity_table.HAMILTONIAN_KEYWORDS)
 _DISP_WORDS = frozenset({"d2", "d3", "d3bj", "d3zero", "d4", "d30", "d3tz",
                          "abc", "atm", "novdw"})
 # A single described job is one step of a chain the description does not

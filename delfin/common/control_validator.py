@@ -9,6 +9,7 @@ import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
+from delfin.common import relativity_table
 from delfin.common.control_advisory_keys import ADVISORY_KEYS as _ADVISORY_KEYS
 from delfin.common.tddft_settings import (
     coerce_additions as coerce_tddft_additions,
@@ -1150,6 +1151,20 @@ def _as_yes_no(value: Any) -> str:
     return "yes" if text in {"yes", "true", "1", "on"} else "no"
 
 
+def _as_yes_no_default_yes(value: Any) -> str:
+    """yes | no for a switch that is on by default: empty (or a [placeholder])
+    is yes, so a CONTROL file that leaves the line open gets the default the
+    code applies (auto_builder._organic_route_yes reads it the same way)."""
+    text = str(value if value is not None else "").strip().lower()
+    if not text or (text.startswith("[") and text.endswith("]")):
+        return "yes"
+    if text in {"yes", "true", "1", "on", "y"}:
+        return "yes"
+    if text in {"no", "false", "0", "off", "n"}:
+        return "no"
+    raise ValueError("must be yes or no")
+
+
 def _as_on_off(value: Any) -> str:
     text = str(value or "off").strip().lower()
     if text in {"on", "yes", "true", "1", "enable", "enabled"}:
@@ -1711,22 +1726,33 @@ def _as_soscfhessup(value: Any) -> str:
     raise ValueError("must be LSR1, LBFGS, LPOWELL, or LBOFILL")
 
 
-_RELATIVITY_VALUES = {"ZORA", "X2C", "DKH", "DKH2"}
+# The Hamiltonians ORCA 6.1.1 offers, from the one table
+# (delfin/common/relativity_table.py).
+_RELATIVITY_VALUES = set(relativity_table.HAMILTONIANS)
 
 
 def _as_relativity(value: Any) -> str:
-    """Coerce relativity: accepts ZORA, X2C, DKH (DKH2), or empty/none."""
-    if value is None or value == "":
-        return "none"
-    text = str(value).strip()
-    if not text:
-        return "none"
-    upper = text.upper()
-    if upper in {"NONE", "NO"}:
-        return "none"
-    if upper in _RELATIVITY_VALUES:
-        return upper
-    raise ValueError("must be ZORA, X2C, DKH, DKH2, or none")
+    """Coerce relativity: ZORA, IORA, DKH (DKH2), DKH1, X2C, DLU-X2C, or empty/none.
+
+    A value ORCA 6.1.1 does not run (DKH3, IORAMM, NESC, the removed /RI
+    variants, ...) is refused with the reason (relativity_table.REFUSED).
+    """
+    return relativity_table.canonical_relativity(value)
+
+
+def _as_relativity_basis(value: Any) -> str:
+    """Coerce relativity_basis: auto (default) or as_given."""
+    return relativity_table.canonical_relativity_basis(value)
+
+
+def _as_relativity_one_center(value: Any) -> str:
+    """Coerce relativity_one_center: on, off, or empty (ORCA's choice)."""
+    return relativity_table.canonical_one_center(value)
+
+
+def _as_soc_operator(value: Any) -> str:
+    """Coerce soc_operator: an ORCA spin-orbit operator keyword, or empty."""
+    return relativity_table.canonical_soc_operator(value)
 
 
 def _as_aux_jk(value: Any) -> str:
@@ -3042,7 +3068,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
              allowed="positive integer, MB per core (e.g. 1000-6000; must satisfy PAL x maxcore <= node memory)"),
     FieldSpec("smiles_converter", _as_smiles_converter, default="",
-             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + " (ETKDG builds metal-free SMILES only and refuses a metal). AUTO builds with MANTA2 and Molassembler and lets WEDDELL pick (the measured pair; AUTO_THOROUGH adds rxembed for CN 7+ and hapto); BEST builds what the best-version resolver names (today MANTA2). Both run the selection and funnel (docs/CONSTRUCTOR_FUNNEL.md). Required for a SMILES run.",
+             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + " (ETKDG builds metal-free SMILES only and refuses a metal). AUTO builds with MANTA2 and Molassembler and lets WEDDELL pick (the measured pair; AUTO_THOROUGH adds rxembed for CN 7+ and hapto; a metal-free SMILES builds ETKDG first, AUTO_ORGANIC_ROUTE); BEST builds what the best-version resolver names (today MANTA2). Both run the selection and funnel (docs/CONSTRUCTOR_FUNNEL.md). Required for a SMILES run.",
              allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES + SMILES_CONVERTER_ROUTES) + " (empty = no SMILES input)"),
     FieldSpec("MECOBI_RELAX", _as_yes_no, default="yes",
              help="smiles_converter=MECOBI only: yes (default) delivers MeCoBi's end product as shipped, every structure relaxed with its own GFN2-xTB; no builds without that relaxation, for construction-only comparisons.",
@@ -3173,11 +3199,11 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
              help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
              allowed="yes or no (empty = no)"),
-    FieldSpec("AUTO_ORGANIC_ROUTE", _as_yes_no, default="no",
-             help="smiles_converter=AUTO only: yes builds a metal-free SMILES's first frame with the ETKDG ensemble (RDKit ETKDGv3 + MMFF94s, seed-fixed, delfin/common/etkdg_builder.py) before the measured MANTA2 + Molassembler pair, which stays as the comparison arm; a metal builds exactly as before. The ensemble size is min(300, 10 + 20 * rotatable bonds); ETKDG_CONFORMERS overrides it.",
-             allowed="yes or no (empty = no)"),
+    FieldSpec("AUTO_ORGANIC_ROUTE", _as_yes_no_default_yes, default="yes",
+             help="smiles_converter=AUTO only, on by default: yes builds a metal-free SMILES's first frame with the ETKDG ensemble (RDKit ETKDGv3 + MMFF94s, seed-fixed, delfin/common/etkdg_builder.py) before the measured MANTA2 + Molassembler pair, which stays as the comparison arm; Molassembler is left out when the SMILES sets R/S or E/Z (it enumerates every stereoisomer instead of keeping the declared one). A metal builds exactly as before. no gives AUTO's route from before the switch, tool for tool; it is read from this CONTROL line only (the process environment does not reach it in a job), so the CONTROL line is the way to switch it off. The ensemble size is min(300, 10 + 20 * rotatable bonds); ETKDG_CONFORMERS overrides it.",
+             allowed="yes or no (empty = yes)"),
     FieldSpec("ETKDG_CONFORMERS", _as_etkdg_conformer_count, default="",
-              help="smiles_converter=ETKDG or AUTO_ORGANIC_ROUTE=yes only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
+              help="smiles_converter=ETKDG or AUTO_ORGANIC_ROUTE=yes (the default) only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
               allowed="integer 1 to 2000 (empty = the size rule)"),
     FieldSpec("SELECTION", _as_selection, default="",
              help="WEDDELL judges every built frame, puts them in WEDDELL's order, drops frames with a hard finding (never all of them) and keeps the frames SELECTION_SCOPE asks for; that is the ensemble MANTA_SCREEN sees. Every decision is written to SELECT/selection_report.json. NONE (or empty) keeps the old path. AUTO and BEST select with WEDDELL unless this says NONE.",
@@ -3275,7 +3301,16 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("initial_guess", _as_initial_guess, default="PModel",
              help="SCF initial guess, e.g. PModel (default), Hcore, or a reader."),
     FieldSpec("relativity", _as_relativity, default="none",
-             help="Relativistic method for heavy elements: ZORA, X2C, DKH (DKH2), or none. Switches the basis to the _rel variants; with none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead."),
+             help="Scalar-relativistic Hamiltonian for a 4d/5d/4f/5f metal: ZORA, IORA, DKH (= DKH2), DKH1, X2C, DLU-X2C, or none. Switches the basis to the _rel variants; under DKH and X2C a *_rel basis left at the template follows the Hamiltonian (relativity_basis). With none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead. X2C is ORCA's recommended Hamiltonian; IORA uses the ZORA bases (ORCA has no IORA-contracted sets)."),
+    FieldSpec("relativity_basis", _as_relativity_basis, default="auto",
+             help="auto: under DKH/DKH1/DKH2 and X2C/DLU-X2C, a main_basisset_rel, metal_basisset_rel or aux_jk_rel left at the template value (ZORA-def2-SVP, SARC-ZORA-TZVP, SARC/J) follows the Hamiltonian (DKH-def2-SVP, SARC-DKH-TZVP, SARC/J; x2c-SVPall, x2c-TZVPall, x2c/J). as_given: write the *_rel keys exactly as they are. ZORA and IORA are not affected.",
+             allowed="auto (default) or as_given"),
+    FieldSpec("relativity_one_center", _as_relativity_one_center, default="",
+             help="One-centre approximation of the relativistic Hamiltonian: on writes Rel1C, off writes RelFull, empty leaves ORCA's choice (one-centre for ZORA/IORA/DKH gradients and Hessians, the full treatment for single points). on is refused with X2C/DLU-X2C (ORCA 6.1.1 stops).",
+             allowed="on, off, or empty"),
+    FieldSpec("soc_operator", _as_soc_operator, default="",
+             help="Spin-orbit operator of the ESD ISC and phosphorescence jobs: RI-SOMF(1X), SOMF(1X), RI-SOMF, SOMF, RI-SOMF(4X), SOMF(4X), RI-SOMF(4XS), SOMF(4XS), VEFF-SOC, VEFF(-2X)-SOC or ZEFF-SOC. Empty: ORCA's default, RI-SOMF(1X). Spin-orbit jobs need an all-electron basis on every atom: with an ECP atom the run is refused.",
+             allowed="an ORCA spin-orbit operator keyword, or empty"),
     FieldSpec("geom_opt", _as_geom_opt, default="OPT",
              help="ORCA geometry-optimisation keyword, e.g. OPT, OPTTS, LOPT; extra ORCA flags may follow."),
     FieldSpec("geom_opt_OCCUPIER", _as_geom_opt, default="OPT",
@@ -4428,6 +4463,14 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
         logger.warning("CONTROL validation: %s", note)
 
     errors.extend(_aux_ri_findings(validated)[0])
+    # How the relativity keys combine (relativity_table.control_findings);
+    # what depends on the elements is checked at the run's start.
+    rel_errors, rel_warnings = relativity_table.control_findings(validated)
+    errors.extend(rel_errors)
+    for note in rel_warnings:
+        if note not in _LOGGED_NOTES:
+            _LOGGED_NOTES.add(note)
+            logger.warning("CONTROL validation: %s", note)
     # Values the checks above do not refuse but a reader or ORCA would not
     # take as meant: warnings, each one once per process.
     # The ESD list checks show on the Submit tab under ESD (config.get_esd_hints);

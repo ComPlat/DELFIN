@@ -49,16 +49,12 @@ OWNER = "delfin/agent/state_paths.py"
 #: debt another session owns or a KEEP site with a different mechanism).
 ALLOWED = {
     # KEEP sites named by the sweep, with the mechanism that keeps them:
-    "delfin/agent/service/rundir.py":
-        "ensure_runtime_dir: tmux rule, refuses symlink/other-owner dirs",
     "delfin/agent/cli_gate.py":
         "write_state: bare chmod whose error result the hook reads",
     "delfin/agent/approval_code.py":
         "ensure_codes_dir: returns None on failure (None-result contract)",
     "delfin/agent/memory_store.py":
         "_private_dir: per-level chmod loop, documented idiom",
-    "delfin/cli_voila.py":
-        "_secure_cache_dir: XDG cache outside ~/.delfin",
     # Pre-existing copies outside this package's file set (measured
     # 2026-12-25; each merges when its own owner session does):
     "delfin/agent/change_journal.py":

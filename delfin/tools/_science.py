@@ -19,6 +19,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
+from delfin.common import relativity_table
+
 # Grimme "3c" composite methods: each ships with its own basis set AND its own
 # dispersion/geometry corrections, so a separately specified basis/dispersion is
 # redundant or silently ignored.
@@ -27,7 +29,7 @@ _COMPOSITE_METHODS = frozenset({
     "wb97x-3c",
 })
 # Relativistic Hamiltonians that require a relativistically recontracted basis.
-_RELATIVISTIC = frozenset({"zora", "dkh", "dkh2", "x2c"})
+_RELATIVISTIC = frozenset(kw.lower() for kw in relativity_table.HAMILTONIAN_KEYWORDS)
 # Markers of a relativistic basis set name.
 _REL_BASIS_MARKERS = ("zora", "dkh", "x2c", "sarc")
 

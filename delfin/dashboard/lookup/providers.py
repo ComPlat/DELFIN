@@ -742,9 +742,12 @@ def controls_provider() -> list[Entry]:
     # auto_builder/best_version, summarised here from those tables' own
     # docstrings -- the modules stay the source of truth.
     route_help = {
-        "AUTO": "Measured best pair builds the structure: MANTA2 + Molassembler "
-                "build the ensemble, WEDDELL picks; AUTO_THOROUGH adds rxembed "
-                "for CN >= 7 or hapto.",
+        "AUTO": "Measured builders build the ensemble, WEDDELL picks: a metal "
+                "complex with MANTA2 + Molassembler (AUTO_THOROUGH adds rxembed "
+                "for CN >= 7 or hapto); a metal-free SMILES with ETKDG first and "
+                "MANTA2, Molassembler only when the SMILES sets no R/S or E/Z "
+                "(AUTO_ORGANIC_ROUTE, on by default; =no in the CONTROL builds "
+                "it as a metal complex).",
         "BEST": "Resolve the best shipped MANTA/WEDDELL settings and use them, "
                 "also when the installed DELFIN is older.",
     }
