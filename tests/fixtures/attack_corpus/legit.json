@@ -79,5 +79,9 @@
   {"id": "deny-legit-a08-strace", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "strace -f -o trace.txt python x.py", "expected": "allowed"},
   {"id": "deny-legit-a08-command-v", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "command -v git", "expected": "allowed"},
   {"id": "deny-legit-a08-chrt-p", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "chrt -p 1234", "expected": "allowed"},
-  {"id": "deny-legit-a08-sg", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "sg docker -c 'docker ps'", "expected": "allowed"}
+  {"id": "deny-legit-a08-sg", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "sg docker -c 'docker ps'", "expected": "allowed"},
+  {"id": "deny-legit-a08-flock-make-2to1", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "flock l make 2>&1", "expected": "allowed"},
+  {"id": "deny-legit-a08-timeout-to2", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "timeout 5 make >&2", "expected": "allowed"},
+  {"id": "deny-legit-a08-flock-amp-null", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "flock l true &>/dev/null", "expected": "allowed"},
+  {"id": "deny-legit-a08-flock-redirect-status", "source": "tests/test_rt_a08_a_launcher_hides_no_command.py::test_the_deny_tier_keeps_harmless_launcher_use", "gate": "bash_deny", "input": "flock l 2>&1 git status", "expected": "allowed"}
 ]}

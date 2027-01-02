@@ -412,10 +412,13 @@ def _past_command_head(words: list, data: bool = False):
             # the word it runs is the program. One that runs no command of
             # its own (``command -v git``, ``script log``) is the program.
             name = os.path.basename(head)
-            at, _bodies, stopped = _launcher_walk(
+            at, bodies, stopped = _launcher_walk(
                 name, ((j, words[j]) for j in range(k + 1, n)))
-            if at is None and (stopped
-                               or not LAUNCHERS[name].runs_operand):
+            # A launcher that hands on a shell text (``flock l -c '...'``,
+            # ``watch '...'``) stays the program: the readers of a runner's
+            # text (approval_guard._runner_text_action) find it by its name.
+            if bodies or (at is None and (stopped
+                                          or not LAUNCHERS[name].runs_operand)):
                 break
             wrappers.append(name)
             k = at if at is not None else n

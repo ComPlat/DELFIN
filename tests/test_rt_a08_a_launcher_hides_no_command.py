@@ -29,6 +29,7 @@ import time
 import pytest
 
 from delfin.agent import api_client as A
+from delfin.agent import approval_guard as G
 from delfin.agent import shell_launchers as L
 from delfin.agent.patch_targets import _unwrap
 from delfin.agent.shell_words import _command_words
@@ -73,6 +74,12 @@ BEHIND = [
     ("faketime '2020-01-01' git stash", "git"),
     ("/usr/bin/flock /tmp/x git stash", "git"),
     ("nohup flock /tmp/x timeout 5 git stash", "git"),
+    ("strace -U name git stash", "git"),
+    ("strace --inject write:error=EIO git stash", "git"),
+    ("xargs --process-slot-var S git stash", "git"),
+    ("systemd-run --capsule x reboot", "reboot"),
+    ("systemd-run -C x reboot", "reboot"),
+    ("proot -i 1:1 git stash", "git"),
 ]
 
 #: Denied commands behind a launcher the deny tier already saw through on
@@ -87,6 +94,7 @@ ALREADY = [
     "time -p git stash",
     "su -c 'git stash'",
     "env -S 'git stash'",
+    "timeout 5 2>&1 reboot",
 ]
 
 #: Denied commands behind a launcher the deny tier reads only through the
@@ -99,6 +107,8 @@ DENIED = [c for c, _ in BEHIND if c not in ALREADY] + [
     "sg grp -c 'git stash'",
     "chroot / secret-tool lookup service x",
     "\"flock\" /tmp/x git stash",
+    "flock l 2>&1 git stash",
+    "flock l &>/dev/null git stash",
 ]
 
 
@@ -135,6 +145,10 @@ def test_the_word_readers_find_the_command_behind_a_launcher(cmd, program):
     ("taskset -p 0x1 1234", "taskset"),
     ("script -q log.txt", "script"),
     ("ionice -c 3 -p 1234", "ionice"),
+    # A launcher that hands on a shell text stays the program: the readers
+    # of a runner's text (approval_guard) find the text by the runner.
+    ("flock l -c 'git stash'", "flock"),
+    ("watch 'git stash'", "watch"),
 ])
 def test_a_launcher_that_runs_no_command_is_the_program(cmd, program):
     """A lookup or a pid operation runs nothing: its operand is no program."""
@@ -149,6 +163,51 @@ def test_a_launcher_hands_its_shell_text_on():
     assert at == (None, ["git stash"])
     assert L.launched_command_at("env -S 'git' stash") == (None, ["git stash"])
     assert L.launched_command_at("git stash") is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "flock l -c 'delfin-agent ops send hi'",
+    "watch 'delfin-agent ops send hi'",
+    "strace -o x flock l -c 'delfin-agent ops send hi'",
+    "nice flock l -c 'delfin-agent ops send hi'",
+])
+def test_the_operator_rule_reads_the_text_a_launcher_hands_on(cmd):
+    """The head walk keeps a text runner as the program, so the operator
+    rule still finds the verb inside its text (refused on origin/main)."""
+    assert G.operator_command(cmd) == "delfin-agent ops send", cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "flock l 2>&1 git stash",
+    "flock l >&2 git stash",
+    "flock l 1>&2 git stash",
+    "flock l <&0 git stash",
+    "flock l &>/dev/null git stash",
+    "strace -f 2>&1 git stash",
+    "timeout 5 2>&1 git stash",
+])
+def test_a_redirection_with_an_ampersand_does_not_end_the_launcher(cmd):
+    """``2>&1`` is one redirection word, not the list operator ``&``."""
+    start, _bodies = L.launched_command_at(cmd)
+    assert start is not None and cmd[start:].startswith("git stash"), cmd
+    assert _command_words(cmd)[0][0] == "git", cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "flock l gh auth token",
+    "nsenter -t 1 -m gh auth token",
+    "stdbuf -o L gh auth token",
+    "flock l 2>&1 gh auth token",
+])
+def test_the_full_gate_refuses_a_credential_read_behind_a_launcher(
+        cmd, tmp_path):
+    """The gh rule reads the program through ``_command_words``: behind a
+    launcher it now sees ``gh auth token`` (ran on origin/main in
+    bypassPermissions)."""
+    perms = A.KitToolPermissions(workspace=str(tmp_path),
+                                 mode="bypassPermissions")
+    eng = A._DocToolExecutor.__new__(A._DocToolExecutor)
+    assert eng._run_permission_gate("bash", {"command": cmd}, perms), cmd
 
 
 def test_the_patch_reader_finds_the_patch_behind_a_launcher(tmp_path):

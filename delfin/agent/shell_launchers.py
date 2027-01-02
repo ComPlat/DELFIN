@@ -31,7 +31,8 @@ from dataclasses import dataclass, field
 from itertools import islice
 from typing import Iterable, Iterator, Mapping, Optional
 
-__all__ = ["Launcher", "LAUNCHERS", "walk", "launched_command_at"]
+__all__ = ["Launcher", "LAUNCHERS", "walk", "launched_command_at",
+           "launcher_name"]
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,8 @@ LAUNCHERS: dict[str, Launcher] = {
     # (``-i{}``): a separate word after them is the command.
     "xargs": Launcher(takes=_one("-a", "--arg-file", "-d", "--delimiter",
                                  "-E", "-I", "-L", "-n", "--max-args", "-P",
-                                 "--max-procs", "-s", "--max-chars")),
+                                 "--max-procs", "-s", "--max-chars",
+                                 "--process-slot-var")),
     "sudo": Launcher(takes=_SUDO),
     "doas": Launcher(takes=_one("-u", "-C")),
     # -- util-linux ------------------------------------------------------
@@ -165,7 +167,10 @@ LAUNCHERS: dict[str, Launcher] = {
     "watch": Launcher(takes=_one("-n", "--interval", "-q", "--equexit"),
                       joins=True),
     "strace": Launcher(takes=_one("-e", "-o", "-p", "-s", "-u", "-E", "-a",
-                                  "-b", "-I", "-O", "-S", "-P", "-X",
+                                  "-b", "-I", "-O", "-S", "-P", "-X", "-U",
+                                  "--summary-columns", "--inject", "--fault",
+                                  "--raw", "--read", "--write", "--abbrev",
+                                  "--verbose", "--kvm", "--const-print-style",
                                   "--output", "--attach", "--string-limit",
                                   "--user", "--env", "--columns",
                                   "--detach-on", "--interruptible",
@@ -178,6 +183,7 @@ LAUNCHERS: dict[str, Launcher] = {
     "firejail": Launcher(),
     "bwrap": Launcher(takes=_BWRAP),
     "proot": Launcher(takes=_one("-r", "--rootfs", "-b", "--bind", "-m",
+                                 "-i", "--change-id",
                                  "--mount", "-w", "--pwd", "--cwd", "-q",
                                  "--qemu", "-k", "--kernel-release", "-v",
                                  "--verbose")),
@@ -197,7 +203,8 @@ LAUNCHERS: dict[str, Launcher] = {
         "--gid", "--nice", "--working-directory", "--on-active", "--on-boot",
         "--on-startup", "--on-unit-active", "--on-unit-inactive",
         "--on-calendar", "--timer-property", "--path-property",
-        "--socket-property", "--service-type")),
+        "--socket-property", "--service-type", "-C", "--capsule",
+        "--background", "--expand-environment")),
     "dbus-run-session": Launcher(takes=_one("--config-file",
                                             "--dbus-daemon")),
     "xvfb-run": Launcher(takes=_one("-n", "--server-num", "-s",
@@ -355,6 +362,16 @@ def walk(launcher: str, items: Iterable) -> tuple:
 _WORD_START = re.compile(r"""[^\s;&|()<>`]""")
 
 
+def _redirect_amp(text: str, i: int, start: int) -> bool:
+    """Is the ``&`` at *i* part of a redirection word (``2>&1``, ``>&2``,
+    ``<&0``, ``&>file``), not the list operator? The shell reads it so."""
+    if text[i] != "&":
+        return False
+    if i > start and text[i - 1] in "<>":
+        return True
+    return i == start and text.startswith("&>", i)
+
+
 def _words_from(text: str, pos: int) -> Iterator:
     """``(start, word)`` for each shell word of *text* from *pos*, unquoted
     (``'..'``, ``".."``, backslash escapes), read lazily so a caller that
@@ -364,10 +381,12 @@ def _words_from(text: str, pos: int) -> Iterator:
     while i < n:
         while i < n and text[i] in " \t":
             i += 1
-        if i >= n or text[i] in ";&|()\n`":
+        if i >= n or (text[i] in ";&|()\n`"
+                      and not text.startswith("&>", i)):
             return
         start, out = i, []
-        while i < n and text[i] not in " \t\n;&|()`":
+        while i < n and (text[i] not in " \t\n;&|()`"
+                         or _redirect_amp(text, i, start)):
             c = text[i]
             if c == "'":
                 j = text.find("'", i + 1)
