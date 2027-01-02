@@ -61,8 +61,20 @@ def _validate(**edits: str) -> dict:
 # --- every closed list entry is a name the catalog knows -------------------
 
 def test_every_curated_basis_set_is_a_catalog_keyword():
+    # Precondition: the curated list is not empty, or `unknown == []`
+    # below would pass with nothing checked.
+    assert len(cv.ORCA_BASIS_SETS) > 0
     unknown = [b for b in cv.ORCA_BASIS_SETS if not checks.known_orca_keyword(b)]
     assert unknown == []
+
+
+def test_the_catalog_check_still_refuses_words_orca_does_not_know():
+    """Paired control for the test above: a check that accepted EVERY
+    word would pass `unknown == []` too.  These words are absent from
+    the pinned catalog and from the manual's simple-input keywords, so
+    a vacuous `known_orca_keyword` must fail here."""
+    for word in ("fakezork99", "def2svp", "notakeyword42"):
+        assert not checks.known_orca_keyword(word), word
 
 
 def test_every_curated_solvent_orca_reads_is_a_catalog_solvent_spelled_exactly():
