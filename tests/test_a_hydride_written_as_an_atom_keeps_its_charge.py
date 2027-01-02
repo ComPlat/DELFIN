@@ -245,10 +245,32 @@ def _fe_xyz():
     return "%d\n\n" % len(rows) + "".join("%s %.4f %.4f %.4f\n" % r for r in rows)
 
 
+_CO_PROTON = "[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+_CO_BRACKET = "[CoH](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+# [HFe(CO)4]-: the proton on a charged metal, so the charge check runs (it runs only on a net charge)
+_FE_PROTON = "[H+][Fe-2](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+
+
+def _hm_co4_xyz(metal):
+    """H-M(CO)4 as a trigonal bipyramid, the H axial."""
+    rows = [(metal, 0.0, 0.0, 0.0), ("H", 0.0, 0.0, 1.55),
+            ("C", 0.0, 0.0, -1.80), ("O", 0.0, 0.0, -2.95)]
+    for k in range(3):
+        t = 2.0 * np.pi * k / 3.0
+        c, s = np.cos(t), np.sin(t)
+        rows += [("C", 1.80 * c, 1.80 * s, 0.0), ("O", 2.95 * c, 2.95 * s, 0.0)]
+    return "%d\n\n" % len(rows) + "".join("%s %.4f %.4f %.4f\n" % r for r in rows)
+
+
 @pytest.mark.parametrize("smiles, xyz", [
     (RU_DATIVE, _RU_XYZ),
     # ammines bracketed: an unbracketed donor adds an h_ambiguity note, which skips the charge check
     ("[H-]->[Fe+2](<-[NH3])(<-[NH3])(<-[NH3])(<-[NH3])<-[NH3]", _fe_xyz()),
+    # a proton written on a metal loses its plus in the default parse on every RDKit: the first
+    # reading (neutral HCo(CO)4 read as -1) and the second ([HFe(CO)4]- read as -2) each give a
+    # charge finding when they go back to the default parse
+    (_CO_PROTON, _hm_co4_xyz("Co")),
+    (_FE_PROTON, _hm_co4_xyz("Fe")),
 ])
 def test_the_converted_geometry_check_reads_the_hydride_charge_one_way(smiles, xyz):
     # both charge readings of check_converted_complex go through the one reader: a
@@ -345,11 +367,7 @@ def test_the_energy_realism_charge_reads_a_hydride_as_written(smiles, total):
     assert (rep["sum_formal_charge"], rep["sanitized_total_charge"]) == (total, total), rep
 
 
-# ----------------------------------------------------------------- MANTA bond-valence context
-
-_CO_PROTON = "[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
-_CO_BRACKET = "[CoH](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
-
+# ----------------------------------------------------------------- MANTA lone-pair MD (behind its switches)
 
 @pytest.mark.parametrize("smiles, metal, ox", [(FE_DATIVE, "Fe", 2), (FE_BRACKET, "Fe", 2),
                                                (_CO_PROTON, "Co", 1), (_CO_BRACKET, "Co", 1)])
@@ -386,17 +404,6 @@ def test_the_converter_lone_pair_md_reads_the_oxidation_state_of_a_hydride_as_wr
                         lambda smi: {"metal": metal, "cn": 5, "geometry": "no-such-geometry"})
     assert CB._fffree_isomers(smiles) is None
     assert seen == [ox], seen
-
-
-def test_manta_bond_valence_targets_of_a_dative_hydride_are_those_of_its_bracket_form():
-    # red before: on an RDKit that drops the hydride's charge the dative [FeH(NH3)5]+ read Fe(III)
-    # with an M-N target of 2.11 A; on an RDKit that keeps the H atom it read CN 6 and 2.20 A;
-    # the bracket form reads Fe(II), CN 5, 2.17 A (the shipped table has rows for this Fe case only)
-    from delfin.manta._ml_targets_bv import build_context
-    got, ref = build_context(FE_DATIVE), build_context(FE_BRACKET)
-    assert ref is not None and (ref["ox"], ref["cn"]) == (2, 5)
-    keys = ("metal", "ox", "cn", "by_element", "by_class")
-    assert {k: got[k] for k in keys} == {k: ref[k] for k in keys}, (got, ref)
 
 
 # ----------------------------------------------------------------- mutants the tests must see

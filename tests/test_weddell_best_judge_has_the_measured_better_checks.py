@@ -13,10 +13,12 @@ shipped COD table (``WEDDELL_COD_RECAL=ml,rest,torsion,angle,h``), the nitrogen
 pyramidality ceiling of the N's chemical class (``WEDDELL2_SP2N``), the per-coordinate
 COD crystal likelihood that orders frames after the hard verdict (``WEDDELL2_COD_LIKELIHOOD``,
 with the shipped COD table; it adds no hard finding), and hydrides counted as donors in the
-decoordination check (``WEDDELL2_HYDRIDE_DONOR``, the user's decision of 27.12.2026).
+decoordination check (``WEDDELL2_HYDRIDE_DONOR``, the user's decision of 27.12.2026), and the
+terminal-hydride axis (``WEDDELL2_TERMINAL_HYDRIDE``): on in the package by the user's decision of
+02.01.2027, opted out of in ``paper_2026``, so named here to turn it back on.
 ``best_config()`` names it, so the dashboard and the agent's ``weddell_judge``
 tool run it.  The two checks measured NOT better stay out of it.  The package
-defaults stay off: an unconfigured run is the paper's judge.
+defaults stay off (the terminal-hydride axis aside): an unconfigured run is the paper's judge.
 """
 from __future__ import annotations
 
@@ -31,6 +33,8 @@ _ADDED = {"WEDDELL2_DCOUNT_POLY": "1", "WEDDELL_METHYL_BY_GRAPH": "1",
           "WEDDELL_COD_RECAL": "ml,rest,torsion,angle,h",
           "WEDDELL2_SP2N": "1", "WEDDELL2_COD_LIKELIHOOD": "1",
           "WEDDELL2_HYDRIDE_DONOR": "1"}
+# on in the package, opted out of in paper_2026, turned back on in the best judge
+_TURNED_BACK_ON = {"WEDDELL2_TERMINAL_HYDRIDE": "1"}
 
 
 def test_best_config_names_best_2026_12():
@@ -42,7 +46,8 @@ def test_best_config_names_best_2026_12():
 def test_best_2026_12_is_paper_2026_plus_exactly_the_measured_switches():
     paper = wj.config_env("paper_2026")
     best = wj.config_env("best_2026_12")
-    assert best == {**paper, **_ADDED}
+    assert paper["WEDDELL2_TERMINAL_HYDRIDE"] == "0"
+    assert best == {**paper, **_ADDED, **_TURNED_BACK_ON}
     assert set(best) - set(paper) == set(_ADDED)
     assert wj.config_env("best") == best
 

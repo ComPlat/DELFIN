@@ -474,12 +474,8 @@ def spins_for(table, metal: str, ox: int, donors) -> List[str]:
 # context of the complex being built
 # ---------------------------------------------------------------------------------------------
 def _mol_from_smiles(smiles: str):
-    """The complex as RDKit reads it, a hydride written as an atom ([H-]->[Fe+2]) folded into its metal
-    with its charge (the metal's oxidation state, and so its targets, stay those of the bracket form
-    [FeH+] on every RDKit release); the unsanitized parse when that fails."""
     from rdkit import Chem
-    from delfin.manta._oxidation_state import mol_keeping_hydride_charge
-    m = mol_keeping_hydride_charge(smiles)
+    m = Chem.MolFromSmiles(smiles)
     if m is None:
         m = Chem.MolFromSmiles(smiles, sanitize=False)
     return m
