@@ -431,8 +431,15 @@ def test_mode_change_updates_animation_source(tmp_path):
     """With TWO imaginary modes in the fixture the picker holds >1
     option; switching mode re-runs the analysis for the newly selected
     mode (a different proposal) and invalidates the loaded frames."""
+    def _writer(dir_path, name):
+        out = _write_multi_mode_ts_fixture(dir_path, name)
+        # Both modes seeded, so Play loads frames without orca_pltvib.
+        for idx in (1, 2):
+            _seed_cached_trajectory(dir_path, name=name, mode_index=idx)
+        return out
+
     result, captured = _open_with_panel_viewer(
-        tmp_path, fixture_writer=_write_multi_mode_ts_fixture)
+        tmp_path, fixture_writer=_writer)
     reg = result['registry']
     assert result['error'] is None, result['error']
     dropdown = None
@@ -448,13 +455,23 @@ def test_mode_change_updates_animation_source(tmp_path):
     assert dropdown.value is not None, 'a mode must be preselected'
     first = dropdown.value
     other = next(v for _l, v in dropdown.options if v != first)
+    # Load a real trajectory first: the invalidation below is then a
+    # change, not a payload that was never there.
+    from ipywidgets import Button
+    play = [c for c in _iter_widgets(reg['panel'])
+            if isinstance(c, Button)
+            and getattr(c, 'description', '') == '▶ Play']
+    assert play, 'Play button must exist in the panel'
+    play[0].click()
+    assert reg['state']['traj'] is not None, 'Play must load frames'
+    assert captured.get('frames_payload'), 'Play must load the payload'
     proposed_before = reg['state']['proposed']
     dropdown.value = other
     assert reg['state']['proposed'] is not None
     assert reg['state']['proposed'] is not proposed_before, (
         'switching mode must re-run the analysis for the new mode')
-    assert captured.get('frames_payload') is None, (
-        'a mode switch invalidates the loaded trajectory payload')
+    assert reg['state']['traj'] is None, (
+        'a mode switch invalidates the loaded trajectory')
 
 
 # --------------------- script-free viewer bootstrap (Voila replay fix) -----

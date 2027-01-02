@@ -16,7 +16,7 @@ pins the four things that decision must mean, and nothing else:
   ``delfin/ontology/`` imports it (today exactly the gate);
 * the gate's verdicts are UNCHANGED — recomputed here and compared with
   the baseline frozen on the untouched base
-  (``tests/fixtures/result_critic_base_verdicts.json``: 46 files, 114
+  (``tests/fixtures/result_critic_base_verdicts.json``: 46 files, 115
   findings, 3 folder reports, ``(code, level, message)`` per finding).
 
 RED on the base, on its own terms (measured 2026-12-14 on a

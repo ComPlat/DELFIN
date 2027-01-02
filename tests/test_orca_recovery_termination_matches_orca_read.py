@@ -24,6 +24,10 @@ from delfin.orca_recovery import OrcaErrorDetector, OrcaErrorType
 from tests.test_lc1_fixtures_helper import lc1_fixture_dir
 
 
+#: The repository root, so the store check does not depend on the CWD.
+_REPO = Path(__file__).resolve().parents[1]
+
+
 def _fixture_root(name: str) -> Path:
     """The specific orca611 subfolder: the committed public path, else the
     private store (skip without the env var)."""
@@ -43,7 +47,8 @@ def test_recovery_fixture_store_is_complete():
     """Precondition: every pinned fixture must exist on the committed
     public path, so the verdict tests below can never silently skip."""
     missing = [name for name in EXPECT
-               if not (Path('tests/fixtures/orca611') / name / f'{name}.out').is_file()]
+               if not (_REPO / 'tests/fixtures/orca611' / name
+                       / f'{name}.out').is_file()]
     assert missing == [], (
         f'public fixtures missing (the skip would hide the claim): {missing}')
 
