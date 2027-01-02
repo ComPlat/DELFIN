@@ -783,7 +783,7 @@ def climb_advice(held: Any) -> List[str]:
 
 #: The presses beside the scan that run off the page's thread, by the state
 #: key each holds while it runs; each is stopped through ``<name>_stop``.
-PRESS_RUNS = ('band', 'chain', 'saddle', 'map')
+PRESS_RUNS = ('band', 'chain', 'saddle', 'map', 'imd')
 
 
 def busy(state: Dict[str, Any]) -> bool:

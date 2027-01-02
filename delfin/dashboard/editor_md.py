@@ -1,0 +1,464 @@
+"""The editor's molecular dynamics: watch the molecule move at T.
+
+One toggle, **MD**, beside Dynamik Opt.  Pressed, the structure in the box runs
+Langevin dynamics (:mod:`imd`, BAOAB at 0.5 fs) at the temperature in T/K with
+the friction chosen here, the frames streamed to the viewer as a followed path,
+and the readout gives the temperature and the heat Q the bath took.  No hand:
+a drag while it runs does nothing (the first one says so; :mod:`imd` has the
+hand, the editor does not offer it).  Pressed again (Stop), the last frame sent is
+written into the box -- a snapshot, not a minimum; with Auto on, the optimiser
+then carries on as after a release.  The whole session is one Undo step; Mark
+keeps a frame on a timeline, and loading a mark is its own Undo step.
+
+The engine runs on one thread: a multi-threaded tblite step is not
+bit-reproducible, and a session has to replay from its seed and log.
+
+Offered only where it can run: gradients in process (tblite or xtb's module),
+nothing else running on the structure, and a timed step under
+:data:`STEP_LIMIT_S`.  While it runs the presses that would write the box
+(Optimize, Climb, the scan, the map, the band, the hand box, drawing, the
+thermal wall) leave the row, and Undo and Reset stop it (``imd`` is one of
+:data:`editor_saddle_press.PRESS_RUNS`).
+
+The widgets are made here and the editor hands over what they act on through
+:meth:`MDPanel.wire`, as callables -- the editor's build is at its size
+ceiling (the :class:`editor_map_panel.MapPanel` pattern).  The loop counts
+steps and never times them; the clock only paces frames to the screen.
+"""
+from __future__ import annotations
+
+import os
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+import ipywidgets as widgets
+import numpy as np
+
+from . import climb as _climb
+from . import editor_saddle_press as _press
+from . import imd as _imd
+
+#: xtb's accuracy for the session's engine: probe drift at most 0.004 kcal/mol
+#: per ps against up to 0.033 at 1.0, for up to 35 % more time per step.
+ACCURACY = 0.1
+#: A step slower than this is not offered: 15 frames a second of real motion
+#: need 4 steps a frame.
+STEP_LIMIT_S = 0.050
+#: Steps per frame: 2 fs, below a fifth of an X-H period.
+STEPS_PER_FRAME = 4
+#: Frames per second at most; a faster engine is held back to real motion.
+FRAME_S = 1.0 / 15.0
+#: Frames the temperature readout averages over (0.5 ps at 2 fs a frame).
+AVERAGE_FRAMES = 250
+#: Largest force (Hartree/Bohr) at which the start counts as a stationary
+#: point, where the velocities are drawn at twice the kinetic energy.
+WARM_FORCE = 1e-3
+#: Threads: one.  With four, tblite's parallel sums change the last bits of a
+#: gradient from call to call, and a session no longer replays from its log
+#: (measured: every editor replay that ran on 4 threads differed).
+THREADS = (1,)
+#: The command-channel verbs that still reach the editor while MD runs.
+PASS_VERBS = ('editor', 'gfnplay', 'orders', 'undo', 'redo', 'form')
+
+#: Said at the first drag while MD runs.
+NO_HAND = 'MD runs without a hand: dragging does nothing while it runs. Stop to edit.'
+
+
+
+def timing_points(bohr: np.ndarray) -> List[np.ndarray]:
+    """Where the engine is timed: the start, then three thermal-sized
+    displacements of it (0.02 Bohr per coordinate, fixed seed)."""
+    rng = np.random.Generator(np.random.PCG64(0))
+    return [bohr] + [bohr + rng.normal(scale=0.02, size=bohr.shape)
+                     for _ in range(3)]
+
+
+def can_run(method: str, xyz: Optional[str]) -> bool:
+    """Gradients in process for *method*, and a structure to run."""
+    return bool(xyz) and _climb.have_fast_gradients(str(method))
+
+
+def _method_name(method: str) -> str:
+    """The method as the headline names it: gfn2 -> GFN2."""
+    return {'gfnff': 'GFN-FF', 'gxtb': 'g-xTB'}.get(str(method), str(method).upper())
+
+
+def _rows(symbols: Sequence[str], angstrom: np.ndarray) -> List[str]:
+    return [f'{s} {a:.6f} {b:.6f} {c:.6f}'
+            for s, (a, b, c) in zip(symbols, angstrom)]
+
+
+class MDPanel:
+    """The toggle, its row, the session and what it has kept."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep,
+                 make_engine: Optional[Callable[..., Any]] = None):
+        self.clock, self.sleep = clock, sleep
+        self.make_engine = make_engine or _climb._make_gradients
+        self.button = widgets.ToggleButton(
+            value=False, description='MD', icon='play',
+            tooltip=('Run the structure as molecular dynamics at T/K, Langevin '
+                     'with the friction below. Dragging does nothing while it '
+                     'runs. Press again to stop: the last frame goes into the '
+                     'box, and Undo takes the whole run back.'),
+            layout=widgets.Layout(width='76px', height='30px', display='none'))
+        self.kelvin = widgets.BoundedFloatText(
+            value=298.15, min=1.0, max=5000.0, step=25.0, description='T/K',
+            style={'description_width': '28px'},
+            layout=widgets.Layout(width='104px'))
+        self.friction = widgets.Dropdown(
+            options=[(f'{g:g} /ps', g) for g in _imd.FRICTIONS],
+            value=_imd.FRICTION, description='Friction',
+            style={'description_width': '54px'},
+            tooltip=('How strongly the bath holds every atom at T. Low: '
+                     'nearly free motion; high: damped, and heat from a pull '
+                     'is drained sooner.'),
+            layout=widgets.Layout(width='140px'))
+        self.mark = widgets.Button(description='Mark', icon='bookmark',
+                                   tooltip='Keep this frame on the timeline.',
+                                   layout=widgets.Layout(width='80px'))
+        self.line = widgets.HTML()
+        self.timeline = widgets.HBox(layout=widgets.Layout(flex_flow='row wrap'))
+        self.panel = widgets.VBox(
+            # T/K is the editor's own box (linked in wire), on screen through
+            # editor_temperature whenever this toggle is on the row.
+            [widgets.HBox([self.friction, self.mark, self.line],
+                          layout=widgets.Layout(gap='6px', flex_flow='row wrap',
+                                                align_items='center')),
+             self.timeline],
+            layout=widgets.Layout(width='100%', display='none',
+                                  flex_flow='column wrap'))
+        self.hooks: Dict[str, Any] = {}
+        self.session: Optional[_imd.Session] = None
+        self.marks: List[Dict[str, Any]] = []
+        self.frames: List[Dict[str, Any]] = []
+        self.slow: Dict[tuple, float] = {}
+        self.hidden: List[tuple] = []
+        self.stop_asked: Optional[int] = None
+        self.button.observe(self.press, names='value')
+        self.mark.on_click(self.keep_frame)
+        self.kelvin.observe(lambda c: self._ask('kelvin', float(c['new'])),
+                            names='value')
+        self.friction.observe(lambda c: self._ask('friction',
+                                                  float(c['new'])),
+                              names='value')
+
+    def wire(self, **hooks: Any) -> None:
+        """What MD acts on: *state*, *xyz*, *settings* (method, charge, uhf,
+        solvent), *say*, *schedule*, *background*, *claim* and *stream* (the
+        frame channel), *remember* (one Undo step), *write* (text, run: the
+        box, drawn), *keep* (rows, what, said: a mark into the box as its own
+        step), *settle* (after Stop), *pull* (the cap, Hartree/Bohr),
+        *temperature* (the editor's T box, linked), *shown* (called when the
+        toggle comes or goes, so T/K follows it), *watch* (widgets whose
+        change re-asks whether MD is possible), *hide* (the presses that leave
+        the row while it runs)."""
+        self.hooks = hooks
+        if hooks.get('temperature') is not None:
+            widgets.link((self.kelvin, 'value'), (hooks['temperature'], 'value'))
+        for one in hooks.get('watch') or ():
+            one.observe(lambda _c: self.refresh(), names='value')
+        self.refresh()
+
+    # -- whether it is offered ----------------------------------------------
+
+    def running(self) -> bool:
+        return bool(self.hooks and self.hooks['state'].get('imd_run'))
+
+    def refresh(self) -> None:
+        """On the row when MD can run or is running; its row with it."""
+        h = self.hooks
+        if not h:
+            return
+        method = h['settings']()[0]
+        xyz = h['xyz']()
+        offered = (can_run(method, xyz) and not _press.busy(h['state'])
+                   and self.slow.get(self._key(method, xyz), 0.0)
+                   < STEP_LIMIT_S)
+        shown = self.running() or offered
+        self.button.layout.display = '' if shown else 'none'
+        self.panel.layout.display = '' if shown else 'none'
+        if h.get('shown'):
+            h['shown']()
+
+    def offered(self) -> bool:
+        """Whether the toggle is on the row (offered, or running)."""
+        return self.button.layout.display != 'none'
+
+    @staticmethod
+    def _key(method: str, xyz: Optional[str]) -> tuple:
+        return (str(method), len((xyz or '').splitlines()))
+
+    # -- start and stop ------------------------------------------------------
+
+    def press(self, change=None) -> None:
+        if self.hooks.get('quiet'):
+            return
+        if change is not None and not change.get('new'):
+            self.stop()
+            return
+        if not self.start():
+            self._set_button(False)
+
+    def _set_button(self, value: bool) -> None:
+        self.hooks['quiet'] = True
+        try:
+            self.button.value = value
+            self.button.icon = 'stop' if value else 'play'
+            self.button.description = 'Stop' if value else 'MD'
+            if value:
+                self.button.add_class('submit-gfn-follow')
+            else:
+                self.button.remove_class('submit-gfn-follow')
+        finally:
+            self.hooks['quiet'] = False
+
+    def _engine(self, numbers, bohr, method, charge, uhf, solvent):
+        """The faster of the timed thread counts, and its time per step.
+
+        Timed at displaced geometries (:func:`timing_points`): at the same
+        geometry a warm-restarted SCC converges in one cycle, and the time read
+        there was a third of what a moving molecule costs."""
+        best = None
+        for cores in THREADS:
+            engine = self.make_engine(numbers, bohr, method, charge, uhf,
+                                      solvent, cores, accuracy=ACCURACY)
+            first, *timed = timing_points(bohr)
+            engine(first)                        # set up, not timed
+            began = self.clock()
+            for where in timed:
+                engine(where)
+            spent = (self.clock() - began) / 3.0
+            if best is None or spent < best[1]:
+                best = (engine, spent)
+                self.cores = cores
+            if spent >= STEP_LIMIT_S:
+                break
+        return best
+
+    def start(self) -> bool:
+        h = self.hooks
+        state = h['state']
+        xyz = h['xyz']()
+        method, charge, uhf, solvent = h['settings']()
+        if not can_run(method, xyz):
+            return False
+        if _press.busy(state):
+            h['say']('Something is already running on this structure; let it '
+                     'finish or stop it first.')
+            return False
+        parsed = _climb._elements(xyz)
+        if parsed is None:
+            return False
+        bohr = parsed['angstrom'] / _imd.BOHR
+        try:
+            engine, spent = self._engine(parsed['numbers'], bohr, method,
+                                         charge, uhf, solvent)
+        except Exception as oops:                       # noqa: BLE001
+            h['say'](f'MD could not start: {oops}')
+            return False
+        if spent >= STEP_LIMIT_S:
+            self.slow[self._key(method, xyz)] = spent
+            h['say'](f'MD not offered: {spent:.2g} s per step (limit '
+                     f'{STEP_LIMIT_S:g} s, {_method_name(method)})',
+                     f'Timed on {len(timing_points(bohr)) - 1} displaced '
+                     f'geometries; {STEPS_PER_FRAME} steps a frame at 15 '
+                     'frames a second need each step under the limit.')
+            self.refresh()
+            return False
+        h['remember']('interactive MD')
+        seed = int.from_bytes(os.urandom(4), 'little')
+        self.session = _imd.Session(parsed['masses'], bohr, engine,
+                                    kelvin=float(self.kelvin.value),
+                                    friction=float(self.friction.value),
+                                    seed=seed)
+        if float(np.abs(self.session.f_u).max()) < WARM_FORCE:
+            # At a stationary point every mode starts at its bottom, so drawn
+            # at T the molecule would read T/2 until the bath had filled the
+            # potential half -- about 1/friction, a minute of screen time at
+            # 1 ps^-1.  Twice the kinetic energy is the canonical total of a
+            # harmonic molecule (virial), so it starts at T instead.  The
+            # ledger counts from here.
+            self.session.v *= np.sqrt(2.0)
+            self.session.start_total = self.session.total()
+        self.symbols = parsed['symbols']
+        self.start_bohr = bohr.copy()
+        self.frames, self.marks, self.stop_asked = [], [], None
+        self.drag_said = False
+        self.timeline.children = ()
+        self.generation = state.get('gfn_generation')
+        state['imd_run'], state['imd_stop'] = True, False
+        self.run_id = h['claim']()
+        self._set_button(True)
+        self._hide(True)
+        self.refresh()
+        h['say'](f'MD at {self.kelvin.value:g} K, one step '
+                 f'{spent * 1e3:.1f} ms. Stop keeps the frame on screen.')
+        h['background'](self._loop, 'Interactive MD',
+                        guards={'imd_run': False})
+        return True
+
+    def stop(self) -> None:
+        state = self.hooks['state']
+        if state.get('imd_run'):
+            if self.session is not None and self.stop_asked is None:
+                self.stop_asked = self.session.step
+            state['imd_stop'] = True
+
+    def _hide(self, hide: bool) -> None:
+        if hide:
+            self.hidden = [(one, one.layout.display)
+                           for one in (self.hooks.get('hide') or (lambda: ()))()]
+            for one, _was in self.hidden:
+                one.layout.display = 'none'
+        else:
+            for one, was in self.hidden:
+                one.layout.display = was
+            self.hidden = []
+
+    # -- the loop ------------------------------------------------------------
+
+    def _loop(self) -> None:
+        h, run = self.hooks, self.session
+        state = h['state']
+        stopping = lambda: bool(state.get('imd_stop'))          # noqa: E731
+        path: List[List[float]] = []
+        said_at = self.clock()
+        try:
+            while not stopping():
+                began = self.clock()
+                if run.run(STEPS_PER_FRAME, should_stop=stopping) == 0:
+                    break
+                path.append([round(float(v), 4)
+                             for v in run.angstrom().ravel()])
+                self.frames.append(self._frame_record(began))
+                h['stream'](self.run_id, path, follow=True)
+                if self.clock() - said_at > 0.25:
+                    said_at = self.clock()
+                    h['schedule'](self._say_readout)
+                wait = FRAME_S - (self.clock() - began)
+                if wait > 0:
+                    self.sleep(wait)
+        finally:
+            h['schedule'](self._finish)
+
+    def _frame_record(self, began: float) -> Dict[str, Any]:
+        run = self.session
+        return {'t': self.clock(), 'began': began, 'step': run.step,
+                'T': run.temperature()}
+
+    def readout(self) -> Dict[str, float]:
+        """Time, the averaged kinetic temperature, fs/s, Q, shadow (kcal/mol)."""
+        run = self.session
+        recent = self.frames[-AVERAGE_FRAMES:]
+        rate = 0.0
+        if len(recent) > 1 and recent[-1]['t'] > recent[0]['t']:
+            rate = ((recent[-1]['step'] - recent[0]['step']) * run.dt_fs
+                    / (recent[-1]['t'] - recent[0]['t']))
+        return {'ps': run.time_fs() / 1000.0,
+                'T': float(np.mean([one['T'] for one in recent]))
+                if recent else run.temperature(),
+                'fs_per_s': rate, 'Q': run.heat * _imd.KCAL, 'shadow': run.shadow() * _imd.KCAL}
+
+    def _say_readout(self) -> None:
+        if self.session is None:
+            return
+        got = self.readout()
+        slow = (' (slow motion)' if 0 < got['fs_per_s']
+                < STEPS_PER_FRAME * self.session.dt_fs / FRAME_S * 0.8 else '')
+        self.line.value = (
+            f'{got["ps"]:.2f} ps, {got["fs_per_s"]:.0f} fs/s{slow}; '
+            f'T(kin) {got["T"]:.0f} K; '
+            f'Q {got["Q"]:+.2f}, shadow {got["shadow"]:+.3f} kcal/mol')
+
+    def _finish(self) -> None:
+        h = self.hooks
+        state = h['state']
+        state['imd_run'], state['imd_stop'] = False, False
+        self._set_button(False)
+        self._hide(False)
+        run = self.session
+        undone = state.get('gfn_generation') != self.generation
+        if run is not None and not undone:
+            self._say_readout()
+            text = _climb.xyz_document(
+                self.symbols, run.angstrom(),
+                f'MD snapshot at {run.time_fs() / 1000:.3f} ps, '
+                f'{run.kelvin:g} K')
+            h['write'](text, self.run_id)
+            got = self.readout()
+            h['say'](f'Stopped after {got["ps"]:.2f} ps at T(kin) '
+                     f'{got["T"]:.0f} K; the box holds that snapshot, not a '
+                     f'minimum. Q {got["Q"]:+.2f} '
+                     'kcal/mol. Undo takes the run back.')
+            h['settle']()
+        elif undone:
+            h['say']('MD stopped: the structure it ran on was taken back.')
+        self.refresh()
+
+    # -- the hand and the rest of the page, while it runs ---------------------
+
+    def _ask(self, kind: str, payload: Any = None) -> None:
+        if self.running() and self.session is not None:
+            self.session.ask(kind, payload)
+
+    def hand(self, handler: Callable[[Dict[str, Any]], Any]):
+        """The structure channel's handler.  While MD runs a drag does
+        nothing -- the hand is not offered with MD (the first one says so) --
+        and nothing reaches the box; Undo stops the run."""
+        def wrapped(change):
+            if not self.running() or change.get('name') != 'value':
+                return handler(change)
+            text = change.get('new') or ''
+            lines = text.splitlines()
+            note = lines[1].strip() if len(lines) > 1 else ''
+            if note.startswith('DELFIN undo'):
+                self.stop()
+                return handler(change)
+            if note.startswith('DELFIN drag') and not self.drag_said:
+                self.drag_said = True
+                self.hooks['say'](NO_HAND)
+            return None
+        return wrapped
+
+    def commands(self, handler: Callable[[Dict[str, Any]], Any]):
+        """The command channel's handler: while MD runs only what does not
+        write the structure gets through; a grab or let-go does nothing."""
+        def wrapped(change):
+            if not self.running() or change.get('name') != 'value':
+                return handler(change)
+            verb = (change.get('new') or '').split(':')[0]
+            if verb in PASS_VERBS:
+                return handler(change)
+            if verb not in ('gfngrab', 'grabbed', 'drivewheel', 'gfnfree'):
+                self.hooks['say']('Not while MD runs: press Stop first.')
+            return None
+        return wrapped
+
+    # -- marks -----------------------------------------------------------------
+
+    def keep_frame(self, _button=None) -> None:
+        """Keep the frame on screen on the timeline."""
+        run = self.session
+        if run is None or not self.running():
+            return
+        text = _climb.xyz_document(self.symbols, run.angstrom(),
+                                   f'MD mark at {run.time_fs() / 1000:.3f} ps')
+        self.marks.append({'ps': run.time_fs() / 1000.0, 'xyz': text})
+        n = len(self.marks) - 1
+        chip = widgets.Button(description=f'{self.marks[n]["ps"]:.2f} ps',
+                              tooltip='Put this frame into the box (Undo '
+                                      'takes it back).',
+                              layout=widgets.Layout(width='80px'))
+        chip.on_click(lambda _b, n=n: self.load_mark(n))
+        self.timeline.children = tuple(self.timeline.children) + (chip,)
+
+    def load_mark(self, n: int) -> None:
+        if self.running() or not (0 <= n < len(self.marks)):
+            return
+        one = self.marks[n]
+        self.hooks['keep']([line for line in one['xyz'].splitlines()[2:]
+                            if line.strip()],
+                           f'the MD mark at {one["ps"]:.2f} ps',
+                           f'MD mark at {one["ps"]:.3f} ps')

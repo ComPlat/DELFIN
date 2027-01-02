@@ -23,9 +23,9 @@ _SAME = 1e-4
 
 #: The running flags of the presses that read the box on the way: the walk
 #: (its barrier against the thermal ceiling), the chain and the band (the
-#: free-energy line under a checked saddle), and "What is it?" (its G, H and
-#: T*S).
-RUNNING = ('path_run', 'chain_run', 'band_run', 'shape_run')
+#: free-energy line under a checked saddle), "What is it?" (its G, H and
+#: T*S), and MD (its bath follows a change of T while it runs).
+RUNNING = ('path_run', 'chain_run', 'band_run', 'shape_run', 'imd_run')
 
 #: What a priced structure was priced by, when the caller names nothing.
 _SADDLE_PRICE = 'the free energy under the saddle on screen'
@@ -71,15 +71,17 @@ def _shown(widget: Any) -> bool:
 
 
 def readers(*, budget: Any, price: Any, scan_offered: bool,
-            priced: Any, running: bool = False) -> List[str]:
+            priced: Any, running: bool = False,
+            md_offered: bool = False) -> List[str]:
     """The names of what reads the temperature now, in toolbar order.
 
     *budget* is the Thermal switch, *price* the scan's E/G box;
     *scan_offered* whether a scan can be run, and *priced* whether (or, as a
     string, by what) the structure on screen carries a free energy at T;
     *running* whether a walk, chain, band or "What is it?" that reads it
-    runs.  A press that merely could read T is not counted: a box nothing
-    on screen uses is a control that does nothing, so a press run without
+    runs; *md_offered* whether the MD toggle is on the row (MD always starts
+    at T, so T has to be set before it is pressed).  Any other press that
+    merely could read T is not counted: a box nothing on screen uses is a control that does nothing, so a press run without
     it reads the default and its result line names the temperature, after
     which the box is on screen to change and press again.
     """
@@ -88,6 +90,8 @@ def readers(*, budget: Any, price: Any, scan_offered: bool,
         names.append('the thermal budget')
     if scan_offered and str(price.value) == 'G':
         names.append('the scan priced with G')
+    if md_offered:
+        names.append('MD')
     if priced:
         names.append(priced if isinstance(priced, str) else _SADDLE_PRICE)
     if running:
