@@ -33,6 +33,8 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from delfin.common.paths import is_within_or_unknown
+
 from . import mcp_launch_options as O
 from . import mcp_project_config
 
@@ -212,11 +214,12 @@ def _local_runner(command: str, ctx: _Ctx) -> str:
     if not folder or not os.path.isabs(folder):
         return "a relative or empty PATH entry"
     cwd = os.path.realpath(ctx.cwd or os.getcwd())
-    real = os.path.realpath(found)
     home = mcp_project_config.home_dir()
     holds_home = bool(home) and (
         home == cwd or home.startswith(cwd.rstrip(os.sep) + os.sep))
-    if real.startswith(cwd.rstrip(os.sep) + os.sep) and not holds_home:
+    # Inside refuses: a file whose place cannot be told (a link loop, a
+    # component past PATH_MAX) may lie in the working directory.
+    if is_within_or_unknown(found, cwd, include_root=False) and not holds_home:
         return "a file inside the working directory"
     return ""
 

@@ -34,6 +34,7 @@ import re
 from typing import Any
 
 from . import member_refs, wave
+from .spec import owned_scope_problem
 
 DELIVERY_RULES = """
 HOW THIS WAVE WORKS. Each rule comes from a defect that was measured, and
@@ -446,6 +447,10 @@ def _validate_packages(packages: Any) -> list[dict]:
         if not wave._ID.match(pid) or pid in seen or pid.startswith("zz-"):
             raise wave.WaveError(f"package id {pid!r} is not a unique task id (zz- is the stages')")
         seen.add(pid)
+        # A package that names its write scope is held to swarm plan's rule
+        # (spec.check_owned_scope): the safety frame is not a deliverable.
+        if why := owned_scope_problem(p, f"package '{pid}'"):
+            raise wave.WaveError(why)
     return packages
 
 
@@ -559,20 +564,23 @@ def compose(run: str, packages: list[dict], *, arms: list[dict], integrator: dic
     land_ref = f"{run}/zz-land"
     for p in packages:
         pid, title, body = p["id"], p.get("title") or p["id"], p["body"]
+        # Its builders (arms, integrator) carry the scope into tasks.json, where
+        # every start and launch checks it again (wave.validate_tasks, wave._launch).
+        own = {"owned": list(p["owned"])} if "owned" in p else {}
         arm_ids = list(arm_refs.get(pid) or [])
         if "arms" in stages and not arm_ids:
             for i, spec in enumerate(arms, 1):
                 tid = f"{pid}-a{i}"
                 arm_ids.append(f"{run}/{tid}")
                 tasks.append({"id": tid, "base": base, "seconds": 7200, "turns": 120, **m(spec),
-                              "no_realrun": True,
+                              **own, "no_realrun": True,
                               "brief": f"PACKAGE {pid}: {title}\n\n{body}\n{ARM_NOTE}"
                                        f"{_rules_text(COMMIT_RULES + BUILD_RULES, land_ref=land_ref, base=base)}\n{rules}"})
         if "integrate" in stages:
             listing = "\n".join(f"  - {a}: branch {_branch_of(a)}, its scratch/ in scratch/arms/{a.split('/')[1]}/"
                                 for a in arm_ids) or "  (none: you work the package yourself)"
             tid = f"{pid}-int"
-            t = {"id": tid, "base": base, "seconds": 21600, "turns": 200, **m(integrator),
+            t = {"id": tid, "base": base, "seconds": 21600, "turns": 200, **m(integrator), **own,
                  "brief": f"""INTEGRATOR for package {pid} ("{title}").
 
 {len(arm_ids)} member(s) worked on this package independently, each on its own

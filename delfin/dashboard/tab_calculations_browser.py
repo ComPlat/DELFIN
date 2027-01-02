@@ -73,6 +73,7 @@ from .helpers import (
     save_neb_trajectory_plot_png,
 )
 from .widget_lifecycle import replace_children
+from delfin.common.paths import is_within, resolved_within
 
 def _input_processing():
     """Import .input_processing on first use.
@@ -2503,12 +2504,9 @@ def create_tab(ctx):
             )
 
     def _calc_resolve_within_root(path):
-        root = _calc_dir().resolve()
-        resolved = path.resolve()
-        try:
-            resolved.relative_to(root)
-        except ValueError as exc:
-            raise ValueError('Path must remain inside explorer root.') from exc
+        resolved = resolved_within(path, _calc_dir())
+        if resolved is None:
+            raise ValueError('Path must remain inside explorer root.')
         return resolved
 
     def _calc_link_leaves_root(path):
@@ -2520,11 +2518,7 @@ def create_tab(ctx):
         """
         if os.environ.get('DELFIN_BROWSER_FOLLOW_LINKS', '').strip() == '1':
             return False
-        try:
-            Path(path).resolve().relative_to(_calc_dir().resolve())
-            return False
-        except (ValueError, OSError, RuntimeError):
-            return True
+        return not is_within(path, _calc_dir())
 
     def _calc_extract_uploaded_zip(target_dir, filename, content):
         archive_name = str(filename or '').replace('\\', '/').split('/')[-1]
@@ -2700,11 +2694,9 @@ def create_tab(ctx):
         raw = str(staged_path or '').replace('\\', '/').strip('/')
         if not raw:
             raise ValueError('Staged upload path is empty.')
-        payload_path = (batch_path / raw).resolve()
-        try:
-            payload_path.relative_to(batch_path)
-        except Exception as exc:
-            raise ValueError('Staged upload path escapes batch directory.') from exc
+        payload_path = resolved_within(batch_path / raw, batch_path)
+        if payload_path is None:
+            raise ValueError('Staged upload path escapes batch directory.')
         if not payload_path.is_file():
             raise FileNotFoundError(f'Staged upload file not found: {payload_path.name}')
         _upload_limits.check_upload_size(payload_path.stat().st_size, payload_path.name)

@@ -139,6 +139,9 @@ def test_the_launch_environment_does_not_hand_it_over(monkeypatch):
     monkeypatch.setattr(wave, "_git", lambda *a, **k: "")
     monkeypatch.setattr(wave, "pick_key", lambda provider, cfg=None: "")
     monkeypatch.setattr(wave, "member_argv", lambda *a, **k: ["true"])
+    # No git registration in this rig: the member's own config write (worktree_config) is stubbed.
+    from delfin.agent.swarm import worktree_config
+    monkeypatch.setattr(worktree_config, "set_member_key", lambda *a, **k: None)
     (root / "r1" / "r05").mkdir()
     wave._launch("r1", {"id": "r05", "provider": "blablador"}, root, session="")
     assert "POOL_KEY_A" not in seen and "POOL_KEY_B" not in seen, (
