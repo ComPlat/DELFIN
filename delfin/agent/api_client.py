@@ -59,6 +59,7 @@ from .shell_sandbox import (  # noqa: F401
     _landlock_hide_paths,
     _GIT_ROOTS_CACHE,
     _git_metadata_roots,
+    _git_read_only_paths,
     _in_multi_node_allocation,
     _sandbox_network_args,
     _agent_service_door,
@@ -2147,26 +2148,13 @@ def _command_head(seg: str) -> str:
     return seg[pos:].strip()
 
 
-def _heredoc_end(text: str, m: "re.Match") -> int:
-    """Where the here-document whose ``<<tag`` *m* matched ends: after its
-    terminator line, or at the end of *text*. No slice of the rest is made,
-    so k here-documents cost their bodies, not k copies of the text."""
-    tag = m.group(3) or m.group(4)
-    strip_tabs = bool(m.group(1))
-    n = len(text)
-    nl = text.find("\n", m.end())
-    if nl == -1:
-        return n
-    pos = nl + 1
-    while pos < n:
-        e = text.find("\n", pos)
-        line = text[pos:e if e != -1 else n]
-        if (line.lstrip("\t") if strip_tabs else line).strip() == tag:
-            return e if e != -1 else n
-        if e == -1:
-            return n
-        pos = e + 1
-    return n
+def _heredoc_end(text: str, m: tuple) -> int:
+    """Where the here-document whose ``<<tag`` *m* (``_heredoc_delimiter``)
+    read ends: after its terminator line (``shell_words._heredoc_close``),
+    or at the end of *text*."""
+    nl = text.find("\n", m[3])
+    close = _heredoc_close(text, nl + 1, *m[:3]) if nl != -1 else None
+    return close[1] if close else len(text)
 
 
 def _shell_data_blanked(text: str) -> str:
@@ -2271,7 +2259,7 @@ def _shell_data_blanked(text: str) -> str:
         elif c == ")" and top == "(":
             stack.pop()
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
-            m = _HEREDOC_START_RE.match(text, i)
+            m = _heredoc_delimiter(text, i)
             if m:
                 nl = text.find("\n", i)
                 if nl != line_of:
@@ -2281,12 +2269,12 @@ def _shell_data_blanked(text: str) -> str:
                     # Too many to open one by one: leave the rest as text,
                     # so every line after is read as a command.
                     return "".join(out)
-                blank(i, m.end())
+                blank(i, m[3])
                 end = _heredoc_end(text, m)
                 if nl != -1 and end > nl + 1:
                     skip_from = nl + 1 if skip_from == -1 else skip_from
                     skip_to = max(skip_to, end)
-                i = m.end()
+                i = m[3]
                 continue
         i += 1
     return "".join(out)
@@ -2380,7 +2368,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
         if text.startswith("<<<", i):
             i = text.find("<<", i + 3)
             continue
-        m = _HEREDOC_START_RE.match(text, i)
+        m = _heredoc_delimiter(text, i)
         if m is None:
             i = text.find("<<", i + 2)
             continue
@@ -2397,7 +2385,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
             out.append(text[nl + 1:_heredoc_end(text, m)])
         # Past this line's bodies: the next heredoc is on a later line.
         ends = [_heredoc_end(text, h) for h in
-                (_HEREDOC_START_RE.match(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
+                (_heredoc_delimiter(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
                 if h is not None]
         if len(starts) > _HEREDOCS_PER_LINE:
             out.append(text[nl + 1:])
@@ -5311,24 +5299,20 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
             i += 3
             continue
         if cmd.startswith("<<", i):
-            m = _HEREDOC_START_RE.match(cmd, i)
-            if m and (m.group(3) or m.group(4)):
-                pending.append((m.group(3) or m.group(4), bool(m.group(1)),
-                                bool(m.group(2))))
-                i = m.end()
+            m = _heredoc_delimiter(cmd, i)
+            if m:
+                pending.append((m[0], m[2], m[1]))
+                i = m[3]
                 continue
-            return []        # `<<\EOF`, `<<END-X`: a body this does not read
+            return []        # an open quote: a body this does not read
         if c == "\n" and pending:
             pos = i + 1
             for tag, strip_tabs, quoted in pending:
-                for line_start, line in _lines_from(cmd, pos):
-                    candidate = line.lstrip("\t") if strip_tabs else line
-                    if candidate.strip() == tag:
-                        bodies.append((pos, line_start, quoted))
-                        pos = line_start + len(line) + 1
-                        break
-                else:
+                close = _heredoc_close(cmd, pos, tag, quoted, strip_tabs)
+                if close is None:
                     return []
+                bodies.append((pos, close[0], quoted))
+                pos = close[1] + 1
             pending = []
             _close(i)
             spans, bodies = [], []
@@ -6257,40 +6241,18 @@ def _gh_api_write(cmd: str) -> str:
 _GH_ALIAS_HIDDEN_GROUPS = frozenset({"auth", "api", "config", "alias",
                                      "extension", "extensions", "ext"})
 _GH_ALIAS_RUNTIME_RE = re.compile(r"[$`]")
-_SHELL_OPERATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "|&",
-                              ";;", "&>", ">&"})
 
 
 def _simple_commands_quoted(cmd: str) -> list:
-    """Each simple command of *cmd* (and of the shell bodies it hands on)
-    as words, quotes kept together: ``gh alias set x 'a | b'`` keeps
-    ``a | b`` as one word, which ``_command_words`` (split on operators
-    first) does not. Leading assignments and wrappers dropped, as there."""
-    out = []
-    for line in _with_shell_bodies(cmd or "").split("\n"):
-        try:
-            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError:
-            tokens = line.split()
-        current: list = []
-        for tok in tokens + [";"]:
-            if tok in _SHELL_OPERATORS or set(tok) <= set(";&|()"):
-                words = current
-                while words and (words[0] in _COMMAND_WRAPPERS
-                                 or words[0].startswith("-")
-                                 or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=",
-                                             words[0])
-                                 or re.match(r"^\d+(?:\.\d+)?[smhd]?$",
-                                             words[0])):
-                    words = words[1:]
-                if words:
-                    out.append([os.path.basename(words[0])] + words[1:])
-                current = []
-            else:
-                current.append(tok)
-    return out
+    """Each simple command of *cmd* (and of the shell bodies, substitutions
+    and here-documents in it) as words, quotes kept together (``gh alias
+    set x 'a | b'``): the one quote-aware walk and head walk of
+    ``shell_words``. A line that walk gives up is refused by the gate; the
+    line split stands in for it here."""
+    try:
+        return [words for words, _ in _quote_aware_commands(cmd or "")]
+    except Exception:  # noqa: BLE001 -- given up: the gate refuses the line
+        return [words for words, _ in _line_split_commands(cmd or "")]
 
 
 def _gh_alias_body_problem(expansion: str, shell: bool) -> str:
@@ -12236,8 +12198,10 @@ class KitToolPermissions:
         #
         # A plain `cat > f` or `echo x > f` is a separate and older
         # question: those already run, and they carry no content.
+        # A here-document no line closes runs to the end of the input: what
+        # follows is its body, not a command, and is not judged unattended.
         for seg in segments:
-            if "<<" in seg and _REDIRECT_TARGET_RE.search(seg):
+            if "<<" in seg and (_REDIRECT_TARGET_RE.search(seg) or _heredoc_unclosed(seg)):
                 return False
         return all(self._segment_auto_allowed(s) for s in segments)
 
@@ -23491,6 +23455,8 @@ class _DocToolExecutor:
             cmd = _reach.joined_lines(args.get("command") or "")  # `.\<nl>env`
             if not cmd.strip():
                 return "command is required"
+            if (_gave_up := _reader_gave_up(cmd)):   # shell_words: fail closed
+                return _gave_up
             # Read as a command, not as prose: a deny-pattern that
             # matched the words of a commit message refused work that
             # never ran anything.
@@ -31003,7 +30969,7 @@ def _in_runtime_masked_dir(path) -> bool:
 #: Inside a git directory, what a sandboxed command may read but not write:
 #: hooks run programs, and config, config.worktree and info/ (attributes)
 #: name the programs git runs (filters, fsmonitor, pager, textconv, ...).
-_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info")
+_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info", "commondir")
 
 
 class _GitWatchOnly:
@@ -31107,6 +31073,11 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
                         lock.write(f"{sha}\n")
                     os.replace(f"{f}.lock", f)
                 held += [str(f), str(Path(common) / "logs" / other)]
+        # The worktree's .git file names its git directory for git outside
+        # the cage too: held, so no copy of the member's own is named there.
+        top = Path(workspace).resolve()
+        tip = next((d for d in (top, *top.parents) if safe_git.is_checkout(d)), None)
+        held += [str(tip / ".git")] if tip and (tip / ".git").is_file() else []
         for w in writable:
             args += ["--bind-try", w, w]
         for h in held:
@@ -31248,8 +31219,7 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
     reach = _member_git_reach(perms)
     roots += [r for r in (git_roots if reach is None else reach[0]) if r not in roots]
-    hook_dirs = [str(Path(g) / name) for g in git_roots
-                 for name in _GIT_READ_ONLY_IN_THE_SANDBOX]
+    hook_dirs = _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX)
     tmp = _shell_sandbox._private_tmp_dir()
     mode = _ep.network_mode()
     # TMPDIR/TMP/TEMP point at the session scratch dir. The scratch dir is
@@ -32474,6 +32444,9 @@ def _bash_isolation_argv(
     _ordered.sort(key=lambda e: e[0].rstrip("/").count("/"))
     for r, flag in _ordered:
         args += [flag, r, r]
+    # A swarm member: the shared git directory read-only except what its own
+    # work writes, every sibling's ref held (_member_git_binds).
+    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # A git hook the command plants would run on the user's next git
     # command: existing hooks stay readable, new ones cannot be written.
     # The same holds for what tells git which programs to run -- the
@@ -32481,13 +32454,11 @@ def _bash_isolation_argv(
     # change there would act on the git commands that run outside the
     # sandbox afterwards, DELFIN's own and the user's. Commits, branches
     # and objects stay writable; `git config` from inside the sandbox is
-    # refused by the mount ("could not write config file").
-    for g in git_roots:
-        for name in _GIT_READ_ONLY_IN_THE_SANDBOX:
-            args += ["--ro-bind-try", str(Path(g) / name), str(Path(g) / name)]
-    # A swarm member: the shared git directory read-only except what its own
-    # work writes, every sibling's ref held (_member_git_binds).
-    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
+    # refused by the mount ("could not write config file"). AFTER the
+    # member's binds (a later bind covers an earlier one: its writable
+    # worktree git dir uncovered its config.worktree), each path made first.
+    for p in _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX):
+        args += ["--ro-bind-try", p, p]
     # What undo_changes restores from: read-only for every command.
     args += _shell_sandbox._undo_store_binds(perms)
     # Nobody saw this command: what _unasked_readonly lists is read-only.
@@ -38282,7 +38253,12 @@ from .shell_words import (
     _consume_heredoc,
     _strip_heredoc_bodies,
     _lines_from,
-    _HEREDOC_START_RE,
+    _heredoc_delimiter,
+    _heredoc_close,
+    _heredoc_unclosed,
+    _quote_aware_commands,
+    _line_split_commands,
+    _reader_gave_up,
     _SHELL_BODY_RE,
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,
