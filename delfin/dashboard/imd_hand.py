@@ -823,9 +823,8 @@ def shown_values(record: Mapping[str, Any], start_energy: float = 0.0
 
 def status_line(values: Mapping[str, float]) -> str:
     """One line: T set, T_kin, the cursor's work and what went into the molecule."""
-    return (f'{values["T_set"]:.0f} K | T_kin {values["T_kin"]:.0f} K | hand '
-            f'{values["cursor_work"]:.1f} kcal/mol, '
-            f'{values["into_molecule"]:.1f} into molecule')
+    return (f'{values["T_set"]:.0f} K · T_kin {values["T_kin"]:.0f} K · hand '
+            f'{values["cursor_work"]:.1f} kcal/mol')
 
 
 def ledger_lines(values: Mapping[str, float]) -> List[str]:
