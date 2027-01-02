@@ -26,9 +26,10 @@ empty range. A merge-train batch (``Batch: #a #b``) is not asked for a
 section of its own: each member was checked on its own pull request and by
 the train's local gate before the batch was built.
 
-No model call, no test run: two git reads and a few ``git show``. The
+No model call, no test run: one git diff and a few ``git show``. The
 section reader is ``ci_prior_art.heading_sections`` (the ``## Prior art``
-reader), git goes through ``safe_git``.
+reader), the changed files are ``landcheck.changed_paths`` (the land gate's
+own reader), git goes through ``safe_git``.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ from typing import Callable
 
 from . import safe_git
 from .ci_prior_art import CheckError, batch_members, heading_sections
+from .swarm import landcheck
 
 SECTION_TITLE = "proof of effect"
 #: The four lines, each with the labels it may carry.
@@ -118,16 +120,6 @@ def named_tests(section: str) -> list[tuple[str, list[str]]]:
     return out
 
 
-def changed_files(root: Path, base: str, head: str) -> list[str]:
-    """The files *base*...*head* changes (added, modified or deleted)."""
-    r = safe_git.run(["diff", "--name-only", "--no-renames", "-z",
-                      f"{base}...{head}"], root, text=False, timeout=GIT_TIMEOUT_S)
-    if r.returncode != 0:
-        raise CheckError(f"git diff {base}...{head} failed: "
-                         f"{r.stderr.decode(errors='replace')[-200:]!r}")
-    return sorted(filter(None, r.stdout.decode(errors="replace").split("\0")))
-
-
 def _show(root: Path, head: str, path: str) -> str | None:
     r = safe_git.run(["show", f"{head}:{path}"], root, timeout=GIT_TIMEOUT_S)
     return r.stdout if r.returncode == 0 else None
@@ -150,7 +142,10 @@ def _mentions(text: str, path: str) -> bool:
 
 def findings(root: Path, base: str, head: str, body: str) -> tuple[list[str], list[str]]:
     """``(failures, info)`` of the description *body* for *base*..*head*."""
-    changed = changed_files(root, base, head)
+    try:
+        changed = landcheck.changed_paths(root, base, head)
+    except RuntimeError as exc:
+        raise CheckError(str(exc)) from exc
     charged = [p for p in changed if not is_exempt_path(p)]
     if not charged:
         return [], [f"exempt: the range changes only documentation and tests "
@@ -249,6 +244,6 @@ def run(root: Path, rev_range: str, pr_body: str,
     return code
 
 
-__all__ = ["ENFORCED_FROM_PR", "FIELDS", "changed_files", "check", "fields",
+__all__ = ["ENFORCED_FROM_PR", "FIELDS", "check", "fields",
            "findings", "is_exempt_path", "named_tests", "refusal", "run",
            "section_text"]
