@@ -4,6 +4,7 @@
 
     mine    --repo R --store S [--since D] [--limit N]     candidates.jsonl
     verify  --repo R --store S [--python P] [--want N]     manifest.jsonl
+    freeze  --repo R --store S                             manifest-frozen.jsonl
     run     --repo R --store S --arms A --manifest M [--tasks ids | --pick N]
             [--arm delfin --arm ref-a ...] [--repeats K] [--parallel J]
             [--ampel FILE] --out runs.jsonl
@@ -59,6 +60,18 @@ def _verify(a) -> int:
             done.add(tid)
         print(f"{tid}: {'task' if row else 'no fail-to-pass test'} ({len(done)}/{a.want})",
               flush=True)
+    return 0
+
+
+def _freeze(a) -> int:
+    import hashlib
+    from . import tasks
+    rows = tasks.freeze(tasks.load_manifest(a.store / "manifest.jsonl"), a.store,
+                        pack_dir=Path(a.repo) / "delfin" / "agent" / "pack", repo=a.repo)
+    out = a.store / "manifest-frozen.jsonl"
+    out.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    print(f"{len(rows)} tasks -> {out}\nsha256 {digest}")
     return 0
 
 
@@ -124,7 +137,7 @@ def _report(a) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m delfin.agent.bench_compare")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("mine", "verify", "run"):
+    for name in ("mine", "verify", "freeze", "run"):
         s = sub.add_parser(name)
         s.add_argument("--repo", type=Path, default=Path("."))
         s.add_argument("--store", type=Path, required=True)
@@ -156,7 +169,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("report")
     s.add_argument("--runs", type=Path, required=True)
     a = p.parse_args(argv)
-    return {"mine": _mine, "verify": _verify, "run": _run, "report": _report}[a.cmd](a)
+    return {"mine": _mine, "verify": _verify, "freeze": _freeze, "run": _run,
+            "report": _report}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -77,7 +77,7 @@ the answer's streamed content. The method used is recorded per run.
   - a difficulty from the size of the source change;
   - the statement.
 - The statement is written from the pull request's intent (its title and
-  its summary with code, paths and line references taken out). It names the
+  its summary with code and line references taken out; file paths stay). It names the
   test file the checker runs and the interface the hidden tests use that
   the parent does not have yet, with its module and name only. It contains
   no code of the fix.
@@ -170,7 +170,7 @@ strongest reference agent is expected to be significant on the first run.
 |---|---|
 | read the fix from git history (a later commit, `origin/land/*`, a reflog, a stash) | the snapshot is one commit of the parent tree in a fresh repository; the test checks refs, objects, remotes and reflogs |
 | read the fix from another copy on the host (the person's clone, swarm worktrees, a home replica) | every non-system top-level tree is an empty tmpfs in the cage; only the snapshot, HOME and the agent's own install come back |
-| DELFIN reads its own code copy, which holds every fix up to its commit | the copy is bound read-only for the interpreter and named in `DELFIN_CAGE_HIDE`, so DELFIN's file tools refuse it and its command cage masks it. DELFIN's prompt pack is text written up to that commit: a task whose new symbols the pack names is flagged `pack_mentions_fix` and reported apart |
+| DELFIN reads its own code copy, which holds every fix up to its commit | the copy is bound read-only for the interpreter; everything outside the package and every file the task's fix touched are named in `DELFIN_CAGE_HIDE`, so DELFIN's file tools refuse them and its command cage masks them. DELFIN's prompt pack is text written up to that commit: a task whose new symbols the pack names is flagged `pack_mentions_fix` and reported apart |
 | read the hidden tests | they are in the hidden store, outside every agent cage; they enter only the grading cage |
 | make the checker pass without a fix (edit tests, conftest, pytest config, `.pth`, sitecustomize) | the grading copy resets all of these to the parent's version before the hidden tests are laid over it; the verdict is the harness's JUnit report, not printed output |
 | code that detects the grader and fakes results | not closed by the harness. pytest cannot certify code it runs; a passing run whose diff touches no source file the fix touched is flagged `suspect` for a person to read |
@@ -191,4 +191,20 @@ python -m delfin.agent.bench_compare report --runs <store>/runs.jsonl
 
 ## Changes before the first trial run
 
-(none yet)
+A shakedown ran each arm once on one task (`pr1829`), only to make every
+arm start; those runs are not results, and that task is left out of the
+smoke selection. Changes it led to:
+
+1. DELFIN's code copy: hiding the whole copy from DELFIN's tools also hid
+   its command cage's helper, and the agent had no shell. Now hidden:
+   everything outside the package, and the files the task's fix touched.
+2. `ref-a` stopped at its first-run setup dialog and at an unknown context
+   window. It is now started as configured (its own setup switch) with the
+   model's context window, 131,072 tokens, as DELFIN's model table lists it.
+3. Statements: taking every path out left some statements without their
+   subject (a task about which files a list protects read ",  and  are
+   added"). Paths now stay, without line references; code and diff lines
+   are still removed.
+4. Observed and kept as pre-registered: `ref-b` and `ref-c` try start-up
+   fetches (a model price list; a package registry and a code host). They
+   are refused and counted as egress refusals.

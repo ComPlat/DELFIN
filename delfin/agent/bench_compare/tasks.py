@@ -18,7 +18,7 @@ What a task holds, and where:
   ``tests/`` (the test files and their fixtures), in
   ``<store>/hidden/<task id>/``, and the paths the fix deleted there;
 * the statement is built from the pull request's title and summary with
-  code, paths and line references removed, plus the test file the checker
+  code and line references removed (paths kept), plus the test file the checker
   runs and the names the hidden tests import that the parent lacks
   (:func:`new_symbols`). It carries no code of the fix. ``statement_source``
   says it was written by this function, so a person can review it.
@@ -222,13 +222,14 @@ def new_symbols(test_sources: Iterable[str], parent_tree: Path) -> list[str]:
                 module = alias[node.value.id]
                 names = _module_names(parent_tree, module)
                 if names is not None and node.attr not in names \
+                        and not node.attr.startswith("__") \
                         and _module_names(parent_tree, f"{module}.{node.attr}") is None:
                     missing.add(f"{module}.{node.attr}")
-    return sorted(missing)
+    return sorted(m for m in missing if not m.rsplit(".", 1)[-1].startswith("__"))
 
 
 _CODE_BLOCK = re.compile(r"```.*?```", re.S)
-_PATHISH = re.compile(r"\S*[\w-]+\.(?:py|md|json|yaml|yml|toml|sh|txt)(?::\d+(?:-\d+)?)?\S*")
+_LINE_SUFFIX = re.compile(r"(?<=\.(?:py|md|sh|js|ts))(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)")
 _SPAN = re.compile(r"`([^`]*)`")
 _LINEREF = re.compile(r"\bL?\d+-\d+\b|\bline \d+\b")
 _DROP_LINE = re.compile(r"^\s*(?:[+-]{3} |@@|diff --git|Co-Authored-By|Generated with|Signed-off-by)",
@@ -236,9 +237,10 @@ _DROP_LINE = re.compile(r"^\s*(?:[+-]{3} |@@|diff --git|Co-Authored-By|Generated
 
 
 def clean_summary(body: str, limit: int = 1200) -> str:
-    """The summary of a pull request body with code, paths and line
-    references removed: text up to the first test or verification section;
-    fenced code gone; a code span kept only when it is a bare name."""
+    """The summary of a pull request body with code and line references
+    removed: its summary section (or the text up to the first test or
+    verification section); fenced code and diff lines gone; a code span kept
+    only when it is a bare name or path; a path kept without its line."""
     text = str(body or "")
     summary = re.search(r"^#+\s*summary\s*$(.*?)(?=^#+\s|\Z)", text, re.I | re.M | re.S)
     if summary:
@@ -248,13 +250,13 @@ def clean_summary(body: str, limit: int = 1200) -> str:
     if cut:
         text = text[:cut.start()]
     text = _CODE_BLOCK.sub(" ", text)
-    text = _SPAN.sub(lambda m: m.group(1) if re.fullmatch(r"[A-Za-z_][\w.]{0,60}", m.group(1))
+    text = _SPAN.sub(lambda m: m.group(1) if re.fullmatch(r"[\w./:#-]{1,120}", m.group(1))
                      else "", text)
     lines = []
     for line in text.splitlines():
         if _DROP_LINE.match(line) or re.match(r"^\s*#+\s", line):
             continue
-        line = _LINEREF.sub("", _PATHISH.sub("", line)).rstrip()
+        line = _LINEREF.sub("", _LINE_SUFFIX.sub("", line)).rstrip()
         lines.append(line)
     out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return out[:limit].rsplit(" ", 1)[0] if len(out) > limit else out
@@ -376,6 +378,34 @@ def overlay(tree: Path, hidden: Path) -> None:
         p = tree / rel
         if p.is_symlink() or p.is_file():
             p.unlink()
+
+
+def freeze(rows: list[dict], store: Path, pack_dir: Optional[Path] = None,
+           repo=".") -> list[dict]:
+    """The manifest as it is fixed before the first trial: every repository
+    row's statement rebuilt from its cached pull request text with the
+    current statement rules (no test is run again), dunder names dropped
+    from its new symbols, and every chemistry row checked."""
+    out = []
+    for r in rows:
+        r = dict(r)
+        if r.get("kind") == "chemistry":
+            bad = check_chem_task(r)
+            if bad:
+                raise ValueError(f"{r.get('id')}: " + "; ".join(bad))
+            out.append(r)
+            continue
+        symbols = [s for s in r.get("new_symbols") or []
+                   if not s.rsplit(".", 1)[-1].startswith("__")]
+        text = pr_text(repo, r["pr"], store / "prs")
+        r["new_symbols"] = symbols
+        r["statement"] = statement(text.get("title") or r["branch"], text.get("body") or "",
+                                   r["hidden_tests"], symbols)
+        if pack_dir is not None:
+            r["pack_mentions_fix"] = any(_pack_mentions(pack_dir, s.rsplit(".", 1)[-1])
+                                         for s in symbols)
+        out.append(r)
+    return out
 
 
 def load_manifest(path) -> list[dict]:
