@@ -31077,11 +31077,10 @@ def _overlay_covers(perms):
 def _member_git_binds(workspace, git_roots) -> list[str]:
     """Binds narrowing the shared git directory for a SWARM MEMBER (`git
     worktree prune` unregistered the hidden worktrees, 2026-12-05): read-only;
-    writable on top its worktree dir, its own ref's directory (``member_refs``)
-    + reflogs, and its private object store bound over ``objects/``
-    (``member_objects``: git reads an object without checking its id). Held
-    over itself: each sibling ref and reflog (RT-36) and its own ``locked``
-    (``wtlock``). Own branch: the harness's label. Fails closed (common ro)."""
+    writable on top its worktree dir, its ref's directory (``member_refs``) +
+    reflogs, its own object store over ``objects/`` (``member_objects``: git
+    trusts an object's id). Held: sibling refs and reflogs (RT-36), its
+    ``locked`` (``wtlock``). Own branch: the harness's label. Fails closed."""
     if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
