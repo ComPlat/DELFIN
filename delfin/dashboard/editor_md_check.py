@@ -33,16 +33,13 @@ class CheckPanel:
         self.band, self.barrier = band, barrier
         self.before = widgets.Dropdown(description='Before',
                                        style={'description_width': '44px'},
-                                       layout=widgets.Layout(width='190px'))
+                                       layout=widgets.Layout(width='150px'))
         self.after = widgets.Dropdown(description='After',
                                       style={'description_width': '36px'},
-                                      layout=widgets.Layout(width='190px'))
+                                      layout=widgets.Layout(width='150px'))
         self.button = widgets.Button(
             description='Check step', icon='search',
-            tooltip=('Stop MD, quench the two frames without the hand and '
-                     'compare their bonds; when they differ, look for the '
-                     'saddle that joins them and its free-energy barrier at '
-                     'the run\'s temperature.'),
+            tooltip='Quench both frames; if the bonds differ, find the saddle and its barrier.',
             layout=widgets.Layout(width='110px'))
         self.button.on_click(self.press)
         self.box = widgets.HBox([self.before, self.after, self.button],

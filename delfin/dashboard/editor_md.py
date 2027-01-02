@@ -32,6 +32,8 @@ steps and never times them; the clock only paces frames to the screen.
 """
 from __future__ import annotations
 
+import html
+
 import json
 import os
 import queue
@@ -283,15 +285,16 @@ class MDPanel:
         self.ledger = widgets.HTML(layout=widgets.Layout(display='none'))
         self.timeline = widgets.HBox(layout=widgets.Layout(flex_flow='row wrap'))
         self.check = _check.CheckPanel(self)
-        self.panel = widgets.VBox(
-            # T/K is the editor's own box (linked in wire), on screen through
-            # editor_temperature whenever this toggle is on the row.
-            [widgets.HBox([self.friction, self.grip, self.mark, self.line],
-                          layout=widgets.Layout(gap='6px', flex_flow='row wrap',
-                                                align_items='center')),
-             self.ledger, self.timeline, self.check.box],
-            layout=widgets.Layout(width='100%', display='none',
-                                  flex_flow='column wrap'))
+        # One row, wrapping only when the page is narrow: the panel sits in the
+        # overlay above the structure, and every line it adds is taken from
+        # the picture.  The ledger is a hover on one word, not a block.
+        # T/K is the editor's own box (linked in wire), on screen through
+        # editor_temperature whenever this toggle is on the row.
+        self.panel = widgets.HBox(
+            [self.friction, self.grip, self.mark, self.line, self.ledger,
+             self.check.box, self.timeline],
+            layout=widgets.Layout(width='100%', display='none', gap='6px',
+                                  flex_flow='row wrap', align_items='center'))
         self.hooks: Dict[str, Any] = {}
         self.session: Optional[_imd.Session] = None
         self.marks: List[Dict[str, Any]] = []
@@ -607,15 +610,14 @@ class MDPanel:
                 < STEPS_PER_FRAME * self.session.dt_fs / FRAME_S * 0.8 else '')
         if 'cursor_work' in got and self._hand_used():
             said = _hand.status_line(got)
-            self.ledger.value = ('<details><summary><small>Ledger</small>'
-                                 '</summary><small>' + '<br>'.join(
-                                     _hand.ledger_lines(got))
-                                 + '</small></details>')
+            self.ledger.value = (
+                "<small style='text-decoration:underline dotted;cursor:help' "
+                "title='" + html.escape('\n'.join(_hand.ledger_lines(got)), quote=True)
+                + "'>ledger</small>")
             self.ledger.layout.display = ''
         else:
-            said = f'{got["T_set"]:.0f} K | T_kin {got["T_kin"]:.0f} K'
-        self.line.value = (f'{got["ps"]:.2f} ps, {got["fs_per_s"]:.0f} '
-                           f'fs/s{slow} | {said}')
+            said = f'{got["T_set"]:.0f} K · T_kin {got["T_kin"]:.0f} K'
+        self.line.value = f'<small>{got["ps"]:.2f} ps{slow} · {said}</small>'
 
     def _hand_used(self) -> bool:
         run = self.session
