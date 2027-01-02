@@ -53,9 +53,18 @@ _INTERPRETER = re.compile(r"[\d.]+$")
 def _shell_mode(words: list) -> "tuple[str, str | None]":
     """``("stdin", None)`` when the shell *words* runs its stdin,
     ``("c", body)`` for ``-c`` (body None when no word follows), else
-    ``("file", None)``. ``ssh`` always hands its stdin to a shell."""
+    ``("file", None)``. ``ssh`` hands its stdin to the remote login shell
+    when no remote command follows the host, else to that command, which is
+    read the same way (``ssh host cat`` runs no script)."""
     if words[0] == "ssh":
-        return "stdin", None
+        remote = _ssh_remote(words[1:])
+        if not remote:
+            return "stdin", None
+        remote = [w for part in remote for w in _words_of(part)] or remote
+        name = os.path.basename(remote[0])
+        if name in _STDIN_SHELLS and name != "ssh":
+            return _shell_mode([name] + remote[1:])
+        return "file", None
     i = 1
     while i < len(words):
         w = words[i]
@@ -79,6 +88,29 @@ def _shell_mode(words: list) -> "tuple[str, str | None]":
     return "file", None
 
 
+#: ssh options that take the next word as their value (OpenSSH).
+_SSH_VALUE_OPTS = frozenset("BbcDEeFIiJLlmOopQRSWw")
+
+
+def _ssh_remote(args: list) -> list:
+    """The remote command of ``ssh`` *args*: the words after the host."""
+    i = 0
+    while i < len(args):
+        w = args[i]
+        if w == "--":
+            i += 1
+            break
+        if w.startswith("-") and len(w) > 1:
+            # A cluster ends at the first option that takes a value, whose
+            # value is the rest of the word or the next word.
+            k = next((j for j, c in enumerate(w[1:], 1) if c in _SSH_VALUE_OPTS),
+                     None)
+            i += 2 if k is not None and k == len(w) - 1 else 1
+            continue
+        break
+    return args[i + 1:]
+
+
 def _xargs_items(words: list, data: str) -> "tuple[list, str | None]":
     """The items xargs (options in *words*) reads from *data*, and its
     replace string (``-I R``, ``-iR``, ``--replace[=R]``) or None."""
@@ -99,12 +131,24 @@ def _xargs_items(words: list, data: str) -> "tuple[list, str | None]":
     return [x for x in items if x.strip()], repl
 
 
-def _stage(seg: str):
-    """``(words, wrappers, launch, herestrings)`` of one pipeline stage: the
-    program's words past its head, the launchers stepped over, the words
-    before the program, and each here-string's text."""
+def _fill(word: str, fills) -> str:
+    """*word* with each :data:`SUBSTITUTED` in it replaced by the next text
+    of *fills* (an iterator), or kept when *fills* is None or runs out."""
+    if fills is None or SUBSTITUTED not in word:
+        return word
+    parts = word.split(SUBSTITUTED)
+    return parts[0] + "".join(next(fills, SUBSTITUTED) + p for p in parts[1:])
+
+
+def _stage(seg: str, fills=None):
+    """``(words, wrappers, launch, herestrings, raw)`` of one pipeline stage:
+    the program's words past its head, the launchers stepped over, the words
+    before the program, each here-string's text, and every word as written
+    (a quoted ``'>f'`` is a redirection only to the first reading, and is
+    text to ``echo``). *fills* puts what each substitution writes in its
+    place (:func:`_fill`)."""
     words, here, k = [], [], 0
-    raw = _words_of(seg)
+    raw = [_fill(w, fills) for w in _words_of(seg)]
     while k < len(raw):
         w = raw[k]
         left, mark, right = w.partition("<<<")
@@ -121,9 +165,23 @@ def _stage(seg: str):
         k += 1
     found = _past_command_head(words)
     if not found:
-        return [], (), words, here
+        return [], (), words, here, raw
     prog, wrappers = found
-    return prog, wrappers, words[:len(words) - len(prog)], here
+    return prog, wrappers, words[:len(words) - len(prog)], here, raw
+
+
+def _grouping(seg: str) -> "tuple[str, int, int]":
+    """*seg* without the subshell and brace-group marks around it, and how
+    many groups it opens and closes: ``( echo x ) | sh``, ``{ echo x; } |
+    bash`` and ``echo x | (sh)`` hand the group's output on, or its input in."""
+    text, opens, closes = seg.strip(), 0, 0
+    while text.startswith("(") or text == "{" or text.startswith(
+            ("{ ", "{\t", "{\n")):
+        text, opens = text[1:].lstrip(), opens + 1
+    while (text.endswith(")") and not text.endswith("\\)")) or text == "}" \
+            or text.endswith((" }", "\t}", ";}")):
+        text, closes = text[:-1].rstrip(), closes + 1
+    return text, opens, closes
 
 
 #: Stands in a stage's output for what the line's command substitutions
@@ -158,14 +216,56 @@ def _printf(words: list) -> list:
     return [filled] + _variants(words, "\n")
 
 
+def _charge(state: dict, n: int) -> None:
+    """Take *n* characters from the reader's budget; past it, give up."""
+    state["budget"] -= n
+    if state["budget"] < 0:
+        raise _Unread("the line's scripts exceed the stdin reader's budget")
+
+
+#: A shell body that runs its positional arguments as a command: one in
+#: command position (``"$@"``, ``$1 x``, ``exec "$@"``) or under eval.
+_RUNS_ITS_ARGS = re.compile(
+    r"(?:^|[;&|(`]|\b(?:eval|exec|then|do)\s)\s*[\"']?\$\{?(?:@|\*|[0-9])"
+    r"|\beval\b")
+
+
+def _xargs_scripts(state: dict, launch: list, body, texts: list,
+                   shell: bool) -> None:
+    """The scripts xargs (its options in *launch*) builds from *texts* for a
+    program text *body*: each item in place of the replace string, or, for
+    a shell whose body is missing or runs its arguments as a command
+    (``"$@"``, ``eval "$1"``), each item itself. Every script is charged to the budget: a replace string used
+    many times over many items made a 15 kB line build 27 MB."""
+    for data in texts:
+        items, repl = _xargs_items(launch, data)
+        for item in items:
+            if shell and (body is None or _RUNS_ITS_ARGS.search(body)):
+                script = item
+            elif body and repl and repl in body:
+                _charge(state, len(body) + len(item))
+                script = body.replace(repl, item)
+            else:
+                continue
+            state["out"].append(script)
+
+
 def _read(text: str, state: dict, depth: int) -> list:
     """Add the stdin scripts of *text* to ``state["out"]``; answer what its
     last pipeline writes, as texts."""
-    state["budget"] -= len(text)
-    if state["budget"] < 0 or depth > _MAX_NESTING:
-        raise _Unread("the line's bodies exceed the stdin reader's budget")
+    _charge(state, len(text))
+    if depth > _MAX_NESTING:
+        raise _Unread("command substitutions nest too deep")
     outer, runs, _docs, _ = _scan_expansions(text)
-    subs = [t for r in runs for t in _read(r, state, depth + 1)]
+    outs = [_read(r, state, depth + 1) for r in runs]
+    subs = [t for o in outs for t in o]
+    # Each substitution's output in its own place (``"$(echo git) stash
+    # pop"``) when the placeholders and the bodies pair up one to one; an
+    # unquoted here-document body adds bodies with no placeholder, and then
+    # every word built by a substitution stands for all of them (_SUBS).
+    fills = ([o[0] if o else SUBSTITUTED for o in outs]
+             if len(outs) == outer.count(SUBSTITUTED) else None)
+    taken = 0
     unsent = [True]
 
     def expand(texts: list) -> list:
@@ -177,8 +277,14 @@ def _read(text: str, state: dict, depth: int) -> list:
 
     written: list = []
     feed: list = []
+    level, grouped = 0, []
     for seg, op in _scan_segments_ops(outer, SHELL_ARGV):
-        prog, wrappers, launch, here = _stage(seg)
+        seg, opens, closes = _grouping(seg)
+        mine = None
+        if fills is not None:
+            count = seg.count(SUBSTITUTED)
+            mine, taken = iter(fills[taken:taken + count]), taken + count
+        prog, wrappers, launch, here, raw = _stage(seg, mine)
         # A here-string replaces what the pipe hands the stage.
         fed = [t for h in here for t in _variants([h], "")] or feed
         name = os.path.basename(prog[0]) if prog else ""
@@ -187,12 +293,7 @@ def _read(text: str, state: dict, depth: int) -> list:
         if name in _STDIN_SHELLS:
             mode, body = _shell_mode([name] + prog[1:])
             if "xargs" in wrappers and mode == "c":
-                for data in expand(fed):
-                    items, repl = _xargs_items(launch, data)
-                    if body is None or "$" in body:
-                        state["out"].extend(items)
-                    elif repl and repl in body:
-                        state["out"].extend(body.replace(repl, x) for x in items)
+                _xargs_scripts(state, launch, body, expand(fed), True)
             elif mode == "stdin":
                 state["out"].extend(expand(fed))
         elif "xargs" in wrappers and _CODE_FLAG.get(_INTERPRETER.sub("", name)):
@@ -201,17 +302,28 @@ def _read(text: str, state: dict, depth: int) -> list:
             flag = _CODE_FLAG[_INTERPRETER.sub("", name)]
             body = next((prog[k + 1] for k in range(1, len(prog) - 1)
                          if prog[k] == flag), None)
-            for data in expand(fed) if body else ():
-                items, repl = _xargs_items(launch, data)
-                if repl and repl in body:
-                    state["out"].extend(body.replace(repl, x) for x in items)
-        if name == "echo":
-            args = [w for w in prog[1:] if not re.fullmatch(r"-[neE]+", w)]
-            written = _variants(args, " ")
-        elif name == "printf":
-            written = _printf(prog[1:])
+            _xargs_scripts(state, launch, body, expand(fed), False)
+        if name in ("echo", "printf"):
+            # The words as the program reads them, and every word as written:
+            # a quoted ``'>f'`` or ``'<<<x'`` is text to echo, not a
+            # redirection the first reading stepped over.
+            at = next((j for j, w in enumerate(raw)
+                       if os.path.basename(w) == name), len(raw))
+            if name == "echo":
+                flags = re.compile(r"-[neE]+")
+                written = [t for ws in (prog[1:], raw[at + 1:])
+                           for t in _variants([w for w in ws
+                                               if not flags.fullmatch(w)], " ")]
+            else:
+                written = _printf(prog[1:]) + _printf(raw[at + 1:])
         else:
             written = fed
+        if level + opens > 0:
+            grouped.extend(written)
+        level += opens - closes
+        if opens or closes:
+            if level <= 0:
+                written, grouped, level = grouped, [], 0
         feed = written if op.strip() in ("|", "|&") else []
     # What the text writes reaches its caller's words once, not per stage.
     unsent[0] = True

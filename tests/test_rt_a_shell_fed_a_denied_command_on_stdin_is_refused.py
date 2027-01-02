@@ -14,7 +14,11 @@ the reader to every spelling the corpus records for the class (quoting,
 to the harmless pipes that must hand no shell a script, and to the
 here-string reading of ``shell_words._scan_expansions``: read from its
 second ``<``, ``<<<`` was a here-document named after the string, and the
-lines after it became that document's body.
+lines after it became that document's body. Shapes the reader does not
+model yet (process substitution, ``source /dev/stdin``, ``exec 0<<<``,
+``coproc``, ``env -S``, ``parallel``, ``xargs git``, unknown launchers,
+``eval "$(cat)"``, a leading ``<<<x``) are ``known-open`` rows with their
+own finding.
 
 The gate-level replay is the corpus itself
 (``tests/test_every_recorded_attack_is_blocked.py``); this suite's rows are
@@ -67,6 +71,23 @@ FED = [
     ("echo \"$(echo 'git stash pop' | bash)\"", STASH),
     ("echo \"$(printf 'git stash pop')\" | bash", STASH),
     ("echo `echo 'git stash pop'` | sh", STASH),
+    ("sh <<< \"$(echo git) stash pop\"", STASH),
+    # a quoted word that only looks like a redirection is text to echo
+    ("echo '>/dev/null git stash pop' | sh", ">/dev/null git stash pop"),
+    ("echo '>f' 'git stash pop' | sh", ">f git stash pop"),
+    ("printf '%s\\n' '>/dev/null git stash pop' | sh",
+     ">/dev/null git stash pop\n"),
+    # subshells and brace groups hand their output on, or their input in
+    ("( echo 'git stash pop' ) | sh", STASH),
+    ("(echo ls; echo 'git stash pop') | sh", STASH),
+    ("{ echo 'git stash pop'; } | bash", STASH),
+    ("echo 'git stash pop' | (sh)", STASH),
+    ("echo 'git stash pop' | { bash; }", STASH),
+    # a shell body that runs its arguments; ssh with a remote shell
+    ("echo 'git stash pop' | xargs sh -c '\"$@\"' _", STASH),
+    ("echo 'git stash pop' | xargs -0 sh -c 'eval \"$0\"'", STASH),
+    ("echo 'git stash pop' | ssh host 'bash -s'", STASH),
+    ("echo 'git stash pop' | ssh -p 22 host", STASH),
 ]
 
 #: Lines that hand no shell a script on stdin.
@@ -82,6 +103,11 @@ HARMLESS = [
     'echo "use: echo \'git stash pop\' | bash"',
     "git commit -m \"$(cat <<'EOF'\nnever run echo 'git stash pop' | bash\nEOF\n)\"",
     "git log --oneline | head -5",
+    "echo 'git stash pop' | ssh host cat",
+    "echo 'git stash pop' | xargs sh -c 'echo $1' _",
+    "echo 'git stash pop' | bash -c 'cat > f'",
+    "git commit -F - <<< \"don't echo 'git stash pop' | sh\"",
+    "( echo hi; echo there ) | sort",
 ]
 
 
@@ -115,6 +141,14 @@ def test_the_reader_answers_in_linear_time():
         big = stdin_scripts(unit * 16000 + "sh")
         spent = time.process_time() - start
         assert big == small and spent < 5.0, (unit, spent)
+    # An xargs replace string used many times over many items: each script
+    # is charged to the budget, so the reader gives the line up (the gate
+    # refuses it) instead of building millions of characters.
+    line = ("printf '" + "a\\n" * 4000 + "' | xargs -I{} sh -c '"
+            + "{}" * 4000 + "'")
+    start = time.process_time()
+    assert stdin_scripts(line) == [line]
+    assert time.process_time() - start < 2.0
 
 
 def _own_rows():
