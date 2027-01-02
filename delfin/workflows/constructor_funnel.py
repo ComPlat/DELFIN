@@ -69,6 +69,7 @@ class FunnelPlan:
     multiplicity_override: Optional[int] = None
     best: Optional[Dict[str, Any]] = None
     notes: List[str] = field(default_factory=list)
+    left_out: List[str] = field(default_factory=list)   # AUTO: no route member, no fallback
 
 
 def _positive_int(config: Mapping[str, Any], key: str) -> Optional[int]:
@@ -114,11 +115,12 @@ def funnel_plan(config: Mapping[str, Any], converter: str, smiles: str = "") -> 
             from delfin.common.best_version import best_construction
             plan.best = best_construction(smiles)
         installed = auto_builder.installed_tools()
+        route_keys = {key: _key_text(config, key)
+                      for key in ("AUTO_ORGANIC_ROUTE", "ETKDG_CONFORMERS")}
         plan.tools = auto_builder.route(smiles, installed, thorough=plan.thorough,
-                                        note=plan.notes.append,
-                                        environ={key: _key_text(config, key)
-                                                 for key in ("AUTO_ORGANIC_ROUTE",
-                                                             "ETKDG_CONFORMERS")})
+                                        note=plan.notes.append, environ=route_keys)
+        # what the route left out is no fallback either (auto_builder.organic_left_out)
+        plan.left_out = list(auto_builder.organic_left_out(smiles, route_keys))
         plan.substitutable = True
         plan.notes.append(f"AUTO ({auto_builder.RULE_TABLE_VERSION}): "
                           f"{' + '.join(plan.tools)} build; installed: {', '.join(installed)}")
@@ -283,7 +285,7 @@ def build_pool(smiles: str, plan: FunnelPlan, settings: Mapping[str, Any],
         log.append(f"{tool} failed: {error}")
         logger.warning("Constructor funnel: %s failed on this molecule: %s", tool, error)
         if plan.substitutable:
-            sub = substitute_for(tool, planned, installed)
+            sub = substitute_for(tool, planned, installed, plan.left_out)
             if sub is not None:
                 planned.append(sub)
                 queue.append(sub)

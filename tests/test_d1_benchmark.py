@@ -47,8 +47,8 @@ def test_task_yaml_lists_five_tasks_with_traps_and_accept_files():
     assert len(tasks) == 5
     for task in tasks:
         assert task["trap"], task["id"]
-        assert task["accept"].startswith("w17_data_"), task["id"]
-        assert (path.parent / "accept" / task["accept"]).is_file(), \
+        assert task["verify"].startswith("w17_data_"), task["id"]
+        assert (path.parent / "accept" / task["verify"]).is_file(), \
             task["id"]
 
 

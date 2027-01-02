@@ -1,0 +1,70 @@
+# Input / Output
+------------------------------------
+xyz=input.xyz
+out=complex_aligned.xyz
+co2=co2.xyz
+
+# Charge & Multiplicity
+------------------------------------
+charge=2
+multiplicity=1
+broken_sym=
+
+# Solvation
+------------------------------------
+implicit_solvation_model=
+solvent=
+
+# Orientation Scan (single points)
+------------------------------------
+orientation_distance=4.0
+rot_step_deg=10
+rot_range_deg=180
+
+# Method Settings
+------------------------------------
+functional=PBE0
+disp_corr=D4
+ri_jkx=RIJCOSX
+aux_jk=def2/J
+main_basisset=def2-SVP
+metal_basisset=def2-TZVP
+first_coordination_sphere_metal_basisset=no
+first_coordination_sphere_scale=1.3
+second_coordination_sphere_metal_basisset=
+second_coordination_sphere_scale=
+orientation_job=SP
+scan_job=OPT
+
+# Relaxed Distance Scan
+------------------------------------
+scan_end=1.6
+scan_steps=25
+
+# Alignment (0-based indices)
+------------------------------------
+metal=auto
+metal_index=
+align_bond_index=
+neighbors=
+
+# CO2 placement
+------------------------------------
+place_axis=z
+mode=side-on
+perp_axis=y
+place_optimize=true
+place_samples=800
+place_clearance_scale=1.0
+no_place_co2=false
+
+# Resources
+------------------------------------
+PAL=4
+maxcore=1000
+
+# Parallelization (orientation scan only)
+------------------------------------
+parallel_orientation_scan=true
+max_workers=4
+

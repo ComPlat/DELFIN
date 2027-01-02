@@ -94,6 +94,28 @@ def _listed(repo, run: str) -> list[str]:
         return []
 
 
+def repaired(recorded: str, repo=None, listed: list[str] | None = None) -> str:
+    """``recorded``, or its per-member name when the record names a flat ref
+    the repository does not hold while ``<recorded>/head`` exists.
+
+    Such a record is a stale harness's (measured 2027-01-01: MCP servers
+    started before the per-member layout kept writing the flat name for
+    members whose worktree was on the new one). The flat ref cannot exist
+    there -- ``<tid>`` cannot be a ref file and the directory of ``<tid>/head``
+    at once -- so the record can only mean the member's ``/head`` branch.
+    ``listed`` is the run's ref listing when the caller already read it;
+    when git cannot say, the record stands."""
+    got = member_of(recorded)
+    if not got or got[2] != FLAT or not (repo or listed is not None):
+        return recorded
+    if listed is None:
+        listed = _listed(repo, got[0])
+    flat = f"refs/heads/{branch_name(got[0], got[1], FLAT)}"
+    if flat not in listed and f"{flat}/{LEAF}" in listed:
+        return branch_name(got[0], got[1], PER_MEMBER)
+    return recorded
+
+
 def layout_of_run(run: str, state: dict | None = None, repo=None) -> str:
     """The layout run ``run`` is on, decided from what it holds.
 
@@ -103,12 +125,16 @@ def layout_of_run(run: str, state: dict | None = None, repo=None) -> str:
     if state is None:
         from . import wave
         state = wave.load_state(run)
-    seen = [member_of(str((a or {}).get("branch") or ""))
-            for a in (state.get("agents") or {}).values()]
+    repo = repo or state.get("repo")
+    names = [str((a or {}).get("branch") or "")
+             for a in (state.get("agents") or {}).values()]
+    if repo and any((member_of(n) or ("", "", ""))[2] == FLAT for n in names):
+        listed = _listed(repo, run)       # a stale harness's flat record is no old run
+        names = [repaired(n, listed=listed) for n in names]
+    seen = [member_of(n) for n in names]
     seen = [s for s in seen if s and s[0] == run]
     if seen:
         return FLAT if any(s[2] == FLAT for s in seen) else PER_MEMBER
-    repo = repo or state.get("repo")
     if repo and any((member_of(r) or ("", "", ""))[2] == FLAT
                     for r in _listed(repo, run)):
         return FLAT
@@ -116,16 +142,17 @@ def layout_of_run(run: str, state: dict | None = None, repo=None) -> str:
 
 
 def branch_for(run: str, tid: str, repo=None, state: dict | None = None) -> str:
-    """The branch member ``run/tid`` works on: the one its run recorded, else
-    an old-name branch that already exists (a member whose record was lost),
-    else the name its run's layout gives it."""
+    """The branch member ``run/tid`` works on: the one its run recorded
+    (:func:`repaired` when a stale harness recorded the flat name of a
+    ``/head`` branch), else an old-name branch that already exists (a member
+    whose record was lost), else the name its run's layout gives it."""
     if state is None:
         from . import wave
         state = wave.load_state(run)
+    repo = repo or state.get("repo")
     recorded = str(((state.get("agents") or {}).get(tid) or {}).get("branch") or "")
     if recorded:
-        return recorded
-    repo = repo or state.get("repo")
+        return repaired(recorded, repo)
     if repo and f"refs/heads/{branch_name(run, tid, FLAT)}" in _listed(repo, run):
         return branch_name(run, tid, FLAT)
     return branch_name(run, tid, layout_of_run(run, state, repo))
