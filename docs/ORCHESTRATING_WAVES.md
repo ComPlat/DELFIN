@@ -375,3 +375,27 @@ hours and no process uses them (`realrun.sweep_stale_run_dirs`).
 - Commit before every validation run, so its code state is known.
 - A real run imports DELFIN from its code copy (`python -P`). Without
   that, a repository-copy workspace imports itself.
+
+## The start gate and the queue verb
+
+`delfin/agent/swarm/start_gate.py` is the repo's home for the operator
+start script's refusal table. `delfin-agent swarm wave start` asks it
+first (`check(spec, run)`), before any member is launched; a refusal
+exits with the table's code: rc 10 the host light (not GRUEN or older
+than 300 s — FORCE does not bypass it), rc 9 load1 above 1.1 × cores,
+rc 2 the landing jam (finals without a merged PR over 15 or one older
+than 3 days; another owner's lane is judged by unfinished runs ≤ 4),
+rc 6 orphan runs (the `run_orphans` rule), rc 3 a `swarm-ops` spec
+while ops runs are ≥ 1/4 of the running runs, rc 8 a path another
+session claims, rc 4 a package body without a `MUST::` line of the
+rules tail. `--force` needs a recorded person approval
+(`swarm wave force-approve`) and is logged; without one rc 1. A
+light that cannot be read refuses — never an empty pass.
+
+`delfin-agent swarm queue start-next` starts at most one queued run
+per call through the same gate: the queue file, the kill switch and
+`MAXQ` come from settings, a lock keeps two calls from overlapping,
+and the start is detached (`start_new_session=True`), never tied to
+the caller's terminal. The quiet window is a setting
+(`start_gate_quiet_window`, empty by default on other machines; the
+server's own value in its settings), not a constant in the code.

@@ -412,6 +412,8 @@ def configure_parser(
     _add_measure_parsers(wsub)
     _add_recall_parser(wsub)
     _add_approve_parser(wsub)
+    from .swarm import start_gate
+    start_gate.add_parsers(wsub, sub)
     _add_usage_parser(sub)
     w = wsub.add_parser("land-test",
                         help="Run the lander's test duty: the tests that consume "
@@ -593,6 +595,9 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _cmd_merge_run(args)
     if args.swarm_cmd == "wave":
         return _cmd_wave(args)
+    if args.swarm_cmd == "queue":
+        from .swarm import start_gate
+        return start_gate.cmd_queue(args)
     if args.swarm_cmd == "weakness":
         return _cmd_weakness(args)
     if args.swarm_cmd == "usage":
@@ -777,15 +782,11 @@ def _cmd_wave(args: argparse.Namespace) -> int:
     if verb == "land-pcov":
         return _cmd_land_pcov(args)
     if verb == "start":
-        try:
-            tasks = json.loads(Path(args.tasks).read_text())
-        except (OSError, ValueError) as exc:
-            return G.say_read_failure(f"the task list {args.tasks}", exc)
-        if (bad := G.malformed_tasks(tasks)) is not None:
-            return bad
-        out = M.h_start(args.run, tasks, str(Path(args.repo).resolve()),
-                        not args.no_stages, args.parallel, args.priority,
-                        args.test_python)
+        from .swarm import start_gate
+        return start_gate.cmd_wave_start(args)
+    elif verb == "force-approve":
+        from .swarm import start_gate
+        return start_gate.cmd_force_approve(args)
     elif verb == "compose":
         try:
             spec = json.loads(Path(args.spec).read_text())
