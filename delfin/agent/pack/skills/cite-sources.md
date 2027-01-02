@@ -32,9 +32,10 @@ already-written answer against the same index.
    `cite(query)` (or `search_docs` over the same corpus). Use only the passages
    it returns — never a method or number from memory.
 2. **Give every claim a locator.** A passage becomes a citation marker
-   `«doc p.N»` (page), `«doc §sec»` (section), or `«doc»` (whole document),
-   where `doc` is the document id and `locator_for` confirms the page/section
-   actually exists. Never a result without a locator.
+   `«doc p.N»` (page) or `«doc §sec»` (section), where `doc` is the
+   document id and `locator_for` confirms the page/section actually exists.
+   A bare `«doc»` names no place in the document and is not a source: the
+   audit reports it. Never a result without a locator.
 3. **Mark what you could not source.** A method or reference value you cannot
    anchor in the index is `recalled, no source` — written out in the answer,
    never silently asserted.

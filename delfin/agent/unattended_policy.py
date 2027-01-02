@@ -6,9 +6,18 @@ measured in stage 1a/1d: sessions locked for two hours on harmless asks
 (partner messages, own test output), and a bypass tree that allowed curl,
 pip installs and git commit -am (see FR1).
 
-The policy is ONE pure decision function, called by the gate where a
-confirmation dialog would otherwise open (api_client,
-``_classifier_second_opinion``, 21440+). It never widens the hard floor;
+STATUS — NOT WIRED. This module is a pure policy library: nothing in the
+live gate imports it (finding F6, x2-18; the earlier text claimed
+``_classifier_second_opinion`` called it, which no code did). The unattended
+behaviour that DOES run today lives in ``delfin/agent/api_client.py``:
+``_turn_lockout`` (the third refusal in a turn pauses with the operator
+message instead of waiting) and ``_no_watcher_floor`` /
+``watcher_floor.no_watcher_floor`` (no classifier: an outward action is
+refused when nobody can be asked). Wiring ``decide()`` into the gate is open
+work; until it lands, this module decides nothing in production and its
+layers below describe the intended contract, not the live path.
+
+The policy is ONE pure decision function. It never widens the hard floor;
 it can only choose between running, refusing with a reason, escalating to
 the operator inbox, or pausing.
 

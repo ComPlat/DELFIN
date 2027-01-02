@@ -107,6 +107,27 @@ _KEYWORD_SHAPE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{2,23}$")
 _BACKTICK_SPAN = re.compile(r"`+([^`\n]{1,60})`+")
 
 
+# Fenced code blocks (``` ... ``` or ~~~ ... ~~~): code the answer
+# presents, not the answer's own claims. Lives in this module because
+# the keyword scan needs it BELOW quantities in the import chain
+# (quantities imports this one); verify_guard_quantities re-imports it
+# for its own claim scrubbing — one definition, not a second copy.
+_FENCED_BLOCK = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
+
+
+# A fence that holds ORCA input: a line opening with a ``%block`` or the
+# ``!`` simple-input line. Such a fence IS the keyword claim (ORCA input is
+# usually shown fenced), so the assignment scan keeps reading it.
+_ORCA_INPUT_LINE = re.compile(r"(?m)^[ \t]*(?:%[A-Za-z]|![ \t]*\w)")
+
+
+def _scrub_non_orca_fences(text: str) -> str:
+    """``text`` with every fenced block that holds no ORCA input blanked."""
+    return _FENCED_BLOCK.sub(
+        lambda m: m.group(0) if _ORCA_INPUT_LINE.search(m.group(0)) else " ",
+        text)
+
+
 # "keyword = value" assignments, the canonical ORCA-block form.
 _ASSIGN = re.compile(r"\b([A-Za-z][A-Za-z0-9_]{2,23})\s*=", re.MULTILINE)
 
@@ -144,9 +165,23 @@ def scan_for_unverified_keywords(
     for m in _BACKTICK_SPAN.finditer(text):
         presented.append(m.group(1).strip())
     for m in _ASSIGN.finditer(text):
-        tok = m.group(1).strip()
-        presented.append(tok)
-        assigned.append(tok)
+        presented.append(m.group(1).strip())
+    # Fenced code the answer displays is code it presents, not a claim it
+    # makes — every sibling scanner says so (verify_guard_quantities
+    # ._strip_non_claim_regions, verify_guard_claims' citation scrub), and
+    # the keyword scan read through fences: an answer showing a %scf
+    # block AND a python snippet (n_samples = 800) had every assignment
+    # of the snippet flagged "unknown keyword" the moment the block put
+    # the answer in ORCA context (replayed 2026-12-26). The fake-word
+    # blocklist above still reads the whole text — a hallucinated ORCA
+    # keyword is a fake wherever it appears; this pass judges whether a
+    # name IS an ORCA keyword, and a python variable never claimed to be.
+    # A fence that itself holds ORCA input (a %block or a ! line) stays in:
+    # ORCA input is usually shown fenced, and its assignments are exactly
+    # the claims this pass exists to judge.
+    assigned_text = _scrub_non_orca_fences(text)
+    for m in _ASSIGN.finditer(assigned_text):
+        assigned.append(m.group(1).strip())
     presented_low = {t.lower() for t in presented}
 
     # 1. Fake-keyword blocklist — high precision, always on.  Ordinary-
