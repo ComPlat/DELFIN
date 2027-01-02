@@ -398,9 +398,9 @@ def test_the_uncalled_list_holds_no_symbol_that_is_called_again(uncalled_row):
 
 
 def test_the_uncalled_count_only_goes_down(uncalled_row):
-    """80 on 2027-01-02: 25 functions, 2 classes, 21 methods, 23 modules and
+    """79 on 2027-01-02: 24 functions, 2 classes, 21 methods, 23 modules and
     9 exports of the terminal client. Paid down, not raised."""
-    assert uncalled_row["ceiling"] <= 80
+    assert uncalled_row["ceiling"] <= 79
     assert uncalled_row["uncalled"] <= uncalled_row["ceiling"], (
         f"{uncalled_row['uncalled']} symbols nothing calls, against a "
         f"ceiling of {uncalled_row['ceiling']}")

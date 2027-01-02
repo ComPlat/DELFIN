@@ -36,7 +36,6 @@ function	delfin/agent/attribution.py::set_attribution
 function	delfin/agent/bench_history.py::unreadable_count
 function	delfin/agent/bench_holdout.py::real_seed
 function	delfin/agent/cli_resume.py::resume_target
-function	delfin/agent/code_mode.py::make_client
 function	delfin/agent/commit_policy.py::has_agent_trailer
 function	delfin/agent/edit_engine.py::apply_multi_edit
 function	delfin/agent/egress_proxy.py::sent_by_host

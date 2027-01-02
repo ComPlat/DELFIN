@@ -345,18 +345,18 @@ def reachability(tree_root: Path, *, detail: Optional[dict] = None
 # 2027-01-02, that question passes five kinds of symbol nothing calls:
 #
 # * a function whose name stands only in a docstring, in prose, in its own
-#   body or in a test directory under delfin/ (28 on that tree);
-# * a module-level CLASS -- never in the population (3);
+#   body or in a test directory under delfin/ (24 on that tree);
+# * a module-level CLASS -- never in the population (2);
 # * a public METHOD of a class without bases (21);
-# * a MODULE nothing imports or names;
+# * a MODULE nothing imports or names (23);
 # * an exported function of the terminal client (tui/src), which is product
 #   code no Python scan reads (9, a diff renderer among them).
 #
 # ``uncalled`` asks the stricter question of the same trees: is there a CODE
-# reference -- an identifier outside the definition's own block, a string
-# literal that is wholly a name or a dotted path (name-based dispatch, an
-# entry point), a name in an f-string expression, or a word in a text file
-# that is no Python (YAML, TOML, shell, a skill's or a prompt's Markdown). It is one more function of
+# reference -- an identifier outside the definition's own block, a word in
+# a string literal that is no docstring (name-based dispatch, an entry
+# point, code handed to another interpreter), or a word in a text file that
+# is no Python (YAML, TOML, shell, a skill's or a prompt's Markdown). It is one more function of
 # this instrument, not a second one: the scan dirs, the binary filter, the
 # word patterns and the ledger of ``reachability`` are reused, and a name
 # that ledger already holds is not reported twice.
@@ -365,7 +365,7 @@ def reachability(tree_root: Path, *, detail: Optional[dict] = None
 #: semantics as the unmounted ledger: it only shrinks.
 _UNCALLED_LEDGER = "tests/fixtures/uncalled_symbols.txt"
 #: The census on 2027-01-02. Paid down, never raised.
-_UNCALLED_CEILING = 80
+_UNCALLED_CEILING = 79
 #: Directories whose modules are loaded by walking the directory, so no
 #: text names them: ``tools/_registry.py`` globs the adapters.
 _DISCOVERED_DIRS = ("delfin/tools/adapters",)
@@ -373,9 +373,6 @@ _TS_ROOT = "tui/src"
 _TS_EXPORT = re.compile(r"^export\s+(?:default\s+)?(?:async\s+)?"
                         r"(?:function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)")
 _TS_WORD = re.compile(r"[A-Za-z_$][\w$]*")
-#: A string literal that is a name, a dotted path or an entry point.
-_NAME_LITERAL = re.compile(r"[A-Za-z_][\w.:/-]*\Z")
-_FSTRING_EXPR = re.compile(r"\{([^{}]*)\}")
 #: Decorators that shape a definition without registering it anywhere; any
 #: other decorator is taken as a registration (a tool, a route, a callback).
 _PLAIN_DECORATORS = frozenset({
@@ -481,22 +478,28 @@ def code_references(tree_root: Path, symbols: dict) -> dict[str, int]:
             continue
         if suffix == ".py":
             try:
+                # A string that is a statement of its own is a docstring:
+                # prose. Every other string literal counts, as it does for
+                # ``mentions`` -- a dispatch table, an entry point, code
+                # handed to ``python -c``.
+                at_start, prose = True, False
                 for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-                    if tok.type == tokenize.NAME:
-                        if tok.string in by_name:
-                            count(tok.string, rel, tok.start[0])
-                    elif tok.type == tokenize.STRING:
-                        prefix = tok.string[:tok.string.find(tok.string[-1])]
-                        body = tok.string[len(prefix):].strip("'\"")
-                        if _NAME_LITERAL.match(body):
-                            for word in _WORD.findall(body):
+                    if tok.type in (tokenize.NL, tokenize.COMMENT):
+                        continue
+                    if tok.type == tokenize.STRING:
+                        prose = prose or at_start
+                        if not prose:
+                            for word in set(_WORD.findall(tok.string)):
                                 count(word, rel, tok.start[0])
-                            if body in dotted:
-                                count(dotted[body], rel, tok.start[0])
-                        elif "f" in prefix.lower():
-                            for expr in _FSTRING_EXPR.findall(body):
-                                for word in _WORD.findall(expr):
-                                    count(word, rel, tok.start[0])
+                            for run in set(_DOTTED.findall(tok.string)):
+                                if run in dotted:
+                                    count(dotted[run], rel, tok.start[0])
+                    else:
+                        prose = False
+                        if tok.type == tokenize.NAME and tok.string in by_name:
+                            count(tok.string, rel, tok.start[0])
+                    at_start = tok.type in (tokenize.NEWLINE, tokenize.INDENT,
+                                            tokenize.DEDENT)
                 continue
             except (tokenize.TokenError, IndentationError, SyntaxError):
                 pass        # unparseable: fall through to the word scan

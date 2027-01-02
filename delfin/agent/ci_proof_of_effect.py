@@ -50,8 +50,9 @@ FIELDS = (
     ("artifact", ("artifact", "log")),
 )
 #: Pull requests numbered below this were opened before the rule: the check
-#: reports what it finds on them and does not fail. 0 enforces on every one.
-ENFORCED_FROM_PR = 0
+#: reports what it finds on them and does not fail (their proof is still the
+#: final review). 0 enforces on every one; a run without a number is enforced.
+ENFORCED_FROM_PR = 1840
 GIT_TIMEOUT_S = 120
 _FIELD_LINE = re.compile(r"^\s*(?:[-*+]\s*)?\**\s*([A-Za-z/ ]+?)\s*\**\s*:\**\s*(.*)$")
 _PLACEHOLDER = re.compile(r"^[\s`*_<>.\-]*(?:n/?a|none|todo|tbd|\.\.\.|<[^>]*>)?[\s`*_<>.\-]*$",

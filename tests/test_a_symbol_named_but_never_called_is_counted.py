@@ -128,12 +128,14 @@ def test_dispatch_strings_entry_points_and_fstrings_are_calls(tmp_path):
             "def swarm_observe_feed():\n    return 2\n\n"
             "def console_main():\n    return 0\n\n"
             "def shown():\n    return 'x'\n\n"
-            "def named_in_yaml():\n    return 3\n",
+            "def named_in_yaml():\n    return 3\n\n"
+            "def run_as_code(argv):\n    return 4\n",
         "delfin/agent/cli.py":
             "from delfin.agent import feature\n"
             'CHECKS = (("credentials", "_check_credentials"),)\n'
             'METHODS = ["swarm.observe.feed"]\n'
-            'print(f"value: {feature.shown()}")\n',
+            'print(f"value: {feature.shown()}")\n'
+            'CODE = "raise SystemExit(feature.run_as_code([]))"\n',
         "delfin/agent/pack/tasks.yaml": "accept: named_in_yaml\n",
     })
     (tree / "pyproject.toml").write_text(
