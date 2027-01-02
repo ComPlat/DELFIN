@@ -48,7 +48,22 @@ _REASON_HOLDS = {
         and bool(re.search(r"(?:^|\s)#[^\n]*<<", cmd))),
     "unreadable-segment": lambda reader, cmd, new: (
         reader == "irreversible" and "$'" in cmd),
+    "dollar-delimiter": lambda reader, cmd, new: "<<$TAG" in cmd,
+    "unclosed-body": lambda reader, cmd, new: _unclosed(cmd),
 }
+
+
+def _unclosed(cmd: str) -> bool:
+    """A ``<<tag`` with no line that is exactly ``tag`` (tabs stripped for
+    ``<<-``), read with a plain pattern of its own, not the reader's."""
+    lines = cmd.split("\n")
+    for m in re.finditer(r"<<(-?)\s*['\"]?(\w+)['\"]?", cmd):
+        if cmd.startswith("<<<", m.start()):
+            continue
+        if not any((line.lstrip("\t") if m.group(1) else line) == m.group(2)
+                   for line in lines):
+            return True
+    return False
 
 _GATE_RANK = {"allow": 0, "warn": 1, "refuse": 2}
 

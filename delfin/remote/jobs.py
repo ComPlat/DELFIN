@@ -63,6 +63,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from delfin.common.paths import is_within
+
 from . import install as _install
 from .errors import RemoteError
 
@@ -316,7 +318,7 @@ def _job(workspace: Path, request: Any, refuse, number: int) -> tuple[Optional[J
         folder = folder.resolve(strict=True)
     except (OSError, RuntimeError):
         return None, f"job {number}: no folder {raw}"
-    if folder == workspace or workspace not in folder.parents or not folder.is_dir():
+    if not is_within(folder, workspace, include_root=False) or not folder.is_dir():
         return None, f"job {number}: {raw} is not a folder inside the workspace"
     files, size, problem, paths, fingerprint = _contents(folder, refuse)
     if problem:

@@ -58,6 +58,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from delfin.common.paths import is_within
+
 
 _VENV_DIR_PATTERNS = (".venv", "venv", "env", ".env")
 _VENV_DIR_GLOB = (".venv*", "venv*", "env*")
@@ -200,13 +202,11 @@ def _scan_manifests(workspace: Path) -> dict[str, dict[str, Any]]:
         # A manifest linked to a file elsewhere is a second path the read
         # gate never saw; its lines (requirements packages, pyproject
         # dependencies) are returned verbatim, so it is not read.
-        if path.is_symlink():
-            try:
-                path.resolve(strict=True).relative_to(workspace)
-            except (OSError, RuntimeError, ValueError):
-                info["outside_workspace"] = True
-                out[name] = info
-                continue
+        # (present above is is_file(): a dangling or looping link is absent)
+        if path.is_symlink() and not is_within(path, workspace):
+            info["outside_workspace"] = True
+            out[name] = info
+            continue
         try:
             stat = path.stat()
             info["size_bytes"] = stat.st_size

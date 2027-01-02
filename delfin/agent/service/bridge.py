@@ -74,6 +74,7 @@ import time
 import sys
 from pathlib import Path
 
+from delfin.common.paths import is_within, is_within_or_unknown
 from . import notices_cmd, rundir
 from delfin.messenger import activation
 
@@ -1037,19 +1038,11 @@ class Bridge:
         home = people.home(self.person) if self.person else people.account_home()
         if not workspace or home is None:
             return False
-        try:
-            ws = Path(workspace).resolve()
-            root = Path(home).resolve()
-            ws.relative_to(root)
-            if not self.person:
-                try:
-                    ws.relative_to(root / "people")
-                    return False
-                except ValueError:
-                    pass
-        except (OSError, ValueError):
-            return False
-        return True
+        # Inside the home grants; for the owner, inside ~/people refuses: a
+        # place there that cannot be told is not the owner's either.
+        people = Path(home) / "people"
+        return is_within(workspace, home) and (
+            bool(self.person) or not is_within_or_unknown(workspace, people))
 
     # -- the request room (sessions outside the service) -------------------------
 
@@ -1517,10 +1510,9 @@ class Bridge:
             reply = await self._request("session.worktrees", {"cwd": root})
             worktrees = reply.get("worktrees") or []
             return {"ok": True, "worktrees": worktrees}
-        inside = os.path.realpath(path)
-        real_root = os.path.realpath(root)
-        if os.path.commonpath([real_root, inside]) != real_root:
+        if not is_within(path, root):
             return {"error": "The path is not in the phone's session folders."}
+        inside = os.path.realpath(path)
         reply = await self._request("session.merge", {"path": inside})
         if reply.get("error"):
             return {"error": reply["error"]}

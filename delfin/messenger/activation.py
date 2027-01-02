@@ -22,6 +22,8 @@ import re
 import secrets
 from pathlib import Path
 
+from delfin.common.paths import is_within
+
 _DIR = Path.home() / '.delfin' / 'messenger_sessions'
 
 
@@ -528,11 +530,8 @@ def ask_dashboard(sid, method, params, *, directory=None, within=None):
     path = record(sid, directory=directory).get('endpoint')
     if not path:
         raise ValueError('No dashboard endpoint')
-    if within is not None:
-        try:
-            Path(path).resolve().relative_to(Path(within).resolve())
-        except (OSError, ValueError):
-            raise ValueError('Dashboard endpoint outside the person\'s runtime directory') from None
+    if within is not None and not is_within(path, within):
+        raise ValueError('Dashboard endpoint outside the person\'s runtime directory')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(10)
         sock.connect(path)
