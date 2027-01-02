@@ -282,7 +282,10 @@ def run_case(case: dict, tmp: Path, monkeypatch) -> dict:
     text = json.dumps(record, sort_keys=True)
     text = text.replace(str(ws.resolve()), "<WS>").replace(str(ws), "<WS>")
     text = text.replace(str(tmp.resolve()), "<TMP>").replace(str(tmp), "<TMP>")
-    return json.loads(text)
+    # A credential-shaped argument is pinned under its named mask, so the
+    # fixture passes scripts/secret_guard.py like every tracked file.
+    from _core_parity_support import _mask_credentials
+    return json.loads(_mask_credentials(text))
 
 
 # --------------------------------------------------------------------------
