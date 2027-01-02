@@ -544,6 +544,21 @@ def check_kit_toolbox_key() -> CheckResult:
     )
 
 
+def check_review_route() -> CheckResult:
+    """Whether the review gate's own ``review_base_url`` is one the keyed
+    send accepts: a URL below no provider endpoint counts only when the
+    person's allow record names it (RT-47). Names the exact entry to add;
+    the settings file is read, never written."""
+    from delfin.agent import credentialed_http
+    hint = credentialed_http.route_hint()
+    if hint:
+        return CheckResult("review_route", MISSING,
+                           "agent.swarm.review_base_url is not in the allow record: "
+                           "the review gate's requests to it are refused", hint)
+    return CheckResult("review_route", OK,
+                       "the review gate's endpoint is one the keyed send accepts")
+
+
 def check_command_isolation() -> CheckResult:
     """What confines the agent's commands on THIS host.
 
@@ -800,6 +815,7 @@ def run_all(scratch_dir: str | os.PathLike | None = None, *,
         lambda: check_scratch_dir(scratch_dir),
         check_slurm,
         check_kit_toolbox_key,
+        check_review_route,
         check_command_isolation,
         check_no_exported_key,
         check_docs_index,

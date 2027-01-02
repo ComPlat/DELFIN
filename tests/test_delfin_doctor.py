@@ -273,9 +273,10 @@ class TestRunAll:
         # crash). The fixed checks are what this test is about.
         results = run_all(scratch_dir=scratch_dir, settings={})
         names = [r.name for r in results]
-        # 10: the OPI check (test_opi_is_the_same_everywhere).
-        assert len(results) == 10, names
-        assert len(set(names)) == 10  # distinct, no duplicates
+        # 10: the OPI check (test_opi_is_the_same_everywhere); 11: the review
+        # route (RT-47: a review_base_url the allow record does not name).
+        assert len(results) == 11, names
+        assert len(set(names)) == 11  # distinct, no duplicates
         assert all(isinstance(r, CheckResult) for r in results)
 
     def test_all_ok(self, clean_env, scratch_dir, docs_index_file, monkeypatch, tool_health):

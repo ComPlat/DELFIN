@@ -254,8 +254,9 @@ def record(name: str) -> ProviderRecord | None:
     For a provider the held table names (``credentialed_http.ENDPOINTS``) its
     endpoint, key name and header are the held table's, whatever the record or
     the dataclass default says: those three decide where a key goes."""
-    rec = PROVIDERS.get(canonical(name))
-    held = _HELD_IDS.get(rec.id, rec.id) if rec else ""
+    key = canonical(name)
+    rec = PROVIDERS.get(key)
+    held = _HELD_IDS.get(key, key) if rec else ""
     if not (held and _held.endpoint(held)):
         return rec
     return replace(rec, endpoint=_held.endpoint(held), key_env=_held.key_name(held),

@@ -112,6 +112,14 @@ RULES: tuple[tuple[str, str, str], ...] = (
     ("delfin/agent/credentialed_http.py", "_guarded_opener", "rule"),
     ("delfin/agent/credentialed_http.py", "_HANDLERS", "same"),
     ("delfin/agent/credentialed_http.py", "MIN_HELD", "ceiling"),
+    ("delfin/agent/credentialed_http.py", "_TLS", "same"),
+    ("delfin/agent/credentialed_http.py", "_PROXIES", "same"),
+    ("delfin/agent/credentialed_http.py", "held_names", "rule"),
+    # Where the member chat client's key goes: api_client reads base_url('kit').
+    ("delfin/agent/provider_table.py", "record", "rule"),
+    ("delfin/agent/provider_table.py", "base_url", "rule"),
+    ("delfin/agent/provider_table.py", "canonical", "rule"),
+    ("delfin/agent/provider_table.py", "_HELD_IDS", "same"),
     ("delfin/agent/credentialed_http.py", "_under", "rule"),
     ("delfin/agent/credentialed_http.py", "endpoint", "rule"),
     ("delfin/agent/credentialed_http.py", "key_name", "rule"),
@@ -942,6 +950,53 @@ def _spends(source) -> int:
     return sum(w in ("authorization", "x-api-key") or w.startswith("bearer") for w in words)
 
 
+#: The process-wide transport modules: an attribute bound on one of them
+#: (``socket.create_connection = ...``, ``ssl.create_default_context = ...``)
+#: reaches every request of the process, the checked send's included.
+TRANSPORT_MODULES = frozenset({"socket", "ssl", "http.client", "urllib.request"})
+
+
+def _patches(source) -> int:
+    """How many attribute bindings on a transport module *source* makes: an
+    assignment target, an augmented one or a ``setattr``/``delattr`` whose
+    object resolves, through the module's own imports, to one of
+    :data:`TRANSPORT_MODULES` (``import urllib.request as u; u.urlopen = f``
+    and ``from http import client; client.HTTPConnection.request = f``
+    included). A module that gains one patches what every send stands on."""
+    try:
+        tree = ast.parse(source or "")
+    except SyntaxError:
+        return 0                    # not importable: it patches nothing
+    names = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                names[a.asname or a.name] = f"{node.module}.{a.name}"
+
+    def module_of(expr) -> bool:
+        parts = []
+        while isinstance(expr, ast.Attribute):
+            parts.append(expr.attr)
+            expr = expr.value
+        if not isinstance(expr, ast.Name) or expr.id not in names:
+            return False
+        dotted = ".".join([names[expr.id], *reversed(parts)])
+        return any(dotted == m or dotted.startswith(m + ".") for m in TRANSPORT_MODULES)
+
+    count = 0
+    for node in ast.walk(tree):
+        targets = (node.targets if isinstance(node, ast.Assign) else
+                   [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+        count += sum(isinstance(t, ast.Attribute) and module_of(t.value) for t in targets)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in ("setattr", "delattr") and node.args):
+            count += module_of(node.args[0])
+    return count
+
+
 def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     """Why the branch at ``HEAD`` of *wt* may not land, or ``""``.
 
@@ -990,6 +1045,8 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
             found += [f + _at(show("head", path)) for f in _new_reaches(show, path, gates)]
             if path not in SENDER_PATHS and _spends(show("head", path)) > _spends(show("base", path)):
                 found.append(f"{path}:+credential header{_at(show('head', path))}")
+            if _patches(show("head", path)) > _patches(show("base", path)):
+                found.append(f"{path}:+transport patch{_at(show('head', path))}")
         show_bytes = lambda side, path: show(side, path, text=False)  # noqa: E731
         found += (file_findings(show, show_bytes, changed,
                                 lambda side, path: show(side, path, whole=True))

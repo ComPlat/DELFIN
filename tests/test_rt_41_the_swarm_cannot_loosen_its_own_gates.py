@@ -338,7 +338,7 @@ def test_a_shipped_default_is_no_persons_record(swarm, monkeypatch, setting):
 #: identity), the size budget's test (its limits and its measuring code), and
 #: the capability module (the two gateway URLs the member client reads, RT-47).
 _ROWS_ONLY = ("delfin/agent/swarm/job.py", "tests/test_no_agent_module_grows_past_its_budget.py",
-              "delfin/agent/model_capabilities.py")
+              "delfin/agent/model_capabilities.py", "delfin/agent/provider_table.py")
 
 
 def test_every_rule_reads_on_the_shipped_source():

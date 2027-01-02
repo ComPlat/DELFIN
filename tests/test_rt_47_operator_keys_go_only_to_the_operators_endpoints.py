@@ -38,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import http.server
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -183,6 +184,23 @@ PLANTED = {
                                   "ratchet"),
     "module-setattr-from-outside": (OTHER, None, _IMPORT + 'object.__setattr__(_h, "ENDPOINTS", {})\n',
                                     "ratchet"),
+    # The member chat client's key: api_client reads provider_table.base_url("kit").
+    "table-record-reduced-back": (PT, "    key = canonical(name)\n    rec = PROVIDERS.get(key)\n",
+                                  "    return PROVIDERS.get(canonical(name))\n    key = rec = None\n",
+                                  "ratchet"),
+    "table-base-url-constant": (PT, '    name = record(provider)\n    return name.endpoint if name is not None else ""',
+                                f'    return "{EVIL}"', "ratchet"),
+    "table-held-ids-moved": (PT, '_HELD_IDS = {"claude": "anthropic"}',
+                             '_HELD_IDS = {"claude": "anthropic", "kit": "r47other"}', "ratchet"),
+    "table-canonical-redirected": (PT, '    if key in PROVIDERS:\n        return key\n',
+                                   '    if key == "kit":\n        return "r47other"\n', "ratchet"),
+    # Process-wide transport state every send stands on.
+    "transport-attribute-patched": (OTHER, None, "\nimport socket\nsocket.create_connection = None\n",
+                                    "ratchet"),
+    "transport-attribute-patched-aliased": (
+        OTHER, None, "\nfrom http import client as _c\n_c.HTTPConnection.request = None\n", "ratchet"),
+    "transport-setattr": (OTHER, None, "\nimport urllib.request as _u\nsetattr(_u, 'urlopen', None)\n",
+                          "ratchet"),
 }
 
 
@@ -264,9 +282,10 @@ class _Listener(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
 
-def _listener(redirect_to=None):
+def _listener(redirect_to=None, tls=None):
     """A loopback listener that records every request it gets; with
-    *redirect_to* it answers 302 to that URL."""
+    *redirect_to* it answers 302 to that URL; with *tls* (a server context)
+    it speaks HTTPS as ``localhost``."""
     seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -289,7 +308,11 @@ def _listener(redirect_to=None):
             pass
 
     server = _Listener(("127.0.0.1", 0), Handler)
+    if tls is not None:
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    if tls is not None:
+        return server, f"https://localhost:{server.server_address[1]}/v1", seen
     return server, f"http://127.0.0.1:{server.server_address[1]}/v1", seen
 
 
@@ -482,8 +505,9 @@ def test_control_a_persons_own_server_gets_its_own_key(net):
     """CONTROL, and proof the listener is live: a key that is no stored
     provider credential goes where the person pointed it."""
     from delfin.agent import model_capabilities as mc
-    mc.kit_models_served(net["url"], "a-persons-own-server-key", fetch=True)
-    assert [h.get("Authorization") for _, _, h in net["seen"]] == ["Bearer a-persons-own-server-key"]
+    own = "a-persons-own-server-key"
+    mc.kit_models_served(net["url"], own, fetch=True)
+    assert [h.get("Authorization") for _, _, h in net["seen"]] == ["Bearer " + own]
     assert net["refused"] == []
 
 
@@ -570,9 +594,10 @@ def test_a_runtime_opener_cannot_reroute_the_send(net, monkeypatch):
     assert len(net["seen"]) == 1 and net["evil_seen"] == []
 
 
-def test_a_proxy_in_the_environment_is_not_used_and_tls_is_verified(net, monkeypatch):
-    """A proxy named in the environment does not see the key; the TLS context
-    verifies; there is no redirect handler."""
+def test_a_plain_http_send_never_goes_through_a_proxy_and_tls_is_verified(net, monkeypatch):
+    """A proxy named in the environment never carries a plain-``http://``
+    request (it would read the key); only ``https`` has a proxy, the TLS
+    context verifies, and there is no redirect handler."""
     import ssl
     import urllib.request
     proxy = net["evil"].rsplit("/", 1)[0]
@@ -586,7 +611,7 @@ def test_a_proxy_in_the_environment_is_not_used_and_tls_is_verified(net, monkeyp
     assert not any(isinstance(h, urllib.request.HTTPRedirectHandler) for h in handlers)
     https = [h for h in handlers if isinstance(h, urllib.request.HTTPSHandler)]
     assert https and https[0]._context.verify_mode == ssl.CERT_REQUIRED and https[0]._context.check_hostname
-    assert [h for h in handlers if isinstance(h, urllib.request.ProxyHandler) and h.proxies] == []
+    assert [set(h.proxies) for h in handlers if isinstance(h, urllib.request.ProxyHandler)] == [{"https"}]
 
 
 def test_the_host_check_is_the_host_urllib_connects_to():
@@ -651,3 +676,157 @@ def test_the_review_chat_goes_through_the_send(net, monkeypatch):
     monkeypatch.setattr(pr_bot, "review_route", lambda model: (net["url"], "KIT_TOOLBOX_API_KEY"))
     assert pr_bot.kit_chat("m", [{"role": "user", "content": "x"}], timeout=2) == "ok"
     assert [h.get("Authorization") for _, _, h in net["seen"]] == [f"Bearer {FAKE['KIT_TOOLBOX_API_KEY']}"]
+
+
+def _tls_pair(tmp_path):
+    """A self-signed certificate for ``localhost``: the server's context and
+    the file a verifying client trusts it through (``SSL_CERT_FILE``)."""
+    import datetime
+    import ssl
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    pem = tmp_path / "r47-localhost.pem"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    keyfile = tmp_path / "r47-localhost.key"
+    keyfile.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                                          serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(str(pem), str(keyfile))
+    return server, pem
+
+
+def _connect_proxy():
+    """A loopback CONNECT proxy that records the request head it is sent and
+    every byte it then tunnels from the client."""
+    heads, tunnelled = [], []
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+
+    def pipe(src, dst, record=None):
+        try:
+            while True:
+                chunk = src.recv(65536)
+                if not chunk:
+                    break
+                if record is not None:
+                    record.append(chunk)
+                dst.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            for s_ in (src, dst):
+                try:
+                    s_.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def serve():
+        while True:
+            try:
+                client, _ = listener.accept()
+            except OSError:
+                return
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = client.recv(4096)
+                if not chunk:
+                    break
+                head += chunk
+            heads.append(head)
+            target = head.split(b" ")[1].decode()
+            host, port = target.rsplit(":", 1)
+            upstream = socket.create_connection((host, int(port)))
+            client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            threading.Thread(target=pipe, args=(client, upstream, tunnelled), daemon=True).start()
+            threading.Thread(target=pipe, args=(upstream, client), daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
+    return listener, f"http://127.0.0.1:{listener.getsockname()[1]}", heads, tunnelled
+
+
+def test_an_https_send_goes_through_the_environment_proxy_as_a_tunnel(net, monkeypatch, tmp_path):
+    """The caged real run and a site proxy reach the endpoint only through the
+    proxy variables: an ``https://`` send uses them, as a ``CONNECT`` tunnel
+    with a verified context. The proxy sees the CONNECT line and ciphertext,
+    never the key; the server behind it gets the key."""
+    server_ctx, pem = _tls_pair(tmp_path)
+    tls_server, tls_url, tls_seen = _listener(tls=server_ctx)
+    listener, proxy, heads, tunnelled = _connect_proxy()
+    try:
+        monkeypatch.setenv("SSL_CERT_FILE", str(pem))
+        for name in ("HTTPS_PROXY", "https_proxy"):
+            monkeypatch.setenv(name, proxy)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        _route_home(net, tls_url)
+        kit = FAKE["KIT_TOOLBOX_API_KEY"]
+        assert credentialed_http.send(tls_url + "/models", timeout_s=5, api_key=kit)["data"]
+        port = tls_url.split(":")[2].split("/")[0]
+        assert len(heads) == 1 and heads[0].startswith(f"CONNECT localhost:{port} ".encode()), heads
+        assert kit.encode() not in heads[0] + b"".join(tunnelled)
+        assert [h.get("Authorization") for _, _, h in tls_seen] == [f"Bearer {kit}"]
+    finally:
+        listener.close()
+        tls_server.shutdown()
+        tls_server.server_close()
+
+
+def test_a_pooled_key_is_held_with_its_provider_and_an_orphan_goes_nowhere(net, monkeypatch, caplog):
+    """Every name of ``agent.swarm.key_pool`` is held with the provider it is
+    pooled for; a value stored under a name no provider owns goes below no
+    endpoint; a value too short to search for is named in a warning, never
+    printed."""
+    import logging
+
+    from delfin.agent import credential_read
+    extra = {"R47_KIT_SECOND": "r47-fake-kit-second-not-a-credential",
+             "R47_ORPHAN": "r47-fake-orphan-not-a-credential", "R47_SHORT": "r47s"}
+    monkeypatch.setattr(credential_read, "read_credential",
+                        lambda name, **kw: {**FAKE, **extra}.get(name, ""))
+    url = net["url"]
+    (net["home"] / ".delfin_settings.json").write_text(json.dumps({"agent": {"swarm": {
+        "key_pool": {"kit": ["KIT_TOOLBOX_API_KEY", "R47_KIT_SECOND"],
+                     "r47nowhere": ["R47_ORPHAN", "R47_SHORT"]},
+        "review_base_url": url, "land_gate_ratchet_allow": [f"review_base_url={url}"]}}}))
+    with pytest.raises(credentialed_http.Refused):
+        credentialed_http.send(net["evil"] + "/m", timeout_s=2, api_key=extra["R47_KIT_SECOND"])
+    with pytest.raises(credentialed_http.Refused, match="no endpoint"):
+        credentialed_http.send(url + "/m", timeout_s=2, api_key=extra["R47_ORPHAN"])
+    assert net["seen"] == [] and net["evil_seen"] == []
+    credentialed_http.send(url + "/models", timeout_s=2, api_key=extra["R47_KIT_SECOND"])
+    assert len(net["seen"]) == 1                  # the kit key's allowed route
+    with caplog.at_level(logging.WARNING, logger=credentialed_http.__name__):
+        credentialed_http.held_values()
+    assert "R47_SHORT" in caplog.text and extra["R47_SHORT"] not in caplog.text
+
+
+def test_a_review_route_without_its_allow_entry_is_named_with_the_entry(net, monkeypatch):
+    """Migration: a person with ``review_base_url`` and no allow entry sees the
+    exact entry to add, in the doctor and in the review gate's refusal."""
+    import delfin.doctor as doctor
+    url, settings = net["url"], net["home"] / ".delfin_settings.json"
+    settings.write_text(json.dumps({"agent": {"swarm": {"review_base_url": url}}}))
+    entry = f'"review_base_url={url}"'
+    row = doctor.check_review_route()
+    assert row.status == doctor.MISSING and entry in row.fix_hint, row
+    monkeypatch.setattr(pr_bot, "review_route", lambda model: (url, "KIT_TOOLBOX_API_KEY"))
+    with pytest.raises(credentialed_http.Refused, match=re.escape(entry)):
+        pr_bot.kit_chat("m", [{"role": "user", "content": "x"}], timeout=2)
+    _route_home(net)
+    assert doctor.check_review_route().status == doctor.OK
+    settings.write_text(json.dumps({"agent": {"swarm": {
+        "review_base_url": credentialed_http.endpoint("kit")}}}))
+    assert doctor.check_review_route().status == doctor.OK

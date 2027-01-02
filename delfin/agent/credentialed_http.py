@@ -22,11 +22,24 @@ spent, not where the URL is assembled:
   stored provider credential (:func:`held_values`, a substring counts: a key
   with a dot appended is still the key), and refuses with :class:`Refused`
   when one of them is to go anywhere but below its own endpoint
-  (:func:`refusal`, :func:`_under`). It opens through an opener of its own
-  (:func:`_guarded_opener`): no proxy, a verified TLS context, no redirect (a 30x is
-  an error, never a second request carrying the key), and none of the
-  process-wide ``urlopen``/``install_opener`` state. The request's host is
-  checked again immediately before it is opened.
+  (:func:`refusal`, :func:`_under`). The stored credentials are every
+  provider's and every name in the person's ``agent.swarm.key_pool``; a
+  value stored under a name no provider owns goes below no endpoint at all.
+  It opens through an opener of its own (:func:`_guarded_opener`): a verified
+  TLS context bound at load, no redirect (a 30x is an error, never a second
+  request carrying the key), none of the process-wide
+  ``urlopen``/``install_opener`` state, and a proxy only for ``https://`` (the
+  environment's, reached by a ``CONNECT`` tunnel, so the proxy carries TLS it
+  cannot read -- the caged real run and a site proxy reach the endpoint only
+  this way); a plain-``http://`` request never goes through a proxy. The
+  request's host is checked again immediately before it is opened.
+
+Not covered, by design: the search finds a held value as it is stored. A
+key sent reversed, base64- or otherwise encoded, or split over two fields is
+not found; nor is global state a landed module changes in the harness
+process (the land gate refuses a branch that binds attributes of ``socket``,
+``ssl``, ``http.client`` or ``urllib.request``, and the landing review and
+the key-in-proxy invariant cover the rest).
 
 A key that is no stored provider credential -- a person's own server with a
 key of its own -- is sent where the caller says: the person configured both.
@@ -35,6 +48,7 @@ The file is a land-gate self path, and its values and rules are ratchet rows.
 from __future__ import annotations
 
 import json
+import logging
 import ssl
 import urllib.request
 from typing import Any, Optional
@@ -61,6 +75,11 @@ _HANDLERS = (urllib.request.UnknownHandler, urllib.request.HTTPHandler,
              urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor)
 _DIRECTOR, _PROXY, _HTTPS, _REQUEST = (urllib.request.OpenerDirector, urllib.request.ProxyHandler,
                                        urllib.request.HTTPSHandler, urllib.request.Request)
+#: The verified TLS context's maker and the environment's proxy reader, bound
+#: at load like the handlers.
+_TLS = ssl.create_default_context
+_PROXIES = urllib.request.getproxies
+_LOG = logging.getLogger(__name__)
 
 
 class Refused(PermissionError):
@@ -106,12 +125,37 @@ def _under(url: str, base: str) -> bool:
     return path == root or path.startswith(root + "/")
 
 
+def held_names() -> tuple:
+    """``(credential name, provider)``: every provider's own credential, then
+    every name of the person's ``agent.swarm.key_pool`` with the provider it
+    is pooled for (read raw, ``gate_ratchet.person_swarm``). A pool under a
+    provider :data:`ENDPOINTS` does not name keeps that name: its value then
+    has no endpoint and is sent nowhere."""
+    names = [(row[1], p) for p, row in ENDPOINTS.items()]
+    try:
+        from delfin.agent.swarm.gate_ratchet import person_swarm
+        pool = person_swarm().get("key_pool") or {}
+        names += [(str(n), str(p).strip().lower()) for p, ns in dict(pool).items()
+                  for n in (ns or ()) if str(n)]
+    except Exception:  # fail-closed: no pool read, the providers' own names still held
+        _LOG.warning("agent.swarm.key_pool could not be read; only the providers' own keys are held")
+    return tuple(names)
+
+
 def held_values() -> tuple:
-    """``(stored value, provider)`` for every provider credential that is set
-    (one value stored under two names is held by both)."""
+    """``(stored value, provider)`` for every credential of :func:`held_names`
+    that is set (one value stored under two names is held by both). A value
+    shorter than :data:`MIN_HELD` is not searched for, and said so (by name)."""
     from delfin.agent.credential_read import read_credential
-    pairs = ((read_credential(row[1], strip=True), p) for p, row in ENDPOINTS.items())
-    return tuple((v, p) for v, p in pairs if len(v) >= MIN_HELD)
+    out = []
+    for name, provider in held_names():
+        value = read_credential(name, strip=True)
+        if value and len(value) < MIN_HELD:
+            _LOG.warning("%s is shorter than %d characters: not held by the send check",
+                         name, MIN_HELD)
+        elif value:
+            out.append((value, provider))
+    return tuple(out)
 
 
 def owners(api_key: str) -> tuple:
@@ -138,6 +182,26 @@ def person_routes() -> dict:
     return {str(own.get("review_key_name") or "KIT_TOOLBOX_API_KEY"): url}
 
 
+def route_hint() -> str:
+    """What the person must add for their ``review_base_url`` to count, or ""
+    when there is none, it is already named in the allow record, or it lies
+    below its key's own endpoint anyway. Names the exact entry; reads the
+    person's file (``gate_ratchet.person_swarm``), never writes it."""
+    try:
+        from delfin.agent.swarm.gate_ratchet import allowed, person_swarm
+        own = person_swarm()
+    except Exception:  # fail-closed: nothing readable, nothing to add
+        return ""
+    url = str(own.get("review_base_url") or "")
+    name = str(own.get("review_key_name") or "KIT_TOOLBOX_API_KEY")
+    entry = f"review_base_url={url}"
+    if (not url or entry in allowed(own.get("land_gate_ratchet_allow"))
+            or any(_under(url, endpoint(p)) for p, row in ENDPOINTS.items() if row[1] == name)):
+        return ""
+    return (f'add "{entry}" to agent.swarm.land_gate_ratchet_allow in the person\'s '
+            f"settings file: {name} is sent to review_base_url only when the allow record names it")
+
+
 def refusal(url: str, *texts: str) -> str:
     """Why a request to *url* carrying *texts* (the key, header values, the
     body) may not be sent, or "" when it may. A stored credential found in the
@@ -151,18 +215,23 @@ def refusal(url: str, *texts: str) -> str:
         bases = [endpoint(p) for p in holders] + [
             u for n, u in routes.items() if n in {key_name(p) for p in holders}]
         if not any(_under(url, b) for b in bases):
+            hint = route_hint()
             return (f"the {key_name(holders[0])} credential is sent only below "
-                    f"{endpoint(holders[0])}; not to {urlsplit(str(url)).hostname or url!r}")
+                    f"{endpoint(holders[0]) or 'no endpoint'}; not to "
+                    f"{urlsplit(str(url)).hostname or url!r}" + (f" ({hint})" if hint else ""))
     return ""
 
 
 def _guarded_opener():
-    """An opener of this module's own: no proxy, a verified TLS context, no
-    redirect handler (a 30x raises ``HTTPError``), no global opener. (The
-    suite's conftest swaps it for one that opens through
-    ``urllib.request.urlopen``, so its fakes and offline guard apply.)"""
+    """An opener of this module's own: a verified TLS context, no redirect
+    handler (a 30x raises ``HTTPError``), no global opener, and the
+    environment's proxy for ``https://`` only (a ``CONNECT`` tunnel; its
+    ``no_proxy`` is honoured). (The suite's conftest swaps it for one that
+    opens through ``urllib.request.urlopen``, so its fakes and offline guard
+    apply.)"""
+    proxy = {"https": _PROXIES()["https"]} if _PROXIES().get("https") else {}
     director = _DIRECTOR()
-    for handler in (_PROXY({}), _HTTPS(context=ssl.create_default_context()),
+    for handler in (_PROXY(proxy), _HTTPS(context=_TLS()),
                     *(cls() for cls in _HANDLERS)):
         director.add_handler(handler)
     return director
