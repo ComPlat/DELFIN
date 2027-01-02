@@ -473,7 +473,8 @@ def run_server(argv: list[str] | None = None) -> None:
                    parallel: int = 0, priority: int = 0, test_python: str = "") -> str:
         """Start a wave: tasks = [{"id", "brief", "base"?, "provider"?, "model"?,
         "seconds"?, "turns"?, "after"?, "after_min"?, "after_wait_s"?, "collect"?,
-        "attach"?, "hide"?, "no_realrun"?}], repo = the git repository. Starts what is
+        "attach"?, "hide"?, "no_realrun"?, "owned"?}], repo = the git repository (owned:
+        write globs; one covering a protected path is refused). Starts what is
         ready now; the tick starts the rest as their dependencies end. With stages,
         every member that ends gets its real runs and a resume to read them. priority:
         an integer (default 0); the tick starts the highest-priority ready run first.
@@ -493,7 +494,7 @@ def run_server(argv: list[str] | None = None) -> None:
                      reviewer: dict | list, fixer: dict, base: str = "origin/main",
                      stages: list | None = None, arm_refs: dict | None = None,
                      priority: int = 0) -> str:
-        """The wave as it has been run, as a task list: packages [{id, title, body}];
+        """The wave as it has been run, as a task list: packages [{id, title, body, owned?}];
         arms [{provider, model}, ...] of different families; integrator, lander,
         reviewer (another family than the lander; a list of two families lets a block
         rest on their agreement), fixer {provider, model}. Returns the
