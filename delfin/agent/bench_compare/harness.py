@@ -205,6 +205,28 @@ def run_one(ctx: Context, task: dict, arm, rep: int, hidden_root: Optional[Path]
     return row
 
 
+def oracle(ctx: Context, task: dict, hidden_root: Optional[Path] = None) -> dict:
+    """The grading pipeline checked on one task: the fix's own tree must pass
+    and the untouched snapshot must fail. A task that does not do both is
+    not gradable and is left out."""
+    from .grade import grade
+    scratch = ctx.store / "oracle" / task["id"]
+    remove(scratch)
+    scratch.mkdir(parents=True)
+    hidden = (hidden_root or ctx.store / "hidden") / task["id"]
+    try:
+        src, _ = pristine(ctx, task)
+        fix = scratch / "fix"
+        snapshot.tree_of(ctx.delfin_repo, task["fix"], fix)
+        on_fix = grade(task, fix, src, hidden, scratch, python=ctx.python)
+        on_parent = grade(task, src, src, hidden, scratch, python=ctx.python)
+    finally:
+        remove(scratch)
+    return {"task": task["id"], "fix_passes": on_fix["passed"],
+            "parent_fails": not on_parent["passed"], "fix": on_fix["line"],
+            "parent": on_parent["line"]}
+
+
 def start_gate(*, ampel: str = "", max_load_factor: float = 1.1,
                quiet: tuple = (20, 35)) -> str:
     """Why no run may start now ("" when one may): the host's status file

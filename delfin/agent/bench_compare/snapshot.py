@@ -40,15 +40,13 @@ def _git(args, cwd, *, env=None, input=None, text=True, timeout=600):
 
 
 def tree_of(repo, sha: str, dest) -> None:
-    """*dest* (created) as the plain tree of commit *sha* in *repo*."""
-    dest = Path(dest)
-    dest.mkdir(parents=True)
-    r = _git(["archive", "--format=tar", sha], repo, text=False)
-    if r.returncode != 0:
-        raise SnapshotError(f"git archive {sha[:12]} failed: {r.stderr[-300:]!r}")
-    x = subprocess.run(["tar", "-x", "-C", str(dest)], input=r.stdout, capture_output=True)
-    if x.returncode != 0:
-        raise SnapshotError(f"unpacking the tree of {sha[:12]} failed")
+    """*dest* (created) as the plain tree of commit *sha* in *repo*: the real
+    run's own archive step (``swarm.realrun._archive``)."""
+    from delfin.agent.swarm import realrun, wave
+    try:
+        realrun._archive(Path(repo), sha, Path(dest))
+    except (wave.WaveError, OSError, subprocess.CalledProcessError) as exc:
+        raise SnapshotError(f"the tree of {sha[:12]} could not be unpacked: {exc}") from exc
 
 
 def make(repo, sha: str, dest) -> str:

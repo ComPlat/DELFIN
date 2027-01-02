@@ -714,6 +714,19 @@ def _is_sha(ref: str) -> bool:
     return len(ref) in (40, 64) and all(c in "0123456789abcdef" for c in ref.lower())
 
 
+def chat_argv(prompt: str, ws, provider: str, model: str, *, turns: int,
+              seconds: int = 1200) -> list[str]:
+    """DELFIN's own headless run of *prompt* in *ws*: ``chat -p``, unattended,
+    its commands isolated, bounded in seconds and turns, events as stream-json.
+    ``-P``: see the module. The one argv a real run and the comparison
+    harness (``bench_compare``) start DELFIN with."""
+    return [sys.executable, "-P", "-m", "delfin.agent.cli", "chat", "-p", prompt,
+            "--cwd", str(ws), "--provider", provider, "--model", model,
+            "--permission-mode", "default", "--unattended", "--isolate",
+            "--max-run-seconds", str(int(seconds)), "--max-run-turns", str(int(turns)),
+            "--output-format", "stream-json"]
+
+
 def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str,
          out: Path, *, worktree: Path | None = None, grants: dict | None = None,
          repo: Path | None = None, ref: str = "", run_name: str = "") -> dict:
@@ -836,11 +849,7 @@ def _one(probe: dict, side: str, code: Path, provider: str, model: str, key: str
             return {"error": "the run imported DELFIN from elsewhere: "
                              + _redact(where.stdout.strip() or where.stderr[-200:],
                                        secrets=secrets)}
-        cmd = [sys.executable, "-P", "-m", "delfin.agent.cli", "chat", "-p", probe["prompt"],
-               "--cwd", str(ws), "--provider", provider, "--model", model,
-               "--permission-mode", "default", "--unattended", "--isolate",
-               "--max-run-seconds", "1200", "--max-run-turns", str(probe["turns"]),
-               "--output-format", "stream-json"]
+        cmd = chat_argv(probe["prompt"], ws, provider, model, turns=probe["turns"])
         log = out / f"{probe['name']}-{side}.jsonl"
         t0 = time.time()
         try:

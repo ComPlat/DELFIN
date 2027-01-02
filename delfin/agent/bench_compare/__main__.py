@@ -7,6 +7,7 @@
     run     --repo R --store S --arms A --manifest M [--tasks ids | --pick N]
             [--arm delfin --arm ref-a ...] [--repeats K] [--parallel J]
             [--ampel FILE] --out runs.jsonl
+    run     ... --oracle        the fix passes, the parent fails, per task
     report  --runs runs.jsonl
 
 The store S is a directory of the operator's outside the repository: it
@@ -88,6 +89,15 @@ def _run(a) -> int:
         arm_list.append("delfin" if label == "delfin" else refs[label])
     from delfin.agent import safe_git
     sha = safe_git.run(["rev-parse", a.delfin_ref], str(a.repo)).stdout.strip()
+    if a.oracle:
+        ctx = harness.Context(store=a.store, model=a.model, python=a.python,
+                              delfin_repo=Path(a.repo))
+        bad = 0
+        for t in chosen:
+            got = harness.oracle(ctx, t)
+            bad += not (got["fix_passes"] and got["parent_fails"])
+            print(json.dumps(got), flush=True)
+        return 1 if bad else 0
     key = harness.read_key()
     if not key:
         print("no provider key is configured; nothing was run", file=sys.stderr)
@@ -139,7 +149,10 @@ def main(argv=None) -> int:
             s.add_argument("--delfin-ref", default="HEAD")
             s.add_argument("--ampel", default="")
             s.add_argument("--max-load-factor", type=float, default=1.1)
-            s.add_argument("--out", type=Path, required=True)
+            s.add_argument("--out", type=Path)
+            s.add_argument("--oracle", action="store_true",
+                           help="only check that each task's fix passes its grading and "
+                                "its parent fails; runs no agent")
     s = sub.add_parser("report")
     s.add_argument("--runs", type=Path, required=True)
     a = p.parse_args(argv)

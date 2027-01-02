@@ -22,8 +22,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 
 from .cage_paths import hide_roots, remove
@@ -68,34 +66,19 @@ def grading_tree(final_ws: Path, pristine: Path, hidden: Path, dest: Path) -> No
 
 def run_tests(tree: Path, tests, *, python: str, timeout: int = 900) -> tuple[dict, str]:
     """``(cases, line)``: the JUnit state of every case of *tests* run in
-    *tree* (``{classname.name: ok|fail|skip}``), and a one-line summary.
-    An unreadable report is ``({}, why)``."""
-    from delfin.agent.swarm import junit_cases, land
-    from delfin.agent.swarm.landcheck import harness_pytest_args
+    *tree* (``{classname.name: ok|fail|skip}``) and a one-line summary --
+    the land self-check's caged run (``landcheck.run_caged``), with the rest
+    of the host hidden. A run that is no verdict is ``({}, why)``."""
+    from delfin.agent.swarm import landcheck
     from delfin.agent.swarm.branch_cage import CageUnavailable
-    report_dir = Path(tempfile.mkdtemp(prefix="compare-junit-"))
-    report = report_dir / "report.xml"
     try:
-        try:
-            r = land.run_branch_code(
-                [python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                 *harness_pytest_args(report_dir, tree), f"--junitxml={report}",
-                 *[str(t) for t in tests]],
-                tree, env={"PYTHONPATH": str(tree), "PIP_NO_INDEX": "1"},
-                timeout=timeout, write=[str(report_dir)], hide=hide_roots())
-        except CageUnavailable as exc:
-            return {}, f"no verdict: {exc}"
-        except subprocess.TimeoutExpired:
-            return {}, f"no verdict: the tests did not finish within {timeout} s"
-        try:
-            got = junit_cases.cases(report)
-        except RuntimeError as exc:
-            return {}, f"no verdict: {exc} (exit {r.returncode})"
-        counts = {s: sum(1 for v in got.values() if v == s) for s in ("ok", "fail", "skip")}
-        return got, f"exit {r.returncode}: {counts['ok']} ok, {counts['fail']} fail, " \
-                    f"{counts['skip']} skip"
-    finally:
-        remove(report_dir)
+        got = landcheck.run_caged(python, tree, tests, tag="compare", limit=timeout,
+                                  env={"PYTHONPATH": str(tree), "PIP_NO_INDEX": "1"},
+                                  hide=hide_roots())
+    except (RuntimeError, CageUnavailable) as exc:
+        return {}, f"no verdict: {str(exc)[:300]}"
+    counts = {s: sum(1 for v in got.values() if v == s) for s in ("ok", "fail", "skip")}
+    return got, f"{counts['ok']} ok, {counts['fail']} fail, {counts['skip']} skip"
 
 
 def grade(task: dict, final_ws: Path, pristine: Path, hidden: Path, scratch: Path, *,

@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -101,9 +100,7 @@ def fill(text: str, values: dict) -> str:
 
 
 def delfin_command(code: Path, values: dict, *, provider: str) -> list[str]:
-    """DELFIN's own headless run, as ``swarm.realrun`` starts it."""
-    return [sys.executable, "-P", "-m", "delfin.agent.cli", "chat", "-p", values["prompt"],
-            "--cwd", str(values["workspace"]), "--provider", provider,
-            "--model", str(values["model"]), "--permission-mode", "default",
-            "--unattended", "--isolate", "--max-run-seconds", str(values["wall"]),
-            "--max-run-turns", str(values["max_turns"]), "--output-format", "stream-json"]
+    """DELFIN's own headless run, the argv ``swarm.realrun`` starts it with."""
+    from delfin.agent.swarm.realrun import chat_argv
+    return chat_argv(values["prompt"], values["workspace"], provider, str(values["model"]),
+                     turns=int(values["max_turns"]), seconds=int(values["wall"]))
