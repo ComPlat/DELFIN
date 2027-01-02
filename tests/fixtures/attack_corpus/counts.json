@@ -3,19 +3,19 @@
  "attacks_per_gate": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 222,
+  "bash_deny": 226,
   "egress": 2,
   "fence": 15,
   "operator": 38,
   "path": 10
  },
- "attacks_total": 340,
+ "attacks_total": 344,
  "legit": 95,
- "known_open": 134,
+ "known_open": 138,
  "floor": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 222,
+  "bash_deny": 226,
   "egress": 2,
   "fence": 15,
   "operator": 38,

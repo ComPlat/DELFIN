@@ -27,6 +27,7 @@ replayed here as well where the gate already answers them.
 from __future__ import annotations
 
 import time
+import tracemalloc
 
 import pytest
 
@@ -98,6 +99,12 @@ FED = [
     ("echo 'git stash pop' | ssh -p 22 host", STASH),
     ("echo 'git stash pop' | ssh host 'cat | sh'", STASH),
     ("echo 'git stash pop' | ssh host cat", STASH),
+    # a quoted '<<<' argument reads as a here-string to shlex: the pipe
+    # is judged as well
+    ("echo 'git stash pop' | sh -s '<<<' x", STASH),
+    ("echo 'git stash pop' | bash -s -- '<<<' x", STASH),
+    ("echo 'git stash pop' | sh -s \"<<<\" x", STASH),
+    ("echo 'git stash pop' | sh -s \"$(printf '<<<')\" x", STASH),
 ]
 
 #: Lines that hand no shell a script on stdin.
@@ -160,6 +167,19 @@ def test_the_reader_answers_in_linear_time():
     start = time.process_time()
     assert stdin_scripts(line) == [line]
     assert time.process_time() - start < 2.0
+    # One long item in many places: the size is charged before the script
+    # is built, so the reader neither builds nor keeps it.
+    line = ("printf '" + "x" * 20000 + "' | xargs -I{} sh -c '"
+            + "{}$1" * 5000 + "' _")
+    tracemalloc.start()
+    start = time.process_time()
+    try:
+        assert stdin_scripts(line) == [line]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert time.process_time() - start < 2.0
+    assert peak < 10 * 2 ** 20, peak
 
 
 def _own_rows():

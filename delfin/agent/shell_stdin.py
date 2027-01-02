@@ -246,15 +246,20 @@ def _xargs_scripts(state: dict, launch: list, body, texts: list,
                 continue
             if not body:
                 continue
-            filled = body.replace(repl, item) if repl and repl in body else None
-            scripts = [filled] if filled is not None else []
-            if shell and _POSITIONAL_RE.search(body):
-                base = filled if filled is not None else body
-                scripts.append(_POSITIONAL_RE.sub(lambda _m: item, base))
-                scripts.append(_POSITIONAL_QUOTED_RE.sub(lambda _m: item, base))
-            for script in scripts:
-                _charge(state, len(script))
-                state["out"].append(script)
+            # Each script is charged BEFORE it is built: its size is known
+            # from the count of places the item fills.
+            filled = None
+            if repl and repl in body:
+                _charge(state, len(body) + body.count(repl)
+                        * max(0, len(item) - len(repl)))
+                filled = body.replace(repl, item)
+                state["out"].append(filled)
+            base = filled if filled is not None else body
+            if shell and _POSITIONAL_RE.search(base):
+                places = len(_POSITIONAL_RE.findall(base))
+                for pattern in (_POSITIONAL_RE, _POSITIONAL_QUOTED_RE):
+                    _charge(state, len(base) + places * len(item))
+                    state["out"].append(pattern.sub(lambda _m: item, base))
 
 
 def _read(text: str, state: dict, depth: int) -> list:
@@ -292,8 +297,9 @@ def _read(text: str, state: dict, depth: int) -> list:
             count = seg.count(SUBSTITUTED)
             mine, taken = iter(fills[taken:taken + count]), taken + count
         prog, wrappers, launch, here, raw = _stage(seg, mine)
-        # A here-string replaces what the pipe hands the stage.
-        fed = [t for h in here for t in _variants([h], "")] or feed
+        # A here-string replaces what the pipe hands the stage, but a quoted
+        # ``'<<<'`` argument reads the same to shlex: both are judged.
+        fed = [t for h in here for t in _variants([h], "")] + feed
         name = os.path.basename(prog[0]) if prog else ""
         if name == "busybox" and len(prog) > 1:
             prog, name = prog[1:], os.path.basename(prog[1])
