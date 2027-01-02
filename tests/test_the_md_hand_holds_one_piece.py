@@ -202,3 +202,30 @@ def test_on_one_molecule_a_grab_without_a_piece_is_bitwise_unchanged():
     w, _which = imd_hand.choose_frame(first.amu, first.hand['ref']
                                       + first.hand['origin'], [1])
     assert np.array_equal(first.hand['w'], w)
+
+
+def test_the_elements_given_decide_the_piece_and_not_the_masses(monkeypatch):
+    """Masses read as elements only when no symbols are given: a tritium
+    (3.016) reads as He, so the editor passes the elements it has."""
+    import json
+    parsed = climb._elements(_PAIR)
+    masses = list(parsed['masses'])
+    masses[1] = 3.016
+    assert imd_hand.symbols_of(masses)[1] == 'He'
+    bohr = parsed['angstrom'] / imd.BOHR
+    read = []
+    real = imd_hand.symbols_of
+    monkeypatch.setattr(imd_hand, 'symbols_of',
+                        lambda amu: read.append(1) or real(amu))
+    run = imd_hand.HandSession(masses, bohr, _springs(bohr), kelvin=298.15,
+                               friction=1.0, seed=7,
+                               symbols=parsed['symbols'])
+    run.ask('grab', ([2], 0.4, imd_hand.MA), at=0)
+    run.run(3)
+    grab = [e for one in run.records for e in one['events']
+            if e['kind'] == 'grab'][0]
+    assert grab['piece'] == METHANE and not read
+    again = imd_hand.replay_log(json.loads(run.log_json()), _springs(bohr),
+                                steps=3)
+    assert again.symbols == parsed['symbols']
+    assert np.array_equal(again.x, run.x)

@@ -470,7 +470,8 @@ class MDPanel:
                                              guarded(self.watched),
                                              kelvin=float(self.kelvin.value),
                                              friction=float(self.friction.value),
-                                             seed=seed)
+                                             seed=seed,
+                                             symbols=parsed['symbols'])
         except Exception as oops:                       # noqa: BLE001
             self.session = None
             self.watched.close()

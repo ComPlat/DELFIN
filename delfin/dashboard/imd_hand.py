@@ -207,7 +207,11 @@ def held_piece(symbols: Sequence[str], angstrom: np.ndarray,
 
 def symbols_of(amu: Sequence[float]) -> List[str]:
     """The element of each mass (amu): the one whose standard mass is
-    nearest, which is all the bond rule needs (its covalent radius)."""
+    nearest, which is all the bond rule needs (its covalent radius).
+
+    Only for a session given no symbols: an isotope can read as another
+    element (tritium, 3.016, as He), so a caller that knows the elements
+    passes them."""
     table = np.asarray(_climb._MASSES[1:], dtype=float)
     return [_climb._SYMBOLS[1 + int(np.argmin(np.abs(table - float(m))))]
             for m in amu]
@@ -287,18 +291,22 @@ class HandSession(_imd.Session):
     ``move`` (cursor per held atom, frame Bohr, before the clamp),
     ``let_go``, ``stop``, ``kelvin``, ``friction``.  *log*: keep every
     step's record (:attr:`records`); off, only the newest is kept.
+    *symbols*: the elements, for the bond rule of a grab that names no
+    piece; without them they are read from the masses (:func:`symbols_of`).
     """
 
     def __init__(self, masses: Sequence[float], bohr: np.ndarray,
                  engine: Callable[[np.ndarray], Tuple[float, np.ndarray]], *,
                  kelvin: float, friction: float = _imd.FRICTION,
                  dt_fs: float = _imd.DT_FS, seed: int = 0, rigid: bool = True,
-                 velocities: Optional[np.ndarray] = None, log: bool = True):
+                 velocities: Optional[np.ndarray] = None, log: bool = True,
+                 symbols: Optional[Sequence[str]] = None):
         super().__init__(masses, bohr, engine, kelvin=kelvin,
                          friction=friction, dt_fs=dt_fs, seed=seed,
                          rigid=rigid, velocities=velocities, ramp_fs=0.0,
                          hold_friction=None)
         self.keep_log = bool(log)
+        self.symbols = None if symbols is None else [str(s) for s in symbols]
         self.carriers: Dict[int, np.random.Generator] = {}
         self.ask_count = 0
         self.u_t = 0.0
@@ -315,6 +323,8 @@ class HandSession(_imd.Session):
             'dt_fs': self.dt_fs, 'rigid': self.rigid, 'n_sub': N_SUB,
             'velocities_given': velocities is not None,
             'spring': SPRING, 'reach_A': REACH_A, 'dof': self.dof}
+        if self.symbols is not None:
+            self.header['symbols'] = self.symbols
         self.start_energy = self.kinetic() + self.u
         self.records: List[Dict[str, Any]] = []
         self.last: Optional[Dict[str, Any]] = None
@@ -492,8 +502,8 @@ class HandSession(_imd.Session):
             if len(payload) <= 3:
                 # No piece given: the held atoms' own, so the frame never
                 # spans a molecule that is not held.
-                piece = held_piece(symbols_of(self.amu), frame * _imd.BOHR,
-                                   held)
+                piece = held_piece(self.symbols or symbols_of(self.amu),
+                                   frame * _imd.BOHR, held)
             w, which = choose_frame(self.amu, frame, held, piece)
             if w is None:
                 self._event('refused', held=held,
@@ -775,7 +785,7 @@ def replay_log(log: Mapping[str, Any], engine: Callable, *,
     run = HandSession(head['masses'], np.array(head['x0']), engine,
                       kelvin=head['kelvin'], friction=head['friction'],
                       dt_fs=head['dt_fs'], seed=head['seed'],
-                      rigid=head['rigid'],
+                      rigid=head['rigid'], symbols=head.get('symbols'),
                       velocities=(np.array(head['v0'])
                                   if head.get('velocities_given', True)
                                   else None))
