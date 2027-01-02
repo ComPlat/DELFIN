@@ -310,7 +310,7 @@ def test_a_collected_arm_with_no_worktree_is_recorded_as_an_event(tmp_path, monk
     monkeypatch.setattr(wave, "_member_pin", lambda cfg: "1")
     monkeypatch.setattr(wave, "pick_key", lambda provider, cfg: "")
     monkeypatch.setattr(wave, "denied_local_paths", lambda repo, cfg: [])
-    monkeypatch.setattr(wave, "_hidden", lambda task: [])
+    monkeypatch.setattr(wave, "_hidden", lambda *a, **kw: [])
     monkeypatch.setattr(wave, "_provider_keys_not_this_members", lambda p: [])
     monkeypatch.setattr(wave.host_headroom, "member_env",
                         lambda cfg, r, t, env: None, raising=False)
@@ -318,6 +318,9 @@ def test_a_collected_arm_with_no_worktree_is_recorded_as_an_event(tmp_path, monk
                         lambda cfg, pid: None, raising=False)
     monkeypatch.setattr(wave, "_worktree_back", lambda repo, wt, branch, base: None)
     monkeypatch.setattr(wave, "_git_config_set", lambda *a, **kw: None)
+    # No git registration in this rig: the member's own config write (worktree_config) is stubbed.
+    from delfin.agent.swarm import worktree_config
+    monkeypatch.setattr(worktree_config, "set_member_key", lambda *a, **kw: None)
     started = []
     monkeypatch.setattr(wave, "_keep_child", lambda proc: started.append(proc))
     wave._launch("d1", task, repo)
