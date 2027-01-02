@@ -364,6 +364,28 @@ def test_the_lone_pair_seat_reads_the_oxidation_state_of_a_dative_hydride(smiles
     assert seen == [2], seen
 
 
+_CO_PROTON = "[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+_CO_BRACKET = "[CoH](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+
+
+@pytest.mark.parametrize("smiles, metal, ox", [(FE_DATIVE, "Fe", 2), (FE_BRACKET, "Fe", 2),
+                                               (_CO_PROTON, "Co", 1), (_CO_BRACKET, "Co", 1)])
+def test_the_converter_lone_pair_md_reads_the_oxidation_state_of_a_hydride_as_written(
+        smiles, metal, ox, monkeypatch):
+    # behind DELFIN_FFFREE_LONE_PAIR_MD_EARLY (default off): the FF-free builder records the
+    # complex's oxidation state before it builds; Fe(II) and Co(I) in every spelling.  The
+    # decomposition is stubbed to a geometry the builder declines, so only this step runs.
+    from delfin.manta import _lone_pair_space as LPS
+    from delfin.manta import converter_backend as CB
+    seen = []
+    monkeypatch.setenv(LPS.LONE_PAIR_MD_FLAG + "_EARLY", "1")
+    monkeypatch.setattr(LPS, "set_current_os", seen.append)
+    monkeypatch.setattr(CB.DEC, "decompose",
+                        lambda smi: {"metal": metal, "cn": 5, "geometry": "no-such-geometry"})
+    assert CB._fffree_isomers(smiles) is None
+    assert seen == [ox], seen
+
+
 def test_manta_bond_valence_targets_of_a_dative_hydride_are_those_of_its_bracket_form():
     # red before: on an RDKit that drops the hydride's charge the dative [FeH(NH3)5]+ read Fe(III)
     # with an M-N target of 2.11 A; on an RDKit that keeps the H atom it read CN 6 and 2.20 A;
