@@ -47,6 +47,11 @@ RU_BRACKET = "[RuH-](<-[C-]#[O+])<-[C-]#[O+]"
 # HRh(PMe3)4, Rh(I) d8: four heavy donors, the H not counted by the geometry
 RH_DATIVE = "[H-]->[Rh+](<-P(C)(C)C)(<-P(C)(C)C)(<-P(C)(C)C)<-P(C)(C)C"
 RH_BRACKET = "[RhH](<-P(C)(C)C)(<-P(C)(C)C)(<-P(C)(C)C)<-P(C)(C)C"
+# a deuteride next to explicit [H] atoms, so the reader does look at it (and must leave the isotope alone)
+FE_DEUTERIDE = "[2H-]->[Fe+2](<-N)(<-N)(<-N)(<-N)<-N([H])([H])[H]"
+PT_STEREO = "[H-]->[Pt+2](<-[Cl-])(<-P(C)(C)C)<-N[C@@H](C)c1ccccc1"
+# [RhH2(PMe3)3]+, Rh(III) d6 cis-dihydride: two terminal M-H
+RH2_DATIVE = "[H-]->[Rh+3](<-[H-])(<-P(C)(C)C)(<-P(C)(C)C)<-P(C)(C)C"
 
 
 def _sig(mol):
@@ -64,16 +69,41 @@ def _sig(mol):
     (RU_DATIVE, RU_BRACKET),
     ("[H-]->[Ir+3](<-[H-])(<-P(C)(C)C)<-P(C)(C)C", "[IrH2+](<-P(C)(C)C)<-P(C)(C)C"),
     (RH_DATIVE, RH_BRACKET),
+    # an aromatic ligand keeps its aromaticity
+    ("[H-]->[Fe+2](<-n1ccccc1)(<-N)(<-N)(<-N)<-N", "[FeH+](<-n1ccccc1)(<-N)(<-N)(<-N)<-N"),
+    # a stereocentre in a ligand keeps its configuration
+    (PT_STEREO, "[PtH+](<-[Cl-])(<-P(C)(C)C)<-N[C@@H](C)c1ccccc1"),
+    # a terminal and a bridging hydride in one complex: the terminal one folds, the bridge stays an atom
+    ("[H-]->[Fe+2](<-N)(<-N)(<-N)<-[H-]->[Fe+2](<-N)(<-N)(<-N)<-N",
+     "[FeH+](<-N)(<-N)(<-N)<-[H-]->[Fe+2](<-N)(<-N)(<-N)<-N"),
 ])
 def test_a_hydride_written_as_an_atom_reads_as_its_bracket_form(written, bracket):
     # red before: the default parse puts +1 per hydride on the complex
     assert _sig(mol_keeping_hydride_charge(written)) == _sig(Chem.MolFromSmiles(bracket))
     assert Chem.GetFormalCharge(Chem.MolFromSmiles(written)) \
-        == Chem.GetFormalCharge(Chem.MolFromSmiles(bracket)) + written.count("[H-]")
+        == Chem.GetFormalCharge(Chem.MolFromSmiles(bracket)) + written.count("[H-]") \
+        - written.count("<-[H-]->")                           # a bridging hydride is kept by default
+
+
+def test_a_ligand_stereocentre_survives_the_fold():
+    read = Chem.MolToSmiles(mol_keeping_hydride_charge(PT_STEREO))
+    assert "@" in read
+    assert read == Chem.MolToSmiles(Chem.MolFromSmiles("[PtH+](<-[Cl-])(<-P(C)(C)C)<-N[C@@H](C)c1ccccc1"))
+    assert read != Chem.MolToSmiles(Chem.MolFromSmiles("[PtH+](<-[Cl-])(<-P(C)(C)C)<-N[C@H](C)c1ccccc1"))
+
+
+def test_a_proton_written_on_a_metal_folds_with_its_charge():
+    # [H+][Co-](CO)4 is HCo(CO)4 written charge-separated: the default parse keeps the Co minus
+    # and drops the plus (net -1); folded, it reads as [CoH](CO)4, neutral, as written
+    written = "[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+    bracket = "[CoH](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+    assert Chem.GetFormalCharge(Chem.MolFromSmiles(written)) == -1
+    assert _sig(mol_keeping_hydride_charge(written)) == _sig(Chem.MolFromSmiles(bracket))
+    assert Chem.GetFormalCharge(mol_keeping_hydride_charge(written)) == 0
 
 
 @pytest.mark.parametrize("smiles", [
-    FE_BRACKET, FE_H_ATOM, "[H-].[Na+]", "[BH4-]", "[2H-]->[Fe+2]", "[Fe+2]<-[H-]->[Fe+2]",
+    FE_BRACKET, FE_H_ATOM, "[H-].[Na+]", "[BH4-]", "[2H-]->[Fe+2]", "[Fe+2]<-[H-]->[Fe+2]", FE_DEUTERIDE,
     "[H]C([H])([H])[H]", "[H][H]", "[Hf+4].[Cl-].[Cl-].[Cl-].[Cl-]", "[Hg](C)C",
     "N->[Pt+2](<-N)(Cl)Cl", "[H][C@@](F)(Cl)Br", "c1ccncc1", "[H-][C+](C)C",
     "C1=CC2=CC=CC3=C2[N+](=C1)[Pd-2]1([Se]3)[Se]C2=C3C(=CC=C2)C=CC=[N+]31",
@@ -114,6 +144,8 @@ def _candidates(smiles, charge):
     (FE_DATIVE, 1, 2, 6), (FE_CHARGE_SEP, 1, 2, 6), (FE_BRACKET, 1, 2, 6), (FE_H_ATOM, 1, 2, 6),
     (PT_DATIVE, 0, 2, 8), (PT_BRACKET, 0, 2, 8),
     (RU_DATIVE, -1, 0, 8), (RU_BRACKET, -1, 0, 8),
+    # a deuteride is not folded (the isotope stays an atom, as by default) and still reads as D-
+    ("[2H-]->[Fe+2](<-N)(<-N)(<-N)(<-N)<-N", 1, 2, 6), (FE_DEUTERIDE, 1, 2, 6),
 ])
 def test_the_dcount_parent_reads_the_hydride_as_h_minus(smiles, charge, os_, d):
     # red before: the dative and charge-separated forms read Fe(III) d5, Pt(III) d7, Ru(I) d7
@@ -229,6 +261,38 @@ def test_a_terminal_hydride_is_a_contact_only_under_its_switch(smiles, monkeypat
     monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "1")
     got = HY.hydride_contacts_from_smiles(smiles)
     assert [(c["mode"], c["metal"]) for c in got] == [("mh", "Fe")], got
+
+
+def _rh2_frame(h_long):
+    """Rh with a cis pair of terminal H (1.55 A and *h_long*) and three P."""
+    syms = ["Rh", "H", "H", "P", "P", "P"]
+    P = np.array([[0, 0, 0], [0, 0, 1.55], [h_long, 0, 0], [-2.3, 0, 0], [0, 2.3, 0], [0, -2.3, 0]], float)
+    return syms, P
+
+
+def test_a_dihydride_is_two_measured_m_h_contacts_under_the_switch(monkeypatch):
+    # the review case ex_0571 (RhH2): two contacts from the SMILES, and each H measured on its own;
+    # before, the build side kept one contact per metal and measured only the shortest M-H
+    from delfin.weddell.detectors import find_hydride_donor as HY
+    _mu, _lo, hi, _src = HY.prior_band("Rh", "mh")
+    reach = HY._HYDRIDE_TOL * (HY._COV.get("Rh", 1.5) + HY._COV["H"])
+    h_long = min(hi + HY._PRIOR_PAD + 0.10, reach - 0.05)
+    assert h_long > hi + HY._PRIOR_PAD                        # the long H is outside the band, still in reach
+    syms, P = _rh2_frame(h_long)
+    monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)
+    assert HY.detect_build_contacts(syms, P, RH2_DATIVE) == []       # off: as before
+    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "1")
+    assert len(HY.hydride_contacts_from_smiles(RH2_DATIVE)) == 2
+    contacts = HY.detect_build_contacts(syms, P, RH2_DATIVE)
+    assert sorted(c["l"] for c in contacts) == [1, 2], contacts
+    ins = HY.inspect_hydride(syms, P, RH2_DATIVE)
+    assert ins["n_contacts"] == 2
+    assert [a["where"] for a in ins["anoms"]] == ["Rh0-H2"], ins["anoms"]
+    assert ins["anoms"][0]["type"] == "hydride-too-long"
+    worst = HY.manifold_worst_hydride([(syms, P)], RH2_DATIVE)
+    assert (worst["hydride_n_contacts"], worst["hydride_worst_where"]) == (2, "Rh0-H2"), worst
+    syms, P = _rh2_frame(1.55)                                # both in the band: no anomaly
+    assert HY.inspect_hydride(syms, P, RH2_DATIVE)["anoms"] == []
 
 
 @pytest.mark.parametrize("smiles", ["N->[Pt+2](<-N)(Cl)Cl", "[H-].[Na+]", "c1ccncc1"])

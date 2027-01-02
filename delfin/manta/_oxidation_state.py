@@ -186,8 +186,9 @@ def mol_keeping_hydride_charge(smi):
     removed as the default parse removes them, so the atoms keep the default
     order.  A SMILES without such a hydride, or one that cannot be read with
     its hydrogens kept, comes back as the default parse, byte for byte.  None
-    when RDKit cannot read it.  The second reading is silent: RDKit's log is
-    blocked for it only, never switched off for the process.
+    when the default parse cannot read it; the second reading is then not
+    tried.  The second reading is silent: RDKit's log is blocked for it only,
+    never switched off for the process.
 
     Here and not next to ``_rdkit_mol``: the WEDDELL judge reads it, and the
     judge's cache key counts every file the judge loads; this module is in
@@ -197,7 +198,7 @@ def mol_keeping_hydride_charge(smi):
     from delfin.manta._elements import METALS
 
     default = Chem.MolFromSmiles(smi)
-    if "H" not in str(smi):
+    if default is None or "[H" not in str(smi):     # unreadable, or no H written as an atom of its own
         return default
     pp = Chem.SmilesParserParams()
     pp.removeHs = False
@@ -216,6 +217,8 @@ def mol_keeping_hydride_charge(smi):
             continue                                    # bridging H stays an atom, as by default
         metal = atom.GetNeighbors()[0]
         if metal.GetSymbol() not in METALS:
+            continue
+        if atom.GetBonds()[0].GetBondType() not in (Chem.BondType.SINGLE, Chem.BondType.DATIVE):
             continue
         fold.append((atom.GetIdx(), metal.GetIdx()))
     if not fold:
