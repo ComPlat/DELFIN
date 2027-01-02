@@ -270,7 +270,6 @@ _QUOTING = frozenset("'\"\\")
 _PLAIN = re.compile(r"[^\s;&|()<>`'\"\\]+")
 #: A line that may name a git alias: the fast path reads nothing else.
 _ALIAS_HINT = re.compile(r"alias|GIT_CONFIG", re.IGNORECASE)
-_SHELL_OR_EVAL = re.compile(r"sh|bash|zsh|dash|ksh|eval")
 
 
 def _passed(head: str) -> tuple[list[str], list[str], list[bool]]:
@@ -301,6 +300,13 @@ def _passed(head: str) -> tuple[list[str], list[str], list[bool]]:
     return values, shown, quoted
 
 
+def _opens(program: str) -> bool:
+    """Whether *program* runs its argument as a command line: a shell (the
+    deny tier's own ``_SHELL_HEAD_RE``) or ``eval``."""
+    from .api_client import _SHELL_HEAD_RE
+    return program == "eval" or bool(_SHELL_HEAD_RE.fullmatch(program))
+
+
 def _git_alias_views(rest: list[str], seg: str,
                      inner: Optional[Callable]) -> Iterator[str]:
     """What a git call (*rest*: its words after ``git``) runs once an alias
@@ -308,11 +314,19 @@ def _git_alias_views(rest: list[str], seg: str,
     command line a ``!`` alias runs (read through *inner*, the deny tier's
     own views, when given), and :data:`UNRESOLVED_GIT_ALIAS` for an alias
     not read (from the environment, ``--config-env``, a value that does not
-    split) or written into the configuration for a later call. The
-    expansion is ``reversibility._without_alias``, the one every git rule
-    reads."""
-    from .reversibility import _ENV_ALIAS_RE, _global_config, _without_alias
-    if _ENV_ALIAS_RE.search(seg):
+    split or that the shell expands when it runs). An alias written into
+    the configuration (``git config alias.x <value>``) is read as what a
+    later call runs: ``git <value>``, or the command line after a ``!``.
+    The expansion is ``reversibility._without_alias``, the one every git
+    rule reads; the environment is read as the shell passes it
+    (``GIT_CONFIG_KEY_0=$'alias.s'``)."""
+    from .reversibility import (
+        _ENV_ALIAS_RE,
+        _global_config,
+        _runs_later,
+        _without_alias,
+    )
+    if _ENV_ALIAS_RE.search(" ".join(_passed(seg)[0])):
         yield UNRESOLVED_GIT_ALIAS
         return
     at = _global_config(rest)[1]
@@ -331,10 +345,21 @@ def _git_alias_views(rest: list[str], seg: str,
             yield body
     if sub == "config":
         from .api_client import _GIT_CONFIG_READ_WORDS
-        keys = [k for k, a in enumerate(args) if a.lower().startswith("alias.")]
-        if (keys and not _GIT_CONFIG_READ_WORDS & set(args)
-                and any(not a.startswith("-") for a in args[keys[0] + 1:])):
-            yield UNRESOLVED_GIT_ALIAS
+        if _GIT_CONFIG_READ_WORDS & set(args):
+            return
+        # Each key's value is the first word after it that is not an
+        # option; read from the end, one pass however many keys there are.
+        after = None
+        for a in reversed(args):
+            value, after = after, (after if a.startswith("-") else a)
+            if value is None or not a.lower().startswith("alias."):
+                continue
+            bang = value.lstrip().startswith("!")
+            if not bang and _runs_later(value):
+                yield UNRESOLVED_GIT_ALIAS
+                continue
+            line = value.lstrip()[1:] if bang else "git " + value
+            yield from inner(line) if inner is not None else (line,)
 
 
 def deny_views(head: str, seg: str = "", *,
@@ -380,8 +405,7 @@ def deny_views(head: str, seg: str = "", *,
         # one the caller opens: the line as passed is read again, where
         # its body is found.
         if (inner is not None and not git and 0 <= drop < len(values)
-                and quoted[drop] and _SHELL_OR_EVAL.fullmatch(
-                    os.path.basename(values[drop]))):
+                and quoted[drop] and _opens(os.path.basename(values[drop]))):
             found.extend(inner(shlex.join(values[drop:])))
     except Exception:
         yield UNRESOLVED_GIT_ALIAS

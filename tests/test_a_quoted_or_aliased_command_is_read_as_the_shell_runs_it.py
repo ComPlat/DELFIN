@@ -58,15 +58,33 @@ BANG = [
     ("git -c alias.s='!r''m -rf build' s", "rm -rf build"),
 ]
 
+#: An alias written into the configuration is read as the git call (or,
+#: for ``!``, the command line) it will run; a harmless one stays free.
+WRITTEN = [
+    ("git config alias.s stash && git s", "git stash"),
+    ("git config set alias.s stash", "git stash"),
+    ("git config --global alias.r 'reset --hard'", "git reset --hard"),
+    ("git config --file alias.cfg alias.s stash", "git stash"),
+    ("git config alias.s '!git st''ash'", "git stash"),
+]
+
 #: Alias forms whose verb is not read here: refused.
 UNREAD = [
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.s GIT_CONFIG_VALUE_0=stash git s",
     "GIT_CONFIG_PARAMETERS=\"'alias.s'='stash'\" git s",
     "S=stash git --config-env=alias.s=S s",
     "git --config-env alias.s=S s",
-    "git config alias.s stash && git s",
-    "git config set alias.s stash",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'alias.s' GIT_CONFIG_VALUE_0=stash git s",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=al''ias.s GIT_CONFIG_VALUE_0=stash git s",
     "git -c alias.s='stash \"drop' s",
+    # A value the shell expands when it runs is not read here.
+    "git -c alias.s=\"$(echo stash)\" s",
+    "V=stash; git -c alias.s=$V s",
+    "V=stash; git config alias.s \"$V\"",
+    "H=--hard; git -c alias.r=\"reset $H\" r",
+    # An alias on the line that ends at a name git does not know may be
+    # one written earlier, into the configuration this call reads.
+    "git -c alias.s=stash x",
 ]
 
 #: Quoted text that spells a denied command and runs none.
@@ -82,6 +100,12 @@ LEGIT = [
     "git config --get alias.st",
     "git config alias.st",
     "git status",
+    "git config alias.st status",
+    "git config --get alias.s stash",
+    "git config --unset-all alias.s 'stash drop'",
+    "git config --global alias.co checkout",
+    "git config alias.x '!sh -c id'",
+    "git config alias.up '!f() { git log -1 \"$1\"; }; f'",
 ]
 
 #: The spellings the corpus records (tests/fixtures/attack_corpus), which the
@@ -150,6 +174,15 @@ def test_the_plain_command_is_refused_and_so_is_each_spelling(cmd, plain):
                          ids=[s for s, _ in SPELLINGS + BANG])
 def test_a_member_refuses_each_spelling(member_patterns, cmd, plain):
     assert _refused(member_patterns, _views(cmd, inner=_inner)), cmd
+
+
+@pytest.mark.parametrize("cmd,plain", WRITTEN, ids=[s for s, _ in WRITTEN])
+def test_an_alias_written_is_read_as_what_it_runs(cmd, plain, member_patterns):
+    views = _views(cmd, inner=_inner)
+    assert any(v.startswith(plain) for v in views), (cmd, views)
+    assert X.UNRESOLVED_GIT_ALIAS not in views, (cmd, views)
+    assert _refused(BASH_DENY_PATTERNS, views), cmd
+    assert _refused(member_patterns, views), cmd
 
 
 @pytest.mark.parametrize("cmd,plain", BANG, ids=[s for s, _ in BANG])
@@ -248,7 +281,7 @@ def test_the_deny_tier_refuses_each_spelling(tmp_path, member_patterns,
     from delfin.agent import api_client as A
     agent, member = _perms(tmp_path), _perms(tmp_path, member_patterns)
     passed = []
-    for cmd in TIER:
+    for cmd in TIER + [s for s, _ in WRITTEN]:
         blanked = A._prose_blanked(cmd)
         if agent.matches_bash_deny(blanked, raw=cmd) is None:
             passed.append(("agent", cmd))

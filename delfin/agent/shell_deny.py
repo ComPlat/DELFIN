@@ -206,9 +206,9 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\borg\.freedesktop\.secrets\b",
     r"\bGet-StoredCredential\b",
     # A git alias the deny tier cannot read (from the environment, from
-    # ``--config-env``, a value that does not split, or one written into
-    # the configuration for a later call): the verb it runs is unknown, so
-    # it is refused. The text is the view ``shell_expand.deny_views`` gives
+    # ``--config-env``, a value that does not split or that the shell
+    # expands when it runs, a name the line's aliases lead to that git does
+    # not know): the verb it runs is unknown, so it is refused. The text is the view ``shell_expand.deny_views`` gives
     # such a call (``UNRESOLVED_GIT_ALIAS``); a NUL stands in no command.
     # Last, so the index of every earlier entry stays as tests pin it.
     r"\x00git alias not resolved\x00",

@@ -446,6 +446,13 @@ def _configured_alias(name: str):
     return value
 
 
+def _runs_later(value: str) -> bool:
+    """Whether a value from the command line holds what the shell expands
+    when it runs (``$V``, ``$(...)``, a backquote): not read here."""
+    from .api_client import _GH_ALIAS_RUNTIME_RE
+    return bool(_GH_ALIAS_RUNTIME_RE.search(value))
+
+
 def _without_alias(globals_: list[str], sub: str, args: list[str],
                    bodies: Optional[list] = None) -> tuple[str, list[str]]:
     """(subcommand, arguments) once aliases are expanded as git expands
@@ -461,8 +468,11 @@ def _without_alias(globals_: list[str], sub: str, args: list[str],
     *bodies*, when given, receives what the expansion stopped at: the
     command line a ``!`` alias runs (its text, then the arguments, as git
     hands them to ``sh -c``), and None for an alias whose value is not read
-    here (``--config-env=alias.x=VAR``, a value shlex cannot split). The
-    deny tier judges the first and refuses the second
+    here (``--config-env=alias.x=VAR``, a value shlex cannot split, a value
+    from the command line the shell expands when it runs: ``$V``,
+    ``$(...)``) or for a name the line's aliases lead to and git does not
+    know (an alias from the configuration, which a member reads and the
+    agent does not). The deny tier judges the first and refuses the second
     (``shell_expand.deny_views``)."""
     import shlex
     aliases: dict[str, str] = {}
@@ -492,6 +502,10 @@ def _without_alias(globals_: list[str], sub: str, args: list[str],
         if value is not None and value.lstrip().startswith("!"):
             if bodies is not None:
                 bodies.append(" ".join([value.lstrip()[1:], shlex.join(args)]))
+            break
+        if bodies is not None and aliases and (
+                value is None or sub.lower() in aliases and _runs_later(value)):
+            bodies.append(None)
             break
         if value is None:
             break
