@@ -29,8 +29,10 @@ component that must be trusted -- and told a plan with no steps is fine.
 
 So the structural half is judged here, against the manifest the kernel pins,
 and the write half is still judged by the kernel itself -- ``Proposal``
-carries ``Kernel.plan_check``'s own answer for exactly the ``set`` steps and
-copying that answer is never done. Two judges, each on what it can see.
+carries ``Kernel.plan_check``'s own answer for every kernel write the plan
+causes (the ``set`` steps, a ``measure`` trigger and a ``transfer``'s carrier
+write, each shaped into the set-shape ``plan_check`` judges) and copying that
+answer is never done. Two judges, each on what it can see.
 
 Nothing in this module writes a device, takes a lock or touches the kernel's
 state: :func:`validate` is pure and :func:`run` hands a document it has
@@ -71,7 +73,8 @@ class Proposal:
     ok: bool
     workflow: dict
     problems: list[str] = field(default_factory=list)
-    #: Kernel.plan_check's own answer for the ``set`` steps, in plan order.
+    #: Kernel.plan_check's own answer for every kernel write the plan
+    #: causes (set, measure trigger, transfer carrier write), in plan order.
     write_check: dict = field(default_factory=dict)
     #: ``{(step id or index): reason}`` for steps the kernel says need a person.
     needs_approval: dict = field(default_factory=dict)
@@ -181,7 +184,21 @@ def _expected_source(workflow, st) -> str:
     return declared
 
 
-def _check_transfer(st, manifest, workflow, where: str, problems: list) -> None:
+def _check_transfer(st, manifest, workflow, where: str,
+                    problems: list) -> Optional[dict]:
+    """The ``transfer`` step's structural check, plus the kernel write the
+    coordinator will make: the destination carrier's ``container`` slot.
+
+    Returns the shaped write, or None when the hand-over writes nothing the
+    kernel can judge. The carrier is chosen by :func:`delfin.lab.workflow
+    .carrier_device` -- the SAME rule the runner uses -- so the judge shapes
+    the very write the runner will make; a module whose positions have no
+    carrier is a registry-only hand-over and contributes no write. Handing
+    the raw step to ``plan_check`` instead gave the fabricated
+    ``unknown_device: no device None in the manifest`` (plan.py, module
+    docstring): a transfer declares no device, and the write is real anyway.
+    """
+    from .workflow import carrier_device
     sid = str(st.get("sample") or "")
     samples = workflow.get("samples") or {}
     if sid not in samples:
@@ -203,6 +220,23 @@ def _check_transfer(st, manifest, workflow, where: str, problems: list) -> None:
             problems.append(f"{where}: position {st.get('position')!r} is not "
                             f"declared in module {to} "
                             f"(positions: {', '.join(positions) or 'none'})")
+            return None
+    carrier = carrier_device(manifest, to, str(st.get("position") or ""))
+    if carrier is None:
+        return None                      # registry-only hand-over: no write
+    # The runner writes the sample's container name to the carrier slot. An
+    # UNDECLARED container is the plan's own gap (the sample says nothing
+    # about what moves), so it is a structural problem here; a DECLARED
+    # value the kernel would refuse (an empty name, safety.py _normalise)
+    # still goes to the kernel, which says it in its own words.
+    declared = (samples.get(sid) or {}).get("container")
+    if declared is None or not str(declared).strip():
+        problems.append(f"{where}: the hand-over writes the container of "
+                        f"sample {sid!r} to {carrier.id}.container, but the "
+                        f"document declares no container for it")
+        return None
+    return {"device": carrier.id, "channel": "container",
+            "value": str(declared)}
 
 
 def _check_hold(st, where: str, problems: list) -> None:
@@ -225,7 +259,17 @@ def _check_hold(st, where: str, problems: list) -> None:
                                 "number of seconds")
 
 
-def _check_measure(st, manifest, where: str, problems: list) -> None:
+def _check_measure(st, manifest, where: str, problems: list) -> Optional[dict]:
+    """The ``measure`` step's structural check, plus the kernel write the
+    coordinator will make on the instrument: ``run = measure``.
+
+    Returns the shaped write (or None when it cannot be shaped). The write
+    half goes to the kernel's dry run like a ``set`` does: measured on the
+    demo manifest, handing the raw steps to ``plan_check`` instead gave the
+    fabricated ``not_writable: uvvis has no writable channel None`` -- the
+    coordinator drives ``uvvis.run``, which is not a channel named in the
+    step.
+    """
     sid = str(st.get("sample") or "")
     if not sid:
         problems.append(f"{where}: no sample named")
@@ -233,11 +277,12 @@ def _check_measure(st, manifest, where: str, problems: list) -> None:
     if dev is None:
         problems.append(f"{where}: device {st.get('device')!r} is not in the "
                         "manifest")
-        return
+        return None
     if "run" not in dev.writes:
         problems.append(f"{where}: {dev.id} has no 'run' channel, so the "
                         "coordinator cannot trigger a measurement on it "
                         f"(writable: {', '.join(sorted(dev.writes)) or 'nothing'})")
+        return None
     reader = str(st.get("reader") or st.get("device") or "")
     rdev = manifest.devices.get(reader)
     if not reader:
@@ -249,16 +294,19 @@ def _check_measure(st, manifest, where: str, problems: list) -> None:
         problems.append(f"{where}: reader {reader} is in {rdev.module}, the "
                         f"analyser {dev.id} in {dev.module}; a barcode is read "
                         "at the module that holds the sample")
+    return {"device": dev.id, "channel": "run", "value": "measure"}
 
 
 def validate(manifest, workflow, kernel=None) -> Proposal:
     """Judge *workflow* against *manifest*. Pure: nothing is written.
 
     ``kernel`` is optional and only supplies the write half: when given, its
-    ``plan_check`` decides every ``set`` step (ranges, units, ``max_step``,
-    interlocks, e-stop; ``min_interval_s`` depends on when the write runs and
-    is judged by ``Kernel.set``) and this function copies that answer
-    verbatim. Without
+    ``plan_check`` decides every kernel write the plan causes -- the ``set``
+    steps, the ``measure`` trigger (``run = measure``) and a ``transfer``'s
+    carrier write (``container`` at the destination) -- ranges, units,
+    ``max_step``, interlocks, e-stop; ``min_interval_s`` depends on when the
+    write runs and is judged by ``Kernel.set``) and this function copies that
+    answer verbatim. Without
     one the proposal says so in ``write_check`` rather than guessing.
     """
     workflow = workflow if isinstance(workflow, dict) else {}
@@ -310,9 +358,13 @@ def validate(manifest, workflow, kernel=None) -> Proposal:
         elif op == "wait":
             _check_wait(st, manifest, where, problems)
         elif op == "transfer":
-            _check_transfer(st, manifest, workflow, where, problems)
+            shaped = _check_transfer(st, manifest, workflow, where, problems)
+            if shaped is not None:
+                write_steps.append((sid, shaped))
         elif op == "measure":
-            _check_measure(st, manifest, where, problems)
+            shaped = _check_measure(st, manifest, where, problems)
+            if shaped is not None:
+                write_steps.append((sid, shaped))
         elif op == "hold":
             _check_hold(st, where, problems)
 
@@ -424,19 +476,71 @@ def run(manifest, proposal: Proposal, run_id: str, *, person: str,
     The refusal is the point of the separate call: a runner that accepts an
     unjudged document makes :func:`validate` advisory, and an advisory check
     on the path to a hotplate is a comment.
+
+    And a judged plan is not a run either: a person's approval of exactly
+    this plan's digest must exist first (GESAMTPLAN L4 -- a person approves
+    the whole plan and the approved plan cannot change). The gate files the
+    plan's approval request when none exists (so the id the person needs is
+    in the refusal), checks the grant before step 1, and stamps the run's
+    checkpoint with the approval it ran under, which the record links.
     """
     if not isinstance(proposal, Proposal):
         raise ValueError("run() needs a Proposal; call validate() first")
     if not proposal.ok:
         raise ValueError("this plan was not judged valid, so it is not run: "
                          + "; ".join(proposal.problems))
+    # The run id names the run directory and is a caller-supplied argument
+    # (the model's `run_id` or `--run-id`): refuse one that is not one plain
+    # name BEFORE the approval gate files a request for a run that could
+    # never start. run_path is the one validator (workflow.py) -- no second
+    # copy of the rule here.
+    from .workflow import run_path as _run_path
+    _run_path(run_id)
+    from . import approvals as _approvals
+    from . import audit as _audit
+    from . import store as _store
+    binding = _approvals.plan_binding(manifest, proposal.workflow,
+                                      person=person, run_id=run_id)
+    with _store.state() as doc:
+        rec = _approvals.file_plan_request(doc, digest_=binding, person=person,
+                                           run_id=run_id, now=_store.now())
+        _audit.record("approval_requested", id=rec["id"], device="",
+                      channel="plan", value=binding[:12],
+                      session=rec["session"], person=person)
+        grant, why = _approvals.plan_approval_for(doc, binding, person=person,
+                                                  now=_store.now())
+    if grant is None:
+        raise ValueError(why)
     from .workflow import Coordinator
     clients = clients_for(manifest, coordinator=coordinator, clock=clock,
                           nodes=nodes)
     coord = Coordinator(manifest, clients, person=person, name=coordinator,
                         **({"clock": clock} if clock else {}),
                         **({"sleep": sleep} if sleep else {}))
-    return coord.run(proposal.workflow, run_id, parallel=max(1, int(parallel)))
+    cp = coord.run(proposal.workflow, run_id, parallel=max(1, int(parallel)))
+    # The record links the approval the run ran under -- but only once the
+    # run FINISHED. A run parked at waiting_approval has not finished and
+    # its contract is that no record exists; stamping one would rewrite it.
+    if cp.get("status") == "completed":
+        # The stamp lives on the checkpoint the coordinator wrote (its own
+        # _save), then the record is rebuilt from it: state before the act
+        # it describes, and a failed record write cannot lose the stamp (the
+        # checkpoint holds it) nor the grant (which lives in the store and
+        # outlives the run).
+        cp["plan_approval"] = {"id": grant["id"],
+                               "approver": grant["approver"],
+                               "digest": grant["digest"]}
+        try:
+            from .workflow import _save
+            _save(run_id, cp)
+            from . import record as _record
+            _record.write(cp, manifest)
+        except Exception:          # noqa: BLE001 - the record is derived
+            import logging
+            logging.getLogger(__name__).error(
+                "run %s: gate held, but the record was not rewritten with "
+                "the plan-approval stamp", run_id)
+    return cp
 
 
 __all__ = ["CMP_OPS", "OPS", "Proposal", "STEP_KEYS", "clients_for", "load",

@@ -46,8 +46,15 @@ def _iso(ts: Optional[float]) -> Optional[str]:
 
 
 def plan_digest(workflow: dict) -> str:
-    blob = json.dumps(workflow, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(blob.encode()).hexdigest()
+    """The plan's canonical-JSON SHA-256 -- the one digest of a plan.
+
+    Delegates to :func:`delfin.lab.approvals.plan_digest`, which owns the
+    digest the approval mechanism binds. Same canonical form as before
+    (sorted keys, compact separators), so a record written before plan
+    approvals existed keeps its digest.
+    """
+    from . import approvals as _approvals
+    return _approvals.plan_digest(workflow)
 
 
 def build(cp: dict, manifest) -> dict:
@@ -68,6 +75,7 @@ def build(cp: dict, manifest) -> dict:
                      "checksum": manifest.checksum},
         "plan": cp.get("workflow"),
         "plan_digest": plan_digest(cp.get("workflow") or {}),
+        "plan_approval": cp.get("plan_approval"),
         "actor": {"person": cp.get("person"),
                   "coordinator": cp.get("coordinator")},
         "started": _iso(cp.get("started")),
