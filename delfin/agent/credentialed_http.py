@@ -73,13 +73,23 @@ MIN_HELD = 8
 #: so a later rebinding of ``urllib.request``'s names does not reach the send.
 _HANDLERS = (urllib.request.UnknownHandler, urllib.request.HTTPHandler,
              urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor)
-_DIRECTOR, _PROXY, _HTTPS, _REQUEST = (urllib.request.OpenerDirector, urllib.request.ProxyHandler,
-                                       urllib.request.HTTPSHandler, urllib.request.Request)
+_DIRECTOR = urllib.request.OpenerDirector
+_PROXY = urllib.request.ProxyHandler
+_HTTPS = urllib.request.HTTPSHandler
+_REQUEST = urllib.request.Request
 #: The verified TLS context's maker and the environment's proxy reader, bound
 #: at load like the handlers.
 _TLS = ssl.create_default_context
 _PROXIES = urllib.request.getproxies
 _LOG = logging.getLogger(__name__)
+#: Warnings already given in this process (each is said once, by name).
+_WARNED: set = set()
+
+
+def _warn_once(key: str, message: str, *args) -> None:
+    if key not in _WARNED:
+        _WARNED.add(key)
+        _LOG.warning(message, *args)
 
 
 class Refused(PermissionError):
@@ -128,31 +138,49 @@ def _under(url: str, base: str) -> bool:
 def held_names() -> tuple:
     """``(credential name, provider)``: every provider's own credential, then
     every name of the person's ``agent.swarm.key_pool`` with the provider it
-    is pooled for (read raw, ``gate_ratchet.person_swarm``). A pool under a
-    provider :data:`ENDPOINTS` does not name keeps that name: its value then
-    has no endpoint and is sent nowhere."""
+    is pooled for (read raw, ``gate_ratchet.person_swarm``), each name once.
+    A pool under a provider :data:`ENDPOINTS` does not name keeps that name:
+    its value then has no endpoint and is sent nowhere. A settings file that
+    cannot be read, or a ``key_pool`` that is not a mapping, is warned about
+    by name; the names a list-shaped pool carries are held with no provider
+    (fail closed: refused everywhere)."""
     names = [(row[1], p) for p, row in ENDPOINTS.items()]
     try:
-        from delfin.agent.swarm.gate_ratchet import person_swarm
-        pool = person_swarm().get("key_pool") or {}
-        names += [(str(n), str(p).strip().lower()) for p, ns in dict(pool).items()
-                  for n in (ns or ()) if str(n)]
+        from delfin.agent.swarm.gate_ratchet import person_file, person_swarm
+        own = person_swarm()
+        if not own and person_file().is_file():
+            try:
+                json.loads(person_file().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _warn_once("settings", "the person's settings file cannot be read: "
+                           "agent.swarm.key_pool is not held")
+        pool = own.get("key_pool") or {}
+        if isinstance(pool, dict):
+            pairs = [(n, str(p).strip().lower()) for p, ns in pool.items()
+                     for n in (ns if isinstance(ns, (list, tuple)) else [ns])]
+        else:
+            _warn_once("pool", "agent.swarm.key_pool is not a mapping of provider to names: "
+                       "its names are held with no endpoint")
+            pairs = [(n, "") for n in (pool if isinstance(pool, (list, tuple)) else [pool])]
+        names += [(str(n).strip(), p) for n, p in pairs if str(n or "").strip()]
     except Exception:  # fail-closed: no pool read, the providers' own names still held
-        _LOG.warning("agent.swarm.key_pool could not be read; only the providers' own keys are held")
-    return tuple(names)
+        _warn_once("pool-read", "agent.swarm.key_pool could not be read; only the providers' "
+                   "own keys are held")
+    return tuple(dict.fromkeys(names))
 
 
 def held_values() -> tuple:
     """``(stored value, provider)`` for every credential of :func:`held_names`
     that is set (one value stored under two names is held by both). A value
-    shorter than :data:`MIN_HELD` is not searched for, and said so (by name)."""
+    shorter than :data:`MIN_HELD` is not searched for, and said so (by name,
+    once per process)."""
     from delfin.agent.credential_read import read_credential
     out = []
     for name, provider in held_names():
         value = read_credential(name, strip=True)
         if value and len(value) < MIN_HELD:
-            _LOG.warning("%s is shorter than %d characters: not held by the send check",
-                         name, MIN_HELD)
+            _warn_once(f"short:{name}", "%s is shorter than %d characters: not held by the "
+                       "send check", name, MIN_HELD)
         elif value:
             out.append((value, provider))
     return tuple(out)
@@ -216,9 +244,17 @@ def refusal(url: str, *texts: str) -> str:
             u for n, u in routes.items() if n in {key_name(p) for p in holders}]
         if not any(_under(url, b) for b in bases):
             hint = route_hint()
+            try:
+                host = urlsplit(str(url)).hostname or ""
+            except ValueError:
+                host = ""
+            # The host only, and not even that when a held value is in it
+            # (``hostname`` is lowercased, so compare lowercased).
+            if not host or any(v.lower() in host for v, _p in held):
+                host = "another host"
             return (f"the {key_name(holders[0])} credential is sent only below "
                     f"{endpoint(holders[0]) or 'no endpoint'}; not to "
-                    f"{urlsplit(str(url)).hostname or url!r}" + (f" ({hint})" if hint else ""))
+                    f"{host}" + (f" ({hint})" if hint else ""))
     return ""
 
 

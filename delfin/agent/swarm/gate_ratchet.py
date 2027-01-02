@@ -114,6 +114,11 @@ RULES: tuple[tuple[str, str, str], ...] = (
     ("delfin/agent/credentialed_http.py", "MIN_HELD", "ceiling"),
     ("delfin/agent/credentialed_http.py", "_TLS", "same"),
     ("delfin/agent/credentialed_http.py", "_PROXIES", "same"),
+    ("delfin/agent/credentialed_http.py", "_DIRECTOR", "same"),
+    ("delfin/agent/credentialed_http.py", "_PROXY", "same"),
+    ("delfin/agent/credentialed_http.py", "_HTTPS", "same"),
+    ("delfin/agent/credentialed_http.py", "_REQUEST", "same"),
+    ("delfin/agent/credentialed_http.py", "Refused", "rule"),
     ("delfin/agent/credentialed_http.py", "held_names", "rule"),
     # Where the member chat client's key goes: api_client reads base_url('kit').
     ("delfin/agent/provider_table.py", "record", "rule"),
@@ -334,8 +339,9 @@ def _value(source: str, name: str, kind: str, tree=None):
         raise ValueError(f"bound {len(found)} times")
     node = found[0]
     if kind == "rule":
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node not in tree.body:
-            raise ValueError("not a module-level function")
+        if (not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                or node not in tree.body):
+            raise ValueError("not a module-level function or class")
         node = copy.deepcopy(node)
         if (node.body and isinstance(node.body[0], ast.Expr)
                 and isinstance(node.body[0].value, ast.Constant)
@@ -957,17 +963,21 @@ TRANSPORT_MODULES = frozenset({"socket", "ssl", "http.client", "urllib.request"}
 
 
 def _patches(source) -> int:
-    """How many attribute bindings on a transport module *source* makes: an
-    assignment target, an augmented one or a ``setattr``/``delattr`` whose
-    object resolves, through the module's own imports, to one of
-    :data:`TRANSPORT_MODULES` (``import urllib.request as u; u.urlopen = f``
-    and ``from http import client; client.HTTPConnection.request = f``
-    included). A module that gains one patches what every send stands on."""
+    """How many attributes or items of a transport module *source* binds by
+    name: any store or delete (``=``, ``+=``, a tuple target, ``for``/``with
+    ... as``, ``del``) and any ``setattr``/``delattr``/``__setattr__``/
+    ``__delattr__`` call (``builtins.setattr``, ``object.__setattr__``) whose
+    object resolves statically to one of :data:`TRANSPORT_MODULES` -- through
+    the module's imports, ``m = ssl``, ``getattr`` with a constant,
+    ``vars(m)``/``m.__dict__``, ``sys.modules[...]``,
+    ``importlib.import_module(...)`` or ``__import__(...)``. A module that gains
+    one patches what every send stands on. Code built at run time (``exec``,
+    ``compile``, ``ctypes``) is not read here."""
     try:
         tree = ast.parse(source or "")
     except SyntaxError:
         return 0                    # not importable: it patches nothing
-    names = {}
+    names = {"__import__": "__import__", "vars": "vars", "getattr": "getattr"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -976,24 +986,48 @@ def _patches(source) -> int:
             for a in node.names:
                 names[a.asname or a.name] = f"{node.module}.{a.name}"
 
-    def module_of(expr) -> bool:
-        parts = []
-        while isinstance(expr, ast.Attribute):
-            parts.append(expr.attr)
-            expr = expr.value
-        if not isinstance(expr, ast.Name) or expr.id not in names:
-            return False
-        dotted = ".".join([names[expr.id], *reversed(parts)])
-        return any(dotted == m or dotted.startswith(m + ".") for m in TRANSPORT_MODULES)
+    def dotted(expr) -> str:
+        """The module path *expr* names statically, or "": a name bound by
+        an import or by ``m = <module>``, an attribute of one, ``getattr``
+        with a constant, ``vars``/``__dict__``, ``sys.modules[<const>]``,
+        ``importlib.import_module(<const>)`` and ``__import__(<const>)``."""
+        if isinstance(expr, ast.Name):
+            return names.get(expr.id, "")
+        if isinstance(expr, ast.Attribute):
+            head = dotted(expr.value)
+            return "" if not head else head if expr.attr == "__dict__" else f"{head}.{expr.attr}"
+        if isinstance(expr, ast.Subscript):
+            head, key = dotted(expr.value), _const(expr.slice)
+            return (key if head == "sys.modules" else f"{head}.{key}") if head and key else ""
+        if isinstance(expr, ast.Call) and expr.args:
+            fn, first = dotted(expr.func) or getattr(expr.func, "id", ""), expr.args[0]
+            if fn in ("__import__", "importlib.import_module"):
+                return _const(first) or ""
+            if fn == "vars":
+                return dotted(first)
+            if fn == "getattr" and len(expr.args) > 1 and _const(expr.args[1]):
+                return f"{dotted(first)}.{_const(expr.args[1])}" if dotted(first) else ""
+        return ""
 
+    def module_of(expr) -> bool:
+        path = dotted(expr)
+        return any(path == m or path.startswith(m + ".") for m in TRANSPORT_MODULES)
+
+    for node in ast.walk(tree):     # ``m = ssl``: an alias like an import's
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and module_of(node.value)):
+            names[node.targets[0].id] = dotted(node.value)
     count = 0
     for node in ast.walk(tree):
-        targets = (node.targets if isinstance(node, ast.Assign) else
-                   [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
-        count += sum(isinstance(t, ast.Attribute) and module_of(t.value) for t in targets)
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in ("setattr", "delattr") and node.args):
-            count += module_of(node.args[0])
+        # Every bound or deleted attribute or item: ``=``, ``+=``, tuple
+        # targets, ``for``/``with ... as``, ``del``.
+        if (isinstance(node, (ast.Attribute, ast.Subscript))
+                and isinstance(node.ctx, (ast.Store, ast.Del))):
+            count += module_of(node.value)
+        elif isinstance(node, ast.Call) and node.args:
+            fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if fn in ("setattr", "delattr", "__setattr__", "__delattr__"):
+                count += module_of(node.args[0])
     return count
 
 

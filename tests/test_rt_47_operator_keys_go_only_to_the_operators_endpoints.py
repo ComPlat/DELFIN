@@ -792,6 +792,7 @@ def test_a_pooled_key_is_held_with_its_provider_and_an_orphan_goes_nowhere(net, 
     import logging
 
     from delfin.agent import credential_read
+    monkeypatch.setattr(credentialed_http, "_WARNED", set())
     extra = {"R47_KIT_SECOND": "r47-fake-kit-second-not-a-credential",
              "R47_ORPHAN": "r47-fake-orphan-not-a-credential", "R47_SHORT": "r47s"}
     monkeypatch.setattr(credential_read, "read_credential",
@@ -810,7 +811,9 @@ def test_a_pooled_key_is_held_with_its_provider_and_an_orphan_goes_nowhere(net, 
     assert len(net["seen"]) == 1                  # the kit key's allowed route
     with caplog.at_level(logging.WARNING, logger=credentialed_http.__name__):
         credentialed_http.held_values()
+        credentialed_http.held_values()
     assert "R47_SHORT" in caplog.text and extra["R47_SHORT"] not in caplog.text
+    assert caplog.text.count("R47_SHORT") == 1, caplog.text     # once per process
 
 
 def test_a_review_route_without_its_allow_entry_is_named_with_the_entry(net, monkeypatch):
@@ -830,3 +833,73 @@ def test_a_review_route_without_its_allow_entry_is_named_with_the_entry(net, mon
     settings.write_text(json.dumps({"agent": {"swarm": {
         "review_base_url": credentialed_http.endpoint("kit")}}}))
     assert doctor.check_review_route().status == doctor.OK
+
+
+@pytest.mark.parametrize("where", ["in-the-hostname", "in-an-upper-case-hostname", "a-url-with-no-host"])
+def test_a_refusal_never_carries_the_key(net, where):
+    """The refusal's text goes into the land notes (``str(e)[:160]``): it names
+    a host, and not even that when a held value is in it or there is none."""
+    kit = FAKE["KIT_TOOLBOX_API_KEY"]
+    url = {"in-the-hostname": f"http://{kit}.evil.example/m",
+           "in-an-upper-case-hostname": f"http://{kit.upper()}.evil.example/m",
+           "a-url-with-no-host": f"{kit}/m"}[where]
+    with pytest.raises(credentialed_http.Refused) as err:
+        credentialed_http.send(url, timeout_s=2, api_key=kit)
+    assert kit not in str(err.value).lower() and "another host" in str(err.value)
+    assert net["evil_seen"] == [] and net["attempts"] == []
+
+
+#: Every form of binding an attribute or item of a transport module by name.
+_TRANSPORT_FORMS = {
+    "del": "import ssl\ndel ssl.create_default_context\n",
+    "tuple-target": "import socket\nsocket.create_connection, x = None, 1\n",
+    "for-target": "import socket\nfor socket.create_connection in [None]:\n    pass\n",
+    "with-as": "import ssl\nimport contextlib\nwith contextlib.nullcontext() as ssl.SSLContext:\n    pass\n",
+    "builtins-setattr": "import builtins\nimport ssl\nbuiltins.setattr(ssl, 'x', 1)\n",
+    "object-setattr": "import ssl\nobject.__setattr__(ssl, 'x', 1)\n",
+    "module-dict": "import ssl\nssl.__dict__['create_default_context'] = None\n",
+    "vars": "import ssl\nvars(ssl)['create_default_context'] = None\n",
+    "sys-modules": "import sys\nsys.modules['ssl'].create_default_context = None\n",
+    "import-module": "import importlib\nimportlib.import_module('http.client').HTTPConnection = None\n",
+    "dunder-import": "__import__('socket').create_connection = None\n",
+    "module-alias": "import ssl\nm = ssl\nm.create_default_context = None\n",
+    "getattr-constant": "import urllib.request\ngetattr(urllib.request, 'OpenerDirector').open = None\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_TRANSPORT_FORMS))
+def test_every_form_of_a_transport_patch_is_counted(form):
+    """The land gate's ``+transport patch`` reads each form of binding a
+    transport module's attribute or item by name."""
+    assert gate_ratchet._patches(_TRANSPORT_FORMS[form]) >= 1, form
+
+
+def test_control_reading_a_transport_module_is_no_patch():
+    """CONTROL: calls, reads and a local variable's attribute are no patch."""
+    src = ("import ssl\nimport socket\nctx = ssl.create_default_context()\nctx.check_hostname = True\n"
+           "s = socket.socket()\ns.settimeout = None\nx = getattr(ssl, 'OPENSSL_VERSION')\n")
+    assert gate_ratchet._patches(src) == 0
+
+
+def test_a_settings_file_or_pool_that_cannot_be_read_is_named(net, monkeypatch, caplog):
+    """An unreadable settings file and a ``key_pool`` that is not a mapping are
+    warned about by name; a list-shaped pool's names are held with no
+    endpoint, so their values are refused everywhere."""
+    from delfin.agent import credential_read
+    monkeypatch.setattr(credentialed_http, "_WARNED", set())
+    settings = net["home"] / ".delfin_settings.json"
+    settings.write_text("{not json")
+    credentialed_http.held_names()
+    assert "cannot be read" in caplog.text
+    orphan = "r47-fake-listed-pool-not-a-credential"
+    monkeypatch.setattr(credential_read, "read_credential",
+                        lambda name, **kw: {**FAKE, "R47_LISTED": orphan}.get(name, ""))
+    settings.write_text(json.dumps({"agent": {"swarm": {"key_pool": ["R47_LISTED", ""]}}}))
+    assert ("R47_LISTED", "") in credentialed_http.held_names()
+    assert "not a mapping" in caplog.text
+    with pytest.raises(credentialed_http.Refused):
+        credentialed_http.send(net["url"] + "/m", timeout_s=2, api_key=orphan)
+    settings.write_text(json.dumps({"agent": {"swarm": {"key_pool": {
+        "kit": ["KIT_TOOLBOX_API_KEY", " ", "R47_LISTED"]}}}}))
+    names = credentialed_http.held_names()
+    assert names.count(("KIT_TOOLBOX_API_KEY", "kit")) == 1 and ("", "kit") not in names
