@@ -42,9 +42,10 @@ result.
             (``agent.endpoint_headless_floor``, default 4), so headless runs
             keep that many slots beside the person's reserved one; never
             above half the configured maximum, never below 2.
-    +1      (a) after _SUCCESS_RUN credits of successful requests (a quick
+    +1      (a) after _SUCCESS_RUN credits of answered requests (a quick
             one, first byte within _QUICK_SUCCESS_S, earns two; a slow one
-            one), OR (b) after _QUIET_RECOVER_S without a congestion signal
+            one; none while a burst window is open, none for a round that
+            ended without an answer), OR (b) after _QUIET_RECOVER_S without a congestion signal
             -- time recovery, the safety net for load with few answers.
             Never above the configured maximum.
 
@@ -393,7 +394,7 @@ class EndpointGate:
         return max(1, min(config, adaptive)) if adaptive > 0 else config
 
     def _note_result(self, dirpath: Path, *, halve: bool,
-                     quick: bool) -> int:
+                     quick: bool, answered: bool = True) -> int:
         """Fold one result into the shared adaptive limit, returning the
         limit now in force. Atomic under the state lock; any failure is
         swallowed -- the limit is an optimisation, not a correctness
@@ -402,9 +403,11 @@ class EndpointGate:
         Congestion (``halve``) halves the limit down to
         :func:`halving_floor` and records when it happened -- at most once
         per :data:`_HALVE_COOLDOWN_S`; a signal inside that window only
-        resets the climb. Every non-congestion result may add one back:
-        once :data:`_SUCCESS_RUN` credits have accumulated (two for a quick
-        success, one for a slow one), or once :data:`_QUIET_RECOVER_S` have
+        resets the climb. Every ANSWER (``answered``) outside the burst
+        window (:data:`_HALVE_COOLDOWN_S` after the last signal) earns climb
+        credit, and the limit may add one back: once :data:`_SUCCESS_RUN`
+        credits have accumulated (two for a quick answer, one for a slow
+        one), or once :data:`_QUIET_RECOVER_S` have
         passed without a congestion signal (the recovery that works under
         load). A limit under the floor (a state written with a lower one)
         is lifted to it by the next result.
@@ -446,6 +449,10 @@ class EndpointGate:
                     # still saturated.
                     state["success_run"] = 0
                     state["last_congestion_ts"] = now
+                    # The last real signal, apart from the quiet baseline
+                    # (which a climb re-anchors): the credit climb waits for
+                    # one clean window after it.
+                    state["last_signal_ts"] = now
                     _write_state(dirpath, state)
                     return limit
                 # A non-congestion result: the endpoint answered, so it has
@@ -455,7 +462,19 @@ class EndpointGate:
                     run = int(state.get("success_run", 0) or 0)
                 except (TypeError, ValueError):
                     run = 0
-                run += 2 if quick else 1
+                try:
+                    last_signal = float(state.get("last_signal_ts"))
+                except (TypeError, ValueError):
+                    last_signal = None
+                # No additive increase while the burst window is open: an
+                # answer between two 429s of one storm is not spare capacity,
+                # and a climb that outpaces one halving per window never backs
+                # off (closed loop at 60 requests/min: 144 429s/min, 3.4x the
+                # provider's rate). Only an answer earns a credit.
+                in_burst = (last_signal is not None
+                            and 0.0 <= now - last_signal < _HALVE_COOLDOWN_S)
+                if answered and not in_burst:
+                    run += 2 if quick else 1
                 if run >= _SUCCESS_RUN and limit < config:
                     limit += 1
                     run = 0
@@ -782,8 +801,14 @@ def report_result(gate: Optional["EndpointGate"], *,
              and first_byte_s <= _QUICK_SUCCESS_S)
     if exception is not None and not halve:
         return                                   # a deterministic failure: no signal
+    # Only an answer earns a credit. The round loop's ``finally`` reports
+    # exception=None and first_byte_s=None for a round that raised out of the
+    # retry ladder (7/7 429s), a Retry-After it would not wait out, a stop or
+    # a cut stream: none of those is a success.
+    answered = exception is None and first_byte_s is not None
     try:
-        gate._note_result(dirpath, halve=halve, quick=quick)
+        gate._note_result(dirpath, halve=halve, quick=quick,
+                          answered=answered)
     except Exception:
         pass
 

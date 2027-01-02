@@ -54,10 +54,11 @@ def _state(d):
 
 
 def _age_the_last_halving(d, seconds):
-    """Move the burst window's stamp into the past: the clock the gate reads
-    is the host's monotonic one, so a test ages the stamp instead."""
+    """Move the burst window's stamps into the past: the clock the gate reads
+    is the host's monotonic one, so a test ages the stamps instead."""
     st = _state(d)
     st["last_halve_ts"] = time.monotonic() - seconds
+    st["last_signal_ts"] = time.monotonic() - seconds
     (d / "state.json").write_text(json.dumps(st))
 
 
@@ -87,10 +88,15 @@ def test_a_signal_inside_the_window_still_resets_the_climb(runtime):
 def test_successes_recover_the_limit_slow_ones_too(runtime):
     """RED ON BASE: a slow answer never climbed, and a quick one needed 8.
 
-    Four answers of any speed buy +1, two quick ones as well."""
+    Once the burst window has closed, four answers of any speed buy +1, two
+    quick ones as well; inside the window nothing climbs."""
     g, d = _gate(28)
     G.report_result(g, exception=_429())
     assert g.current_limit(d) == 14
+    for _ in range(G._SUCCESS_RUN):              # inside the burst window
+        G.report_result(g, first_byte_s=1.0)
+    assert g.current_limit(d) == 14               # ...no climb yet
+    _age_the_last_halving(d, G._HALVE_COOLDOWN_S + 1.0)
     for _ in range(G._SUCCESS_RUN):
         G.report_result(g, first_byte_s=60.0)     # a thinking model's first byte
     assert g.current_limit(d) == 15

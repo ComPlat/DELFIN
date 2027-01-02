@@ -770,7 +770,7 @@ def _finals(since: float, until: float, index: dict) -> dict:
 
 
 def _ledger_count(since: float, until: float, kind: str,
-                  code: str | None = None) -> dict:
+                  code: str | None = None, rows=None) -> dict:
     """Ledger rows of ``kind`` in ``(since, until]``, per model, counted ROW BY ROW.
 
     A row's ``t`` is the clock its sweep was given, so a row belongs to the
@@ -786,59 +786,56 @@ def _ledger_count(since: float, until: float, kind: str,
     Rows, not members, because ``retries`` is the DENOMINATOR of a refused
     SHARE -- ``rate_limits / (requests + retries)`` -- and a member that
     retried twice was asked twice, so the arithmetic needs each line. Stalls
-    are the other question (how many members stalled), and that one is
-    :func:`stall_witnesses`' -- the one definition both consumers read, which
-    does not go through this walk at all.
+    (how many MEMBERS stalled) are :func:`stall_witnesses`' question.
 
-    Returns ``{model: n}``.
+    Returns ``{model: n}``. ``rows`` is :func:`ledger_window`'s answer when
+    the caller already walked the ledger for this window.
     """
-    return {model: len(rows)
-            for model, rows in _ledger_rows(since, until, kind, code).items()}
+    rows = ledger_window(since, until) if rows is None else rows
+    out: dict = {}
+    for r in rows:
+        if r["kind"] == kind and r["model"] and (code is None or r["code"] == code):
+            out[r["model"]] = out.get(r["model"], 0) + 1
+    return out
 
 
-def _ledger_rows(since: float, until: float, kind: str,
-                 code: str | None = None) -> dict:
-    """``{model: [(run, member), ...]}`` -- one entry PER LEDGER ROW.
-
-    The pair is kept on each entry (repeats included) so a caller can count
-    the rows; :func:`_ledger_count` is the one reading of this walk, and with
-    it the only column that needs a per-ROW count.
+def ledger_window(since: float, until: float) -> list[dict]:
+    """The friction ledger's rows in ``(since, until]``, ONE walk for every
+    reader of one decision: ``{"kind", "code", "model", "pair", "t"}`` each,
+    one entry PER ROW (repeats kept, so a caller can count rows).
 
     A real-run probe's rows (``realrun:*``) count only as the provider's
     statements (:data:`_PROBE_COUNTS`), and only when they are about the
     model they are filed under (:func:`_probe_model`). Its other rows -- a
-    stall above all -- are the probe's own: it runs the member's change, not a
-    member, so they say nothing about how many members the model can carry.
+    stall or a slot wait above all -- are the probe's own: it runs the
+    member's change, not a member, so they say nothing about how many members
+    the model can carry. Never raises: an unreadable ledger is no rows.
     """
     from . import friction
     try:
         rows = friction.read_ledger()
     except Exception:
-        return {}
-
-    out: dict = {}
+        return []
+    out: list = []
     probes: dict = {}
     for r in rows:
-        if str(r.get("kind") or "") != kind:
-            continue
-        if code is not None and str(r.get("code") or "") != code:
-            continue
         try:
             t = float(r.get("t"))
         except (TypeError, ValueError):
             continue
-        model = str(r.get("model") or "")
-        if not model or not (since < t <= until):
+        if not (since < t <= until):
             continue
+        kind, model = str(r.get("kind") or ""), str(r.get("model") or "")
         pair = (str(r.get("run") or ""), str(r.get("id") or ""))
         if str(r.get("src") or "").startswith(friction._SRC_REALRUN):
-            if kind not in _PROBE_COUNTS:
+            if kind not in _PROBE_COUNTS or not model:
                 continue
             if pair not in probes:
                 probes[pair] = _probe_model(*pair)
             if probes[pair] not in ("", model):
                 continue
-        out.setdefault(model, []).append(pair)
+        out.append({"kind": kind, "code": str(r.get("code") or ""),
+                    "model": model, "pair": pair, "t": t})
     return out
 
 
@@ -873,7 +870,7 @@ def _probe_model(run: str, tid: str) -> str:
     return str(req.get("model") or task.get("model") or "")
 
 
-def stall_witnesses(since: float, until: float) -> dict:
+def stall_witnesses(since: float, until: float, rows=None) -> dict:
     """``{(run, member): model}`` -- the members a row the ledger files as
     ``no_first_byte`` makes STALLED, and the model each was filed under. **The
     one definition of a stall from the friction ledger**, read by both the
@@ -908,7 +905,7 @@ def stall_witnesses(since: float, until: float) -> dict:
       as the provider's own statement about itself;
     * anything outside ``(since, until]``, or a pair the ledger cannot name.
       A row with no ``t`` was written before the ledger carried one, and a
-      count over an unknown window is not a measurement (:func:`_ledger_rows`).
+      count over an unknown window is not a measurement (:func:`ledger_window`).
 
     Per MEMBER, not per row: one request cut on attempt 1/7 and again on 2/7
     writes two rows and is ONE stalled member (2026-12-07 review of #1101, F1;
@@ -916,29 +913,31 @@ def stall_witnesses(since: float, until: float) -> dict:
     A member already counted for a turn-record stall is the same member here:
     both consumers count the UNION, one stall per member.
     """
-    from . import friction
-    try:
-        rows = friction.read_ledger()
-    except Exception:
-        return {}
-
     out: dict = {}
-    for r in rows:
-        if str(r.get("kind") or "") != "no_first_byte":
-            continue
-        if str(r.get("src") or "").startswith(friction._SRC_REALRUN):
-            continue
-        try:
-            t = float(r.get("t"))
-        except (TypeError, ValueError):
-            continue
-        if not (since < t <= until):
-            continue
-        pair = (str(r.get("run") or ""), str(r.get("id") or ""))
-        model = str(r.get("model") or "")
-        # One member, however many retry lines named it; the first row's model
-        # is kept, and the ledger writes the same one on every line of a run.
-        out.setdefault(pair, model)
+    for r in ledger_window(since, until) if rows is None else rows:
+        if r["kind"] == "no_first_byte":
+            # One member, however many retry lines named it; the first row's
+            # model is kept (the ledger writes the same one on every line).
+            out.setdefault(r["pair"], r["model"])
+    return out
+
+
+def gate_witnesses(since: float, until: float, rows=None) -> dict:
+    """What the ledger says about the LOCAL endpoint gate in ``(since, until]``,
+    beside :func:`stall_witnesses` and from the same walk: ``{"slot_wait":
+    {(run, member): [t, ...]}, "slot_timeout": {...}, "rate_limit_retry":
+    {...}}``. ``slot_wait`` and ``slot_timeout`` are a member's ``waiting for a
+    slot`` and ``Waited N s for a local slot`` notices -- the request queued
+    here and the endpoint never saw it (a probe's are its own and dropped).
+    ``rate_limit_retry`` is a 429 a member SURVIVED; a probe's is kept as the
+    provider's statement, as :data:`_PROBE_COUNTS` keeps it for the cap.
+    """
+    out: dict = {"slot_wait": {}, "slot_timeout": {}, "rate_limit_retry": {}}
+    for r in ledger_window(since, until) if rows is None else rows:
+        kind = ("rate_limit_retry" if (r["kind"], r["code"]) == ("api_retry", "RateLimitError")
+                else r["kind"])
+        if kind in out:
+            out[kind].setdefault(r["pair"], []).append(r["t"])
     return out
 
 
@@ -1020,7 +1019,8 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     #: here and the ledger's zero-byte rows below; ``stalls`` is the union's size,
     #: one per member however many turns (or delegates' turns) stalled or cut.
     stalled: dict = {}
-    waited = autoscale.slot_waiters(autoscale.gate_witnesses(since, until))
+    ledger = ledger_window(since, until)          # one walk for every column
+    waited = autoscale.slot_waiters(gate_witnesses(since, until, ledger))
     for e in autoscale.member_records(since, until, index):
         member = autoscale.member_key(e)
         who = index.get(member, {})
@@ -1046,10 +1046,10 @@ def measure(since: float, until: float, live: list[dict] | None = None,
             r["slow"] += 1
         elif kind == "rate_limit":
             r["rate_limits"] += 1
-    for model, n in _ledger_count(since, until, "api_retry", "RateLimitError").items():
+    for model, n in _ledger_count(since, until, "api_retry", "RateLimitError", ledger).items():
         row(model)["retries"] += n
         row(model)["rate_limits"] += n
-    for model, n in _ledger_count(since, until, "giveup").items():
+    for model, n in _ledger_count(since, until, "giveup", rows=ledger).items():
         row(model)["giveups"] += n
     # A zero-byte stall is the endpoint cutting the request before the model
     # started. It is NOT a turn-record stall: the client retried and the turn
@@ -1069,7 +1069,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
     # #1101, F1). ``zero_byte`` keeps the ledger's own count, so a reader can
     # still see which signal moved the cap.
     zero_byte: dict = {}
-    for _pair, filed_under in stall_witnesses(since, until).items():
+    for _pair, filed_under in stall_witnesses(since, until, ledger).items():
         if not filed_under:
             continue    # no model to report it under; the size still counts it
         zero_byte.setdefault(filed_under, set()).add(_pair)

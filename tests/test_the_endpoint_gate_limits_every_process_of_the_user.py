@@ -99,6 +99,9 @@ def test_a_lower_setting_clamps_at_once_and_raising_climbs_back(
         "no byte from the endpoint in 300s"))
     assert g.current_limit(d) == 2     # 4//2=2, the floor
     monkeypatch.setenv("DELFIN_ENDPOINT_MAX_CONCURRENCY", "16")
+    st = json.loads((d / "state.json").read_text())   # past the burst window
+    st["last_signal_ts"] = time.monotonic() - G._HALVE_COOLDOWN_S - 1.0
+    (d / "state.json").write_text(json.dumps(st))
     for _ in range(G._SUCCESS_RUN // 2):         # a quick answer earns two
         G.report_result(g, first_byte_s=0.5)
     assert g.current_limit(d) == 3     # climbing again, ceiling now 16

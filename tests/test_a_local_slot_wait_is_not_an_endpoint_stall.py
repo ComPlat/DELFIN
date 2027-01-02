@@ -142,12 +142,45 @@ def test_a_silent_request_record_is_the_endpoint_not_the_queue(swarm):  # noqa: 
     """A REQUEST record's clock starts after the slot is taken, so a silent
     one is the endpoint's silence even for a member that also queued."""
     rec = {"_record": "request", "ttft_ms": None, "total_ms": 200_000,
-           "workflow_id": "r1", "_member": "h0"}
-    waited = {("r1", "h0")}
+           "ts": 10_000.0, "workflow_id": "r1", "_member": "h0"}
+    waited = {("r1", "h0"): [9_900.0]}
     assert autoscale.kind_of(rec, 120_000.0, waited) == "stall"
     turn = dict(rec, _record=None)
     assert autoscale.kind_of(turn, 120_000.0, waited) == "slot_wait"
     assert autoscale.kind_of(turn, 120_000.0) == "stall"
+
+
+def test_a_wait_before_the_turn_does_not_excuse_it(swarm):  # noqa: F811
+    """RED ON 40d6f6fa0: any wait row of the member in the interval excused
+    every token-less turn of it. A wait excuses only the turn it happened in:
+    a member that queued briefly, then got a slot and heard nothing from the
+    endpoint for 200 s, stalled on the endpoint."""
+    swarm["settings"](autoscale=dict(ON, interval_s=900), capacity=dict(ON),
+                      model_caps={})
+    tids = _live(swarm, 6)
+    _working(swarm, tids)
+    swarm["notice"]("h0", f"⚠️ waiting for a slot on {URL}: 1 in use\n")
+    friction.sweep(now=swarm["clock"]["now"])       # the wait, stamped now
+    swarm["advance"](600)
+    swarm["turn"](member_="h0", model=M_A, tool_calls=0, ttft_ms=None,
+                  total_ms=200_000, output_chars=0)   # ran 400..600 s later
+    size = _tick(swarm)["autoscale"]
+    assert size["stalls"] == 1, size
+    assert size["slot_wait_members"] == 0, size
+    assert size["slot_waits"] == 1, size
+
+
+def test_the_classifier_reads_the_turns_own_window():
+    """The window rule on its own: inside the turn (or one sweep after it)
+    excuses, before the turn does not, another member's wait does not."""
+    turn = {"ttft_ms": None, "total_ms": 400_000, "ts": 2_000.0,
+            "workflow_id": "r1", "_member": "h0"}
+    slow = 120_000.0
+    assert autoscale.kind_of(turn, slow, {("r1", "h0"): [1_700.0]}) == "slot_wait"
+    assert autoscale.kind_of(turn, slow, {("r1", "h0"): [2_100.0]}) == "slot_wait"
+    assert autoscale.kind_of(turn, slow, {("r1", "h0"): [1_001.0]}) == "stall"
+    assert autoscale.kind_of(turn, slow, {("r1", "h1"): [1_700.0]}) == "stall"
+    assert autoscale.kind_of(turn, slow, {}) == "stall"
 
 
 def test_retried_429s_and_slot_waits_are_their_own_counters(swarm):  # noqa: F811
