@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import os
 import socket
-import stat
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import state_paths
 from . import protocol, rundir
 
 
@@ -38,17 +38,9 @@ def check_socket_dir(path: Path) -> None:
     this uid's, or open to others (tmux's rule, rundir.ensure_runtime_dir's
     for the service's own side): such a socket may have been planted."""
     directory = Path(path).parent
-    try:
-        st = os.lstat(directory)
-    except FileNotFoundError:
-        raise
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise UnsafeSocket(f"{directory} is not a plain directory; not connecting")
-    if st.st_uid != os.getuid():
-        raise UnsafeSocket(f"{directory} belongs to uid {st.st_uid}, not to you; not connecting")
-    if stat.S_IMODE(st.st_mode) & 0o077:
-        raise UnsafeSocket(f"{directory} is open to others "
-                           f"({oct(stat.S_IMODE(st.st_mode))}); not connecting")
+    problem = state_paths.private_dir_problem(directory)
+    if problem is not None:
+        raise UnsafeSocket(f"{problem}; not connecting")
 
 
 def check_peer(sock: socket.socket, path: Path) -> None:

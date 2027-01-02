@@ -204,7 +204,7 @@ class TestValidateRelspin:
 # ---------------------------------------------------------------------------
 
 class TestBuildRelSpInput:
-    def test_zora_builds_recontracted_basis_and_rel_block(self, tmp_path):
+    def test_zora_builds_recontracted_basis_and_no_rel_method_line(self, tmp_path):
         _needs_opi()
         path = build_rel_sp_input(
             tmp_path, functional="B3LYP", hamiltonian="ZORA", basis="ZORA-def2-TZVP",
@@ -214,10 +214,11 @@ class TestBuildRelSpInput:
         text = _read_inp(path)
         assert "!zora-def2-tzvp" in text
         assert "!zora" in text
-        assert "%rel" in text and "method zora" in text
+        # the keyword sets the Hamiltonian; a %rel Method line would override it
+        assert "%rel" not in text
         assert "nprocs 2" in text
 
-    def test_dkh2_builds_dkh_basis_and_rel_block(self, tmp_path):
+    def test_dkh2_builds_dkh_basis_and_no_rel_method_line(self, tmp_path):
         _needs_opi()
         path = build_rel_sp_input(
             tmp_path, functional="B3LYP", hamiltonian="DKH2", basis="DKH-def2-TZVP",
@@ -227,19 +228,20 @@ class TestBuildRelSpInput:
         text = _read_inp(path)
         assert "!dkh-def2-tzvp" in text
         assert "!dkh2" in text
-        assert "method dkh" in text
+        assert "%rel" not in text
 
     def test_picture_change_and_order_reach_the_rel_block(self, tmp_path):
         _needs_opi()
         path = build_rel_sp_input(
             tmp_path, functional="B3LYP", hamiltonian="DKH2", basis="DKH-def2-TZVP",
             elements=ELS, coordinates=XYZ, charge=0, mult=1,
-            rel_options={"picturechange": 2, "order": 4},
+            rel_options={"picturechange": 2, "order": 2},
             maxcore=1000, ncores=1, base_name="dkh_pc",
         )
         text = _read_inp(path)
         assert "picturechange 2" in text
-        assert "order 4" in text
+        # ORCA implements DKH to second order only; order 4 stops it (review probe P4)
+        assert "order 2" in text
 
     def test_nonrel_basis_raises(self, tmp_path):
         with pytest.raises(ValueError, match="def2-TZVP"):
@@ -289,7 +291,7 @@ class TestBuildZfsInput:
         text = _read_inp(path)
         assert "dsoc cp" in text
 
-    def test_zora_hamiltonian_adds_rel_block(self, tmp_path):
+    def test_zora_hamiltonian_is_the_keyword_alone(self, tmp_path):
         _needs_opi()
         path = build_zfs_input(
             tmp_path, functional="PBE", basis="ZORA-def2-TZVP", hamiltonian="ZORA",
@@ -299,7 +301,7 @@ class TestBuildZfsInput:
         text = _read_inp(path)
         assert "!zora-def2-tzvp" in text
         assert "!zora" in text
-        assert "%rel" in text and "method zora" in text
+        assert "%rel" not in text
 
     def test_singlet_raises(self, tmp_path):
         with pytest.raises(ValueError, match="multiplicity"):
@@ -349,7 +351,7 @@ class TestBuildSocTddftInput:
                 maxcore=1000, ncores=1, base_name="bad",
             )
 
-    def test_dkh2_adds_rel_block(self, tmp_path):
+    def test_dkh2_is_the_keyword_alone(self, tmp_path):
         _needs_opi()
         path = build_soc_tddft_input(
             tmp_path, functional="PBE", basis="DKH-def2-TZVP", hamiltonian="DKH2", nroots=6,
@@ -359,7 +361,7 @@ class TestBuildSocTddftInput:
         text = _read_inp(path)
         assert "!dkh-def2-tzvp" in text
         assert "!dkh2" in text
-        assert "%rel" in text and "method dkh" in text
+        assert "%rel" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -520,7 +522,8 @@ class TestRealRunFindings:
         _needs_opi()
         path = build_soc_tddft_input(
             tmp_path, basis="def2-TZVP", functional="PBE", nroots=5,
-            elements=ZFS_ELS, coordinates=XYZ, charge=0, mult=2,
+            # a closed shell: ORCA stops on SOC-TDDFT from an open shell (probe E17)
+            elements=ELS, coordinates=XYZ, charge=0, mult=1,
             maxcore=1000, ncores=1, base_name="sc",
         )
         assert "!pbe" in _read_inp(path).lower()
@@ -531,7 +534,7 @@ class TestRealRunFindings:
         # TDDFT" -- TDDFT is selected by the %tddft block only.
         path = build_soc_tddft_input(
             tmp_path, basis="def2-TZVP", functional="PBE", nroots=5,
-            elements=ZFS_ELS, coordinates=XYZ, charge=0, mult=2,
+            elements=ELS, coordinates=XYZ, charge=0, mult=1,
             maxcore=1000, ncores=1, base_name="sc",
         )
         lines = [
