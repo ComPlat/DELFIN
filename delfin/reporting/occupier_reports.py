@@ -12,6 +12,8 @@ from ..common.logging import get_logger
 from ..common.units import HARTREE_TO_KCAL_MOL
 from ..utils import (
     search_transition_metals,
+    select_rel_and_aux,
+    set_main_basisset,
 )
 from ..parser import extract_last_J3
 from ..orca_read import Quantity, read
@@ -449,19 +451,14 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
         return None
 
     # ----------------------- CONTROL fallbacks for method line -----------------
-    rel = str(config.get("relativity", "none")).strip().lower()
-    rel_token_ctl = "ZORA" if rel == "zora" else ""
-    aux_jk_token_ctl = str(config.get('aux_jk_rel' if rel == 'zora' else 'aux_jk', '')).strip()
-
-    if rel == "zora":
-        metal_basisset_rep_ctl = str(config.get("metal_basisset_rel", config.get("metal_orbital_basis_zora", ""))).strip()
-    else:
-        metal_basisset_rep_ctl = str(config.get("metal_basisset",     config.get("metal_orbital_basis",      ""))).strip()
-
     try:
         metals = search_transition_metals(str(config.get("input_file", "input.txt")).strip() or "input.txt")
     except Exception:
         metals = []
+    # the Hamiltonian keyword, aux and metal basis the writers chose for
+    # these metals (every relativity value, not ZORA only)
+    rel_token_ctl, aux_jk_token_ctl, _use_rel = select_rel_and_aux(metals, config)
+    metal_basisset_rep_ctl = str(set_main_basisset(metals, config, log_note=False)[1] or "").strip()
 
     def implicit_token():
         model = str(config.get('implicit_solvation_model', '')).strip()
