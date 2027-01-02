@@ -82,11 +82,13 @@ def cmd_bench(args: argparse.Namespace) -> int:
         _print_behavior_rates(_bm, records)
         return 0
 
-    if action == "arms":
-        # The full-vs-baseline pair report; the whole verb answers in
-        # bench_arms so the parser and the report cannot drift.
+    if action in ("arms", "arms_split"):
+        # The pair reports; the whole verb answers in bench_arms so the
+        # parser and the report cannot drift.
         from . import bench_arms as _barm
-        return _barm.cli_arms(args)
+        if action == "arms":
+            return _barm.cli_arms(args)
+        return _barm.cli_arms_split(args)
 
     if action == "latest":
         return _cmd_bench_latest(args, _bm)
@@ -295,10 +297,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
         print(f"  learning home: {_learning_home} (kept across runs)")
 
     # Which agent answers: full is the shipped factory unchanged; baseline
-    # refuses the specialists and procedures at the executor (bench_arms).
+    # refuses the specialists and procedures at the executor (bench_arms);
+    # split answers each task as planner -> executors -> aggregator turns
+    # (bench_arms.split_run_once), the shipped single turn otherwise.
     from . import bench_arms
+    from .cli import _run_once as _shipped_run_once
     try:
-        _arm, _factory = bench_arms.resolve_run_arm(args, _br._default_engine_factory)
+        _arm, _factory, _run_once = bench_arms.resolve_run_arm(
+            args, _br._default_engine_factory, _shipped_run_once)
     except bench_arms.ArmRefused as exc:
         print(f"\nbenchmark not started: {exc}", file=sys.stderr)
         return 2
@@ -316,6 +322,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
             on_replicate=_on_rep if repeats > 1 else None,
             learning_home=_learning_home,
             engine_factory=_factory,
+            run_once=_run_once,
         )
     except _br.BenchmarkRunInProgress as exc:
         # The lock's message already names the holder and the two ways

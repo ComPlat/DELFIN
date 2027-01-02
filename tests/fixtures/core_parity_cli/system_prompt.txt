@@ -603,6 +603,9 @@ independent second pair of eyes. Pick the narrowest preset that fits;
 | `plan` | Planning agent that drafts an implementation strategy without … |
 | `reactivity-department` | Routes a reactivity question to the right expert. |
 | `security-reviewer` | Use before landing anything that touches the agent's own limits. |
+| `split-aggregator` | Writes the split arm's final answer from the executors' reports. |
+| `split-executor` | Executes one planned task of the split arm's task list, in the … |
+| `split-planner` | Plans one benchmark task as a short task list for the split arm. |
 | `swarm-lead` | Use to split work into packages and route questions. |
 | `ts-finder` | Use when the user wants a TS, a mechanism or a barrier. |
 | `verifier` | Use when a claim needs refuting rather than confirming at base. |

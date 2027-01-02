@@ -140,3 +140,6 @@ workflow:xtb_thermochemistry	needs a real xTB binary; the pack forbids real QM/x
 preset:chemotion-eln	its tools talk to a Chemotion ELN; the benchmark pack has no fake ELN server, and a task must never reach a real one
 preset:lab-specialist	drives lab devices; only meaningful against the lab simulator, which the benchmark pack does not set up
 tool:lab_run	runs a lab workflow; needs a pinned manifest and the lab simulator, which the benchmark pack does not set up
+preset:split-planner	plans a benchmark task into the split arm's executor task list; a task would measure only the planner turn, and the split arm's own tests already drive its turns turn-by-turn with a scripted client, so a benchmark task here would re-measure the harness
+preset:split-executor	executes one planned task of the split arm's task list; its work is the arm's observed tool work, already scored through the split arm's own tests rather than a benchmark task
+preset:split-aggregator	writes the split arm's final answer from the executor reports; a task could only read the aggregate text, which the split arm's turn-by-turn tests already assert

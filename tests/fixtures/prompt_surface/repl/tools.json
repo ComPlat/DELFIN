@@ -827,7 +827,7 @@
     },
     {
       "function": {
-        "description": "Delegate a self-contained task to an isolated sub-agent; returns one summary. All read-only except 'chemotion-eln', 'general-purpose', 'lab-specialist', 'metal-smiles-builder', 'reactivity-department', 'verifier', 'workflow-operator', 'xyz-editor', which may write; 'general-purpose' gets the parent's FULL permissions. resume_id resumes a finished run. Caps: 120 tool calls, 3600s, 16k output tokens.",
+        "description": "Delegate a self-contained task to an isolated sub-agent; returns one summary. All read-only except 'chemotion-eln', 'general-purpose', 'lab-specialist', 'metal-smiles-builder', 'reactivity-department', 'split-aggregator', 'split-executor', 'split-planner', 'verifier', 'workflow-operator', 'xyz-editor', which may write; 'general-purpose' gets the parent's FULL permissions. resume_id resumes a finished run. Caps: 120 tool calls, 3600s, 16k output tokens.",
         "name": "subagent",
         "parameters": {
           "properties": {
@@ -883,6 +883,9 @@
                 "reactivity-department",
                 "security-reviewer",
                 "metal-smiles-builder",
+                "split-aggregator",
+                "split-executor",
+                "split-planner",
                 "swarm-lead",
                 "ts-finder",
                 "verifier",
