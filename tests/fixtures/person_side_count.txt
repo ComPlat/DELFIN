@@ -6,5 +6,5 @@
 # every line naming the mark in any spelling, the skip, tests/_person_side.py
 # or tests/tui_service.py (tests/_person_side.NAMES_RE).
 # Columns are TAB-separated: what, count.
-lines	101
-files	54
+lines	102
+files	55

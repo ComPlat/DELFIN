@@ -440,9 +440,12 @@ SERVICE_REQUESTS: dict[str, dict[str, str]] = {
 
 SERVICE_RESULTS: dict[str, dict[str, str]] = {
     # release: the DELFIN release the service runs (a window of a newer one
-    # moves an idle service over to it).
+    # moves an idle service over to it). build, installRoot: the deployed
+    # build it started with ("" without a marker) and where it is installed
+    # (a deploy moves it over the same way).
     "hello": {"protocolVersion": "integer", "serviceVersion": "integer",
-              "release": "string?", "pid": "integer", "host": "string",
+              "release": "string?", "build": "string?", "installRoot": "string?",
+              "pid": "integer", "host": "string",
               "mayAct": "boolean", "sessions": "[object]"},
     "sessions.list": {"sessions": "[object]", "elsewhere": "[object]"},
     # events: what the session said since its worker started, up to the
