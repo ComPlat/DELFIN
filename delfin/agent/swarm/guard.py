@@ -1264,7 +1264,7 @@ def _tick(start_tasks: bool) -> dict:
             rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         # ... then worktree_config puts back a live member's git files (ref_guard held a repointed one).
         try:
-            rd["config_planted"] = worktree_config.check_run(
+            rd["config_planted"] = worktree_config.check_git_files(
                 run, state.get("agents") or {}, live, repo=state.get("repo"))
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["config_check_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
