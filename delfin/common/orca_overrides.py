@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Tuple
 from delfin.common import orca_input
 
 __all__ = ["parse_override_text", "normalize_target", "target_aliases", "override_groups",
-           "is_pattern", "findings"]
+           "is_pattern", "is_excited_state_job", "findings"]
 
 _OVERRIDE_KEY_RE = re.compile(r"^(keyword|addition|additions)\s*:\s*(.+)$", re.IGNORECASE)
 _VALID_TARGET_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]-]+$")
@@ -62,6 +62,11 @@ def target_aliases(raw: str) -> List[str]:
 
 def is_pattern(target: str) -> bool:
     return target == "all" or any(ch in target for ch in "*?[")
+
+
+def is_excited_state_job(target: str) -> bool:
+    """True for an ESD job's name (S1, T1_TDDFT, S1_T1_ISC_msp1, ...)."""
+    return bool(_NAME_SHAPES[2].match(normalize_target(target)))
 
 
 def _parse_value(lines: List[str], start_idx: int, initial_value: str) -> Tuple[Any, int]:
