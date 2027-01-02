@@ -1766,6 +1766,22 @@ def _isolate_user_state(tmp_path, monkeypatch, _user_state_targets,
         return settings_home / _user_settings.SETTINGS_FILE_NAME
 
     monkeypatch.setattr(_user_settings, "get_settings_path", _settings_path)
+    # The gate reads the same file by its own path (``gate_ratchet.person_file``,
+    # not through user_settings), so it is redirected to the same place; a
+    # test that moved Path.home runs the gate's own function. Where the swarm
+    # package cannot be imported (the container job installs no PyYAML), no
+    # test can reach the gate either, so there is nothing to redirect -- the
+    # same rule the two loops above apply to every other module.
+    try:
+        from delfin.agent.swarm import gate_ratchet as _gate_ratchet
+    except ImportError:
+        _gate_ratchet = None
+
+    if _gate_ratchet is not None:
+        def _person_file(_o=_gate_ratchet.person_file):
+            return _o() if _already_isolated() else _settings_path()
+
+        monkeypatch.setattr(_gate_ratchet, "person_file", _person_file)
 
     # The approval-code directory: beside tmp_path, as ~/.delfin lies
     # beside a workspace in real use, not in it (the generic redirect above

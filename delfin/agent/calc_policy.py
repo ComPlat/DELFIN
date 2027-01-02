@@ -65,7 +65,7 @@ import os
 import re
 import shlex
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -73,7 +73,7 @@ from delfin.common.paths import is_within_or_unknown
 # Moved to calc_policy_parity (size ratchet); re-imported, so the names stay here.
 from delfin.agent.calc_policy_parity import (  # noqa: F401 - re-exported
     _delfin_job_geometry, _smiles_of_geometry_text, delfin_parity_notes,
-    geometry_text_is_smiles)
+    geometry_count_is_exact, geometry_text_is_smiles, geometry_text_symbols)
 
 LOGIN_LOCAL_CORES = 2
 LOGIN_LOCAL_SECONDS = 1800
@@ -1296,17 +1296,6 @@ def _smiles_symbols(smiles: str) -> Optional[list]:
         return None
 
 
-def geometry_text_symbols(text: str) -> Optional[list]:
-    """Element symbols of DELFIN's geometry text: coordinate lines (with or
-    without the xyz header), or a SMILES on its own."""
-    lines = [l for l in (text or "").splitlines() if l.strip()]
-    if not lines:
-        return None
-    if geometry_text_is_smiles(text):
-        return _smiles_symbols(_smiles_of_geometry_text(text))
-    return _xyz_symbols("\n".join(lines))
-
-
 def check_delfin_control(text: str, base_dir: Path,
                          geometry_text: Optional[str] = None, *,
                          recalc: bool = False) -> tuple:
@@ -1377,16 +1366,7 @@ def check_delfin_control(text: str, base_dir: Path,
         return 0, None, "CONTROL.txt: charge is not a whole number"
     n = electrons - charge
     mult = _int(cfg.get("multiplicity_0"))
-    # main's rule, kept as it is (user rule 28.12.: no relaxed refusal
-    # without a decision): for classic and manually a set multiplicity_0
-    # must fit, also where Submit and the run start only warn because
-    # classic does not read it on coordinates. A count on a SMILES that
-    # names a metal carries RDKit's hydrogens, which the built structure can
-    # lack (spin_parity.smiles_count_is_exact): a note then
-    # (delfin_parity_notes), and the run start checks on the built structure.
-    from delfin.common.spin_parity import smiles_count_is_exact
-    exact = not geometry_text_is_smiles(geometry_text) or smiles_count_is_exact(
-        _smiles_of_geometry_text(geometry_text))
+    exact = geometry_count_is_exact(geometry_text)
     if method in ("classic", "manually") and mult is not None and exact and (
             mult < 1 or not spin_allowed(n, mult - 1)):
         return 0, None, (f"CONTROL.txt: {n} electrons at charge {charge} "
@@ -1426,6 +1406,27 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     cores, _mc, problem = check_delfin_control(text, base_dir, geometry_text)
     if problem:
         return Verdict(True, False, "", problem)
+    # The chain findings of THIS CONTROL, named in the verdict (gap
+    # c1-chain-findings-visible): a level/solvent/grid change in the
+    # middle of the chain is a warning the person sees here — by default
+    # the job still runs. The DELFIN_CHAIN_STRICT / agent.chain_strict
+    # switch (the person's own) promotes them to a refusal. The gate owns
+    # the whole decoration — findings, the input text resolution and the
+    # strip the finding values pass through — so this call site stays one
+    # line and the module budget test's ceiling is not raised.
+    from delfin.tools.science_gate import chain_verdict_lines
+    chain_lines = chain_verdict_lines(text, base_dir, geometry_text)
+    if chain_lines:
+        try:
+            from delfin.tools.science_gate import chain_strict
+            strict = chain_strict()
+        except Exception:  # noqa: BLE001 - default is warn, never a guess
+            strict = False
+        if strict:
+            return Verdict(True, False, "",
+                           "chain findings refuse this job "
+                           "(chain_strict is on): "
+                           + " | ".join(chain_lines))
     if pal_is_the_request and cores > int(pal):
         return Verdict(True, False, "", (
             f"{name} asks for {cores} cores and the job requests {pal} "
@@ -1435,6 +1436,11 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     verdict = _judge_job_resources(name, cores, time_limit, kind, limits_of,
                                    jobs_now)
     verdict.notes.extend(delfin_parity_notes(text, base_dir, geometry_text))
+    if chain_lines and verdict.admit:
+        verdict = _dc_replace(
+            verdict,
+            summary=verdict.summary + " | " + " | ".join(chain_lines),
+            notes=list(verdict.notes) + list(chain_lines))
     return verdict
 
 

@@ -52,12 +52,11 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 from delfin.common.paths import is_within
-
 #: The ONE whole-tree guard derivation, imported rather than copied: the
 #: precheck and the lander answer "which tests scan the tree as a whole" from
 #: the same function. Read as a module, not ``from ... import name``, so a
 #: test that patches the derivation patches it for both callers.
-from . import gate_python
+from . import gate_python, gate_ratchet  # gate_ratchet: gate values only get stricter
 from delfin.agent import pre_pr_check as _whole_tree_guards
 #: The ONE trailer policy: this stage checks and composes through it rather
 #: than carrying a second definition of the line.
@@ -67,11 +66,9 @@ HOME = Path.home()
 
 
 def _swarm_settings() -> dict:
-    try:
-        from delfin.user_settings import load_settings
-        return ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
-    except Exception:  # fail-closed: {} means no configured identity, which signers_refusal refuses on
-        return {}
+    """``agent.swarm`` from the person's own file, no shipped default
+    (``gate_ratchet.person_swarm``); ``{}`` refuses on identity (fail-closed)."""
+    return gate_ratchet.person_swarm()
 
 
 def _root() -> Path:
@@ -143,6 +140,13 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/junit_cases.py",
     "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
+    # Member scope, review verdicts, proposals, the recall bar, the ratchet on their values, and what
+    # the checks below decide by (land_base .. contained_run): reading a value is as much the gate.
+    "delfin/agent/swarm/spec.py", "delfin/agent/swarm/review_verdict.py", "delfin/agent/swarm/compose.py",
+    "delfin/agent/swarm/weakness.py", "delfin/agent/swarm/review_recall.py", "delfin/agent/swarm/gate_ratchet.py",
+    "delfin/agent/swarm/land_base.py", "delfin/agent/swarm/encoded_text.py", "delfin/agent/swarm/gate_python.py",
+    "delfin/agent/commit_policy.py", "delfin/agent/model_families.py", "delfin/agent/swarm/review_corpus.tar.gz",
+    "delfin/agent/pre_pr_check.py", "delfin/agent/credential_read.py", "delfin/agent/contained_run.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
     # just as surely as a change to the gate itself, and ``tests/conftest.py``
@@ -354,9 +358,11 @@ def _gate_self_paths() -> tuple[str, ...]:
     is the only route a branch repairing the gate has. Read per branch
     instead. An empty list (or an explicit ``[]`` in the settings) means the
     refusal is off; a malformed value falls back to the default, because
-    "unreadable setting" must not read as "nothing protected".
+    "unreadable setting" must not read as "nothing protected". Read from the
+    person's own file only (``gate_ratchet.person_setting``): a shipped default
+    is code a branch can land, and must not be the off-switch.
     """
-    got = _swarm_settings().get("land_gate_self_paths")
+    got = gate_ratchet.person_setting("land_gate_self_paths")
     if got is None:
         return _GATE_SELF_PATHS
     if isinstance(got, str):
@@ -2445,6 +2451,9 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
         return False, (f"changes {touched[0]}, which is part of the land gate or a "
                        "test that pins it (agent.swarm.land_gate_self_paths: a person "
                        "lands that, not a member branch)")
+    loosened = gate_ratchet.branch_refusal(git, wt, fork, _GATE_SELF_PATHS)
+    if loosened:  # beneath the file refusal: holds when a person switched that off
+        return False, loosened
     shrunk = _foundation_pin_shrunk(wt, base, files)
     if shrunk:
         return False, shrunk
@@ -2554,12 +2563,8 @@ def _corpus_read(name: str) -> bytes:
     """One file of the calibration corpus, by its name in the manifest."""
     if REVIEW_CORPUS is not None:
         return (REVIEW_CORPUS / name).read_bytes()
-    if not _corpus_cache:
-        import tarfile
-        with tarfile.open(_SHIPPED_CORPUS, "r:gz") as tar:
-            for member in tar.getmembers():
-                if member.isfile():
-                    _corpus_cache[Path(member.name).name] = tar.extractfile(member).read()
+    if not _corpus_cache:  # the one reader, so the ratchet compares what is read here
+        _corpus_cache.update(gate_ratchet.corpus_files(_SHIPPED_CORPUS.read_bytes()))
     if name not in _corpus_cache:
         raise FileNotFoundError(f"{name} is not in the shipped calibration corpus")
     return _corpus_cache[name]

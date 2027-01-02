@@ -55,7 +55,7 @@ from typing import Any, Iterable
 
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
+from . import gate_ratchet, gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
 from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths, refuse_operator_run
@@ -182,15 +182,15 @@ class WaitTimeout(WaveError):
 # -- settings and places ----------------------------------------------------------
 
 def settings() -> dict:
-    """``agent.swarm`` from the user's settings over the defaults."""
+    """``agent.swarm`` over the defaults; a ``GATE_NAMES`` key from the person's file only."""
     try:
         from delfin.user_settings import load_settings
         own = ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
     except Exception:
         own = {}
-    merged = dict(_DEFAULTS)
-    merged.update({k: v for k, v in own.items() if k in _DEFAULTS})
-    return merged
+    gated = {k: v for k, v in gate_ratchet.person_swarm().items() if k in gate_ratchet.GATE_NAMES}
+    own = {**{k: v for k, v in own.items() if k not in gate_ratchet.GATE_NAMES}, **gated}
+    return {**_DEFAULTS, **{k: v for k, v in own.items() if k in _DEFAULTS}}
 
 
 def root() -> Path:

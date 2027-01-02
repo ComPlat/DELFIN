@@ -30,6 +30,36 @@ def _smiles_of_geometry_text(text: str) -> Optional[str]:
     return _smiles_the_build_reads(text or "")
 
 
+def geometry_text_symbols(text: str) -> Optional[list]:
+    """Element symbols of DELFIN's geometry text: coordinate lines (with or
+    without the xyz header), or a SMILES on its own."""
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    if not lines:
+        return None
+    from delfin.agent.calc_policy import _smiles_symbols, _xyz_symbols
+
+    if geometry_text_is_smiles(text):
+        return _smiles_symbols(_smiles_of_geometry_text(text))
+    return _xyz_symbols("\n".join(lines))
+
+
+def geometry_count_is_exact(geometry_text: str) -> bool:
+    """Whether the electron count of DELFIN's geometry text is exact.
+
+    main's rule, kept as it is (user rule 28.12.: no relaxed refusal
+    without a decision): for classic and manually a set multiplicity_0
+    must fit, also where Submit and the run start only warn because
+    classic does not read it on coordinates. A count on a SMILES that
+    names a metal carries RDKit's hydrogens, which the built structure can
+    lack (spin_parity.smiles_count_is_exact): a note then
+    (delfin_parity_notes), and the run start checks on the built structure.
+    """
+    from delfin.common.spin_parity import smiles_count_is_exact
+
+    return not geometry_text_is_smiles(geometry_text) or smiles_count_is_exact(
+        _smiles_of_geometry_text(geometry_text))
+
+
 def _delfin_job_geometry(cfg: dict, base_dir: Path) -> tuple:
     """(geometry text, problem) of a DELFIN job without a Submit geometry:
     the CONTROL's SMILES, else its input_file under ``base_dir``."""
