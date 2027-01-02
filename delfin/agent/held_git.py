@@ -54,13 +54,11 @@ import re
 import shlex
 from collections.abc import Iterable
 
+from .git_global_options import git_global_words, git_subcommand_at
+
 #: The verbs that write the working tree from another commit.
 _VERBS = frozenset({"checkout", "switch", "reset", "rebase", "merge", "pull",
                     "cherry-pick", "revert", "restore"})
-
-#: git's global options that take the next word as their value.
-_GLOBAL_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree",
-                                "--namespace", "--exec-path", "--config-env"})
 
 #: Words that end one simple command.
 _SEPARATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "{", "}",
@@ -176,22 +174,19 @@ def _git_call(words: list[str], cwd: str) -> tuple[str, str, list[str]] | None:
     line, read for its own git call."""
     if not words or os.path.basename(words[0]) != "git":
         return None
-    j, where = 1, cwd
+    where = cwd
     aliases: dict[str, str] = {}
-    while j < len(words) and words[j].startswith("-"):
-        opt = words[j]
-        if opt in _GLOBAL_WITH_VALUE and j + 1 < len(words):
-            if opt == "-C":
-                where = os.path.join(where, words[j + 1])
-            elif opt == "-c" and words[j + 1].lower().startswith("alias."):
-                name, _, value = words[j + 1][6:].partition("=")
-                aliases[name.lower()] = value
-            j += 2
-            continue
-        j += 1
-    if j >= len(words):
+    opts, _ = git_global_words(words[1:])
+    for opt, spec in opts:
+        if opt == "-C" and spec is not None:
+            where = os.path.join(where, spec)
+        elif opt == "-c" and (spec or "").lower().startswith("alias."):
+            name, _, value = spec[6:].partition("=")
+            aliases[name.lower()] = value
+    verb, j = git_subcommand_at(words[1:])
+    if not verb:
         return None
-    verb, args = words[j], words[j + 1:]
+    args = words[j + 2:]
     value = aliases.get(verb.lower())
     if value is not None:
         if value.startswith("!"):
