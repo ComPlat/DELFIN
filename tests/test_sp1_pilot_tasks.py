@@ -61,7 +61,7 @@ _FACTS = {
     ],
     "sp1_control_parsing": [
         ("delfin/config.py", 608, "parse_control_text"),
-        ("delfin/config.py", 709, "validate_control_text"),
+        ("delfin/config.py", 711, "validate_control_text"),
     ],
     "sp1_benchmark_runner_entry": [
         ("delfin/agent/benchmark_runner.py", 1435, "run_task"),

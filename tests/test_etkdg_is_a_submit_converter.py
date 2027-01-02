@@ -120,9 +120,14 @@ def test_a_metal_smiles_is_refused_not_built_by_another_tool(tmp_path):
     assert not (tmp_path / "start.txt").exists()
 
 
-def test_autos_default_route_for_an_organic_smiles_is_unchanged():
+def test_autos_default_route_for_an_organic_smiles():
+    # On by default since 31.12.2026 (tests/test_auto_organic_route_is_the_default.py);
+    # switched off it is the route this converter's PR left untouched.
     from delfin.common import auto_builder
     assert auto_builder.route_constructors("CCO", ["manta2", "molassembler"], environ={}) == [
+        "etkdg", "manta2", "molassembler"]
+    assert auto_builder.route_constructors("CCO", ["manta2", "molassembler"],
+                                           environ={"AUTO_ORGANIC_ROUTE": "no"}) == [
         "manta2", "molassembler"]
 
 
