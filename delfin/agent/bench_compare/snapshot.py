@@ -116,3 +116,9 @@ def changed_paths(ws, base: str) -> list[str]:
     _git(["add", "-A", "-N", "."], ws)
     r = _git(["diff", "--name-only", "--no-renames", base], ws)
     return sorted(p for p in r.stdout.splitlines() if p)
+
+
+def diff(ws, base: str) -> str:
+    """The workspace's change against *base* as one binary-safe patch,
+    untracked files included (call after :func:`changed_paths`)."""
+    return _git(["diff", "--binary", "--no-renames", base], Path(ws)).stdout

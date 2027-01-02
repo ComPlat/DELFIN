@@ -53,6 +53,9 @@ class Context:
     max_turns: int = MAX_TURNS
     token_budget: int = TOKEN_BUDGET
     manifest_sha256: str = ""
+    #: Keep each run's workspace (a copy of the repository) after grading;
+    #: otherwise only its patch is kept (``changes.patch``).
+    keep_workspace: bool = False
     key: str = field(default="", repr=False)
 
     def endpoint(self) -> str:
@@ -187,6 +190,7 @@ def run_one(ctx: Context, task: dict, arm, rep: int, hidden_root: Optional[Path]
         row["git"] = snapshot.git_state(ws, base)
         changed = snapshot.changed_paths(ws, base)
         row["changed"] = changed[:200]
+        (rundir / "changes.patch").write_text(snapshot.diff(ws, base))
         hidden = (hidden_root or ctx.store / "hidden") / task["id"]
         verdict = grade(task, ws, src, hidden, rundir, python=ctx.python)
         row["grade"] = verdict
@@ -200,8 +204,10 @@ def run_one(ctx: Context, task: dict, arm, rep: int, hidden_root: Optional[Path]
             subprocess.CalledProcessError) as exc:
         row.update({"success": False, "error": f"not run: {type(exc).__name__}: {exc}"[:400]})
     finally:
-        # The workspace is kept for reading; HOME may hold the agent's state.
+        # HOME may hold the agent's state; the workspace is kept as its patch.
         remove(home)
+        if not ctx.keep_workspace:
+            remove(ws)
     return row
 
 

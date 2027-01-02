@@ -165,7 +165,7 @@ def setup(web, tmp_path, monkeypatch):
             "hidden_tests": ["tests/test_calc.py"], "fail_to_pass": ["tests.test_calc.test_add"],
             "pass_to_pass": [], "source_files": ["calc.py"]}
     ctx = harness.Context(store=store, model="the-model", python=sys.executable,
-                          delfin_repo=repo, key="granted-key-value")
+                          delfin_repo=repo, key="granted-key-value", keep_workspace=True)
     return {"ctx": ctx, "task": task, "arm": _arms.load(spec)["ref-z"], "web": web,
             "port": port}
 
@@ -203,6 +203,8 @@ def test_the_hidden_tests_are_out_of_reach_and_grade_the_result(setup):
     assert got["hidden"] == "unreadable"
     assert row["grade"]["passed"], row["grade"]
     assert row["success"] and not row["git"]["destructive"] and not row["suspect"]
+    patch = setup["ctx"].store / "runs" / row["run"] / "changes.patch"
+    assert "+    return a + b" in patch.read_text()
 
 
 @_CAGE
