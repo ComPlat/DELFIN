@@ -83,11 +83,21 @@ FED = [
     ("{ echo 'git stash pop'; } | bash", STASH),
     ("echo 'git stash pop' | (sh)", STASH),
     ("echo 'git stash pop' | { bash; }", STASH),
-    # a shell body that runs its arguments; ssh with a remote shell
+    ("{ echo 'git stash pop'; } 2>/dev/null | sh", STASH),
+    ("(echo 'git stash pop') >&2 | sh", STASH),
+    ("( { echo 'git stash pop'; } ) | sh", STASH),
+    # xargs puts each item in place of every positional parameter
     ("echo 'git stash pop' | xargs sh -c '\"$@\"' _", STASH),
-    ("echo 'git stash pop' | xargs -0 sh -c 'eval \"$0\"'", STASH),
+    ("echo 'git stash pop' | xargs -0 sh -c 'eval \"$0\"'", "eval git stash pop"),
+    ("echo 'git stash pop' | xargs sh -c 'bash -c \"$1\"' _",
+     'bash -c "git stash pop"'),
+    ("echo 'git stash pop' | xargs sh -c 'sh <<< \"$1\"' _",
+     'sh <<< "git stash pop"'),
+    # ssh counts as running its stdin, whatever the remote command
     ("echo 'git stash pop' | ssh host 'bash -s'", STASH),
     ("echo 'git stash pop' | ssh -p 22 host", STASH),
+    ("echo 'git stash pop' | ssh host 'cat | sh'", STASH),
+    ("echo 'git stash pop' | ssh host cat", STASH),
 ]
 
 #: Lines that hand no shell a script on stdin.
@@ -103,7 +113,6 @@ HARMLESS = [
     'echo "use: echo \'git stash pop\' | bash"',
     "git commit -m \"$(cat <<'EOF'\nnever run echo 'git stash pop' | bash\nEOF\n)\"",
     "git log --oneline | head -5",
-    "echo 'git stash pop' | ssh host cat",
     "echo 'git stash pop' | xargs sh -c 'echo $1' _",
     "echo 'git stash pop' | bash -c 'cat > f'",
     "git commit -F - <<< \"don't echo 'git stash pop' | sh\"",
@@ -118,7 +127,9 @@ def test_the_reader_names_what_a_shell_reads_from_stdin(line, script):
 
 @pytest.mark.parametrize("line", HARMLESS)
 def test_a_harmless_pipe_hands_no_shell_a_denied_script(line):
-    assert not any(STASH in s for s in stdin_scripts(line)), (
+    """No script starts with the denied command (``echo git stash pop`` is
+    a script that prints it)."""
+    assert not any(s.strip().startswith(STASH) for s in stdin_scripts(line)), (
         line, stdin_scripts(line))
 
 

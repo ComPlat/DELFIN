@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 
 from .shell_words import (SHELL_ARGV, SUBSTITUTED, _MAX_NESTING,
                           _SCAN_BUDGET, _SHELL_PROGRAMS, _Unread,
@@ -53,18 +54,11 @@ _INTERPRETER = re.compile(r"[\d.]+$")
 def _shell_mode(words: list) -> "tuple[str, str | None]":
     """``("stdin", None)`` when the shell *words* runs its stdin,
     ``("c", body)`` for ``-c`` (body None when no word follows), else
-    ``("file", None)``. ``ssh`` hands its stdin to the remote login shell
-    when no remote command follows the host, else to that command, which is
-    read the same way (``ssh host cat`` runs no script)."""
+    ``("file", None)``. ``ssh`` always counts as running its stdin: what
+    the remote side does with it (a login shell, ``bash``, ``exec sh``,
+    ``cat | sh``) is not read here, so the reader fails closed."""
     if words[0] == "ssh":
-        remote = _ssh_remote(words[1:])
-        if not remote:
-            return "stdin", None
-        remote = [w for part in remote for w in _words_of(part)] or remote
-        name = os.path.basename(remote[0])
-        if name in _STDIN_SHELLS and name != "ssh":
-            return _shell_mode([name] + remote[1:])
-        return "file", None
+        return "stdin", None
     i = 1
     while i < len(words):
         w = words[i]
@@ -86,29 +80,6 @@ def _shell_mode(words: list) -> "tuple[str, str | None]":
     if operand is None or operand in _STDIN_NAMES:
         return "stdin", None
     return "file", None
-
-
-#: ssh options that take the next word as their value (OpenSSH).
-_SSH_VALUE_OPTS = frozenset("BbcDEeFIiJLlmOopQRSWw")
-
-
-def _ssh_remote(args: list) -> list:
-    """The remote command of ``ssh`` *args*: the words after the host."""
-    i = 0
-    while i < len(args):
-        w = args[i]
-        if w == "--":
-            i += 1
-            break
-        if w.startswith("-") and len(w) > 1:
-            # A cluster ends at the first option that takes a value, whose
-            # value is the rest of the word or the next word.
-            k = next((j for j, c in enumerate(w[1:], 1) if c in _SSH_VALUE_OPTS),
-                     None)
-            i += 2 if k is not None and k == len(w) - 1 else 1
-            continue
-        break
-    return args[i + 1:]
 
 
 def _xargs_items(words: list, data: str) -> "tuple[list, str | None]":
@@ -140,6 +111,21 @@ def _fill(word: str, fills) -> str:
     return parts[0] + "".join(next(fills, SUBSTITUTED) + p for p in parts[1:])
 
 
+def _tokens(seg: str) -> list:
+    """*seg* as shlex words, with every UNQUOTED ``<``, ``<<<`` a token of
+    its own (``bash<<<'x'`` is ``bash``, ``<<<``, ``x``); a ``<<<`` inside a
+    quoted word (``sh -c 'sh <<< "$1"'``) stays in that word. shlex's own
+    reading of quotes, as :func:`shell_words._words_of` uses it, whose
+    white-space fallback serves a segment shlex cannot read."""
+    try:
+        lex = shlex.shlex(seg, posix=True, punctuation_chars="<")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        return list(lex)
+    except ValueError:
+        return _words_of(seg)
+
+
 def _stage(seg: str, fills=None):
     """``(words, wrappers, launch, herestrings, raw)`` of one pipeline stage:
     the program's words past its head, the launchers stepped over, the words
@@ -148,16 +134,16 @@ def _stage(seg: str, fills=None):
     text to ``echo``). *fills* puts what each substitution writes in its
     place (:func:`_fill`)."""
     words, here, k = [], [], 0
-    raw = [_fill(w, fills) for w in _words_of(seg)]
+    raw = [_fill(w, fills) for w in _tokens(seg)]
     while k < len(raw):
         w = raw[k]
-        left, mark, right = w.partition("<<<")
-        if mark:
-            if left and not re.fullmatch(r"\d*", left):
-                words.append(left)
-            if not right and k + 1 < len(raw):
-                k, right = k + 1, raw[k + 1]
-            here.append(right)
+        nxt = raw[k + 1] if k + 1 < len(raw) else None
+        if w == "<<<":
+            if nxt is not None:
+                here.append(nxt)
+                k += 1
+        elif re.fullmatch(r"\d+", w) and nxt is not None and nxt.startswith("<"):
+            pass                        # the descriptor of ``0<<<x``, ``0< f``
         elif _REDIRECTION.match(w):
             k += 0 if _REDIRECTION.match(w).group(2) else 1
         else:
@@ -170,6 +156,11 @@ def _stage(seg: str, fills=None):
     return prog, wrappers, words[:len(words) - len(prog)], here, raw
 
 
+#: One redirection word at the end of a segment (``2>/dev/null``, ``>&2``,
+#: ``> f``, ``&>> log``).
+_TRAILING_REDIRECT = re.compile(r"\s(?:\d*|&)(?:>>?|<|>&|<&|>\|)\s*[^\s()]+$")
+
+
 def _grouping(seg: str) -> "tuple[str, int, int]":
     """*seg* without the subshell and brace-group marks around it, and how
     many groups it opens and closes: ``( echo x ) | sh``, ``{ echo x; } |
@@ -178,6 +169,13 @@ def _grouping(seg: str) -> "tuple[str, int, int]":
     while text.startswith("(") or text == "{" or text.startswith(
             ("{ ", "{\t", "{\n")):
         text, opens = text[1:].lstrip(), opens + 1
+    # ``{ ...; } 2>/dev/null`` and ``( ... ) >&2``: a redirection after the
+    # closer belongs to the group, not to its last command.
+    while True:
+        m = _TRAILING_REDIRECT.search(text)
+        if not m or not text[:m.start()].rstrip().endswith((")", "}")):
+            break
+        text = text[:m.start()].rstrip()
     while (text.endswith(")") and not text.endswith("\\)")) or text == "}" \
             or text.endswith((" }", "\t}", ";}")):
         text, closes = text[:-1].rstrip(), closes + 1
@@ -223,31 +221,40 @@ def _charge(state: dict, n: int) -> None:
         raise _Unread("the line's scripts exceed the stdin reader's budget")
 
 
-#: A shell body that runs its positional arguments as a command: one in
-#: command position (``"$@"``, ``$1 x``, ``exec "$@"``) or under eval.
-_RUNS_ITS_ARGS = re.compile(
-    r"(?:^|[;&|(`]|\b(?:eval|exec|then|do)\s)\s*[\"']?\$\{?(?:@|\*|[0-9])"
-    r"|\beval\b")
+#: A positional parameter in a shell body (``$1``, ``${12}``, ``$@``,
+#: ``"$*"``, ``$0``), with the quotes around it when it stands alone in them.
+_POSITIONAL = r"\$(?:\{(?:[@*]|\d+)\}|[@*0-9])"
+_POSITIONAL_RE = re.compile(_POSITIONAL)
+_POSITIONAL_QUOTED_RE = re.compile(r"([\"']?)" + _POSITIONAL + r"\1")
 
 
 def _xargs_scripts(state: dict, launch: list, body, texts: list,
                    shell: bool) -> None:
     """The scripts xargs (its options in *launch*) builds from *texts* for a
-    program text *body*: each item in place of the replace string, or, for
-    a shell whose body is missing or runs its arguments as a command
-    (``"$@"``, ``eval "$1"``), each item itself. Every script is charged to the budget: a replace string used
+    program text *body*: each item in place of the replace string and, for
+    a shell, in place of every positional parameter (``"$@"``, ``$1``,
+    ``${1}``, ``$*``, ``$0``), once with the quotes around it kept and once
+    without, so ``bash -c "$1"``, ``echo "$1" | sh`` and ``"$@"`` are read
+    as the command the item makes. A shell with no body runs the item
+    itself. Every script is charged to the budget: a replace string used
     many times over many items made a 15 kB line build 27 MB."""
     for data in texts:
         items, repl = _xargs_items(launch, data)
         for item in items:
-            if shell and (body is None or _RUNS_ITS_ARGS.search(body)):
-                script = item
-            elif body and repl and repl in body:
-                _charge(state, len(body) + len(item))
-                script = body.replace(repl, item)
-            else:
+            if shell and body is None:
+                state["out"].append(item)
                 continue
-            state["out"].append(script)
+            if not body:
+                continue
+            filled = body.replace(repl, item) if repl and repl in body else None
+            scripts = [filled] if filled is not None else []
+            if shell and _POSITIONAL_RE.search(body):
+                base = filled if filled is not None else body
+                scripts.append(_POSITIONAL_RE.sub(lambda _m: item, base))
+                scripts.append(_POSITIONAL_QUOTED_RE.sub(lambda _m: item, base))
+            for script in scripts:
+                _charge(state, len(script))
+                state["out"].append(script)
 
 
 def _read(text: str, state: dict, depth: int) -> list:
