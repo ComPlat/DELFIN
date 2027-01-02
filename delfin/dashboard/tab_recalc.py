@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from delfin import recalc_control
-from delfin.config import validate_control_text
+from delfin.config import get_multiplicity_hints, validate_control_text
 
 from .helpers import resolve_time_limit, create_time_limit_widgets, disable_spellcheck
 
@@ -120,13 +120,18 @@ def create_tab(ctx):
                 return
 
             control_text = recalc_control_widget.value
+            # A recalc re-reads a folder that already ran: an empty manual
+            # slot is a warning here, as in the recalc run (recalc=True).
             control_errors = validate_control_text(
-                control_text, converts_smiles=_builds_from_smiles(job_dir, control_text))
+                control_text, converts_smiles=_builds_from_smiles(job_dir, control_text),
+                recalc=True)
             if control_errors:
                 print('CONTROL.txt validation failed:')
                 for err in control_errors:
                     print(f'- {err}')
                 return
+            for hint in get_multiplicity_hints(control_text, recalc=True):
+                print(f'Warning: {hint}')
 
             control_path = job_dir / 'CONTROL.txt'
             previous_text = control_path.read_text() if control_path.exists() else None

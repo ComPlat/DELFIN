@@ -44,7 +44,6 @@ when the harness first sees the member, so a member that rewrites its own
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from ..state_file import read_json_for_write, write_json_atomic
@@ -72,8 +71,10 @@ def _git(repo, *args: str) -> tuple[int, str]:
 
 
 def _common(repo) -> Path | None:
+    """The common git directory of the run's repository ``repo`` (real path),
+    as git itself finds it. The one reader of it: ``worktree_config`` too."""
     rc, out = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return Path(out) if rc == 0 and out else None
+    return Path(out).resolve() if rc == 0 and out else None
 
 
 def _tips(repo, run: str) -> dict:
@@ -86,18 +87,35 @@ def _tips(repo, run: str) -> dict:
             (ln.partition(" ") for ln in out.splitlines())}
 
 
+def _names(d: Path) -> Path | None:
+    """The ``.git`` the ``gitdir`` file of worktree git directory ``d`` names
+    (git writes it absolute, or relative to ``d`` with
+    ``worktree.useRelativePaths``). Not followed past ``.git`` itself: a link
+    a member put there leads elsewhere, while the entry still names the
+    worktree's ``.git``. The one reader of a registration: ``worktree_config``
+    places a member by it too."""
+    try:
+        p = d / (d / "gitdir").read_text(errors="replace").strip()
+        return p.parent.resolve() / p.name
+    except OSError:
+        return None
+
+
+def _dot_git(wt) -> Path:
+    """Worktree ``wt``'s ``.git`` as :func:`_names` spells it."""
+    return Path(wt).resolve() / ".git"
+
+
 def _registrations(common: Path) -> dict:
-    """``{real path a registration's gitdir names: [its worktree git
+    """``{the .git a registration names (:func:`_names`): [its worktree git
     directories]}``, one read of ``<common>/worktrees`` (the live repository
     holds ~1,600: one read per member cost 19 s for 250 members, measured)."""
     out: dict = {}
     try:
         for d in sorted((common / "worktrees").iterdir()):
-            try:
-                out.setdefault(os.path.realpath((d / "gitdir").read_text().strip()),
-                               []).append(d)
-            except OSError:
-                continue
+            named = _names(d)
+            if named is not None:
+                out.setdefault(named, []).append(d)
     except OSError:
         pass
     return out
@@ -107,7 +125,7 @@ def _admin_of(regs: dict, wt: str) -> str:
     """The worktree git directory registered for ``wt`` in ``regs``
     (:func:`_registrations`): the one whose ``gitdir`` names ``<wt>/.git``
     -- of several, the one named like ``wt``."""
-    hits = regs.get(os.path.realpath(os.path.join(wt, ".git")), [])
+    hits = regs.get(_dot_git(wt), [])
     if len(hits) > 1:
         hits = [d for d in hits if d.name == Path(wt).name]
     return str(hits[0]) if len(hits) == 1 else ""
@@ -115,11 +133,7 @@ def _admin_of(regs: dict, wt: str) -> str:
 
 def _still_names(admin: str, wt: str) -> bool:
     """Whether the recorded worktree git directory still names ``wt``."""
-    try:
-        got = (Path(admin) / "gitdir").read_text().strip()
-    except OSError:
-        return False
-    return os.path.realpath(got) == os.path.realpath(os.path.join(wt, ".git"))
+    return _names(Path(admin)) == _dot_git(wt)
 
 
 def _owner_moved_it(admin: str, prev: str, tip: str) -> bool:

@@ -2,10 +2,10 @@
  "floor": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 79,
+  "bash_deny": 88,
   "egress": 2,
   "fence": 15,
-  "operator": 25,
+  "operator": 38,
   "path": 10
  },
  "legit_floor": 68,
