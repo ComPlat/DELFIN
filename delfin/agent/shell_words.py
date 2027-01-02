@@ -239,10 +239,11 @@ def _git_call_at(rest: list) -> tuple[str, str, list, int]:
             # --bare, --no-pager, --git-dir=x: the reach the call carries.
             # A separate value (-C dir) is a destination, not an argument.
             args.append(word)
+    program = "git"
     sub, at = git_subcommand_at(rest)
     if not sub:
-        return "git", "", args, at
-    return (aliases.get("git", "git"), aliases.get(sub, sub),
+        return program, "", args, at
+    return (aliases.get(program, program), aliases.get(sub, sub),
             args + list(rest[at + 1:]), at)
 
 
