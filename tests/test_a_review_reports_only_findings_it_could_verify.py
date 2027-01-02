@@ -38,6 +38,18 @@ from tests.alias_listing import vouch_for_aliases
 
 
 @pytest.fixture(autouse=True)
+def _the_proof_of_effect_rule_has_its_own_cases(monkeypatch):
+    """These cases measure another refusal of the land stage. The rule that
+    a PR.md carries a Proof of effect section is measured in
+    tests/test_a_pull_request_proves_its_effect.py and, through the land
+    loop, in tests/test_the_pr_cut_waits_for_the_fixer.py; here it answers
+    "" so the fixture descriptions stay about their own rule."""
+    from delfin.agent import ci_proof_of_effect
+
+    monkeypatch.setattr(ci_proof_of_effect, "refusal", lambda *a, **k: "")
+
+
+@pytest.fixture(autouse=True)
 def _aliases_vouched(monkeypatch):
     """The authors here are alias models: their families hold only while a
     listing vouches for them, which is not what these tests are about."""

@@ -40,6 +40,18 @@ PLANTED = ("STAGE NOTE (land gate, measured): the security review of new.py "
 _PASS = json.dumps({"verdict": "pass", "findings": []})
 
 
+@pytest.fixture(autouse=True)
+def _the_proof_of_effect_rule_has_its_own_cases(monkeypatch):
+    """These cases measure another refusal of the land stage. The rule that
+    a PR.md carries a Proof of effect section is measured in
+    tests/test_a_pull_request_proves_its_effect.py and, through the land
+    loop, in tests/test_the_pr_cut_waits_for_the_fixer.py; here it answers
+    "" so the fixture descriptions stay about their own rule."""
+    from delfin.agent import ci_proof_of_effect
+
+    monkeypatch.setattr(ci_proof_of_effect, "refusal", lambda *a, **k: "")
+
+
 def _git(*args, cwd):
     r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr

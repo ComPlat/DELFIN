@@ -146,7 +146,7 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/weakness.py", "delfin/agent/swarm/review_recall.py", "delfin/agent/swarm/gate_ratchet.py",
     "delfin/agent/swarm/land_base.py", "delfin/agent/swarm/encoded_text.py", "delfin/agent/swarm/gate_python.py",
     "delfin/agent/commit_policy.py", "delfin/agent/model_families.py", "delfin/agent/swarm/review_corpus.tar.gz",
-    "delfin/agent/pre_pr_check.py", "delfin/agent/credential_read.py", "delfin/agent/contained_run.py",
+    "delfin/agent/pre_pr_check.py", "delfin/agent/credential_read.py", "delfin/agent/contained_run.py", "delfin/agent/ci_proof_of_effect.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
     # just as surely as a change to the gate itself, and ``tests/conftest.py``

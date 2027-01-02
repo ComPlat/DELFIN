@@ -37,7 +37,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from . import safe_git
+from . import commit_metrics, safe_git
 from .ci_prior_art import CheckError, batch_members, heading_sections
 from .swarm import landcheck
 
@@ -69,13 +69,7 @@ def is_exempt_path(path: str) -> bool:
     ``tests``/``test`` directory, ``test_*.py``, ``conftest.py``,
     ``*.test.ts``)."""
     return (path.endswith(_DOC_SUFFIXES) or path.startswith("docs/")
-            or path.rsplit("/", 1)[-1] == "conftest.py" or _is_test_path(path))
-
-
-def _is_test_path(path: str) -> bool:
-    parts = path.split("/")
-    return (parts[-1].startswith("test_") or ".test." in parts[-1]
-            or bool({"tests", "test"} & set(parts[:-1])))
+            or commit_metrics._is_test_file(path))
 
 
 def section_text(body: str) -> str | None:
@@ -113,7 +107,7 @@ def named_tests(section: str) -> list[tuple[str, list[str]]]:
     out: list[tuple[str, list[str]]] = []
     for m in _TEST_ID.finditer(section):
         path = m.group(1)
-        if not _is_test_path(path):
+        if not commit_metrics._is_test_file(path):
             continue
         names = [n.split("[", 1)[0] for n in m.group(2).split("::") if n]
         if (path, names) not in out:
