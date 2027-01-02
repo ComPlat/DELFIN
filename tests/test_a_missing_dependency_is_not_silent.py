@@ -29,10 +29,9 @@ def test_a_missing_dependency_is_hashed_not_silent(tmp_path):
 
 
 def test_ask_version_takes_first_nonblank_line(monkeypatch, tmp_path):
-    """Mutant kill for smart_recalc.py:673 (negate_condition on ``if line``).
+    """The ``--version`` read (``gxtb.binary_version``) skips a leading blank.
 
-    The mutant flips the blank-line skip in ``_ask_version``'s ``--version``
-    loop, so a tool that prints a blank line before its version answers with
+    A mutant that keeps the blank first line means a tool that prints a blank line before its version answers with
     an empty string instead of the version line.  This test asserts the exact
     value: the FIRST NON-BLANK line, not the first line and not a blank.
     Red on origin/main: ``_ask_version`` and ``program_version_stamp`` do not

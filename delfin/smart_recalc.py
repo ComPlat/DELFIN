@@ -20,7 +20,7 @@ version recorded in that output's ``PROVENANCE.json`` differs from the
 version of the program that would run now; when it matches, the sidecar is
 upgraded in place once, on the first recalc that skips the job -- deploying
 this change does not recompute every finished job.  A program whose version
-cannot be reads as ``version=unknown``, and a job is then never skipped
+cannot be read is stamped ``version=unknown``, and a job is then never skipped
 against a fingerprint written with a known version.
 
 Modes:
@@ -639,8 +639,8 @@ def _ask_version(name: str) -> str:
     ORCA through :func:`delfin.qm_runtime.orca_version` -- the one place that
     detects the ORCA version (branch feat/orca-version-one-place), never
     re-parsed here.  xtb and CREST print their version on ``--version``; the
-    first line is the stamp, the same read ``delfin.gxtb.binary_version``
-    applies.  Anything unreadable is ``unknown``.
+    first non-blank line is the stamp, read by ``delfin.gxtb.binary_version``
+    (the one ``--version`` read).  Anything unreadable is ``unknown``.
     """
     if name == "orca":
         from delfin.qm_runtime import orca_version
@@ -653,8 +653,7 @@ def _ask_version(name: str) -> str:
             # recalc path (the fingerprint calls this on every recalc).
             version = None
         return ".".join(str(part) for part in version) if version else _VERSION_UNKNOWN
-    import subprocess
-
+    from delfin.gxtb import binary_version
     from delfin.qm_runtime import find_tool_executable
     try:
         binary = find_tool_executable(name)
@@ -663,16 +662,10 @@ def _ask_version(name: str) -> str:
     if not binary:
         return _VERSION_UNKNOWN
     try:
-        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
-                              timeout=20.0, stdin=subprocess.DEVNULL,
-                              errors="replace", check=False)
-    except (OSError, subprocess.SubprocessError):
+        line = binary_version(binary, timeout=20.0).strip()
+    except Exception:
         return _VERSION_UNKNOWN
-    for line in ((done.stdout or "") + (done.stderr or "")).splitlines():
-        line = line.strip()
-        if line:
-            return line
-    return _VERSION_UNKNOWN
+    return line or _VERSION_UNKNOWN
 
 
 def program_version_stamp(program: Optional[str] = None) -> str:
@@ -685,11 +678,16 @@ def program_version_stamp(program: Optional[str] = None) -> str:
     program whose version reaches the fingerprint is the one DELFIN will
     actually run.  *program* names any other tool (xtb, crest): its version is
     read with ``--version``, the read ``delfin.gxtb.binary_version`` applies.
-    A version that cannot be read is ``unknown``.
+    A version that cannot be read is ``unknown``.  Only the orca stamp (the
+    product path's) is cached; a named other program is asked each call, so
+    it never answers with another program's stamp.
     """
     global _PROGRAM_STAMP
+    name = program or "orca"
+    if name != "orca":
+        return f"program={name} version={_ask_version(name)}"
     if _PROGRAM_STAMP is None:
-        _PROGRAM_STAMP = f"program={program or 'orca'} version={_ask_version(program or 'orca')}"
+        _PROGRAM_STAMP = f"program=orca version={_ask_version('orca')}"
     return _PROGRAM_STAMP
 
 
@@ -782,7 +780,8 @@ def fingerprint_unchanged(inp_path, out_path=None, extra_deps: Optional[Iterable
     recorded in that output's PROVENANCE.json differs from the version that
     would run now (the rule in this module's docstring); without *out_path*
     there is no record to compare against and the sidecar keeps the legacy
-    treatment.
+    treatment: it counts, as it did before the version field existed (the
+    read-only dashboard check passes the output when it has one).
     """
     inp = Path(inp_path)
     fp_file = _fprint_path(inp)
@@ -800,11 +799,14 @@ def fingerprint_unchanged(inp_path, out_path=None, extra_deps: Optional[Iterable
     # the version that would run now; when it matches -- or no record says
     # otherwise -- the sidecar counts and the first recalc that skips upgrades
     # it in place (no mass recompute after deploying this change).
-    if out_path is not None and stored == _pre_version_fingerprint(inp, extra_deps=extra_deps):
+    if stored == _pre_version_fingerprint(inp, extra_deps=extra_deps):
         recorded = _recorded_program_version(inp, out_path)
         if recorded:
             known = program_version_stamp().rsplit("version=", 1)[-1]
-            return recorded == known
+            # An unreadable version on either side cannot show the two agree.
+            return recorded == known and _VERSION_UNKNOWN not in (recorded, known)
+        logger.info("[smart_recalc] %s: pre-version fingerprint kept; no "
+                    "PROVENANCE record to check the program version against", inp)
         return True
     # a fingerprint an earlier DELFIN wrote still counts, or the first recalc
     # after an update would compute every finished job again

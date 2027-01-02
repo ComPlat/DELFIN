@@ -398,3 +398,48 @@ def test_an_unchanged_job_is_skipped(tmp_path, monkeypatch):
     stored = (inp.with_suffix(inp.suffix + ".fprint")).read_text().strip()
     assert stored == smart_recalc.compute_fingerprint(inp)
     assert smart_recalc.program_version_stamp() == "program=orca version=6.1.1"
+
+# ---------------------------------------------------------------------------
+# The read-only check (the dashboard's /recalc check passes no output or the
+# output beside the input) and the stamp cache.
+# ---------------------------------------------------------------------------
+
+def test_an_old_sidecar_is_up_to_date_for_a_check_without_the_output(tmp_path, monkeypatch):
+    # The pre-version sidecar counted on the base (the fingerprint there was
+    # that form); a read-only check that names no output keeps it, and
+    # writes nothing.
+    _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
+    inp, out = _job(tmp_path)
+    old_digest = _old_sidecar(inp)
+    sidecar = inp.with_suffix(inp.suffix + ".fprint")
+    assert smart_recalc.fingerprint_unchanged(inp) is True
+    assert smart_recalc.fingerprint_unchanged(inp, out) is True
+    assert sidecar.read_text().strip() == old_digest, "a check never writes"
+    _provenance(inp.parent, "7.0.0")
+    assert smart_recalc.fingerprint_unchanged(inp, out) is False
+    # Without the output there is no record to compare: the legacy answer.
+    assert smart_recalc.fingerprint_unchanged(inp) is True
+
+
+def test_a_recorded_unknown_version_never_keeps_an_old_sidecar(tmp_path, monkeypatch):
+    # "unknown" on both sides is not two versions that agree.
+    from delfin import qm_runtime
+
+    monkeypatch.setattr(qm_runtime, "orca_version_output", lambda *a, **k: None)
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
+    inp, out = _job(tmp_path)
+    _old_sidecar(inp)
+    _provenance(inp.parent, "unknown")
+    assert smart_recalc.program_version_stamp() == "program=orca version=unknown"
+    assert smart_recalc.fingerprint_unchanged(inp, out) is False
+
+
+def test_a_named_program_never_answers_with_the_cached_orca_stamp(monkeypatch):
+    from delfin import qm_runtime
+
+    monkeypatch.setattr(smart_recalc, "_PROGRAM_STAMP", None, raising=False)
+    monkeypatch.setattr(qm_runtime, "find_tool_executable", lambda name: None)
+    _stub_orca_version(monkeypatch, "orca_6_1_1.txt")
+    assert smart_recalc.program_version_stamp("xtb") == "program=xtb version=unknown"
+    assert smart_recalc.program_version_stamp() == "program=orca version=6.1.1"
+    assert smart_recalc.program_version_stamp("xtb") == "program=xtb version=unknown"
