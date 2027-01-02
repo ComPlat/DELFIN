@@ -364,6 +364,17 @@ test-only	validate_relspin	delfin/tools/adapters/orca_relspin_opi.py
 # does not silence the next one.
 test-only	forget_stackexchange_pause	delfin/agent/search_sources.py
 
+# approval_line is the one row of this bundle: the ``Reason: ...`` line the
+# approval preview shows. It is genuinely TEST-ONLY right now: its product
+# caller is a wiring in the protected api_client.py (begin_call/end_call at
+# the dispatch entry, approval_line in _ask_confirm) that has not landed, so
+# nothing in delfin/ reaches it, nor begin_call/end_call, yet. tests/test_catalog_
+# reason_field.py proves it. The ledger had 12 rows against a ceiling of 13,
+# so this row fills the last free slot WITHOUT moving the ceiling; when the
+# patch lands, the name leaves this list and the ceiling is paid down, which
+# is the direction the ratchet only allows.
+test-only	approval_line	delfin/agent/reason_field.py
+
 # The three deny-half helpers (_git_call_text, _is_git_rule, _git_word_runs)
 # stood here as test-only, reached by an unapplied patch to api_client.py.
 # Rework round 3 of #1098 made the deny side work WITHOUT that patch -- the

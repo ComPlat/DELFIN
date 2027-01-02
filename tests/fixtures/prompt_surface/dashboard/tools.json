@@ -157,6 +157,9 @@
               "description": "kind:ref, e.g. test:<node>",
               "type": "string"
             },
+            "reason": {
+              "type": "string"
+            },
             "text": {
               "description": "The single fact. For feedback/project add why + how to apply it.",
               "type": "string"
@@ -208,6 +211,9 @@
             },
             "query": {
               "type": "string"
+            },
+            "reason": {
+              "type": "string"
             }
           },
           "required": [
@@ -224,6 +230,9 @@
         "name": "web_fetch",
         "parameters": {
           "properties": {
+            "reason": {
+              "type": "string"
+            },
             "timeout_s": {
               "type": "integer"
             },
@@ -257,6 +266,9 @@
               "type": "array"
             },
             "description": {
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "subject": {
@@ -293,6 +305,9 @@
               "type": "string"
             },
             "description": {
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "remove_blocked_by": {
@@ -371,6 +386,9 @@
         "name": "task_adopt",
         "parameters": {
           "properties": {
+            "reason": {
+              "type": "string"
+            },
             "task_id": {
               "type": "integer"
             }
