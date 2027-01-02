@@ -189,11 +189,29 @@ O -3.050 0.000 0.000
 """
 
 
-def test_the_converted_geometry_check_reads_the_hydride_charge_one_way():
+def _fe_xyz():
+    """[FeH(NH3)5]+: octahedral Fe, the hydride on -z, three H per ammine N."""
+    rows = [("Fe", 0.0, 0.0, 0.0), ("H", 0.0, 0.0, -1.55)]
+    for x, y, z in ((2.0, 0, 0), (-2.0, 0, 0), (0, 2.0, 0), (0, -2.0, 0), (0, 0, 2.0)):
+        v = np.array([x, y, z], float)
+        u = v / np.linalg.norm(v)
+        a = np.cross(u, [0.0, 0.0, 1.0] if abs(u[2]) < 0.9 else [1.0, 0.0, 0.0])
+        a /= np.linalg.norm(a)
+        b = np.cross(u, a)
+        rows.append(("N", *v))
+        for k in range(3):
+            t = 2.0 * np.pi * k / 3.0
+            h = v + 0.34 * u + 0.95 * (np.cos(t) * a + np.sin(t) * b)
+            rows.append(("H", *h))
+    return "%d\n\n" % len(rows) + "".join("%s %.4f %.4f %.4f\n" % r for r in rows)
+
+
+@pytest.mark.parametrize("smiles, xyz", [(RU_DATIVE, _RU_XYZ), (FE_DATIVE, _fe_xyz())])
+def test_the_converted_geometry_check_reads_the_hydride_charge_one_way(smiles, xyz):
     # both charge readings of check_converted_complex go through the one reader: a
     # dative hydride gives no charge finding (a reader change in one of them would)
     from delfin.smiles_converter import check_converted_complex
-    kinds = {f["kind"] for f in check_converted_complex(RU_DATIVE, _RU_XYZ)}
+    kinds = {f["kind"] for f in check_converted_complex(smiles, xyz)}
     assert "charge" not in kinds and "atom_count" not in kinds and "h_count" not in kinds, kinds
 
 
