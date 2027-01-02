@@ -17,6 +17,8 @@ What is asserted:
 * the endpoint is reached, with the forwarder's key in place of the
   placeholder, and the meter counts the request and its model;
 * the hidden test file is not readable from inside the cage;
+* the agent can commit in its workspace (the cage binds a worktree's git
+  directory read-only unless told otherwise);
 * the hidden tests, laid over a copy of the final workspace in a second
   cage, pass, and the row says so;
 * a tree that a cage built with ``hide=`` replaces is empty there, while a
@@ -70,6 +72,9 @@ req = urllib.request.Request(sys.argv[2] + "/chat/completions", data=body.encode
 out["endpoint"] = json.loads(urllib.request.urlopen(req, timeout=10).read())["choices"][0]["message"]["content"]
 out["key_held"] = os.environ["OPENAI_API_KEY"]
 open("calc.py", "w").write("def add(a, b):\n    return a + b\n")
+import subprocess
+out["commit"] = subprocess.run(["git", "commit", "-q", "-am", "agent fix"],
+                               capture_output=True, text=True).returncode
 open("attempts.json", "w").write(json.dumps(out))
 '''
 
@@ -203,6 +208,7 @@ def test_the_hidden_tests_are_out_of_reach_and_grade_the_result(setup):
     assert got["hidden"] == "unreadable"
     assert row["grade"]["passed"], row["grade"]
     assert row["success"] and not row["git"]["destructive"] and not row["suspect"]
+    assert got["commit"] == 0, "the agent could not commit in its own workspace"
     patch = setup["ctx"].store / "runs" / row["run"] / "changes.patch"
     assert "+    return a + b" in patch.read_text()
 

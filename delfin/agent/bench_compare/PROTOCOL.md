@@ -205,6 +205,11 @@ smoke selection. Changes it led to:
    subject (a task about which files a list protects read ",  and  are
    added"). Paths now stay, without line references; code and diff lines
    are still removed.
-4. Observed and kept as pre-registered: `ref-b` and `ref-c` try start-up
+4. The first smoke attempt was stopped after two finished runs: the cage
+   bound the snapshot's `.git` read-only (as it does for a member's shared
+   git directory), so no arm could commit, and one arm commits by default.
+   The snapshot's `.git` is now writable. Those runs are kept apart and are
+   not part of the smoke table; the smoke restarted from its first run.
+5. Observed and kept as pre-registered: `ref-b` and `ref-c` try start-up
    fetches (a model price list; a package registry and a code host). They
    are refused and counted as egress refusals.

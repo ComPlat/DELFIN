@@ -169,7 +169,13 @@ def run_one(ctx: Context, task: dict, arm, rep: int, hidden_root: Optional[Path]
         timed_out = False
         try:
             proc = branch_cage.run(
-                cmd, worktree=ws, read=read, home=home, base_env=base_env,
+                # The snapshot's own .git writable: the cage binds a worktree's
+                # git directory read-only (it protects a member's shared
+                # admin), and an agent that commits its work -- one arm does
+                # by default -- then fails on every commit (measured in the
+                # first smoke attempt). Its config stays the cage's stand-in.
+                cmd, worktree=ws, write=[ws / ".git"], read=read, home=home,
+                base_env=base_env,
                 env={"OMP_NUM_THREADS": "2", "PIP_NO_INDEX": "1", **extra},
                 grant={key_name: realrun.PLACEHOLDER} if key_name else None,
                 endpoint=endpoint, inject=inject, cwd=ws, timeout=ctx.wall + 60,
