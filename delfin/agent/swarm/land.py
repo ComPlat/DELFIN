@@ -4466,9 +4466,9 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
                 cmd = ["gh", "pr", "create", "--repo", target,
                        "--base", str(_swarm_settings().get("land_base") or "main"),
                        "--head", branch, "--title", title, "--body-file", body_path]
-                if mode == "draft":
-                    cmd.append("--draft")
-                r = sh(cmd, repo)
+                from . import ready_limit  # draft unless the land check passed; the ready limit
+                r = ready_limit.create(cmd, repo, run=run, tid=tid, branch=branch,
+                                       draft=mode == "draft", sh=sh, root=ROOT, log=log)
             finally:
                 try:
                     os.unlink(body_path)
