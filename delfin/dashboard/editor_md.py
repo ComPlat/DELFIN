@@ -63,12 +63,6 @@ PASS_VERBS = ('editor', 'gfnplay', 'orders', 'undo', 'redo', 'form')
 #: Said at the first drag while MD runs.
 NO_HAND = 'MD runs without a hand: dragging does nothing while it runs. Stop to edit.'
 
-LIMITS = (
-    'Femtoseconds per second, picoseconds per session: only vibrations and '
-    'conformer changes happen. No hand: dragging does nothing while MD runs. '
-    'Classical nuclei. GFN2 barriers can be far off (Diels-Alder: 6.3 kcal/mol '
-    'under GFN2, 21.7 under g-xTB); closed shell. The bath is not a solvent. '
-    'Stop keeps a snapshot, not a minimum.')
 
 
 def timing_points(bohr: np.ndarray) -> List[np.ndarray]:
@@ -126,14 +120,13 @@ class MDPanel:
                                    layout=widgets.Layout(width='80px'))
         self.line = widgets.HTML()
         self.timeline = widgets.HBox(layout=widgets.Layout(flex_flow='row wrap'))
-        self.limits = widgets.HTML(f'<small>{LIMITS}</small>')
         self.panel = widgets.VBox(
             # T/K is the editor's own box (linked in wire), on screen through
             # editor_temperature whenever this toggle is on the row.
             [widgets.HBox([self.friction, self.mark, self.line],
                           layout=widgets.Layout(gap='6px', flex_flow='row wrap',
                                                 align_items='center')),
-             self.timeline, self.limits],
+             self.timeline],
             layout=widgets.Layout(width='100%', display='none',
                                   flex_flow='column wrap'))
         self.hooks: Dict[str, Any] = {}
