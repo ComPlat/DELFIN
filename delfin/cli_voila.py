@@ -9,7 +9,6 @@ Usage::
 
 import argparse
 import atexit
-import errno
 import importlib.util
 import importlib.resources
 import ipaddress
@@ -25,6 +24,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+from delfin.agent import state_paths
 
 
 def _get_voila_static_root() -> str | None:
@@ -408,56 +409,31 @@ def _is_loopback_bind(ip: str) -> bool:
         return False
 
 
-def _owned_private_dir(path: Path) -> Path:
-    """Create *path* 0700, or accept an existing one only if it is ours.
-
-    Refused (``PermissionError``): a symlink, a non-directory, a directory
-    owned by another uid, and one that still grants group/other access
-    after a tightening ``chmod`` (a refused chmod is not swallowed). The
-    shared tmp candidate below is a name any local user can create first.
-    """
-    try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
-    for attempt in (0, 1):
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            raise PermissionError(errno.EPERM, "not a plain directory", str(path))
-        if st.st_uid != os.getuid():
-            raise PermissionError(
-                errno.EPERM, f"directory belongs to uid {st.st_uid}", str(path))
-        if not stat.S_IMODE(st.st_mode) & 0o077:
-            return path
-        if attempt:
-            raise PermissionError(
-                errno.EPERM, "directory is group/world accessible", str(path))
-        os.chmod(path, 0o700)
-    return path
-
-
 def _secure_cache_dir(name: str) -> Path:
     """Return a private per-user DELFIN cache directory (fail-closed).
 
     Candidates: the XDG cache, then ``<tmp>/delfin-<uid>``. Each level is
-    checked by :func:`_owned_private_dir`; a candidate someone else could
-    have planted is skipped, and the last resort is a fresh
+    checked by :func:`state_paths.ensure_private_dir`. The user's own
+    cache may be tightened; in the shared tmp directory, a name any local
+    user can create first, a directory that is not already private is
+    refused, not repaired. The last resort is a fresh
     ``tempfile.mkdtemp`` directory, never a shared one.
     """
     cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
     cache_base = (Path(cache_home).expanduser() if cache_home
                   else Path.home() / ".cache")
     candidates = [
-        (cache_base, cache_base / "delfin"),
-        (None, Path(tempfile.gettempdir()) / f"delfin-{os.getuid()}"),
+        (cache_base, cache_base / "delfin", True),
+        (None, Path(tempfile.gettempdir()) / f"delfin-{os.getuid()}", False),
     ]
     last_error: OSError | None = None
-    for parent, base in candidates:
+    for parent, base, tighten in candidates:
         try:
             if parent is not None:
                 parent.mkdir(parents=True, exist_ok=True)
-            _owned_private_dir(base)
-            return _owned_private_dir(base / name)
+            state_paths.ensure_private_dir(base, tighten=tighten)
+            return state_paths.ensure_private_dir(base / name,
+                                                  tighten=tighten)
         except OSError as exc:
             last_error = exc
             continue
@@ -482,11 +458,7 @@ def _create_token_file(token: str) -> Path:
     last_error: OSError | None = None
     for directory in candidates:
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(directory, 0o700)
-            except OSError:
-                pass
+            state_paths.ensure_private_dir(directory)
             fd, path_str = tempfile.mkstemp(
                 prefix=f"voila-token-{os.getpid()}-", dir=str(directory)
             )
@@ -622,16 +594,10 @@ def _kernel_transport_args() -> list:
     return ["--KernelManager.transport=ipc"]
 
 
-def _is_private_dir(path: str) -> bool:
-    """A directory, not a symlink, owned by this user, no group or other
-    permissions: where connection files (the kernels' keys) and sockets
-    may live."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    return (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
-            and not st.st_mode & 0o077)
+#: A directory, not a symlink, owned by this user, no group or other
+#: permissions: where connection files (the kernels' keys) and sockets may
+#: live. One rule for every caller (a name here so tests can replace it).
+_is_private_dir = state_paths.is_private_dir
 
 
 #: Where the fixed and the one-off runtime directories are made: short on
@@ -1184,7 +1150,6 @@ def _launch_token(args) -> str:
 def _start_detached(args, argv) -> int:
     """Start the launcher again in a session of its own; return once its
     server answers (0) or it gave up (its exit code, and its log)."""
-    from delfin.agent import state_paths
     from delfin.dashboard import server_record as _sr
 
     if args.no_token:

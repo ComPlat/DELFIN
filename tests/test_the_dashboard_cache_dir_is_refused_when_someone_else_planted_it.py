@@ -114,14 +114,32 @@ def test_a_world_writable_directory_that_cannot_be_tightened_is_refused(
         real_chmod(planted, 0o700)
 
 
-def test_an_own_loose_directory_is_tightened_and_kept(shared_tmp):
+def test_an_own_loose_directory_in_the_shared_tmp_is_refused(shared_tmp):
+    """Refused, not repaired (tmux's rule): while it was open, anyone
+    could put a symlink or a notebook into it, and a chmod now would not
+    take them out."""
     planted = _planted(shared_tmp)
     (planted / "tokens").mkdir(parents=True)
     os.chmod(planted / "tokens", 0o777)
     os.chmod(planted, 0o777)
+    try:
+        result = cli_voila._secure_cache_dir("tokens")
+        _assert_private_and_not_inside(result, planted)
+        assert stat.S_IMODE(os.lstat(planted).st_mode) == 0o777
+    finally:
+        os.chmod(planted, 0o700)
+
+
+def test_an_own_loose_cache_home_directory_is_tightened_and_kept(
+        tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    (cache / "delfin" / "tokens").mkdir(parents=True)
+    os.chmod(cache / "delfin" / "tokens", 0o777)
+    os.chmod(cache / "delfin", 0o777)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
     result = cli_voila._secure_cache_dir("tokens")
-    assert result == planted / "tokens"
-    assert stat.S_IMODE(os.lstat(planted).st_mode) == 0o700
+    assert result == cache / "delfin" / "tokens"
+    assert stat.S_IMODE(os.lstat(result.parent).st_mode) == 0o700
     assert stat.S_IMODE(os.lstat(result).st_mode) == 0o700
 
 
@@ -173,3 +191,74 @@ def test_a_group_or_other_accessible_directory_is_refused_alone(
         _assert_private_and_not_inside(result, planted)
     finally:
         real_chmod(planted, 0o700)
+
+
+def test_the_token_file_skips_a_runtime_dir_that_is_not_private(
+        shared_tmp, tmp_path, monkeypatch):
+    """$XDG_RUNTIME_DIR is the first candidate; a symlink in its place is
+    refused like any other planted directory."""
+    theirs = tmp_path / "attacker-runtime"
+    theirs.mkdir()
+    link = tmp_path / "runtime-link"
+    link.symlink_to(theirs, target_is_directory=True)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(link))
+    token_file = cli_voila._create_token_file("t" * 43)
+    try:
+        assert not list(theirs.iterdir())
+        assert os.path.realpath(token_file.parent) != os.path.realpath(theirs)
+    finally:
+        token_file.unlink()
+
+
+def test_one_private_directory_check_serves_every_caller():
+    """The lstat/uid/mode rule is written once, in state_paths; the
+    dashboard, the agent service and its client only call it."""
+    import ast
+    import inspect
+
+    from delfin.agent import state_paths
+    from delfin.agent.service import client, rundir
+
+    assert cli_voila._is_private_dir is state_paths.is_private_dir
+    assert not hasattr(cli_voila, "_owned_private_dir")
+    for module in (cli_voila, rundir, client):
+        source = inspect.getsource(module)
+        for fn in ast.walk(ast.parse(source)):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            src = ast.get_source_segment(source, fn) or ""
+            assert not ("lstat" in src and "st_uid" in src
+                        and ("S_ISLNK" in src or "0o077" in src)), (
+                f"{module.__name__}.{fn.name} re-implements the private "
+                "directory check; call state_paths.private_dir_problem")
+
+
+def test_a_loose_cache_home_directory_whose_chmod_is_refused_is_not_used(
+        tmp_path, monkeypatch):
+    """Where a loose directory may be tightened, a chmod that is refused
+    leaves it loose, and a loose one is not used."""
+    shared = tmp_path / "shared-tmp"
+    shared.mkdir()
+    monkeypatch.setattr(cli_voila.tempfile, "gettempdir", lambda: str(shared))
+    monkeypatch.setattr(cli_voila.tempfile, "tempdir", str(shared))
+    cache = tmp_path / "cache"
+    loose = cache / "delfin"
+    (loose / "tokens").mkdir(parents=True)
+    os.chmod(loose / "tokens", 0o777)
+    os.chmod(loose, 0o777)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    real_chmod = os.chmod
+    refused = {os.path.realpath(loose), os.path.realpath(loose / "tokens")}
+
+    def chmod(path, mode, *a, **kw):
+        if os.path.realpath(path) in refused:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_chmod(path, mode, *a, **kw)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+    result = cli_voila._secure_cache_dir("tokens")
+    monkeypatch.setattr(os, "chmod", real_chmod)
+    try:
+        _assert_private_and_not_inside(result, loose)
+    finally:
+        real_chmod(loose, 0o700)

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
@@ -185,6 +186,65 @@ def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
         _make_dir(p, mode)
     except OSError:
         pass
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Private directories others could have planted (tmux's rule)
+# ---------------------------------------------------------------------------
+
+class UnsafeDirectory(PermissionError):
+    """A directory that is not safely this user's own; the message says why."""
+
+
+def private_dir_problem(path: Any, *, mode_too: bool = True) -> str | None:
+    """Why *path* is not a private directory of this user, or None.
+
+    The rule tmux and ssh-agent use for a per-user directory in a place
+    other users can write (CWE-377/CWE-379): ``lstat``, so a symlink is
+    seen and not followed; a plain directory; owned by this uid; with
+    ``mode_too``, no group or other bits. Errors from ``lstat`` (a path
+    that does not exist) propagate.
+    """
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return f"{path} is not a plain directory"
+    if st.st_uid != os.getuid():
+        return f"{path} belongs to uid {st.st_uid}, not to you"
+    if mode_too and st.st_mode & _SHARED_BITS:
+        return f"{path} is open to others ({oct(stat.S_IMODE(st.st_mode))})"
+    return None
+
+
+def is_private_dir(path: Any) -> bool:
+    """True when *path* exists and :func:`private_dir_problem` finds nothing."""
+    try:
+        return private_dir_problem(path) is None
+    except OSError:
+        return False
+
+
+def ensure_private_dir(path: Any, *, tighten: bool = True) -> Path:
+    """Create *path* (one level, 0700), or accept it only if it is ours.
+
+    A symlink, a non-directory and another owner raise
+    :class:`UnsafeDirectory`. Group or other bits on the user's own
+    directory are tightened when ``tighten`` (a refused chmod propagates,
+    a chmod that did not take raises), and refused otherwise: in a shared
+    directory such as /tmp a directory that was open may already hold
+    what someone else put there, which a chmod does not take out.
+    """
+    p = Path(path)
+    try:
+        os.mkdir(p, DIR_MODE)
+    except FileExistsError:
+        pass
+    problem = private_dir_problem(p, mode_too=not tighten)
+    if problem is None and tighten and os.lstat(p).st_mode & _SHARED_BITS:
+        os.chmod(p, DIR_MODE)
+        problem = private_dir_problem(p)
+    if problem is not None:
+        raise UnsafeDirectory(problem)
     return p
 
 
