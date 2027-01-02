@@ -174,6 +174,26 @@ def test_an_unreadable_file_is_a_row_not_a_drop(wave_run, capsys):
     assert not any("count" in b for b in bad), "unreadable rows never merge"
 
 
+def test_an_object_without_items_stays_one_unreadable_row_per_member(
+        wave_run, capsys):
+    """A file that parses but is an object with nothing in the duty's shape
+    is a per-member unreadable row. Red before the fix: the kind
+    normalisation relabelled it "idea" (its kind_raw is None), so two such
+    members merged into one row with count 2 and read as a proposal."""
+    root, run = wave_run
+    for tid in ("p1-a1", "zz-land"):
+        (root / run / tid / "scratch" / "proposals.json").write_text(
+            json.dumps({"context": []}))
+    code = cli.main(["swarm", "wave", "proposals", run, "--json"])
+    assert code == 0
+    rep = json.loads(capsys.readouterr().out)
+    bad = [r for r in rep["proposals"] if "not a list" in r["what"]]
+    assert len(bad) == 2, bad
+    assert {b["kind"] for b in bad} == {"unreadable"}, bad
+    assert {b["id"] for b in bad} == {"p1-a1", "zz-land"}, bad
+    assert not any("count" in b for b in bad), bad
+
+
 # -- point C: the pipeline health per run -----------------------------------
 
 def test_health_counts_started_briefs_files_and_missing_scratch(wave_run, capsys):
@@ -451,6 +471,20 @@ def test_a_member_text_cannot_smuggle_a_terminal_escape(wave_run, capsys):
     row = [r for r in rep["proposals"] if r["what"].startswith("before")]
     assert len(row) == 1, rep["proposals"]
     text = row[0]["what"]
+    for ch, name in [("\x1b", "ESC"), ("\x07", "BEL"), ("\r", "CR"),
+                     ("\n", "LF"), ("\x9b", "C1-CSI")]:
+        assert ch not in text, f"{name} survived into the report: {text!r}"
+    # A bidi override or a zero-width character reorders or hides what the
+    # operator reads: the report carries none of them either.
+    evil = [{"kind": "defect", "file": "d/x.py", "line": 2,
+             "what": "bidi \u202eevil\u2066 zw\u200bsp"}]
+    (root / run / "p1-a1" / "scratch" / "proposals.json").write_text(json.dumps(evil))
+    assert cli.main(["swarm", "wave", "proposals", run, "--json"]) == 0
+    rep2 = json.loads(capsys.readouterr().out)
+    row2 = [r for r in rep2["proposals"] if r["what"].startswith("bidi")]
+    assert len(row2) == 1, rep2["proposals"]
+    for ch in ("\u202e", "\u2066", "\u200b"):
+        assert ch not in row2[0]["what"], (hex(ord(ch)), row2[0]["what"])
     for ch, name in [("\x1b", "ESC"), ("\x07", "BEL"), ("\r", "CR"),
                      ("\n", "LF"), ("\x9b", "C1-CSI")]:
         assert ch not in text, f"{name} survived into the report: {text!r}"

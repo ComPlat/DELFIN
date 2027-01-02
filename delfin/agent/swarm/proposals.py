@@ -29,11 +29,11 @@ members started, briefs that carried the PROPOSALS duty (rule P of
 from __future__ import annotations
 
 import json
-import re
 import sys
 import time
 
 from . import member_files, wave
+from ..service.protocol import clean_line
 
 #: The kinds a proposal may carry. A kind outside this set is kept as
 #: "idea" with the original in ``kind_raw`` -- never dropped.
@@ -60,10 +60,11 @@ def _clean(text) -> str:
     whitespace squeezed, capped. The report reaches a terminal, so control
     characters never pass through -- C0, DEL and C1 (ESC, BEL, CR, LF, the
     CSI/OSC introducers) all become plain spaces, so a member cannot forge a
-    line or smuggle a clipboard escape into the operator's terminal (the
-    same shape protocol.py's terminal guard uses)."""
-    t = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(text or ""))
-    return re.sub(r"\s+", " ", t)[:_TEXT].strip()
+    line or smuggle a clipboard escape into the operator's terminal. Format
+    characters (bidi overrides, zero-width spaces) go too: they reorder or
+    hide what the operator reads. This is the terminal protocol's own
+    one-line cleaner (``service.protocol.clean_line``), not a second rule."""
+    return clean_line(text, _TEXT).strip()
 
 
 def _line(value):
@@ -94,7 +95,7 @@ def _rows_of(doc, member: str) -> list[dict]:
         if not isinstance(item, dict):
             continue
         row = {"run": member["run"], "id": member["id"], "model": member["model"],
-               "kind": str(item.get("kind") or ""), "kind_raw": item.get("kind"),
+               "kind": "", "kind_raw": item.get("kind"),
                "file": _clean(item.get("file")), "line": _line(item.get("line")),
                "what": _clean(item.get("what")), "evidence": _clean(item.get("evidence")),
                "why": _clean(item.get("why"))}
@@ -149,6 +150,11 @@ def _member_rows(run: str, tid: str, a: dict) -> list[dict]:
                  "evidence": FILE, "why": ""}]
     rows = _rows_of(doc, member)
     for row in rows:
+        if row["kind"] == "unreadable":
+            # _rows_of's malformed-document row is a per-member outcome,
+            # not a proposal of unknown kind: relabelled "idea" it would
+            # merge with another member's and hide one of them.
+            continue
         raw = row.get("kind_raw")
         row["kind"] = raw if raw in KINDS else "idea"
         if raw not in KINDS and raw is not None:
