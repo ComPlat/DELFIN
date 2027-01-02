@@ -113,6 +113,53 @@ permissions:
   contents: read
 
 jobs:
+  reuse:
+    # A push to main that only lands a green batch/* pull request: is its
+    # tree byte-identical to the tree that pull request's run tested with
+    # the full suite and every side job? Then the test matrix is not run a
+    # second time on it. .github/ci/main_reuse.py reads the facts from the
+    # API (the pull request merged as this commit, its newest ci.yml run,
+    # every job of it, the commit the run checked out, both trees) and
+    # writes them to the step summary; anything it cannot establish, any
+    # error included, is `full=true`. Measured 2026-12-29 to 2027-01-01:
+    # 13 of 14 pushes to main re-ran about 230 job-minutes on exactly such
+    # a tree. Only on a push to main: a schedule, a dispatch and every
+    # other event skip this job, its output is empty, and everything runs.
+    #
+    # The jobs below read `needs.reuse.outputs.full != 'false'`: only an
+    # explicit "false" from a finished decision skips, never a missing
+    # answer. The shards are skipped as jobs (no runner); the required
+    # checks (`tests (py3.11)` and the side jobs) still start and pass
+    # with a step naming the run they reuse, so they report success.
+    name: main push reuses the batch run
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The batch run, its jobs and the aggregate's log.
+      actions: read
+      pull-requests: read
+    outputs:
+      full: ${{ steps.decide.outputs.full }}
+      evidence: ${{ steps.decide.outputs.evidence }}
+    steps:
+      - name: Checkout the decision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            /.github/ci/main_reuse.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Full matrix, or the batch run's result
+        id: decide
+        # The script always exits 0 and writes its answer last; if it
+        # cannot run at all, the answer is the full matrix.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ci/main_reuse.py decide || echo "full=true" >> "$GITHUB_OUTPUT"
+
   test-shard:
     # The fast suite, split by test file over seven runners. In one job it
     # ran 27-34 min on 2026-10-13 and 47.7 min of tests on 2026-10-15
@@ -157,15 +204,20 @@ jobs:
     # every push to main, every merge-queue group, the nightly and a
     # dispatch run the full suite exactly as before -- the step below runs
     # only on pull_request, and `tests (py3.11)` refuses a selection on
-    # any other event. A batch pull request (head branch batch/*, built by
+    # any other event. (A push to main whose tree a green batch run below
+    # already tested with the full suite does not run it twice: `reuse`.) A batch pull request (head branch batch/*, built by
     # the merge train out of several ready pull requests and merged on its
     # own CI) runs the full suite too: its run is the only test of the
     # combination before it reaches main, so it is judged like a push to
     # main -- no selection step, and `tests (py3.11)` is given an event
     # name other than pull_request, so a selection there fails.
     name: tests (py3.11, shard ${{ matrix.shard }} of ${{ strategy.job-total }})
-    # Not on a draft (see the pull_request trigger above).
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    # Not on a draft (see the pull_request trigger above), and not on a push
+    # to main whose tree a green batch run already tested (`reuse`).
+    # !cancelled(): `reuse` is skipped on every other event, and a skipped
+    # need would otherwise skip the shards.
+    needs: reuse
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.reuse.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     # A shard is a seventh of the suite (about 15.5 min of tests on
     # 2026-12-15, 18 with collection); 30 leaves room for a runner 1.3x
@@ -359,7 +411,7 @@ jobs:
     # selection with its count against the collected suite, or the full
     # suite. On every other event a selection is a failure.
     name: tests (py3.11)
-    needs: test-shard
+    needs: [test-shard, reuse]
     # Also on a draft, on purpose: there the shards are skipped, so this
     # check fails ("shards: skipped") and a draft never shows the gate as
     # passed. A skipped required check would count as passed.
@@ -368,14 +420,25 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Every shard succeeded
+        # Or, on a push to main, `reuse` found that a green batch run
+        # tested this exact tree with the full suite (its evidence is in
+        # that job's summary), and the shards did not run.
         env:
           SHARDS_RESULT: ${{ needs.test-shard.result }}
+          REUSE_RESULT: ${{ needs.reuse.result }}
+          FULL: ${{ needs.reuse.outputs.full }}
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
         run: |
           echo "shards: $SHARDS_RESULT"
+          if [ "$FULL" = false ] && [ "$REUSE_RESULT" = success ] && [ "$SHARDS_RESULT" = skipped ]; then
+            echo "$EVIDENCE"
+            echo "The full suite ran on this tree in the batch run above; not run again." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           [ "$SHARDS_RESULT" = success ]
 
       - name: Checkout the check
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.reuse.outputs.full != 'false' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # pr_hygiene reads the placeholder home names from output_guard.
@@ -393,13 +456,13 @@ jobs:
         # Part of the required check, so it holds for every pull request.
         # The description reaches the script through the environment only:
         # it is anyone's text, never a part of a command line.
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.reuse.outputs.full != 'false' }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 .github/ci/pr_hygiene.py --range "HEAD^1..HEAD^2"
 
       - name: Fetch the shard reports
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.reuse.outputs.full != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: tests-shard-*
@@ -407,7 +470,7 @@ jobs:
 
       - name: The shards ran every collected test exactly once
         # Also when a shard failed, for the summary of what each one ran.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.reuse.outputs.full != 'false' }}
         env:
           SHA: ${{ github.sha }}
           # A batch pull request is judged as a push to main: a selection
@@ -465,36 +528,49 @@ jobs:
     # Gate-only: on a pull request it runs for a batch/* head, and for a
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
-    needs: side-jobs
+    needs: [side-jobs, reuse]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.container != 'false') }}
     name: container isolation (docker, podman)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Reuse the batch run's result
+        # A push to main whose tree a green batch run tested, this
+        # job included (`reuse`): the check reports success, nothing runs.
+        if: ${{ needs.reuse.outputs.full == 'false' }}
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "$EVIDENCE"
+
       - name: Checkout
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python 3.11
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Install the package without its chemistry stack
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install --no-deps -e .
           pip install -c .github/ci/constraints-ci.txt pytest pytest-timeout
 
       - name: Pull the default image for both runtimes
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         run: |
           # container_exec.DEFAULT_OCI_IMAGE, by digest
           docker pull docker.io/library/python@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce
           podman pull docker.io/library/python@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce
 
       - name: Container isolation tests
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         env:
           DELFIN_CONTAINER_REAL: docker,podman
         run: >
@@ -510,24 +586,35 @@ jobs:
     # Gate-only: on a pull request it runs for a batch/* head, and for a
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
-    needs: side-jobs
+    needs: [side-jobs, reuse]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.opi != 'false') }}
     name: OPI tests (py3.12, delfin[orca])
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Reuse the batch run's result
+        # A push to main whose tree a green batch run tested, this
+        # job included (`reuse`): the check reports success, nothing runs.
+        if: ${{ needs.reuse.outputs.full == 'false' }}
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "$EVIDENCE"
+
       - name: Checkout
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python 3.12
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Install the package with the orca extra
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install -c .github/ci/constraints-ci.txt pytest pytest-timeout
@@ -537,11 +624,13 @@ jobs:
           pip install -e ".[orca,chem]"
 
       - name: OPI-dependent tests
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         env:
           DELFIN_OPI_REQUIRED: "1"
         run: >
           pytest -q -p no:cacheprovider -rs --timeout=600 --timeout-method=signal
           tests/test_opi_*.py tests/test_orca_knowledge*.py
+          tests/test_relativity_inputs_match_the_golden_bytes.py
 
   toolchains:
     # The generalist benchmark's Node/TypeScript, Rust and Go tasks,
@@ -554,30 +643,42 @@ jobs:
     # Gate-only: on a pull request it runs for a batch/* head, and for a
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
-    needs: side-jobs
+    needs: [side-jobs, reuse]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.toolchains != 'false') }}
     name: generalist toolchains (node, cargo, go)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Reuse the batch run's result
+        # A push to main whose tree a green batch run tested, this
+        # job included (`reuse`): the check reports success, nothing runs.
+        if: ${{ needs.reuse.outputs.full == 'false' }}
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "$EVIDENCE"
+
       - name: Checkout
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python 3.11
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Install the package without its chemistry stack
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip
           pip install --no-deps -e .
           pip install -c .github/ci/constraints-ci.txt pytest pytest-timeout pyyaml
 
       - name: Install node, rust and go from conda-forge
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         # micromamba 2.9.0-0, the release binary checked against its
         # SHA-256 before it runs. The digest is the one GitHub records for
         # the asset, the one in the release's micromamba-linux-64.sha256,
@@ -600,6 +701,7 @@ jobs:
           "$RUNNER_TEMP/tc/bin/go" version
 
       - name: Generalist tasks against scripted solutions
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         env:
           DELFIN_TOOLCHAIN_REQUIRED: "1"
           GOTOOLCHAIN: local
@@ -613,7 +715,7 @@ jobs:
     # Gate-only: on a pull request it runs for a batch/* head, and for a
     # member pull request whose change reaches it (side-jobs, see the tier
     # comment); push, merge queue, nightly and dispatch run it.
-    needs: side-jobs
+    needs: [side-jobs, reuse]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) || needs.side-jobs.result != 'success' || needs.side-jobs.outputs.reference-env != 'false') }}
     name: reference environment (py3.12, numpy 2.2)
     # Pinned: ubuntu-latest became Ubuntu 26.04, which has no CPython
@@ -636,18 +738,29 @@ jobs:
     # fast MANTA and user-SMILES contracts. Measured 2026-09-28 on a
     # workstation: about five minutes of tests, all passing.
     steps:
+      - name: Reuse the batch run's result
+        # A push to main whose tree a green batch run tested, this
+        # job included (`reuse`): the check reports success, nothing runs.
+        if: ${{ needs.reuse.outputs.full == 'false' }}
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "$EVIDENCE"
+
       - name: Checkout
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python 3.12.11
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12.11"
           cache: pip
 
       - name: Install package in the reference environment
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         # [pymol] is requested here although it is an optional extra: the
         # lock pins pymol-open-source 3.2.0a0 and this job is what keeps
         # every pin of the lock resolving. The runner's glibc (2.39) can
@@ -659,6 +772,7 @@ jobs:
           python -c "import numpy, rdkit, scipy, openbabel, pymol; print('numpy', numpy.__version__, '| rdkit', rdkit.__version__, '| scipy', scipy.__version__)"
 
       - name: MANTA parity, formula and isomer tests (slow cases included)
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         run: >
           python -m pytest -q -m "slow or not slow" --timeout=900 --timeout-method=signal
           tests/test_cli_dashboard_parity.py
@@ -667,6 +781,7 @@ jobs:
           tests/test_an_isomer_is_the_molecule_that_was_asked_for.py
 
       - name: MANTA and user-SMILES contracts (fast cases)
+        if: ${{ needs.reuse.outputs.full != 'false' }}
         run: >
           python -m pytest -q -m "not slow" --timeout=300 --timeout-method=signal
           tests/test_user_smiles_suite.py

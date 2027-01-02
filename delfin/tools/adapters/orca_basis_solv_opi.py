@@ -244,12 +244,22 @@ class OrcaBasisSolvOpiAdapter(StepAdapter):
             result.ok = False
             result.meaningful = False
             result.error = result.error or "ORCA subprocess reported failure"
+        # What contract().produces declares is what a converged run hands on
+        # (orca_sp_opi.py's rule): the .gbw, the structured .property.json and
+        # the run log.  The shared chain collector fills every declared port
+        # whose file the run left and reports the missing ones, never silently
+        # absent.
+        base_name = Path(inp_path).stem
+        from delfin.tools.opi_chain import collect_declared_artifacts
+        artifacts, missing = collect_declared_artifacts(
+            work_dir, base_name, self.produces)
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if result.ok else StepStatus.FAILED,
             work_dir,
             start,
             output_file=result.output_file,
+            artifacts=artifacts,
             data={
                 "meaningful": result.meaningful,
                 "energy_Eh": result.energy_Eh,
@@ -258,6 +268,7 @@ class OrcaBasisSolvOpiAdapter(StepAdapter):
                 "warnings": list(warnings),
                 "suggestions": suggestions,
                 "failure_lines": list(result.failure_lines),
+                "missing_artifacts": missing,
             },
             error=result.error,
             error_kind=(ErrorKind.NONE if result.ok

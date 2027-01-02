@@ -42,6 +42,10 @@ PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/turn_outcome.py",
     "delfin/agent/api_client.py",
     "delfin/agent/scrub.py",
+    # The secret detection the land gate and the scrub use.
+    "delfin/agent/output_guard.py",
+    "delfin/agent/secret_shapes.py",
+    "delfin/agent/secret_fold.py",
     "delfin/agent/watcher_floor.py",
     "delfin/agent/shell_sandbox.py",
     # The bash IO2 gate verdict, moved out of api_client.py.

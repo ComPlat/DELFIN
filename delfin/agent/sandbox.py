@@ -100,6 +100,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+from delfin.common.paths import is_within, is_within_or_unknown
 
 
 # ---------------------------------------------------------------------------
@@ -191,9 +192,8 @@ def _is_tree_walk_root(resolved: Path) -> bool:
     """
     if str(resolved) == os.sep:
         return True
-    try:
-        home = Path.home().resolve()
-        if resolved == home or resolved in home.parents:
+    try:  # refusing: a root whose place cannot be told may hold HOME
+        if is_within_or_unknown(Path.home(), resolved):
             return True
     except Exception:
         pass
@@ -246,6 +246,8 @@ def _check_tree_walk(toks: list[str], cwd=None) -> tuple[bool, str]:
             if not path.is_absolute() and cwd is not None:
                 path = Path(cwd) / path       # where the COMMAND runs
             resolved = path.resolve()
+        except RuntimeError:  # a loop up to 3.12: the root check decides
+            resolved = path
         except Exception:
             continue
         if _is_tree_walk_root(resolved):
@@ -363,11 +365,8 @@ def _in_workspace(path: str, workspace: Optional[str]) -> bool:
     if not workspace or "/" not in path:
         return False
     try:
-        root = Path(os.path.realpath(workspace))
-        p = Path(os.path.expanduser(path))
-        if not p.is_absolute():
-            p = root / p
-        return Path(os.path.realpath(p.parent)).is_relative_to(root)
+        p = Path(workspace, os.path.expanduser(path))  # relative: in it
+        return is_within(p.parent, workspace)
     except Exception:
         return False
 

@@ -836,9 +836,10 @@ measure" is not "this candidate is bad".
 
 Because it is registered like any other oracle, the run wraps it in
 `BudgetedOracle` and it inherits the budget and the cache unchanged; a
-repeated candidate costs no measurement. What it does **not** do: search
-conformers. One embedded conformer is enough for the foundation, and a
-contributed oracle deciding otherwise is that oracle's decision.
+repeated candidate costs no measurement. Conformers: one by default, the
+measurement every number in this document was made with, and several on
+request (`--conformers`, see "Conformers — how much of beta is the geometry?"
+below), which is one oracle call either way.
 
 The xTB launch behind `delfin-agent chemdarwin oracle` goes through
 `calc_policy.judge_command` first, like any other calculation the agent
@@ -897,8 +898,10 @@ pin the product's default run returned a hyperpolarisability that changed
 from call to call, and nothing said so. A beta that cannot be reproduced
 cannot be an oracle, which is how this was found.
 
-**Not built here:** a conformer search, a solvent model, vibrational
-contributions, and a wall-clock bound — the workflow takes no timeout
+**Not built here:** a thermal average over conformers (the ensemble measures
+them and the record states their spread; weighting them needs each
+conformer's energy from this same chain, which the seam does not return), a
+solvent model, vibrational contributions, and a wall-clock bound — the workflow takes no timeout
 argument, so the command line's wall limit is passed only to an oracle whose
 signature declares it (`_accepts_keyword` in `delfin/chemdarwin/run.py`).
 All four move a measured beta, and a foundation that claimed them without
@@ -958,14 +961,330 @@ reviewed. A run that names none measures exactly what it measured before.
 What this does NOT do: it does not repair the geometry side. Every number
 here is one embedded conformer, and a cis bridge is the case a single
 conformer handles worst. The guard refuses the molecule whose electronic
-structure is out of range; a conformer search is the separate piece of work,
-and until it exists a flexible product's number carries the spread this
-document quotes beside it. Nor does it repair the restart behaviour of the
+structure is out of range; the conformer ensemble is the separate piece of
+work and is measured in its own section below — and the two are refused
+together on purpose, because a guard that judged one geometry while the
+score came from another would be reporting a verdict about a calculation it
+did not look at. Nor does it repair the restart behaviour of the
 binaries: a guarded run repeated into the SAME work directory can record a
 gap in `passed_at` that differs in its last digits from the first run's,
 because xTB reads the restart file it left there. That predates the guard
 and is why each structure gets its own directory; a fresh work directory
 reproduces to every digit.
+
+## Mined pairs — the transformations a series already made
+
+`ruleset:<path>` offers what the literature wrote down. `mmp:<path>` offers
+what a SET OF MOLECULES did: matched molecular pair analysis (Hussain and
+Rea, *J. Chem. Inf. Model.* **50**, 339 (2010); the indexing and the size
+discipline follow mmpdb, Dalke, Hert and Kramer, *J. Chem. Inf. Model.*
+**58**, 902 (2018)) over the user's own series, which is where the
+replacements nobody published live. The algorithm is theirs, the
+implementation is this package's own over RDKit's `rdMMPA` fragmenter, and
+no new dependency enters for it.
+
+```
+delfin chemdarwin space --seed "CN(C)c1ccc(/C=C/c2ccc([N+](=O)[O-])cc2)cc1" \
+    --source "mmp:/home/me/series/our-chromophores.smi" \
+    --depth 2 --max-molecules 400 --rng-seed 7 --out spaces/mined
+```
+
+The input is a file of SMILES, one per line, with `#` comments — the
+separator being a SPACE and a hash, because a bare `#` is a triple bond and
+splitting on it truncated every nitrile in the first file this read
+(measured on the isostere campaign's own output). The file is read and
+mined ONCE, at selection time: an unreadable line is refused with its
+1-based number before the build touches a seed, and the sha256 in the
+record is of the bytes the transformations were mined from.
+
+Four steps, and the fourth is the one that matters: cut every molecule at
+each single acyclic bond; call the larger half the context and the smaller
+the variable part; index the variable parts by context; and count in how
+many DISTINCT contexts each ordered pair of variable parts was seen — its
+**support**.
+
+### Measured: the support floor is the difference between a space and a pile
+
+Mined from the 27 molecules the isostere campaign produced:
+
+| support floor | transformations offered |
+| --- | --- |
+| 1 | 102 |
+| 2 (the default) | 26 |
+| 3 | 6 |
+| 5 | 4 |
+
+A transformation seen in ONE context is an observation about one molecule.
+The 76 that the default floor removes are exactly that, and they are the
+junk this package exists not to generate. The floor is in the record, so a
+space built at a different one is a different space and says so.
+
+What the mined table then recovers, applied back to the seed it came from:
+the donor ladder (pyrrolidino, morpholino, diphenylamino, carbazol-9-yl)
+and the nitro → formyl acceptor step — **the curated rules, found in the
+data instead of written down**, with the support beside each one (the
+acceptor step at 10 contexts, the donor steps at 2).
+
+### Measured: it travels, and it only travels so far
+
+The table mined from a dimethylamino-stilbene series applied to molecules
+OUTSIDE that series:
+
+| target | products |
+| --- | --- |
+| thiophene-bridged chromophore | 5, all new |
+| 4-nitroaniline | 1 (nitro → formyl) |
+| a carbazolyl-benzonitrile TADF emitter | 0 |
+
+The first row is the point of mining: the donor ladder transplanted onto a
+bridge the series never contained. The third row is its limit, and it is
+the honest reason to mine the user's OWN series — a table mined from one
+family does not reach another family, because the contexts it learned do
+not occur there. Nothing about that is a failure of the method; it is what
+a matched pair is.
+
+One bound is worth naming because its default is a trap: RDKit's fragmenter
+takes a limit on how many bonds it will consider and answers NOTHING for a
+molecule that exceeds it — not "the cuts up to the limit", no cuts at all —
+and that limit defaults to 20, which a C21 chain already passes. Measured
+before it was set explicitly: a series of C21/C22 alcohols and amines mined
+to zero transformations while every variable part was a single atom. The
+limit here is 100 and explicit, and a molecule that still reaches no cut is
+counted in the record rather than dropped quietly — contributing nothing is
+not the same as never being read.
+
+**Not built here:** multi-cut pairs (mmpdb indexes two and three cuts,
+which need the context to carry several attachment points), property deltas
+(this package measures the property itself, so a mined delta would be a
+second answer to the question the oracle answers), and any database format —
+the input is a file of SMILES, because that is what a user has.
+## Conformers — how much of beta is the geometry?
+
+Every beta in this document above this line was measured on ONE embedded
+conformer, and every table said so. `--conformers N` measures several and
+says, in the record, how far apart they were:
+
+```
+delfin chemdarwin run --oracle beta_hrs --budget 40 \
+    --conformers 8 --conformer-combine max --conformer-rms 0.5 \
+    --seed 7 --out runs/beta-ensemble
+```
+
+The ensemble is deterministic — ETKDGv3 at the package's fixed seed on the
+CANONICAL SMILES, heavy-atom RMSD pruning, force-field ordering so that the
+first conformer of a run is its relaxed, lowest-energy member. The ordering
+does **not** make an ensemble of two a prefix of an ensemble of eight:
+asking for more conformers samples more of the surface and a lower member
+found there takes first place, so two sizes are two samples (measured on
+pentane and on the dibutylamino chromophore: a different first geometry at
+two and at eight). Each conformer gets its own directory, for the reason
+each structure does — xtb reads the restart file it finds where it runs —
+and the evidence exporter copies all of them as that cell's
+`conformer_outcomes`.
+
+It is ONE oracle call per molecule: the budget counts molecules, not
+programs, so `--budget 40` means the same thing at one conformer and at
+twelve. An ensemble stopped partway — the calculation policy refusing a
+launch, or the seam skipping one, after earlier conformers answered — is
+scored on the conformers that answered, and the record says which one
+stopped it and why. The programs that ran did run; throwing their numbers
+away charged the budget nothing and let the next call run them again.
+
+### Measured: what the ensemble costs and what it changes
+
+The protocol for every number in this section: twelve conformers requested
+(`--conformers 12`) on the canonical SMILES, RDKit 2026.03.5, beta_HRS in
+1e-30 esu over the same xtb → xtb4stda → std2 chain as every other number
+in this document, four cores. The requested count and the threshold are
+both part of the protocol: a different request samples a different set, and
+the canonical form is what a run embeds, so a table measured on the input
+string is not the table a run reproduces.
+
+How many conformers a molecule HAS is then a property of the molecule, not
+a setting:
+
+| molecule | 0.5 Å | 0.25 Å | 0.1 Å |
+| --- | --- | --- | --- |
+| DANS (the seed) | 1 | 1 | 1 |
+| thiobarbituric acceptor | 2 | 4 | 5 |
+| diphenylamino donor | 5 | 7 | 7 |
+| dibutylamino donor | 10 | 12 | 12 |
+| hexyloxy nitrostilbene | 12 | 12 | 12 |
+
+And what the ensemble measures at the default threshold (0.5 Å):
+
+| molecule | conformers | lowest | highest | spread | cost |
+| --- | --- | --- | --- | --- | --- |
+| DANS (the seed) | 1 | 231.33 | 231.33 | 0.0 % | 1.8 s |
+| thiobarbituric acceptor | 2 | 625.67 | 629.26 | 0.6 % | 8.4 s |
+| diphenylamino donor | 5 | 309.73 | 315.83 | 1.9 % | 17.7 s |
+| dibutylamino donor | 10 | 236.55 | 261.35 | 9.5 % | 34.6 s |
+| hexyloxy nitrostilbene | 12 | 78.78 | 81.79 | 3.7 % | 25.9 s |
+
+At 0.1 Å the finer sample moves the extremes by about a per cent and the
+conclusions not at all: the thiobarbituric acceptor keeps five conformers
+over 625.67-633.06 (1.2 %), the dibutylamino donor twelve over
+236.55-261.77 (9.6 %), and the other three rows are unchanged.
+
+Four things this says, and the fourth is the one that matters:
+
+1. **The seed is rigid.** DANS keeps a single conformer out of twelve
+   embeddings at every threshold tried. The single-conformer numbers in the
+   tables above are not an approximation for it — there is nothing else to
+   average.
+2. **A conjugated change moves beta by a factor; a conformer moves it by
+   per cent.** The isostere ladder spans 63 to 622 — a factor of ten —
+   while the widest ensemble here spans 9.5 %. So the published rankings in
+   this document survive their own caveat, which is a measurement, not a
+   hope, and is what the caveat was there to find out.
+3. **Flexibility lives in the saturated chains, not in the chromophore.**
+   The two widest spreads belong to the two molecules with alkyl chains
+   (9.5 % and 3.7 %); the rigid acceptor and the aryl donor stay inside
+   2 %, and the seed has no spread at all.
+4. **Two chain-bearing molecules within about ten per cent of each other
+   are not told apart by one conformer each.** That is the rule this
+   measurement buys, and it is the reason to spend the ensemble: a
+   difference wider than the spread of the molecules being compared is a
+   difference between molecules, and one inside it is a difference between
+   geometries until an ensemble says otherwise. For rigid chromophores the
+   same rule costs nothing — their spread is under 2 %.
+
+The geometry source itself moves the number less than the conformers do. The
+ensemble path embeds with ETKDGv3 and relaxes with MMFF, the single-conformer
+path embeds once and relaxes nothing: DANS measures 231.33 on the first and
+230.90 on the second, a difference of 0.19 % — smaller than every ensemble
+spread in the table.
+
+### What it is not
+
+**Not a thermal average.** Weighting conformers by a Boltzmann factor needs
+each conformer's energy from the method that measures the property, and the
+seam returns the property alone. `--conformer-combine` therefore offers
+`max`, `mean`, `median` and `min` — each a statement a reader can check
+against the per-conformer numbers in the record — and refuses `boltzmann` by
+name rather than quietly serving a mean. The force-field energies that ORDER
+the conformers are not used to weight them, for the same reason: MMFF is not
+the method the property is measured with.
+
+**Not a torsion search.** Pruning is by heavy-atom RMSD, which separates a
+folded chain from an extended one and barely separates two twists of the
+same aryl–aryl junction. For the twist itself the map already has an axis
+(`backbone_twist`, below) measured over 64 conformers.
+
+**Not combinable with `--gap-floor` yet, and refused rather than
+mismatched.** The guard judges a molecule by one geometry while the ensemble
+measures several, so a molecule whose best conformer is the artefact and
+whose others are sound would be judged on a geometry its score was not taken
+from. Guarding each conformer — dropping the ones the guard refuses and
+keeping the rest — is the next piece of work; until it exists, asking for
+both is a `ValueError` that says why.
+
+## Selection — survival of the highest, and what that costs
+
+"Survival of the highest beta" is one rule among several, and for most of
+this package's life it was the only one: a tournament, best of three. The
+run now names its selector, and three more are shipped — because a rule that
+only ever keeps the highest walks into one family and reports the best
+member of it, and nothing in the record said whether that had happened.
+
+| `--selector` | what decides | what it is for |
+| --- | --- | --- |
+| `tournament` | the best of k drawn at random (default) | selection pressure, explicit and readable in the record |
+| `novelty` | distance to what the run has already seen | the control arm: the property plays no part at all |
+| `quality+novelty` | a weighted sum of both, each normalised in the generation | the campaign setting: the property decides, but the fourth variation on the incumbent no longer outranks a different answer |
+| `maxmin` | the best candidate, then the picks furthest from those already made | a parent set chosen for spread, inside a window of good candidates |
+
+The last one is fully determined by the molecules: RDKit's picker uses its
+seed for the first pick, and this selector names that pick itself (the best
+by score), so two runs differing only in the RNG seed get the same parent
+set out of the same population. The run still differs by seed -- breeding
+draws from the same RNG -- but not here.
+
+`--novelty-weight` (0..1, default 0.3) is how much novelty counts in the
+third; `--novelty-neighbours` (default 5) is how many nearest neighbours the
+novelty metric averages over. **Both** axes are scaled inside the generation
+before they are added: a property in its own units drowns a distance on
+0..1, and -- the quieter direction -- a raw novelty whose spread within one
+generation is narrow (measured: 0.72 to 1.0 on a three-molecule population)
+is itself drowned by the score, so a weight of 0.7 answered the best scorer
+where both-scaled axes answer the novel molecule. The decision record keeps
+the unscaled novelty beside the key, so a reader sees the real distance and
+the number it was ranked by. The measurements behind them live in
+`delfin/chemdarwin/novelty.py`: novelty is the mean Tanimoto distance to the
+k nearest molecules the selector has been shown — the metric of novelty
+search (Lehman and Stanley 2011), with the run's own history as the archive
+— over ECFP4 fingerprints (Morgan radius 2, 2048 bits; Rogers and Hahn
+2010), and the diverse pick is the MaxMin picker (Ashton et al. 2002) RDKit
+ships.
+
+Every run now records how wide it stayed, under `diversity`: the spread of
+everything the oracle was asked about, the spread of the best
+`population_size` of them, and — for the selectors that rank rather than
+draw — the parents the selector picked last, with the number it ranked each
+by. A record that names only the best score cannot tell a search that found
+one good family from one that found three.
+
+### What it measured
+
+Four selectors, two objectives, three RNG seeds each, a budget of 60 real
+oracle calls, population 8, seed molecule 4-dimethylamino-4'-nitrostilbene.
+The number is the mean pairwise distance over everything scored (higher is
+wider):
+
+| selector | QED | penalised logP | distinct scaffolds | best score |
+| --- | --- | --- | --- | --- |
+| `tournament` | 0.287 | 0.292 | 56-57 | the seed |
+| `novelty` | 0.334 | 0.334 | 57 | the seed |
+| `quality+novelty` | 0.332 | 0.296 | 56-57 | the seed |
+| `maxmin` | 0.321 | 0.324 | 58 | the seed |
+
+Two things in that table are worth reading twice.
+
+The novelty arm's two columns are **identical to six decimal places**. That
+is a consequence of the arm reading no score at all -- not even as a
+tie-break, which it did until an external review showed that two candidates
+always tie on novelty and the score was therefore deciding the control arm.
+The agreement of the two columns is what that fix looks like from outside;
+the evidence for it is the code and the test that swaps the scores.
+
+The novelty arm is the widest of the four wherever it was measured, and the
+weighted arm depends on the objective it is weighed against (0.332 on QED,
+0.296 on penalised logP) — a weight is a compromise and behaves like one.
+From a benzene seed the same four arms measured 0.381, 0.408, 0.372 and
+0.372 on penalised logP, with the last three overlapping in range: at this
+budget the difference between the weighted arms and the tournament is not
+something one run can show.
+
+The best score is the seed in every single arm — on both objectives, on all
+three RNG seeds, and from both seed molecules. No child beat its parent: the
+best child scored 0.124 against the seed's 0.481 on QED, and -5.64 against
+-1.83 on penalised logP. So at this budget the objective cannot tell the
+four arms apart at all, and the spread is the only instrument that can.
+
+That is a finding about where the search is limited, and it points away from
+the selection rule: what a run of this size is short of is not pressure but
+proposals worth measuring. It is the argument for the space sources — the
+curated ladders, the mined pairs, the fragment libraries — rather than for a
+cleverer way of choosing among the same offspring. Selection decides where a
+run looks next; it cannot decide what the operators are able to build.
+
+### Two limits of the measurement, stated
+
+The Bemis-Murcko scaffold of a donor-bridge-acceptor chromophore is the bare
+core: 4-dimethylamino-4'-nitrostilbene and 4-diethylamino-4'-cyanostilbene
+both reduce to `C(=C\c1ccccc1)/c1ccccc1`. A scaffold count is blind to
+exactly the substitution that moves the hyperpolarisability, which is why
+the distance is the fine measure here and the count is the coarse one.
+
+The fingerprint does not see double-bond configuration. Two stereoisomers —
+what `stereo:flip` proposes — sit at distance 0 from each other, and the
+minimum pairwise distance in a run that used that source is 0.0 for that
+reason and not because a molecule was scored twice.
+
+**Not built here:** a chemical-space embedding, a scaffold tree, a diversity
+measure over 3D shape, and any selector that changes the population rule.
+Elitism stays a property of the run, so a contributed selector cannot lose
+the incumbent.
 
 ## The map's axes — the chromophore ones too
 
