@@ -15,6 +15,8 @@ import re
 import shlex
 from dataclasses import dataclass
 
+from .shell_launchers import LAUNCHERS, walk as _launcher_walk
+
 
 def _shell_segments(cmd: str) -> list[str]:
     """``cmd`` split at ``;``, ``&``, ``|`` and newlines OUTSIDE quotes.
@@ -65,48 +67,20 @@ _COMMAND_WRAPPERS = frozenset({"sudo", "command", "exec", "env", "nohup",
 
 
 
-#: Commands that run the rest of their argument list as a command, with the
-#: options of each that take a separate value (``patch_targets._unwrap`` and
-#: ``_command_words`` both step over such an option together with its value).
+#: Commands that run the rest of their argument list as a command: the one
+#: launcher table (``shell_launchers.LAUNCHERS``), with how many option
+#: values and operands each puts before the command. Below, for the readers
+#: that step over a launcher's options one word at a time, the options of
+#: each that take a separate value (``patch_targets._unwrap``).
 _WRAPPER_VALUE_OPTS: dict[str, frozenset] = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S",
-                      "--split-string"}),
-    "command": frozenset(),
-    "builtin": frozenset(),
-    "exec": frozenset({"-a"}),
-    "nice": frozenset({"-n", "--adjustment"}),
-    "nohup": frozenset(),
-    "time": frozenset({"-f", "--format", "-o", "--output"}),
-    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
-    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output",
-                         "--error"}),
-    "ionice": frozenset({"-c", "--class", "-n", "--classdata", "-p",
-                         "-P", "-u"}),
-    "chrt": frozenset(),
-    "taskset": frozenset(),
-    "sudo": frozenset({"-u", "--user", "-g", "--group", "-h", "--host",
-                       "-p", "--prompt", "-C", "--close-from", "-r",
-                       "--role", "-t", "--type", "-U", "--other-user",
-                       "-T", "--command-timeout", "-D", "--chdir"}),
-    "doas": frozenset({"-u", "-C"}),
-    # GNU xargs' -i, -e and -l take their value attached or not at all
-    # (``-i{}``): a separate word after them is the command.
-    "xargs": frozenset({"-a", "--arg-file", "-d", "--delimiter", "-E",
-                        "-I", "-L", "-n", "--max-args",
-                        "-P", "--max-procs", "-s", "--max-chars"}),
-}
+    name: frozenset(spec.takes) | spec.body
+    for name, spec in LAUNCHERS.items() if spec.runs_operand}
 
 
-#: Every launcher the head walk steps over: the wrappers above, each
-#: command of :data:`_WRAPPER_VALUE_OPTS` (``ionice -c3 gh ...``, ``chrt``,
-#: ``taskset``, as ``patch_targets`` reads them) and ``setsid``, each of which
-#: execs the rest of its words.
-_HEAD_WRAPPERS = _COMMAND_WRAPPERS | frozenset(_WRAPPER_VALUE_OPTS) | {"setsid"}
-
-#: Launchers with a word of their own before the command, after their
-#: options: taskset's mask or CPU list (``taskset 0x3``, ``taskset -c 0-3``).
-_HEAD_POSITIONALS = {"taskset": 1}
-
+#: Every launcher the head walk steps over (:func:`_past_command_head`):
+#: each command of the launcher table, each of which execs the rest of its
+#: words (``ionice -c3 gh ...``, ``flock /tmp/l git ...``).
+_HEAD_WRAPPERS = _COMMAND_WRAPPERS | frozenset(LAUNCHERS)
 
 _GH_OPTS_WITH_VALUE = frozenset({"--hostname", "--repo", "-R"})
 
@@ -427,37 +401,38 @@ def _past_command_head(words: list, data: bool = False):
     the program as its base name. Every reader of a command's program steps
     over its head here, through :func:`_simple_command`."""
     wrappers: list[str] = []
-    while words:
-        head = words[0]
+    # An index, not a slice per word: a slice made a run of launchers cost
+    # the square of its length.
+    k, n = 0, len(words)
+    while k < n:
+        head = words[k]
         if os.path.basename(head) in _HEAD_WRAPPERS:
-            # The wrapper's options, each with the SEPARATE value it takes
-            # (``env -u FOO``, ``timeout -s KILL``, ``xargs -I {}``):
-            # dropped one word at a time, the value became the program.
+            # The launcher's own words (``env -u FOO``, ``timeout -s KILL
+            # 5``, ``flock -w 5 /tmp/l``), read by the one launcher table:
+            # the word it runs is the program. One that runs no command of
+            # its own (``command -v git``, ``script log``) is the program.
             name = os.path.basename(head)
+            at, _bodies, stopped = _launcher_walk(
+                name, ((j, words[j]) for j in range(k + 1, n)))
+            if at is None and (stopped
+                               or not LAUNCHERS[name].runs_operand):
+                break
             wrappers.append(name)
-            takes = _WRAPPER_VALUE_OPTS.get(name, frozenset())
-            words = words[1:]
-            while words and words[0].startswith("-") and words[0] != "-":
-                opt = words[0]
-                words = words[1:]
-                if opt == "--":
-                    break
-                if opt in takes and words:
-                    words = words[1:]
-            words = words[_HEAD_POSITIONALS.get(name, 0):]
+            k = at if at is not None else n
             continue
         redirect = _REDIRECTION.match(head)
         if redirect:
             # ``>out git ...``: a redirection may come first, and one with
             # no target attached takes the next word.
-            words = words[2 if not redirect.group(2) else 1:]
+            k += 2 if not redirect.group(2) else 1
             continue
         if (head in _RESERVED_HEADS or head.startswith("-")
                 or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head)
                 or re.match(r"^\d+(?:\.\d+)?[smhd]?$", head)):
-            words = words[1:]
+            k += 1
             continue
         break
+    words = words[k:]
     if not words:
         return None
     if data:

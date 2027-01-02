@@ -261,6 +261,8 @@ def _drop_redirections(argv: list[str]) -> tuple[list[str], object]:
 #: options of each that take a separate value: the one table, in
 #: ``shell_words`` (``_WRAPPER_VALUE_OPTS``), that ``_command_words`` reads too.
 _WRAPPERS = _WRAPPER_VALUE_OPTS
+# Where each one's command starts, from the same table (``shell_launchers``).
+from .shell_launchers import walk as _launcher_walk  # noqa: E402
 
 
 def _unwrap(argv: list[str], base: Path,
@@ -270,9 +272,9 @@ def _unwrap(argv: list[str], base: Path,
 
     Returns ``(argv, base, xargs)``: the wrapped command, the directory it
     runs in (``env -C dir``, ``sudo -D dir``), and whether xargs feeds it
-    operands. Assignments land in *env*. A wrapper's first non-option word
-    is the command, except timeout's DURATION and taskset/chrt's leading
-    number, which are skipped."""
+    operands. Assignments land in *env*. Where the command starts -- past
+    timeout's DURATION, flock's lock file, taskset's mask -- is the launcher
+    table's answer (``shell_launchers.walk``)."""
     xargs = False
     while argv:
         word = argv[0]
@@ -308,11 +310,8 @@ def _unwrap(argv: list[str], base: Path,
                     and value:
                 base = Path(_resolve(value, base))
             i += 1
-        if name == "timeout" and i < len(argv):
-            i += 1               # DURATION
-        if name in ("taskset", "chrt") and i < len(argv):
-            i += 1               # mask / priority
-        argv = argv[i:]
+        at, _bodies, _stopped = _launcher_walk(name, enumerate(argv[1:], 1))
+        argv = argv[at:] if at is not None else []
     return argv, base, xargs
 
 
