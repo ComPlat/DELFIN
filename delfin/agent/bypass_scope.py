@@ -50,6 +50,8 @@ from typing import Any, Optional
 
 from delfin.common.paths import is_within
 
+from .git_global_options import git_global_words
+
 BYPASS = "bypassPermissions"
 
 
@@ -332,8 +334,11 @@ def _reader_args_ok(head: str, args: list[str]) -> bool:
         return all(a[:1] in "-+" or a in ("pipefail", "errexit", "nounset",
                                           "xtrace") for a in args)
     if head == "git":
-        while args and args[0] in ("--no-pager", "-P", "--no-optional-locks"):
-            args = args[1:]
+        opts, at = git_global_words(args)
+        if any(o not in ("--no-pager", "-P", "--no-optional-locks")
+               for o, _ in opts):
+            return False
+        args = args[at:]
         # `git archive -9o F` writes F, `git grep -nO./x` runs ./x.
         letter = {"archive": "o", "grep": "O"}.get(args[0] if args else "")
         return bool(args) and args[0] in _GIT_READS and not (letter and any(

@@ -64,6 +64,7 @@ import functools
 import re
 from typing import Iterable, Optional
 
+from .git_global_options import COMMAND_OPTIONS, git_global_words
 from .shell_words import _git_call_at, _is_dynamic_word
 
 # -- git ----------------------------------------------------------------------
@@ -156,40 +157,21 @@ def _split_kv(text: str) -> tuple[str, Optional[str]]:
 
 
 def _global_config(rest: list[str]) -> tuple[str, int]:
-    """(refusal, index of the subcommand) for git's own options in *rest*."""
-    i = 0
-    while i < len(rest):
-        arg = rest[i]
-        if not arg.startswith("-"):
-            return "", i
-        if arg == "-c" and i + 1 < len(rest):
-            why = _config_refusal(*_split_kv(rest[i + 1]))
+    """(refusal, index of the subcommand) for git's own options in *rest*,
+    read by the one reader (:mod:`git_global_options`)."""
+    opts, at = git_global_words(rest)
+    for name, value in opts:
+        if name == "-c" and value is not None:
+            why = _config_refusal(*_split_kv(value))
             if why:
-                return why, i
-            i += 2
-            continue
-        if arg.startswith("-c") and len(arg) > 2 and "=" in arg:
-            why = _config_refusal(*_split_kv(arg[2:]))
-            if why:
-                return why, i
-            i += 1
-            continue
-        if arg == "--config-env" or arg.startswith("--config-env="):
-            spec = (arg.split("=", 1)[1] if "=" in arg
-                    else (rest[i + 1] if i + 1 < len(rest) else ""))
-            key = spec.split("=", 1)[0]
+                return why, at
+        elif name == "--config-env":
+            key = (value or "").split("=", 1)[0]
             if _PROTECTED_KEY_RE.fullmatch(key):
                 return (f"--config-env sets {key} from the environment, "
                         "where the gate cannot read its value."
-                        + _REFLOG_ALTERNATIVE), i
-            i += 1 if "=" in arg else 2
-            continue
-        if arg in ("-C", "--git-dir", "--work-tree", "--namespace",
-                   "--exec-path") and "=" not in arg:
-            i += 2
-            continue
-        i += 1
-    return "", len(rest)
+                        + _REFLOG_ALTERNATIVE), at
+    return "", at
 
 
 def _push_refusal(args: list[str]) -> str:
@@ -459,10 +441,10 @@ def _without_alias(globals_: list[str], sub: str,
     (``HOME=``, ``GIT_CONFIG_GLOBAL=``)."""
     import shlex
     aliases: dict[str, str] = {}
-    for i, a in enumerate(globals_):
-        spec = (globals_[i + 1] if a == "-c" and i + 1 < len(globals_)
-                else a[2:] if a.startswith("-c") and len(a) > 2 else "")
-        key, _, value = spec.partition("=")
+    for name, spec in git_global_words(globals_)[0]:
+        if name != "-c":
+            continue
+        key, _, value = (spec or "").partition("=")
         if key.lower().startswith("alias."):
             aliases[key[len("alias."):].lower()] = value
     member = bool(_this_members_branch())
@@ -481,7 +463,8 @@ def _without_alias(globals_: list[str], sub: str,
         at = _global_config(words)[1]
         if at >= len(words):
             break
-        sub, args = words[at], words[at + 1:] + args
+        sub = COMMAND_OPTIONS.get(words[at], words[at])
+        args = words[at + 1:] + args
     return sub, args
 
 
@@ -573,7 +556,8 @@ def git_history_refusal(command: str) -> str:
             return why
         if at >= len(rest):
             continue
-        sub, args = _without_alias(rest[:at], rest[at], rest[at + 1:])
+        sub, args = _without_alias(
+            rest[:at], COMMAND_OPTIONS.get(rest[at], rest[at]), rest[at + 1:])
         why = _subcommand_refusal(sub, args)
         if why:
             return why

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import safe_git
+from .git_global_options import git_global_words, git_subcommand_at
 from .shell_words import _scan_shlex_words
 
 ENV = "DELFIN_SHARED_CHECKOUT"
@@ -88,21 +89,16 @@ def _moves(words: list[str], cwd: Path) -> Optional[tuple[Path, str]]:
         words = words[1:]
     if not words or os.path.basename(words[0]) != "git":
         return None
-    i, where = 1, cwd
-    while i < len(words) and words[i].startswith("-"):
-        w = words[i]
-        if w == "-C" and i + 1 < len(words):
-            p = Path(os.path.expanduser(words[i + 1]))
+    where = cwd
+    for opt, value in git_global_words(words[1:])[0]:
+        if opt == "-C" and value is not None:
+            p = Path(os.path.expanduser(value))
             where = p if p.is_absolute() else where / p
-            i += 2
-            continue
-        if w in ("-c", "--git-dir", "--work-tree", "--namespace") and i + 1 < len(words):
-            i += 2
-            continue
-        i += 1
-    if i >= len(words):
+    sub, i = git_subcommand_at(words[1:])
+    i += 1
+    if not sub:
         return None
-    sub, rest = words[i], words[i + 1:]
+    rest = words[i + 1:]
     if sub == "switch":
         if any(a in ("-h", "--help") for a in rest):
             return None
