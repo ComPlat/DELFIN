@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 
 from delfin.agent import api_client as A
-from delfin.agent.swarm import launch
+from delfin.agent.swarm import launch, wtlock
 
 #: The shapes that make a second repository inside a member's tree. Each is
 #: refused for a member; the plain ``git status`` beside them is the control
@@ -239,6 +239,12 @@ def test_the_real_cage_still_refuses_a_worktree_and_a_person_keeps_theirs(
     own = tmp_path / "m1"
     subprocess.run(["git", "worktree", "add", "-q", "-b", "wave/w1/m1",
                     str(own)], cwd=repo, env=env, check=True)
+    # Locked as the harness locks a member's worktree (wtlock): the cage
+    # binds the worktree git directory writable only over a lock to hold.
+    wtlock.lock_member_worktree(
+        repo, own, "w1", "m1", lambda cwd, *a: subprocess.run(
+            ["git", *a], cwd=cwd, env=env, check=True, capture_output=True))
+    assert (repo / ".git" / "worktrees" / "m1" / "locked").is_file()
 
     monkeypatch.setenv("DELFIN_SWARM_RUN", "w1")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
