@@ -33,22 +33,23 @@ prints one line per frame (frame index, rank, F, F_met, F_lig, Z, max, n).
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from delfin.weddell.detectors import cod_fine as _cf
 
 try:                                   # the member may not be installed yet: then F cannot judge
     from delfin.weddell.detectors import cod_coord_likelihood as _ccl
 except ImportError:                    # pragma: no cover - depends on the installed detectors
     _ccl = None
 
-CHANNELS = ("ML", "LML", "MDX", "B", "A", "T")
-METAL_CHANNELS = ("ML", "LML", "MDX")
-LIGAND_CHANNELS = ("B", "A", "T")
+CHANNELS = _cf.CHANNELS
+METAL_CHANNELS = _cf.METAL_CHANNELS
+LIGAND_CHANNELS = _cf.LIGAND_CHANNELS
 #: Decimals of F in a sort key, so floating-point noise never makes an order.
-KEY_DECIMALS = 3
+KEY_DECIMALS = _cf.FINE_DECIMALS
 #: A torsion a-b-c-d is left out when the angle a-b-c or b-c-d is above this (degrees).
 LINEAR_DEG = 179.0
 NO_TABLE = "cannot judge: no COD coordinate table"
@@ -58,13 +59,8 @@ NO_MEMBER = "cannot judge: the COD coordinate likelihood member is not installed
 Frame = Tuple[Sequence[str], Any]
 
 
-def _fine_mean(values: Sequence[float]) -> Optional[float]:
-    return math.fsum(values) / len(values) if values else None
-
-
-def _fine_symbol(sym: str) -> str:
-    letters = "".join(ch for ch in str(sym) if ch.isalpha())
-    return letters[:1].upper() + letters[1:].lower()
+_fine_mean = _cf.fine_mean          # one implementation: the product's fine order (detectors/cod_fine)
+_fine_symbol = _cf.fine_symbol
 
 
 def no_table_reason() -> str:
@@ -110,38 +106,17 @@ def fine_score(symbols: Sequence[str], coords: Any, table: Any = None) -> Dict[s
     syms = [_fine_symbol(s) for s in symbols]
     pts = np.asarray(coords, float).reshape(-1, 3)
     rec = _ccl.score_frame_detail(tab, syms, pts)   # the member's stable reading
-    rows, unjudged, ill = rec["rows"], rec["unjudged"], rec["ill_defined"]
-    if not rows:
-        return _fine_cannot(NO_COORDINATE, unjudged, ill)
-    by: Dict[str, List[float]] = {c: [] for c in CHANNELS}
-    for typ, _atoms, _value, s, _level in rows:
-        by[typ].append(float(s))
-    every = [s for c in CHANNELS for s in by[c]]
-    n = len(every)
-    # the worst coordinate; ties are broken by what the coordinate IS, never by atom numbers
-    worst = max(rows, key=lambda r: (r[3], r[0], r[2]))
-    return {
-        "judged": True,
-        "F": _fine_mean(every),
-        "F_met": _fine_mean([s for c in METAL_CHANNELS for s in by[c]]),
-        "F_lig": _fine_mean([s for c in LIGAND_CHANNELS for s in by[c]]),
-        "Z": (math.fsum(every) - n) / math.sqrt(n),
-        "max": {"s": float(worst[3]), "type": worst[0], "atoms": list(worst[1]),
-                "value": float(worst[2])},
-        "n": n,
-        "unjudged": int(unjudged),
-        "ill_defined": ill,
-        "channels": {c: {"n": len(by[c]), "mean": _fine_mean(by[c])} for c in CHANNELS},
-    }
+    summary = _cf.fine_summary(rec)                  # the product's numbers (detectors/cod_fine)
+    if summary is None:
+        return _fine_cannot(NO_COORDINATE, rec["unjudged"], rec["ill_defined"])
+    return summary
 
 
 def fine_key(score: Dict[str, Any]) -> Tuple:
     """The sort key of one fine-order record: judged first, then the lower F."""
     if not score.get("judged"):
-        return (1, 0.0, 0.0, 0.0)
-    met = score["F_met"] if score["F_met"] is not None else score["F"]
-    return (0, round(score["F"], KEY_DECIMALS), round(met, KEY_DECIMALS),
-            round(score["max"]["s"], KEY_DECIMALS))
+        return _cf.UNSCORED_KEY
+    return _cf.key_of(score["F"], score["F_met"], score["max"]["s"])
 
 
 def order_frames_fine(frames: Sequence[Frame], table: Any = None,
