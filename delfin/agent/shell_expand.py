@@ -23,6 +23,8 @@ filesystem.)
 * :func:`deny_views` -- one command as the program receives it (quotes
   removed, ``$'..'`` decoded, adjacent strings joined, a git alias given on
   the line resolved), for the deny tier.
+* :func:`past_the_bound` -- a command the deny tier reads past its nesting
+  bound that still hands a string to a shell or ``eval``: refused.
 """
 
 from __future__ import annotations
@@ -412,3 +414,34 @@ def deny_views(head: str, seg: str = "", *,
         return
     yield from views
     yield from found
+
+
+#: What the deny tier reads for a command past its nesting bound that still
+#: hands a string to a shell or ``eval`` (:func:`past_the_bound`);
+#: ``shell_deny`` refuses it. A NUL cannot stand in a command a shell runs.
+NESTED_PAST_BOUND = "\x00shell nesting past the bound\x00"
+
+
+def past_the_bound(head: str) -> Iterator[str]:
+    """:data:`NESTED_PAST_BOUND` when *head*, one command the deny tier
+    reads past its nesting bound (``api_client._deny_views``, four shells
+    deep), would run a further command line: a ``sh -c`` or ``eval`` body
+    (the tier's own ``_shell_c_bodies`` and ``_eval_body``), or any word that
+    is a shell or ``eval`` once the shell has removed its quotes
+    (``"bash" -c``, ``| sh``). Nothing for any other command.
+
+    Past the bound the tier opens no body, so a body stayed written with
+    the quotes of every layer around it, and a pattern that anchors on a
+    command start (the stash, the shutdown, the keyring read) saw none of
+    it: ``git stash`` under five layers of ``bash -c`` ran while four were
+    refused (measured 2027-01-02 on main 8385e6de4, all four tiers). Such a
+    command is refused instead of read. No honest command nests five
+    shells; ``bash -c`` four deep is still opened and read. A reading that
+    raises is refused as well."""
+    try:
+        from .api_client import _eval_body, _shell_c_bodies
+        if (_shell_c_bodies(head) or _eval_body(head)
+                or any(_opens(os.path.basename(v)) for v in _passed(head)[0])):
+            yield NESTED_PAST_BOUND
+    except Exception:
+        yield NESTED_PAST_BOUND

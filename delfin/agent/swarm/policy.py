@@ -21,22 +21,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from ..shell_deny import BASH_DENY_PATTERNS
+from ..shell_deny import BASH_DENY_PATTERNS, git_options
 
 
 class PolicyError(ValueError):
     """A role policy cannot be built, with the reason in prose."""
 
-
-#: git's own options that carry a value, so the subcommand is not mistaken
-#: for one of their arguments. The long names are written out because the
-#: deny patterns below have to recognise them: an option the pattern does not
-#: know (`-C .`, `-c a=b`) stands between `git` and the subcommand and hid it
-#: from every rule that read the two words as adjacent (measured 2026-12-08,
-#: rework round 3 of #1098: `git -C . clone` was ALLOWED).
-_GIT_VALUE_OPTS = ("git-dir", "work-tree", "namespace", "exec-path",
-                   "config-env", "super-prefix")
-_GIT_VALUE_OPTS_RE = "|".join(_GIT_VALUE_OPTS)
 
 #: A command position: the start of the text, after a separator, or after a
 #: word that runs the next one. A git word that only MENTIONS a command
@@ -63,39 +53,9 @@ _AT_A_CALL = (r"(?:^|[;|&`(]\s*"
 #: same reason: a quote opens a command position just as a parenthesis does.
 _GIT = r"(?:/[^\s;|&`(]*/)?[\"'\\]?git['\"]?"
 
-#: git's own options before the subcommand, one parse per token.
-#:
-#: EVERY branch here is excluded from every other by a lookahead, and the
-#: separation is what makes the group LINEAR. The first cut put the value
-#: options and a generic `--?\w+` flag in one alternation; `-C` matched both,
-#: so `git -C -C -C ...` had exponentially many parses and the gate hung:
-#: measured 2026-12-08 with `scratch/probe_backtracking.py`, 20 option tokens
-#: cost 240 ms and 30 cost more than ten seconds, on a pattern the gate runs
-#: over every view of EVERY command. The product documents the same hazard
-#: for the stash rule (``api_client._DEFAULT_BASH_DENY_PATTERNS``: "a value
-#: never starts with `-`, a flag starts with a word character after its
-#: dashes -- or the group backtracks exponentially"). Measured after the
-#: split: 0.6 ms at 40 repeated tokens.
-#:
-#:   -C/-c VALUE          any next token is the value
-#:   --NAME=VALUE         the long value options, attached form
-#:   --NAME VALUE         the long value options, separate form
-#:   --other              any other long option, never one of the names
-#:   -x                   a short option that is not -C/-c and not `--`
-#:
-#: A VALUE may start with `-`: git takes the next token whatever it is
-#: (`git -C -x status` answers "cannot change to '-x'", and `git --namespace
-#: -x init d` made a repository). Forbidding a leading dash let `git -C -x
-#: clone ...` and `git --git-dir -x update-ref ...` past every rule built on
-#: this group (measured 2026-12-26). The value position stays the only
-#: reading of the token after a value option -- the short and long flag
-#: branches exclude the value options by lookahead -- so each token still
-#: has one parse and the group stays linear.
-_GIT_OPTS = (r"(?:(?:-C|-c)[ \t]+\S+[ \t]+"
-             r"|--(?:" + _GIT_VALUE_OPTS_RE + r")=\S+[ \t]+"
-             r"|--(?:" + _GIT_VALUE_OPTS_RE + r")[ \t]+\S+[ \t]+"
-             r"|--(?!(?:" + _GIT_VALUE_OPTS_RE + r")(?:[=\s\t]))[^\s;|&]+[ \t]+"
-             r"|-(?!-)(?![Cc][ \t])[^\s;|&]+[ \t]+)*")
+#: git's own options before the subcommand, one parse per token
+#: (:func:`shell_deny.git_options`, anchored use: no token end).
+_GIT_OPTS = git_options()
 
 #: A git call at a command position, git's own options read through: the
 #: subcommand follows directly.
