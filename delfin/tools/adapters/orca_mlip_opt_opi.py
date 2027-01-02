@@ -273,10 +273,22 @@ def read_mlip_opt(work_dir: Path | str, *, base_name: str = "extopt") -> dict:
         except OSError:
             out_text = ""
 
-    terminated = "ORCA TERMINATED NORMALLY" in out_text
-    geom_converged = "THE OPTIMIZATION HAS CONVERGED" in out_text
-    # The frequency block ORCA prints after a (Num)Freq run.
-    frequencies = "VIBRATIONAL FREQUENCIES" in out_text
+    # Convergence and termination through the shared reader (delfin.orca_read):
+    # last-occurrence, bounded-tail, case-folded verdicts -- a stale banner
+    # earlier in the output (a restarted run, a quoted line) no longer reads as
+    # the verdict (manual 6.1.1, 4.1.12).  The energy read below stays on
+    # ``read`` for the same reason.
+    terminated = bool(read(work_dir, base_name,
+                           Quantity.TERMINATED_NORMALLY).value)
+    geom_converged = read(work_dir, base_name,
+                          Quantity.GEOMETRY_CONVERGED).value
+    # The frequency block ORCA prints after a (Num)Freq run.  No shared-reader
+    # Quantity answers "did the .out print a VIBRATIONAL FREQUENCIES block"
+    # (see scratch/PR.md NEEDS delfin/orca_read.py), so this stays a marker
+    # check on the bounded tail, not the whole file.
+    from delfin.orca_read import _tail_text
+
+    frequencies = "VIBRATIONAL FREQUENCIES" in _tail_text(out_path)
 
     energy_Eh: Optional[float] = None
     energy_unit = "Eh"
@@ -408,6 +420,18 @@ class OrcaMlipOptOpiAdapter(StepAdapter):
         )
         res = read_mlip_opt(work_dir, base_name=base_name)
         done = bool(ok and res.get("terminated_normally"))
+        if done and not res.get("geometry_converged"):
+            # ORCA manual 4.1.12: "Even if the optimization does not converge,
+            # the ORCA output may still end with ****ORCA TERMINATED
+            # NORMALLY****.  Therefore do not rely on the presence of this
+            # line as an indicator of whether the geometry optimization is
+            # converged!"  This step IS a geometry optimisation, so the
+            # normal-termination line alone is not a success.
+            done = False
+            res["error"] = (
+                "the ORCA run terminated normally but the geometry "
+                "optimization did not converge"
+            )
         if (done and str(run_type).strip().lower() == "opt_freq"
                 and not res.get("frequencies_present")):
             # Asked for frequencies and the output has none: not a success.
@@ -415,12 +439,25 @@ class OrcaMlipOptOpiAdapter(StepAdapter):
             res["error"] = ("frequencies were requested (opt_freq) and the output "
                             "holds no VIBRATIONAL FREQUENCIES block")
 
+        # What contract().produces declares is what a converged run hands on:
+        # the optimised geometry (the .xyz the input's *xyzfile names; ORCA
+        # writes it back on convergence) and the run log.  Nothing is handed
+        # on before convergence.
+        geometry_out: Optional[Path] = None
+        artifacts: dict[str, Path] = {}
+        if done:
+            cand = res.get("geometry")
+            if cand is not None and Path(cand).is_file():
+                geometry_out = Path(cand)
+            artifacts["qc_output"] = out_path
         return self._make_result(
             self.name,
             StepStatus.SUCCESS if done else StepStatus.FAILED,
             work_dir,
             start,
+            geometry=geometry_out,
             output_file=out_path,
+            artifacts=artifacts,
             data={
                 "meaningful": done,
                 "energy_Eh": res.get("energy_Eh"),

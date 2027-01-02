@@ -41,6 +41,8 @@ from pathlib import Path
 from .state_paths import state_root
 from typing import Iterable
 
+from delfin.common.paths import is_within
+
 
 @dataclass
 class Skill:
@@ -265,11 +267,8 @@ def skill_files_in(d: Path, root: Path | None = None) -> list[Path]:
         except (OSError, RuntimeError):
             return []
     for p in _candidates_in_dir(Path(d)):
-        if resolved_root is not None:
-            try:
-                p.resolve().relative_to(resolved_root)
-            except (OSError, RuntimeError, ValueError):
-                continue
+        if resolved_root is not None and not is_within(p, resolved_root):
+            continue
         out.append(p)
     return sorted(out)
 

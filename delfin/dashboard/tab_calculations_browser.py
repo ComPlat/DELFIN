@@ -45,6 +45,9 @@ from delfin.user_settings import (
 from . import calc_listing as _calc_listing
 from . import tab_calculations_browser_alignment as _alignment
 from .calculations_browser import job_status as _job_status
+from .calculations_browser import nmr_input as _nmr_input
+from .calculations_browser.nmr_input import (  # noqa: F401
+    ORCA_CPCM_TOP10_SOLVENTS, build_calc_nmr_input)
 # The process-list snapshot moved with the job status; its old readers
 # (tests/test_the_process_table_is_read_once.py) read it from here.
 from .calculations_browser.job_status import (  # noqa: F401
@@ -93,11 +96,11 @@ from .molecule_viewer import (
     parse_xyz_frames,
     patch_viewer_mouse_controls_js,
     render_fukui_panel,
-    structure_viewer_fullscreen_bootstrap_js,
-    structure_viewer_fullscreen_css,
-    structure_viewer_fullscreen_kind_js,
     viewer_disabled_html,
 )
+from .structure_viewer_fullscreen import (
+    structure_viewer_fullscreen_bootstrap_js, structure_viewer_fullscreen_css,
+    structure_viewer_fullscreen_kind_js)
 
 def _orca_plot_binary():
     """``delfin_docx_report._orca_plot_binary``, imported on first use: the
@@ -105,44 +108,6 @@ def _orca_plot_binary():
     of a second), which the tab's build does not need."""
     from delfin.reporting.delfin_docx_report import _orca_plot_binary as find
     return find()
-
-
-ORCA_CPCM_TOP10_SOLVENTS = (
-    "chloroform",
-    "water",
-    "acetonitrile",
-    "dmso",
-    "dmf",
-    "methanol",
-    "ethanol",
-    "thf",
-    "dichloromethane",
-    "toluene",
-)
-
-
-def build_calc_nmr_input(coord_lines, *, pal: int, maxcore: int, solvent: str) -> str:
-    """Build a standalone ORCA 1H NMR input with CPCM solvation."""
-    solvent_name = str(solvent or "chloroform").strip() or "chloroform"
-    coords_text = "\n".join(f"  {line.strip()}" for line in coord_lines if str(line).strip())
-    return (
-        f"!TPSS PCSSEG-1 AUTOAUX NMR CPCM({solvent_name})\n"
-        f"\n"
-        f"%pal\n"
-        f"  nprocs {pal}\n"
-        f"end\n"
-        f"\n"
-        f"%maxcore {maxcore}\n"
-        f"\n"
-        f"* xyz 0 1\n"
-        f"{coords_text}\n"
-        f"*\n"
-        f"\n"
-        f"%EPRNMR\n"
-        f"   NUCLEI = ALL H {{SHIFT, SSALL}}\n"
-        f"   TAU DOBSON\n"
-        f"END\n"
-    )
 
 
 # Numbers the ids of the 3D stages, and shared by every instance of this tab.
@@ -2016,47 +1981,11 @@ def create_tab(ctx):
         margin='5px 0', width='100%', overflow_x='hidden', gap='6px',
         display='none',
     ))
-    # --- Calc NMR panel widgets ---
-    calc_nmr_pal = widgets.BoundedIntText(
-        value=12, min=1, max=999, description='PAL',
-        layout=widgets.Layout(width='130px', height='26px'),
-    )
-    calc_nmr_maxcore = widgets.BoundedIntText(
-        value=3000, min=100, max=99999, description='MaxCore',
-        layout=widgets.Layout(width='160px', height='26px'),
-    )
-    calc_nmr_time = widgets.Text(
-        value='03:00:00', description='JobTime',
-        layout=widgets.Layout(width='200px', height='26px'),
-    )
-    calc_nmr_solvent = widgets.Dropdown(
-        options=list(ORCA_CPCM_TOP10_SOLVENTS),
-        value='chloroform',
-        description='Solvent',
-        layout=widgets.Layout(width='220px', height='26px'),
-    )
-    calc_nmr_submit_btn = widgets.Button(
-        description='Submit', button_style='primary',
-        layout=widgets.Layout(width='100px', height='26px'),
-    )
-    calc_nmr_status = widgets.HTML(value='')
-    calc_nmr_panel = widgets.VBox([
-        widgets.HTML('<b>Calc NMR</b>'),
-        widgets.HTML(
-            '<span style="color:#555;">Generate ORCA 1H NMR input and submit SLURM job. '
-            'Creates an NMR/ subfolder with the .inp file.</span>'
-        ),
-        widgets.HBox(
-            [calc_nmr_pal, calc_nmr_maxcore, calc_nmr_time, calc_nmr_solvent, calc_nmr_submit_btn],
-            layout=widgets.Layout(
-                width='100%', overflow_x='hidden', gap='8px',
-                flex_flow='row wrap', align_items='center',
-            ),
-        ),
-        calc_nmr_status,
-    ], layout=widgets.Layout(
-        display='none', margin='8px 0 8px 0', width='100%',
-    ))
+    # --- Calc NMR panel widgets (built in calculations_browser.nmr_input) ---
+    _nmr = _nmr_input.build_calc_nmr_panel()
+    calc_nmr_charge, calc_nmr_multiplicity = _nmr.charge, _nmr.multiplicity
+    calc_nmr_submit_btn = _nmr.submit
+    calc_nmr_status, calc_nmr_panel = _nmr.status, _nmr.panel
     # --- Calc CENSO/ANMR panel widgets ---
     calc_censo_nmr_pal = widgets.BoundedIntText(
         value=12, min=1, max=999, description='PAL',
@@ -4099,8 +4028,8 @@ def create_tab(ctx):
         )
 
     def _calc_copy_to_clipboard(text, label='content'):
-        text_payload = json.dumps(text)
-        label_payload = json.dumps(label)
+        text_payload = js_string_literal(text)
+        label_payload = js_string_literal(label)
         _run_js(
             "(function(){"
             f"const text={text_payload};"
@@ -5025,7 +4954,8 @@ def create_tab(ctx):
 
     def _calc_show_nmr_panel(show):
         if show:
-            calc_nmr_status.value = ''
+            calc_nmr_status.value = _nmr_input.fill_species_fields(
+                _nmr, _calc_selected_item_path())
             calc_nmr_panel.layout.display = 'block'
         else:
             calc_nmr_panel.layout.display = 'none'
@@ -5103,6 +5033,12 @@ def create_tab(ctx):
         if selected_path.suffix.lower() != '.xyz':
             calc_nmr_status.value = '<span style="color:#d32f2f;">Selected file is not a .xyz file.</span>'
             return
+        if not _calc_is_single_structure_xyz(selected_path):
+            calc_nmr_status.value = (
+                '<span style="color:#d32f2f;">Select a single-structure .xyz file first '
+                '(a multi-frame trajectory would be pasted into the coordinate block).</span>'
+            )
+            return
 
         # Read xyz coordinates (skip first 2 lines: atom count + comment)
         try:
@@ -5120,10 +5056,12 @@ def create_tab(ctx):
             )
             return
 
-        pal = max(1, int(calc_nmr_pal.value or 12))
-        maxcore = max(100, int(calc_nmr_maxcore.value or 3000))
-        time_limit = calc_nmr_time.value.strip() or '03:00:00'
-        solvent = str(calc_nmr_solvent.value or 'chloroform').strip() or 'chloroform'
+        pal = max(1, int(_nmr.pal.value or 12))
+        maxcore = max(100, int(_nmr.maxcore.value or 3000))
+        time_limit = _nmr.time.value.strip() or '03:00:00'
+        solvent = str(_nmr.solvent.value or 'chloroform').strip() or 'chloroform'
+        charge = int(calc_nmr_charge.value or 0)
+        multiplicity = max(1, int(calc_nmr_multiplicity.value or 1))
 
         # Create NMR subfolder
         nmr_dir = _calc_next_available_dir(selected_path.parent, f'{selected_path.stem}_NMR')
@@ -5142,6 +5080,8 @@ def create_tab(ctx):
             pal=pal,
             maxcore=maxcore,
             solvent=solvent,
+            charge=charge,
+            multiplicity=multiplicity,
         )
 
         inp_file = f'{job_name}.inp'
@@ -10847,30 +10787,8 @@ def create_tab(ctx):
                     except Exception:
                         pass
                 col_values = [_extract_values(c, content, json_data) for c in cols]
-                row_count = max((len(vs) for vs in col_values), default=1)
-                for row_idx in range(row_count):
-                    row = [job_label]
-                    for c, values in zip(cols, col_values):
-                        is_all = c.get('occ') == 'all'
-                        if not values or values == ['—']:
-                            row.append('—')
-                            if is_all:
-                                row.append('—')
-                        elif row_idx < len(values):
-                            v = values[row_idx]
-                            if isinstance(v, tuple):
-                                row.append(_format_table_output_value(v[0]))
-                                if is_all:
-                                    row.append(str(v[1]) if v[1] is not None else '—')
-                            else:
-                                row.append(_format_table_output_value(v))
-                                if is_all:
-                                    row.append('—')
-                        else:
-                            row.append('—')
-                            if is_all:
-                                row.append('—')
-                    rows.append(row)
+                rows.extend(calc_table.table_rows(job_label, cols, col_values,
+                                                  _format_table_output_value))
         calc_table_output.value = _render_extract_table_html(headers, rows)
         import csv as _csv
         import io
@@ -11168,7 +11086,7 @@ def create_tab(ctx):
         if document is None or not _docx.is_editable(document):
             return
         state['docx_edit'] = {'active': True}
-        state['docx_pending'] = {}
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         path = Path(state['docx_path'])
         _calc_render_docx(path, document, path.name,
                           _calc_sheet_size_str(path.stat().st_size))
@@ -11181,7 +11099,7 @@ def create_tab(ctx):
             calc_text_cancel_btn.description = 'Really discard?'
             return
         state['docx_edit'] = {}
-        state['docx_pending'] = {}
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         _calc_text_reset_buttons()
         path = Path(state['docx_path'])
         # Re-read: the blocks on screen hold the discarded text.
@@ -11246,9 +11164,7 @@ def create_tab(ctx):
         # a re-read shows that; text and emphasis are already on screen.
         restyled = any(isinstance(v, dict) and (v.get('style') or v.get('align'))
                        for v in edits.values()) or bool(inserts or drops)
-        state['docx_pending'] = {}
-        state['docx_inserts'] = []
-        state['docx_drops'] = []
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         state['docx_doc'] = _docx.read_document(path)
         state['file_content'] = state['docx_doc'].text
         saved = f'{count} paragraph{"" if count == 1 else "s"} saved'
@@ -12169,14 +12085,14 @@ def create_tab(ctx):
         # selection change -- a stray click must not discard someone's work.
         state['sheet_view'] = {}
         state['text_edit'] = {}
-        # Word: unsaved block edits are deliberately not kept across a
-        # selection change. They address paragraphs of the document that was
-        # open, and replaying them into another one would write into whatever
-        # paragraph happens to carry that index.
+        # Word: unsaved edits (blocks, Enter, Backspace) are deliberately not
+        # kept across a selection change. They address paragraphs of the
+        # document that was open; replayed into another one they would write
+        # into (or drop) whatever paragraph happens to carry that index.
         state['docx_doc'] = None
         state['docx_path'] = ''
         state['docx_edit'] = {}
-        state['docx_pending'] = {}
+        state.update(docx_pending={}, docx_inserts=[], docx_drops=[])
         state['docx_hits'] = []
         state['sheet_hits'] = []
         state['search_kind'] = 'text'
@@ -15280,6 +15196,11 @@ def create_tab(ctx):
         'calc_on_spin_density_update_view': calc_on_spin_density_update_view,
         'calc_download_targets': _calc_download_targets,
         'calc_update_download_btn': calc_update_download_btn,
+        # Calc NMR (exposed for tests: drive the panel, read the .inp/status)
+        'calc_nmr_charge': calc_nmr_charge,
+        'calc_nmr_multiplicity': calc_nmr_multiplicity,
+        'calc_nmr_submit_btn': calc_nmr_submit_btn,
+        'calc_nmr_status': calc_nmr_status,
         # Delete (exposed for blocking only — agent must NOT click)
         'calc_delete_btn': calc_delete_btn,
         'calc_delete_confirm': calc_delete_confirm,

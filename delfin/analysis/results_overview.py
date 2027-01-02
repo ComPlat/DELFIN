@@ -84,6 +84,10 @@ METRICS: List[Dict[str, str]] = [
     {"id": "rss_tight_delta_kj", "label": "RSS: E(tight min) - E(3.5 A) (kJ/mol)"},
     {"id": "gibbs_ground", "label": "Gibbs energy ground state (hartree)"},
     {"id": "gap_ground", "label": "HOMO-LUMO gap ground state (eV)"},
+    {"id": "gap_ground_alpha",
+     "label": "HOMO-LUMO gap ground state, alpha channel (eV, open shell)"},
+    {"id": "gap_ground_beta",
+     "label": "HOMO-LUMO gap ground state, beta channel (eV, open shell)"},
     {"id": "converged_flags", "label": "Convergence of all state optimizations"},
     {"id": "method", "label": "Method (functional/basis/solvent/charge)"},
 ]
@@ -2220,6 +2224,11 @@ def extract(calc_dir: str, metric_ids: List[str]) -> Dict[str, Any]:
     if want("gap_ground"):
         orbitals = (data.get("ground_state_S0") or {}).get("orbitals") or {}
         out["gap_ground"] = orbitals.get("gap_eV")
+    for spin in ("alpha", "beta"):
+        if want(f"gap_ground_{spin}"):
+            orbitals = (data.get("ground_state_S0") or {}).get("orbitals") or {}
+            # present only for an open-shell ground state
+            out[f"gap_ground_{spin}"] = orbitals.get(f"gap_{spin}_eV")
     if want("converged_flags"):
         flags = []
         states = [("S0", data.get("ground_state_S0")),

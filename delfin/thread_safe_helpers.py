@@ -66,6 +66,9 @@ def prepare_occ_folder_2_only_setup(folder_name: str, source_occ_folder: str,
                 logger.warning("Failed to parse parent CONTROL.txt (%s); auto sequences may be unavailable.", exc)
                 config = {}
 
+        from delfin.occupier_dcount_source import ensure_parent_record
+        ensure_parent_record(config, original_cwd)  # OCCUPIER_candidates=dcount only
+
         # Read occupier file from original directory
         original_cwd_path = Path.cwd()
         source_path = original_cwd / source_occ_folder
@@ -245,6 +248,23 @@ def read_occupier_file_threadsafe(folder_path: Path, file_name: str,
                               preferred_index_override=preferred_index_override)
 
 
+def _preferred_sequence_entries(key: str, value: Any, folder: Path) -> List[Dict[str, Any]]:
+    """The mappings of one OCCUPIER sequence, for the parity line of the printout.
+
+    The parser hands even_seq/odd_seq over as a list of mappings.  Anything
+    else (a sequence that reached this point as text) is named in the log
+    and leaves the parity line out; it never stops the redox stage.
+    """
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple)):
+        return [entry for entry in value if isinstance(entry, dict)]
+    logger.warning(
+        "%s: %s is %s, not a list of mappings; the parity of the preferred "
+        "OCCUPIER setting is not shown", folder, key, type(value).__name__)
+    return []
+
+
 def _print_preferred_settings(folder: Path, multiplicity, broken_sym, min_fspe_index, config: Dict[str, Any]) -> None:
     if multiplicity is None and min_fspe_index is None:
         return
@@ -261,8 +281,10 @@ def _print_preferred_settings(folder: Path, multiplicity, broken_sym, min_fspe_i
     seq_bundle = resolve_sequences_for_delta(stage_config, species_delta)
     parity = None
     if min_fspe_index is not None:
-        even_seq = seq_bundle.get("even_seq", stage_config.get("even_seq", []))
-        odd_seq = seq_bundle.get("odd_seq", stage_config.get("odd_seq", []))
+        even_seq = _preferred_sequence_entries(
+            "even_seq", seq_bundle.get("even_seq", stage_config.get("even_seq", [])), folder)
+        odd_seq = _preferred_sequence_entries(
+            "odd_seq", seq_bundle.get("odd_seq", stage_config.get("odd_seq", [])), folder)
         if any(entry.get("index") == min_fspe_index for entry in even_seq):
             parity = "even_seq"
         elif any(entry.get("index") == min_fspe_index for entry in odd_seq):

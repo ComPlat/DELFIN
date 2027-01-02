@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from delfin.common import relativity_table
 from delfin.common.logging import get_logger
 from delfin.tools._base import StepAdapter
 from delfin.tools._registry import register
@@ -47,9 +48,10 @@ logger = get_logger(__name__)
 # "the basis set must be of the appropriate (recontracted) type".
 _JOBS = ("rel_sp", "zfs", "soc_tddft")
 
-_RELATIVISTIC_HAMILTONIANS = (
-    "ZORA", "DKH", "DKH1", "DKH2", "X2C", "IORA", "IORAMM", "RESC", "REX2",
-)
+# The Hamiltonian keywords ORCA 6.1.1 runs (delfin/common/relativity_table.py);
+# longest first, so DLU-X2C is not read as X2C and DKH1 not as DKH.
+_RELATIVISTIC_HAMILTONIANS = tuple(sorted(relativity_table.HAMILTONIAN_KEYWORDS,
+                                          key=lambda kw: (-len(kw), kw)))
 # Basis markers that satisfy the relativistic-basis requirement.
 _RELATIVISTIC_BASIS_MARKERS = (
     "ZORA", "DKH", "SARC", "RELES", "DYALL", "UNCONTRACTED", "X2C",
@@ -180,7 +182,11 @@ def validate_method(
     else:
         _validated_keyword(errors, functional, "functional")
     if hamiltonian:
-        _validated_keyword(errors, hamiltonian, "hamiltonian")
+        if str(hamiltonian).strip().upper() not in relativity_table.HAMILTONIAN_KEYWORDS:
+            errors.append("hamiltonian: " + relativity_table.refusal_message(hamiltonian))
+        else:
+            _validated_keyword(errors, hamiltonian, "hamiltonian")
+    errors.extend(_rel_option_errors(hamiltonian, rel_options))
     _validated_keyword(errors, basis, "basis")
     for kw in extra_keywords or ():
         _validated_keyword(errors, kw, "keyword")
@@ -231,9 +237,14 @@ def validate_relspin(
     rel_options: Optional[Mapping[str, Any]] = None,
     tddft_options: Optional[Mapping[str, Any]] = None,
     allow_nonrel_basis: bool = False,
+    extra_keywords: Optional[Sequence[str]] = None,
 ) -> tuple[list[str], list[dict]]:
     """Validate one ``relspin`` job end to end, refusing what is physically
     wrong before any input is written.
+
+    ``extra_keywords`` are the further ``!`` keywords the job would carry
+    (as for the builders); an explicit UKS/UHF there makes the SOC-TDDFT
+    reference open-shell even for a singlet.
 
     Checks, in order: the job name is one of the three modes; every keyword
     and block option is in DELFIN's ORCA knowledge store
@@ -262,6 +273,7 @@ def validate_relspin(
         rel_options=rel_options,
         epr_options=epr_options,
         tddft_options=tddft_options,
+        extra_keywords=extra_keywords,
     )
     errors.extend(kw_errors)
     warnings.extend(kw_warnings)
@@ -282,6 +294,10 @@ def validate_relspin(
             "SOC-TDDFT needs nroots >= 1; got 0. Refusing an empty "
             "excited-state list rather than silently running a ground state."
         )
+    if job == "soc_tddft":
+        reference_error = _soc_reference_error(mult, extra_keywords or ())
+        if reference_error:
+            errors.append(reference_error)
     rel = _relativity_requested((hamiltonian,) if hamiltonian else ())
     if rel:
         basis_error = _basis_check_error(
@@ -292,6 +308,68 @@ def validate_relspin(
         if basis_error:
             errors.append(basis_error)
     return errors, warnings
+
+
+def _rel_option_errors(hamiltonian: str, rel_options: Optional[Mapping[str, Any]]) -> list[str]:
+    """%rel options ORCA 6.1.1 would run as something else, or stop on.
+
+    ``method`` is refused: with the Hamiltonian keyword it overrides it (ORCA
+    then runs that method; X2C with %rel method DKH ran DKH, probe A23) and
+    without the keyword ZORA loses its model potential (A12). ``onecenter``
+    with X2C/DLU-X2C stops ORCA in the property integrals (A09, A31, B15).
+    """
+    options = {str(k).strip().lower(): v for k, v in (rel_options or {}).items()}
+    keyword = str(hamiltonian or "").strip().upper()
+    errors = []
+    if "method" in options:
+        errors.append(
+            f"rel: '%rel Method {options['method']}' "
+            + (f"overrides the {keyword} keyword (ORCA then runs {options['method']})"
+               if keyword else "without the keyword changes ZORA's model potential to the "
+               "nuclear term only")
+            + "; set the Hamiltonian with the hamiltonian keyword instead.")
+    if "order" in options:
+        # ORCA implements DKH to second order only and stops on more ("DKH with
+        # Order>2 is not available", review probe P4); order means nothing for
+        # another Hamiltonian
+        order = str(options["order"]).strip()
+        if not keyword.startswith("DKH"):
+            errors.append(
+                f"rel: order sets the order of the DKH transformation; with "
+                f"{keyword or 'no Hamiltonian'} it means nothing. Use hamiltonian DKH2 or "
+                f"drop order.")
+        elif not order.isdigit() or int(order) > 2:
+            errors.append(
+                f"rel: order {order}: ORCA implements DKH to second order only and stops "
+                f"('DKH with Order>2 is not available').")
+        elif int(order) != (1 if keyword == "DKH1" else 2):
+            # the keyword already sets the level (DKH1: first order, DKH/DKH2:
+            # second); an order that says otherwise, or order 0 (no DKH at all),
+            # leaves the input contradicting itself, so it is refused
+            errors.append(
+                f"rel: order {order} contradicts {keyword}, which is DKH to order "
+                f"{1 if keyword == 'DKH1' else 2}. Drop order, or set hamiltonian DKH1 for "
+                f"order 1 and DKH2 for order 2.")
+    hamiltonian_entry = next((h for h in relativity_table.HAMILTONIANS.values()
+                              if h.keyword == keyword), None)
+    one_center = str(options.get("onecenter", "")).strip().lower()
+    if (hamiltonian_entry is not None and not hamiltonian_entry.one_center_ok
+            and one_center in ("true", "1", "yes", "on")):
+        errors.append(
+            f"rel: onecenter true with {keyword}: ORCA 6.1.1 stops in the property integrals "
+            f"(unitary-matrix response is not implemented with the one-centre approximation).")
+    return errors
+
+
+def _soc_reference_error(mult: int, extra_keywords: Sequence[str]) -> Optional[str]:
+    """R11: SOC-TDDFT on an open-shell or unrestricted reference, which ORCA 6.1.1
+    stops on at once ("Spin-orbit coupling only implemented for RHF reference",
+    probe E17); None for a closed-shell RKS reference."""
+    unrestricted = any(str(kw).strip().upper() in ("UKS", "UHF") for kw in extra_keywords or ())
+    if mult == 1 and not unrestricted:
+        return None
+    return ("soc_tddft: spin-orbit coupling in TDDFT needs a closed-shell (RKS) reference; "
+            "ORCA stops on UKS ('Spin-orbit coupling only implemented for RHF reference').")
 
 
 def _relativity_requested(keywords: Sequence[str]) -> Optional[str]:
@@ -327,10 +405,14 @@ def _check_mult_triplet(*, charge: int, mult: int,
     """Refuse a physically wrong spin state.
 
     For a fixed electron count a non-integer total spin cannot be a pure
-    spin-multiplicity: an even number of electrons must give an odd
-    multiplicity.  When the geometry is known the check runs on the real
-    electron count (sum of atomic numbers minus charge); without a geometry
-    only the trivial ``mult >= 1`` guard runs.
+    spin-multiplicity: since ``M = 2S + 1`` with ``2S`` an integer bounded by
+    ``N``, the electron count ``N`` and the multiplicity ``M`` must have
+    opposite parity — an even number of electrons forces an odd multiplicity,
+    an odd number of electrons forces an even one (equivalently: ``N + M``
+    must be odd; the same rule :mod:`delfin.tools.adapters.orca_solv_free_opi`
+    enforces as ``(electrons + mult) % 2 != 0``).  When the geometry is known
+    the check runs on the real electron count (sum of atomic numbers minus
+    charge); without a geometry only the trivial ``mult >= 1`` guard runs.
     Returns a refusal reason or ``None``.
     """
     if mult < 1:
@@ -344,11 +426,12 @@ def _check_mult_triplet(*, charge: int, mult: int,
             f"{n_electrons} electrons (elements {list(elements)}, charge "
             f"{charge}); refusing rather than launching a meaningless job."
         )
-    # Electron count parity: N_even -> S integer -> 2S+1 odd.
-    if n_electrons % 2 == 0 and mult % 2 == 0:
+    # Electron count parity: N_even -> M odd, N_odd -> M even, i.e. N + M odd.
+    if (n_electrons + mult) % 2 == 0:
+        forced = "odd" if n_electrons % 2 == 0 else "even"
         return (
             "multiplicity is inconsistent with the electron count: "
-            f"{n_electrons} electrons force an odd multiplicity, got {mult}. "
+            f"{n_electrons} electrons force an {forced} multiplicity, got {mult}. "
             "Refusing rather than silently changing the spin state."
         )
     return None
@@ -436,14 +519,11 @@ def build_rel_sp_input(
     inp.ncores = ncores
     inp.memory = maxcore
 
-    opts = dict(rel_options or {})
-    # Default the scalar-relativistic %rel method to match the simple
-    # keyword: ZORA -> zora, DKH/DKH1/DKH2 -> dkh (manual sells %rel method;
-    # the DKH order is carried by the DKH1/DKH2 keyword itself).
-    if "method" not in opts:
-        method = "zora" if "ZORA" in hamiltonian.upper() else "dkh"
-        opts["method"] = method
-    inp.add_blocks(BlockRel(**opts))
+    # The keyword sets the Hamiltonian. No %rel method is written for it: a
+    # %rel method overrides the keyword (X2C ran as DKH under the old
+    # "dkh" default, probe A23); a %rel block carries only the options asked for.
+    if rel_options:
+        inp.add_blocks(BlockRel(**dict(rel_options)))
 
     return _structure_and_write(
         inp, elements, coordinates, charge, mult,
@@ -455,12 +535,11 @@ def _lookup(enum_cls: type, keyword: str) -> Any:
     """Return the OPI SimpleKeyword enum member whose ORCA keyword matches
     ``keyword`` (case-blind) or the bare validated string when OPI has no
     member for it."""
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
 
-    for member in vars(enum_cls).values():
-        if isinstance(member, SimpleKeyword):
-            if str(member).upper() == str(keyword).upper():
-                return member
+    for member in keyword_members(enum_cls):
+        if str(member).upper() == str(keyword).upper():
+            return member
     return str(keyword)
 
 
@@ -493,10 +572,10 @@ def _read_output_with_reason(wdir: Path, base_name: str) -> tuple:
     OPI's ``Output`` takes the run's base name and working directory and
     reads ``<base_name>.out`` (plus the property JSON when present) from
     there."""
-    from opi.output.core import Output
+    from delfin.opi_compat import output_reader
 
     try:
-        out = Output(basename=base_name, working_dir=wdir)
+        out = output_reader(base_name, wdir)
         out.parse()
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed
         first = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
@@ -554,6 +633,12 @@ def read_rel_sp_result(wdir: Path, base_name: str) -> OrcaRelSpinResult:
                   "output); the energy is not reported")
     elif ok:
         energy = out.get_final_energy()
+        if energy is None:
+            # A single point that printed no final energy has no result;
+            # ok drives StepStatus.SUCCESS, so it must not stay True.
+            ok = False
+            reason = ("ORCA terminated normally but reported no final single "
+                      "point energy; the energy is not reported")
     elif reason is None:
         reason = "ORCA did not terminate normally"
     return OrcaRelSpinResult(
@@ -652,12 +737,9 @@ def build_zfs_input(
         # spin-orbit part out of the read-back D and E.
         epr["dtensor"] = "ssandso"
     blocks: list[Any] = [BlockEprnmr(**epr)]
-    if hamiltonian or rel_options:
-        ropts = dict(rel_options or {})
-        if "method" not in ropts:
-            method = "zora" if "ZORA" in hamiltonian.upper() else "dkh"
-            ropts["method"] = method
-        blocks.append(BlockRel(**ropts))
+    if rel_options:
+        # the keyword sets the Hamiltonian; no %rel method (it would override it)
+        blocks.append(BlockRel(**dict(rel_options)))
     inp.add_blocks(*blocks)
 
     return _structure_and_write(
@@ -678,7 +760,10 @@ def read_zfs_result(wdir: Path, base_name: str) -> OrcaRelSpinResult:
                                  error="ORCA did not terminate normally")
     z = read_zfs_parameters(wdir, base_name)
     if z is None:
-        return OrcaRelSpinResult(ok=True, work_dir=wdir,
+        # Fail closed: a ZFS step without its D_Tensor record has no
+        # result, however normally ORCA ended — ok=True here would map to
+        # StepStatus.SUCCESS with a null D/E in the data.
+        return OrcaRelSpinResult(ok=False, work_dir=wdir,
                                  output_file=wdir / f"{base_name}.out",
                                  job="zfs", terminated_normally=True,
                                  meaningful=False, error="no D_Tensor record")
@@ -735,6 +820,9 @@ def build_soc_tddft_input(
             f"SOC-TDDFT needs nroots >= 1; got {nroots}.  Refusing an empty "
             "excited-state list rather than silently running a ground state."
         )
+    reference_error = _soc_reference_error(mult, extra_keywords or ())
+    if reference_error:
+        raise ValueError(reference_error)
     re = _check_mult_triplet(
         charge=charge, mult=mult, elements=elements)
     if re:
@@ -773,12 +861,9 @@ def build_soc_tddft_input(
     if "soc" not in tddft:
         tddft["soc"] = True
     blocks: list[Any] = [BlockTddft(**tddft)]
-    if hamiltonian or rel_options:
-        ropts = dict(rel_options or {})
-        if "method" not in ropts:
-            method = "zora" if "ZORA" in hamiltonian.upper() else "dkh"
-            ropts["method"] = method
-        blocks.append(BlockRel(**ropts))
+    if rel_options:
+        # the keyword sets the Hamiltonian; no %rel method (it would override it)
+        blocks.append(BlockRel(**dict(rel_options)))
     inp.add_blocks(*blocks)
 
     return _structure_and_write(
@@ -1013,8 +1098,13 @@ class OrcaRelSpinOpiAdapter(StepAdapter):
     category = "relativistic"
     produces_geometry = False
     consumes = ()
-    produces = ("result.json",)
-    requires_python = ()
+    # Vocabulary tags (delfin/tools/_spec.py): the step writes an .inp, runs
+    # ORCA, and reads D/E back from the .property.json — the same pair the
+    # orca_eprnmr_opi sibling declares.  ("result.json" was not in the
+    # vocabulary and no such artifact was ever written; the typed values go
+    # into StepResult.data.)
+    produces = ("qc_output", "property_json")
+    requires_python = ("opi",)
 
     def execute(self, work_dir: Path, *, cores: int = 1,
                 **kwargs: Any) -> StepResult:

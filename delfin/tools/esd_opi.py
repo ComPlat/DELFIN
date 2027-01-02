@@ -30,7 +30,9 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from delfin.common import relativity_table
 from delfin.common.logging import get_logger
+from delfin.utils import def2_ecp_tag, metal_basis_for_element
 
 logger = get_logger(__name__)
 
@@ -114,6 +116,11 @@ def _normalise_basis_block(body: Sequence[str]) -> dict:
             # NewGTO names lower-case, the classic writer keeps CONTROL's
             # case ("def2-TZVP"); ORCA treats them as the same basis
             out[m.group(1).capitalize()] = m.group(2).lower()
+        # the explicit def2-ECP (relativity=none switch), so a writer that
+        # drops it differs from one that keeps it
+        e = re.search(r'NewECP\s+(\S+)\s+"([^"]+)"', s, re.IGNORECASE)
+        if e:
+            out[f"{e.group(1).capitalize()}:ecp"] = e.group(2).lower()
     return out
 
 
@@ -229,7 +236,7 @@ def _import_opi():
         from opi.input.blocks.block_scf import BlockScf
         from opi.input.blocks.block_geom import BlockGeom
         from opi.input.blocks.block_basis import BlockBasis, NewBasis
-        from opi.input.simple_keywords.base import SimpleKeyword
+        from delfin.opi_compat import make_keyword
         from opi.input.blocks.util import NumList
         from opi.input.structures import Atom, Structure
     except ImportError as exc:  # pragma: no cover - environment guard
@@ -246,7 +253,7 @@ def _import_opi():
         "BlockGeom": BlockGeom,
         "BlockBasis": BlockBasis,
         "NewBasis": NewBasis,
-        "SimpleKeyword": SimpleKeyword,
+        "make_keyword": make_keyword,
         "NumList": NumList,
         "Atom": Atom,
         "Structure": Structure,
@@ -258,12 +265,17 @@ def _import_opi():
 # ---------------------------------------------------------------------------
 
 def _kw(opi, name: str):
-    return opi["SimpleKeyword"](str(name))
+    return opi["make_keyword"](name)
 
 
 def _new_basis_block(opi, metals: Sequence[str],
-                     metal_basis: Optional[str]):
+                     metal_basis: Optional[str],
+                     config: Optional[Mapping[str, Any]] = None):
     """One BlockBasis per element with a NewGTO override.
+
+    Under the relativity=none switch the element's BlockBasis also carries
+    NewECP "def2-ECP" where the classic ESD writer writes it
+    (utils.def2_ecp_tag): a NewGTO loads no ECP.
 
     OPI's BlockBasis holds a single NewBasis per field, so several
     elements must go into several blocks (the overwrite bug documented
@@ -274,8 +286,12 @@ def _new_basis_block(opi, metals: Sequence[str],
     unique = sorted({str(m).strip().capitalize() for m in metals if str(m).strip()})
     blocks = []
     for el in unique:
-        blocks.append(opi["BlockBasis"](
-            newgto=opi["NewBasis"](element=el, basis=_kw(opi, metal_basis))))
+        # a basis that exists for this metal, as the classic block writer
+        basis = metal_basis_for_element(el, metal_basis, list(metals), dict(config or {}))
+        fields = {"newgto": opi["NewBasis"](element=el, basis=_kw(opi, basis))}
+        if def2_ecp_tag(el, basis, list(metals), dict(config or {})):
+            fields["newecp"] = opi["NewBasis"](element=el, basis=_kw(opi, "def2-ECP"))
+        blocks.append(opi["BlockBasis"](**fields))
     return blocks
 
 
@@ -297,7 +313,10 @@ def _inline_atoms(
         xyz_path = esd_dir / xyz_name
     with open(xyz_path, "r", encoding="utf-8") as fh:
         all_lines = fh.readlines()
-    coord_lines = all_lines[2:]
+    # start.txt holds bare coordinate lines (no count/comment header), as
+    # the classic writer reads it (skip 0); every .xyz has the 2-line header.
+    skip = 0 if str(xyz_name) == "start.txt" else 2
+    coord_lines = all_lines[skip:]
     coord_lines = _apply_esd_newgto(
         coord_lines, found_metals=list(metals),
         metal_basisset=metal_basis, config=dict(config),
@@ -313,6 +332,10 @@ def _inline_atoms(
         m = re.search(r'NewGTO\s+"([^"]+)"', line, re.IGNORECASE)
         if m:
             append = f'NewGTO "{m.group(1)}" end'
+            # the def2-ECP the classic tagger wrote (utils.def2_ecp_tag)
+            ecp = re.search(r'NewECP\s+"([^"]+)"', line, re.IGNORECASE)
+            if ecp:
+                append += f'   NewECP "{ecp.group(1)}" end'
         atoms.append(opi["Atom"](
             sym.capitalize(),
             coordinates=(round(x, 8), round(y, 8), round(z, 8)),
@@ -543,13 +566,19 @@ def _job_in_opi(
         inp.add_arbitrary_string(f'%moinp "{moinp}"')
     for text in arbitrary:
         inp.add_arbitrary_string(text)
+    opi_blocks = []
     for blk in blocks:
         if blk is None:
             continue
         if hasattr(blk, "aftercoord"):  # an OPI Block
-            inp.add_blocks(blk)
+            opi_blocks.append(blk)
         else:  # an ArbitraryString (or anything else rendered verbatim)
             inp.add_arbitrary_string(str(blk))
+    # One BlockBasis per metal (_new_basis_block): add_blocks writes them
+    # all; Input.add_blocks keeps one (OPI 2 the first, OPI 3 the last).
+    from delfin.opi_compat import add_blocks
+
+    add_blocks(inp, opi_blocks)
     if xyzfile is not None:
         ch, mp, name = xyzfile
         inp.add_arbitrary_string(f"* xyzfile {ch} {mp} {name}")
@@ -680,7 +709,7 @@ def write_esd_state_opi_input(
                 opi, out_dir=out_dir, base="_S0_main_tmp", tokens=toks,
                 maxcore=maxcore, pal=pal, moinp=None,
                 blocks=[
-                    *_new_basis_block(opi, metals, metal_basis),
+                    *_new_basis_block(opi, metals, metal_basis, config),
                     *_elprop_additions_opi(opi, config),
                     *output_blocks,
                 ],
@@ -815,7 +844,7 @@ def write_esd_state_opi_input(
         scf2 = _scf_block_opi(opi, config, esd_dir, state_upper,
                               deltascf=True)
         mult2 = 3 if is_triplet else 1
-        blocks2 = [scf2, *_new_basis_block(opi, metals, metal_basis),
+        blocks2 = [scf2, *_new_basis_block(opi, metals, metal_basis, config),
                    *output_blocks]
         return str(_job_in_opi(
             opi, out_dir=esd_dir, base=second_base, tokens=toks2,
@@ -984,6 +1013,8 @@ def write_esd_rate_opi_input(
 
         toks = _rate_tokens(level("RKS"))
         toks.append("ESD(ISC)")  # classic: RKS first, ESD(ISC) after solvation
+        if relativity_table.soc_keyword(config):
+            toks.append(relativity_table.soc_keyword(config))
         s_root = init_root if init_type == "S" else (
             final_root if final_type == "S" else 1)
         t_root = init_root if init_type == "T" else (
@@ -1090,6 +1121,8 @@ def write_esd_rate_opi_input(
         phosp_keywords = str(config.get("phosp_keywords", "")).strip()
         if phosp_keywords:
             toks.extend(phosp_keywords.split())
+        if relativity_table.soc_keyword(config):
+            toks.append(relativity_table.soc_keyword(config))
         toks = _rate_tokens(toks)
         phosp_dosoc = tddft_settings.coerce_bool(
             config.get("ESD_PHOSP_DOSOC", "TRUE"), "ESD_PHOSP_DOSOC")
@@ -1160,7 +1193,7 @@ def _tddft_check_job(
     """
     blocks = [
         _tddft_block_opi(opi, config, triplets=True),
-        *_new_basis_block(opi, metals, metal_basis),
+        *_new_basis_block(opi, metals, metal_basis, config),
         *(output_blocks if with_output else []),
     ]
     return str(_job_in_opi(

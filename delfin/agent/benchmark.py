@@ -36,6 +36,7 @@ from typing import Any, Iterable, Optional
 
 from . import pricing as _pricing
 from . import safe_git
+from . import state_paths as _state_paths
 from . import verify_commands as _vc
 
 try:
@@ -859,6 +860,8 @@ def _load_one(p: Path) -> list[Task]:
     items = raw.get("tasks") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
         return []
+    from .benchmark_task_keys import refuse_unknown_keys
+    refuse_unknown_keys(items, str(p))
     return [_coerce_task(t) for t in items if isinstance(t, dict)]
 
 
@@ -1865,12 +1868,12 @@ _TRANSPORT_FAILURE_MARKERS: tuple[str, ...] = (
     "service unavailable",
     "bad gateway",
     "gateway timeout",
-    "temporarily unavailable",
+    "temporarily unavailable", "resource_exhausted",
     "rate limit",
-    "429",
-    "502", "503", "504",
-    "authentication", "unauthorized", "invalid api key",
-    "engine init failed",
+    "too many requests", *(c + n for c in ("status ", "status code ", "status=",
+    "error code: ", "http ", "http/1.1 ", "http/2 ", "httperror: ", "returned ",
+    "(") for n in ("429", "502", "503", "504")),
+    "authentication", "unauthorized", "invalid api key", "engine init failed",
 )
 
 
@@ -3084,17 +3087,13 @@ def write_run(
     for d in candidates:
         path = d / f"{rid}.jsonl"
         try:
-            d.mkdir(parents=True, exist_ok=True)
-            # A run holds the prompts it sent and the text the model
-            # answered. The last resort here is the system temp dir, which
-            # on a shared login node is everybody's: created 0700 and
-            # written 0600, so stepping over a refused directory never
-            # trades the file's privacy for its survival. Measured: the
-            # defaults are 0775 and 0664.
-            try:
-                os.chmod(d, 0o700)
-            except OSError:
-                pass
+            # Owner-only from the moment it exists: a run holds the prompts
+            # it sent and the model's answers, and the last resort is the
+            # system temp dir, everybody's on a shared login node (measured
+            # defaults: 0775 and 0664), so stepping over a refused directory
+            # never trades privacy for survival. Strict, not ensure_dir: the
+            # refused mkdir's OSError is why a candidate is stepped over.
+            _state_paths.ensure_dir_strict(d)
             with path.open("w", encoding="utf-8") as f:
                 try:
                     os.chmod(path, 0o600)

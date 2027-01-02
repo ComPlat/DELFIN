@@ -577,7 +577,9 @@ def test_the_required_check_is_the_aggregator():
     named = [k for k, j in jobs.items() if j.get("name") == "tests (py3.11)"]
     assert named == ["test"], named
     agg = jobs["test"]
-    assert agg["needs"] in ("test-shard", ["test-shard"])
+    # `reuse`: a push to main whose tree a green batch run tested
+    # (tests/test_a_push_to_main_reuses_only_a_tested_tree.py).
+    assert agg["needs"] in ("test-shard", ["test-shard"], ["test-shard", "reuse"])
     # Without !cancelled() a failed shard would skip the aggregator, and a
     # skipped required check counts as passed.
     assert agg["if"].replace(" ", "") == "${{!cancelled()}}"
@@ -618,7 +620,7 @@ def test_the_aggregator_verifies_the_split_the_matrix_defines():
     assert f"--shards {n} " in verify["run"] + " "
     assert '--sha "$SHA"' in verify["run"]
     assert verify["env"]["SHA"].replace(" ", "") == "${{github.sha}}"
-    assert verify["if"].replace(" ", "") == "${{!cancelled()}}"
+    assert verify["if"].replace(" ", "") == "${{!cancelled()&&needs.reuse.outputs.full!='false'}}"
 
     upload = _step(shard_job, "Keep the shard's report")
     assert upload["if"].replace(" ", "") == "${{always()}}"
@@ -642,6 +644,10 @@ def test_a_shard_runs_what_the_unsharded_job_ran():
 
     install = _step(shard_job, "Install package + test deps")["run"]
     assert 'pip install -e ".[full,dev]" "numpy<2"' in install
+    # Bytecode is written in parallel after the install, before the tests
+    # (a caged test cannot write it into a read-only site-packages).
+    assert install.index("--no-compile") < install.index("compileall")
+    assert "-j 0" in install and 'get_path("purelib")' in install
     checkout = _step(shard_job, "Checkout")
     assert checkout["with"]["fetch-depth"] == 0
     assert "3.11" in str(_step(shard_job, "Set up Python")["with"])

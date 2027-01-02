@@ -65,9 +65,13 @@ from the base commit, so a pull request cannot loosen it), plus an
 always-run set (`.github/ci/always-run.txt`, tests that walk the
 repository, tests of modules that read the package's sources). A change it
 cannot judge runs the full suite: a `conftest.py`, the build and dependency
-files, `.github/`, `tests/support/`, a file a conftest loads or names, a
-non-Python file no Python file names, a selection that would carry most of
-the suite anyway, any error. The check verifies that every selected test
+files, `.github/workflows/ci.yml` and the files it names, `.github/ci/`, a
+file a conftest loads or names, a non-Python file no Python file names, a
+selection that would carry most of the suite anyway, any error.
+`MANIFEST.in` and a `pyproject.toml` change confined to its package-data
+tables select the tests that name them and the tests that build a
+distribution; another workflow or `.github/` file and `tests/support/` the
+tests that import or name them. The check verifies that every selected test
 ran exactly once and passed, and its summary says whether it ran a
 selection (with its count against the collected suite) or the full suite.
 The trade-off: the selection does not follow a function-level import inside
@@ -85,6 +89,59 @@ passed, and a draft cannot be merged. Every one of them cancels its run on
 a pull request when a newer push arrives; on main one run is in progress
 and at most one waits (ci.yml's concurrency comment).
 
+Tiers (since 2026-12-24). The organisation shares 20 concurrent jobs, and a
+ready pull request started 21. A normal ready pull request now runs what has
+failed on pull requests: the test shards with `tests (py3.11)`, lint, and
+`window and service` where the window is touched. The gate-only jobs run on
+a pull request only when its head branch is `batch/*`, the merge train's
+combination: `container isolation`, `OPI tests`, `generalist toolchains`
+and `reference environment` (ci.yml), `analyze` (codeql.yml),
+`dependency review` (dependency-review.yml), `distribution contents`,
+`dependency licences` and `REUSE compliance` (packaging.yml), and
+`binary (...)` (tui.yml, not required). None of the ci.yml, CodeQL,
+packaging and dependency-review ones failed in the last 100 pull-request
+runs of its workflow. Every push to `main`, every merge-queue entry, the
+nightly and a dispatch run them as before. Each carries the same term after
+the draft term:
+
+    (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/'))
+
+Since 2026-12-31 a member pull request also runs every one of these jobs
+that its change reaches, so a failure the change causes shows on its own
+pull request and not first in the batch (train 17a: the OPI job failed on
+a test file one member added to its command, CodeQL found two new alerts
+in a file one member added; neither job had run on that pull request, and
+each cost a bisect round of about 40 minutes). `.github/ci/side_jobs.py`
+(the base commit's copy) decides:
+
+- ci.yml's four jobs: the test files each job runs, read from its own
+  steps, are in the test selection of the change, or the selection runs
+  the full suite (ci.yml, a conftest, a dependency file changed). The
+  `side jobs the change reaches` job plans them, and each job's condition
+  adds `|| needs.side-jobs.result != 'success' || needs.side-jobs.outputs.<job> == 'true'`;
+  a failed planner runs them all.
+- `analyze (<language>)`: a changed source any language's analysis reads
+  (Python outside codeql-config.yml's `paths-ignore`, a workflow or local
+  action, a script under `tui/`) analyses all three languages, so the pull
+  request uploads every configuration the base has. The matrix now starts
+  on every ready pull request; its first step after the checkout decides
+  (`Does the change reach it`, inline, with the base commit's rule read by
+  `git show HEAD^1:`; a local action would run the pull request's own
+  copy), and a change that reaches none reports success without analysing.
+- `dependency review`, `distribution contents`, `dependency licences`,
+  `REUSE compliance`: dependency manifests; added or removed paths,
+  packaging and licence files, package data; SPDX-tagged files. Decided
+  in the job's first step, as for CodeQL.
+- `binary (...)`: a change under `tui/` or to tui.yml (the `changes` job).
+
+An event that is not a member pull request, a base without the rule, or
+any error answers "reached", and so does a missing answer: the conditions
+read `!= 'false'`, never `== 'true'`. The skipped ci.yml jobs count as passed.
+`tests/test_a_superseded_or_draft_run_takes_no_runner.py` evaluates each
+job's condition for every event against a golden table and holds the
+gate-only set; `tests/test_a_member_pull_request_runs_the_side_jobs_its_change_reaches.py`
+replays the two cases of train 17a.
+
 The `code_scanning` rule additionally refuses a merge while CodeQL reports a
 new alert of severity *error* or a security alert of *high* or *critical*.
 
@@ -100,7 +157,9 @@ Not required, on purpose:
   required.
 - `binary (...)` (tui.yml) builds the window for four platforms, two of them
   on macOS runners that are scarce; it reports, it does not gate.
-- `slow-tests.yml` and `sandbox-macos.yml` run on a schedule or on demand.
+- `slow-tests.yml` runs nightly and on demand; `sandbox-macos.yml` (the
+  Seatbelt isolation on a macOS runner) runs on a push to `main` or `agent/**`
+  that touches the sandbox files, nightly, and on demand.
 
 A required check must be produced on every pull request. A workflow with a
 `paths:` filter on `pull_request` never starts for a pull request outside

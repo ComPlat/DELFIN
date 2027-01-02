@@ -13,7 +13,7 @@ A run lives in ``<root>/<run>/``:
   ``tasks.json``         the task list as started (see :func:`validate_tasks`)
   ``state.json``         one entry per started task: pid, worktree, branch,
                          log, start time, the task, how often resumed
-  ``<tid>/``             the task's worktree, on branch ``wave/<run>/<tid>``
+  ``<tid>/``             the task's worktree, on branch ``wave/<run>/<tid>/head`` (``member_refs``)
   ``<tid>.log``          the session's stream-json log
   ``events.jsonl``       what happened, one line each (:func:`observe`)
   ``<tid>.final`` etc.   the stage markers (``swarm/stages.py``)
@@ -55,14 +55,17 @@ from typing import Any, Iterable
 
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs, landline
+from . import gate_ratchet, gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths, refuse_operator_run
+from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\.final)?$")
 _PUSH_NOWHERE = "file:///nonexistent/wave-members-commit-locally-only"
 
+LIVE_SLICE = "delfin-swarm.slice"  # shipped name; tests swap _DEFAULTS["slice"]
 _DEFAULTS = {
     "waves_root": "~/delfin-waves",
     "max_parallel": 4,
@@ -119,7 +122,7 @@ _DEFAULTS = {
     # 256 was too few: the egress proxy's threads in a busy member failed
     # with "can't start new thread" (two crashes, 2026-11-23/24).
     "member_tasks": 1024,
-    "slice": "delfin-swarm.slice",
+    "slice": LIVE_SLICE, **host_headroom.DEFAULTS,   # slice, headroom, temp, run order
     "min_available_gb": 8,
     # At the envelope's stop line, not above it: the guard stops the whole
     # slice when the load passes 0.885 x cores, and a start gate left at 1.0
@@ -140,6 +143,7 @@ _DEFAULTS = {
     # provider serves a package is the operator's measured decision, and one
     # provider's daily quota is shared with people.
     "rework_roster": None,
+    "excluded_models": ["kit.*"],       # roster.excluded_model: never started unless removed
     "rework_repo": "",
     "seconds": 5400,
     "turns": 60,
@@ -158,6 +162,7 @@ _DEFAULTS = {
     # install the installed DELFIN IS a working tree. "" runs the installed
     # one. ``refresh_harness`` puts it on origin/main at each start.
     "harness": "",
+    "hide_ops": True, "operator_dirs": OPERATOR_DIRS,   # hidden from members: launch.operator_paths
 }
 
 
@@ -177,15 +182,15 @@ class WaitTimeout(WaveError):
 # -- settings and places ----------------------------------------------------------
 
 def settings() -> dict:
-    """``agent.swarm`` from the user's settings over the defaults."""
+    """``agent.swarm`` over the defaults; a ``GATE_NAMES`` key from the person's file only."""
     try:
         from delfin.user_settings import load_settings
         own = ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
     except Exception:
         own = {}
-    merged = dict(_DEFAULTS)
-    merged.update({k: v for k, v in own.items() if k in _DEFAULTS})
-    return merged
+    gated = {k: v for k, v in gate_ratchet.person_swarm().items() if k in gate_ratchet.GATE_NAMES}
+    own = {**{k: v for k, v in own.items() if k not in gate_ratchet.GATE_NAMES}, **gated}
+    return {**_DEFAULTS, **{k: v for k, v in own.items() if k in _DEFAULTS}}
 
 
 def root() -> Path:
@@ -484,23 +489,17 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     """"" when member ``run/tid``'s branch points at a commit its OWN HEAD
     held; otherwise the sentence that says it does not.
 
-    The member cage (``api_client._member_git_binds``) makes the directory of
-    a member's branch ref writable, because git writes a ref through a lock
-    file beside it -- and that directory, ``refs/heads/wave/<run>/``, holds
-    every member of the run. The cage holds each sibling ref that exists when
-    a command starts read-only over itself (RT-36), but a ref created later
-    (or by the member itself) has no such bind, so a move is also
-    DETECTED: a member's ``logs/HEAD`` lives in its own worktree
-    directory, which no other member can write, and git appends to it every
-    time the branch HEAD is on moves -- by a commit, an amend, a reset, or an
-    update-ref of that branch. So while HEAD is on the member's branch, the
-    branch's tip IS the last commit in that log; a tip that is not was put
+    The cage (``api_client._member_git_binds``) holds sibling refs read-only
+    (RT-36) where they share its ref directory; one created later has no such
+    bind, so a move is also DETECTED: a member's ``logs/HEAD`` lives in its own
+    worktree directory, which no other member can write, and git appends to it
+    whenever the branch HEAD is on moves. While HEAD is on the member's
+    branch, the tip IS the last commit in that log; a tip that is not was put
     there by someone else (a rollback to the member's own base included). A
-    HEAD that left the branch proves nothing and is answered as such. Unreadable or missing evidence answers with a sentence too:
-    this check fails closed.
-
-    A worktree that is gone (cleaned up after landing) has nothing to compare
-    and answers "".
+    HEAD that left the branch proves nothing and says so; a recorded name that
+    is gone while HEAD is on another branch is a wrong record, said as such.
+    Unreadable evidence answers with a sentence too: this fails closed. A
+    worktree that is gone (cleaned up after landing) answers "".
     """
     try:
         a = load_state(run)["agents"].get(tid) or {}
@@ -513,11 +512,12 @@ def branch_moved_by_another(run: str, tid: str) -> str:
         git_dir = Path(_git(Path(wt), "rev-parse", "--absolute-git-dir", cwd=Path(wt)))
     except (subprocess.CalledProcessError, OSError):
         return f"{run}/{tid}: its worktree's git directory cannot be read"
-    try:
-        tip = _git(Path(wt), "rev-parse", "--verify", "--quiet",
-                   f"refs/heads/{branch}^{{commit}}", cwd=Path(wt))
-    except (subprocess.CalledProcessError, OSError):
-        tip = ""
+    tip, on = (_git_or_empty(wt, "rev-parse", "--verify", "--quiet",
+                             f"refs/heads/{branch}^{{commit}}"),
+               _git_or_empty(wt, "symbolic-ref", "--quiet", "HEAD"))
+    if not tip and on.startswith("refs/heads/") and on != f"refs/heads/{branch}":
+        return (f"{run}/{tid}: its recorded branch name {branch} differs from "
+                f"HEAD's branch {on[len('refs/heads/'):]}")
     if not tip:
         return f"{run}/{tid}: its branch {branch} is gone (another member deleted it)"
     try:
@@ -525,10 +525,6 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     except OSError:
         return (f"{run}/{tid}: its own HEAD log is missing, so its branch "
                 f"{branch} cannot be shown to be its own work")
-    try:
-        on = _git(Path(wt), "symbolic-ref", "--quiet", "HEAD", cwd=Path(wt))
-    except (subprocess.CalledProcessError, OSError):
-        on = ""
     if on != f"refs/heads/{branch}":
         return (f"{run}/{tid}: its HEAD is not on its branch {branch}, so the "
                 "branch cannot be shown to be its own work")
@@ -538,6 +534,13 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     return (f"{run}/{tid}: its branch {branch} points at {tip[:9]}, not at the "
             f"commit its own HEAD last held ({last[:9] or 'none'}): another "
             "member moved it")
+
+
+def _git_or_empty(wt, *args: str) -> str:
+    try:
+        return _git(Path(wt), *args, cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        return ""
 
 
 def _hold_moved(run: str, tid: str, why: str) -> None:
@@ -601,28 +604,9 @@ def ready(task: dict, now: float | None = None) -> bool:
 
 
 def _room(cfg: dict) -> tuple[bool, str]:
-    """Whether this host has room for one more member."""
-    try:
-        load1 = os.getloadavg()[0]
-        cores = os.cpu_count() or 1
-        if load1 > cores * float(cfg["max_load_per_core"]):
-            return False, f"load {load1:.0f} on {cores} cores"
-    except OSError:
-        pass
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                gb = int(line.split()[1]) / 1048576
-                total = next((int(x.split()[1]) / 1048576 for x in
-                              Path("/proc/meminfo").read_text().splitlines()
-                              if x.startswith("MemTotal:")), 0.0)
-                need = max(float(cfg["min_available_gb"]),
-                           float(cfg.get("min_available_frac") or 0) * total)
-                if gb < need:
-                    return False, f"{gb:.0f} GB available"
-    except OSError:
-        pass
-    return True, ""
+    """Whether this host has room for one more member (host_room is the one place)."""
+    from . import host_room
+    return host_room.start_room(cfg)
 
 
 def policy_cap(provider: str, cfg: dict | None = None,
@@ -693,7 +677,7 @@ def caps_room(provider: str, cfg: dict | None = None,
 #: (``resume``'s and ``_launch_resume``'s unlink). One tuple, so the two
 #: places that clear them and ``wave.status`` cannot disagree about the set.
 HOLD_MARKERS = ("endpoint_failed", "no_deliverable", "dirty", "start_failed",
-                "undelivered", "proof_held", "held")
+                "undelivered", "proof_held", "held", ref_guard.MARKER)
 
 
 def _resume_queue_path() -> Path:
@@ -915,6 +899,8 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
         landline.park_final(run, tid)   # only with the launch: a refused/queued resume stays final
         info = _launch(run, task, repo, session=sid)
+        if cur.get("branch"):     # a resume never renames: the record, repaired only
+            info["branch"] = member_refs.repaired(str(cur["branch"]), repo)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
         _save_state(run, st)
@@ -1102,10 +1088,8 @@ def _member_file(wt, rel: str) -> bool:
     return member_files.is_regular(wt, rel)
 
 
-def _hidden(task: dict) -> list[str]:
-    hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
-    hide.append(str(Path.home() / ".delfin"))
-    return list(dict.fromkeys(hide))
+def _hidden(task: dict, run: str = "", cfg: dict | None = None) -> list[str]:
+    return hidden_cage_paths(task, cfg or settings(), run=run, record=record)
 
 
 def _copy_in(src_wt: Path, dest_wt: Path, dest_rel: str, depth: int = 2,
@@ -1298,7 +1282,10 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
     ``landcheck.drop_worktree`` makes for exactly this leftover), then attach
     the member's existing branch when it has one -- its commits are its work
     and are not thrown away by starting the branch afresh -- else create it.
+    A LOCKED registration survives ``prune`` even with its directory missing,
+    so the harness lock is lifted first -- see ``wtlock``.
     """
+    unlock_member_worktree(repo, wt, _git)
     try:
         _git(repo, "worktree", "prune")
     except (subprocess.CalledProcessError, OSError):
@@ -1316,15 +1303,20 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     tid = task["id"]
     d = run_dir(run)
     wt = d / tid
-    branch = f"wave/{run}/{tid}"
+    branch = member_refs.branch_for(run, tid, repo)   # wave/<run>/<tid>/head on a new run
     base = str(task.get("base") or "origin/main")
     if not wt.exists():
         _worktree_back(repo, wt, branch, base)
+    # Lock the worktree the harness made, so no git command can delete its
+    # registration while a member works in it, and check the run's refs and
+    # locks (``ref_guard``: what Landlock cannot hold). The cage
+    # (api_client._member_git_binds) is the control, this is the belt.
+    ref_guard.at_launch(repo, wt, run, tid, branch, _git)
     # A member commits; its push goes nowhere (the cage holds no credential
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
-    from . import member_files
+    from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():
@@ -1334,12 +1326,12 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         orun, _, otid = ref.partition("/")
         _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
     log = d / f"{tid}.log"
-    env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1",
-               DELFIN_AGENT_LABEL=f"{run}/{tid}",
-               DELFIN_CAGE_HIDE=os.pathsep.join(
-                   list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
+    env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1", DELFIN_MEMBER_REF=f"refs/heads/{branch}",
+               DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
+               DELFIN_CAGE_HIDE=cage_hide_env(task, run, cfg, repo))
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
+    host_headroom.member_env(cfg, run, tid, env)      # TMPDIR, frozen-interval file
     for name in list(env):
         if name.startswith("VSCODE_") or name in _MEMBER_ENV_DROPPED:
             env.pop(name, None)
@@ -1381,11 +1373,11 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     with open(log, "ab") as fh:
         # cwd is the run root, not the worktree: ``python -m`` puts the cwd
         # first on sys.path, and a member must run the installed DELFIN,
-        # never the tree it edits.
-        proc = subprocess.Popen(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
-                                cwd=str(root()), env=env, stdin=subprocess.DEVNULL,
-                                stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
-        _keep_child(proc)
+        # never the tree it edits. Detached: no child of this process (member_spawn).
+        proc = member_spawn.spawn(_scoped(member_argv(run, task, session=session, cfg=cfg), cfg),
+                                  cwd=str(root()), env=env, stdout=fh, stderr=subprocess.STDOUT)
+        _keep_child(proc)            # the fixtures' launch hook; the reaper drops it (ECHILD)
+    host_headroom.after_spawn(cfg, proc.pid)          # slice properties, once in the slice
     from .. import proc_identity
     # The process fingerprint is the member's identity (``member_alive``):
     # its pid alone is handed out again once it ends.
@@ -1449,7 +1441,7 @@ def _refuse_on_a_login_node() -> None:
 
 def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
                     reroute: dict, live: dict, caps: dict, ready,
-                    quota_room) -> dict | None:
+                    quota_room, listed) -> dict | None:
     """``pick``, moved to a sibling with room, or the next task that fits.
 
     Two defects met here (2026-12-05 review, P1). The fallback pick -- the one
@@ -1461,20 +1453,20 @@ def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
     fallback never moved a task at all.
 
     Every task this returns has been through the same two steps: the model to
-    start on is ``room(...)``'s answer, and if that is not the model the task
-    asked for, the task is rewritten to the sibling and the move is recorded in
-    ``reroute`` so the run's log names it. A task with no room on its model or
-    any sibling is skipped, never returned unchanged.
+    start on is ``room(...)``'s answer and passes ``held_by_roster`` (F4: the
+    fallback and the sibling reroute skipped the roster gate), and if not the
+    model asked for, the task is rewritten to the sibling and recorded in
+    ``reroute``. No room or roster on it or any sibling: skipped.
     """
-    from . import capacity
+    from . import capacity, roster as _roster
 
     def fits(t: dict) -> dict | None:
         """``t`` with the model it should start on, or None when it cannot."""
-        want = str(t.get("model") or "")
-        got = capacity.room(want, everyone, cfg,
-                            str(t.get("provider") or "")) if want else ""
-        if want and not got:
-            return None
+        prov, want = str(t.get("provider") or ""), str(t.get("model") or "")
+        got = capacity.room(want, everyone, cfg, prov) if want else ""
+        if want and (not got
+                     or _roster.held_by_roster(prov, got, fetched=listed)):
+            return None                      # no room, or not listed
         if want and got != want:
             reroute[t["id"]] = (want, got)
             return dict(t, model=got)
@@ -1503,12 +1495,12 @@ def _pick_with_room(pick: dict, queue: list, everyone: list, cfg: dict,
 
 
 def _sweep_real_runs() -> list:
-    """The real runs' leftover temporary trees removed
-    (``realrun.sweep_stale_run_dirs``); never raises. Called at each wave start and
-    on each tick (``guard``)."""
+    """The real runs' leftover trees and the members' ended or orphaned temp folders
+    removed (``realrun.sweep_stale_run_dirs``, ``member_tmp.sweep``); never raises.
+    Called at each wave start and on each tick (``guard``)."""
     try:
         from . import realrun
-        return realrun.sweep_stale_run_dirs()
+        return member_tmp.sweep_quietly(settings()) + realrun.sweep_stale_run_dirs()
     except Exception:
         return []
 
@@ -1547,11 +1539,12 @@ def _write_task_list(d: Path, tasks: list[dict]) -> None:
 
 
 def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None = None,
-          wait: bool = True, poll_s: float = 30.0) -> dict:
+          wait: bool = True, poll_s: float = 30.0, share: bool = False) -> dict:
     """Start the run's tasks as they become ready, at most ``parallel`` at a
     time and within each provider's cap; with ``wait`` until every task has
     started. A task already in the state is not started twice, so a start
-    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``."""
+    after an interruption continues. Returns ``{"started": [...], "waiting": [...]}``.
+    ``share`` (the tick's minimum share, ``run_order``): one launch, ahead of queued resumes."""
     _refuse_on_a_login_node()
     _sweep_real_runs()
     refuse_launch(run)                       # the one start path, every caller
@@ -1570,6 +1563,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             "with them removed from its history), or stop tracking them first. Patterns: "
             "agent.swarm.deny_patterns and the repository's .swarm-hide.")
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
+    refuse_operator_run(run, cfg)            # before the run dir: nothing lands in ops/
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
     record_harness = refresh_harness(cfg) if cfg.get("harness") and not _state_path(run).exists() else None  # a new run (a staged one has tasks.json, no state): harness on main
@@ -1603,12 +1597,13 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
     # One listing per endpoint per start call, never per member: the pick
     # condition runs on every turn of the wait loop below, and a set cleared
     # inside it would go to the wire once per task per pass.
-    from . import roster as _roster
+    from . import host_room, roster as _roster
     listed: dict = {}
     while True:
         st = load_state(run)
         queue = [t for t in tasks if t["id"] not in st["agents"]]
         if not queue:
+            host_room.clear_held(run)          # a drained queue waits on nothing
             break
         running = [a for a in st["agents"].values() if member_alive(a)]
         launched = False
@@ -1618,6 +1613,8 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         # read once before the loop would hold this start to the old number
         # until it gave up (review 2026-12-03).
         max_live = autoscale.live_cap(cfg)
+        # Once per pass, keeping the sentence for ``status`` (2026-12-19 log).
+        room_ok, room_why = _room(cfg)
         # A queued resume holds a claim on the next free place OF ITS
         # PROVIDER: a fresh start of a queued task on that provider does not
         # take the last place from a member whose work is being continued
@@ -1627,11 +1624,11 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
         # the head when the place is there; a start loop in a process
         # without the tick lock waits instead of racing it.
         queued_for = _queue_providers()
-        if queued_for:
+        if queued_for and not share:
             queue = [t for t in queue
                      if str(t.get("provider") or "") not in queued_for]
         if (len(running) < parallel and (not max_live or len(everyone) < max_live)
-                and _room(cfg)[0]):
+                and room_ok):
             live = {}
             for m in everyone:
                 live[m["provider"]] = live.get(m["provider"], 0) + 1
@@ -1674,7 +1671,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             reroute: dict = {}
             if pick is not None:
                 pick = _pick_with_room(pick, queue, everyone, cfg, reroute,
-                                       live, caps, ready, _quota_room)
+                                       live, caps, ready, _quota_room, listed)
             ready_now = [t for t in queue if ready(t)]
             if pick is None and wait and ready_now and all(
                     held_by_mass_failure(str(t.get("model") or ""))
@@ -1701,13 +1698,18 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                                    asked=move[0], started_on=move[1])
                         record(run, "started", pick["id"])
                         launched = True
+                if launched:      # the queue no longer waits on the host
+                    host_room.clear_held(run)
         if not wait:
             if not launched:
                 # Nothing started: the roster gate says WHICH task it refused
                 # and why, so the run does not read as one that simply stopped.
                 _roster.refuse_start(run, queue, listed)
+                host_room.note_room(run, room_ok, room_why, launched,
+                                    any(ready(t) for t in queue))
                 break
-            continue
+            if share:        # one launch; else on to the next (deadline unused)
+                break
         if not launched:
             left = wait_deadline - time.monotonic()
             if left <= 0.0:
@@ -1716,12 +1718,15 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
                     if t["id"] not in load_state(run)["agents"]:
                         record(run, "start_wait_timeout", t["id"], wait_max_s=wait_max)
                 break
+            host_room.note_room(run, room_ok, room_why, launched,
+                                any(ready(t) for t in queue))  # before the sleep
             time.sleep(min(poll_s, left))
         else:
             wait_deadline = time.monotonic() + max(0.0, wait_max)
     st = load_state(run)
     out = {"run": run, "started": started,
            "waiting": [t["id"] for t in tasks if t["id"] not in st["agents"]]}
+    out["roster_gaps"] = _roster.self_check(run, tasks, listed)  # 2026-12-19
     if record_harness:
         out["harness"] = record_harness
     return out
@@ -2105,6 +2110,15 @@ def status(run: str) -> dict:
                 row["waiting_on"] = waited
                 row["why"] = (f"waiting on a stop: {', '.join(waited)} was stopped by a "
                                "person, which is not an ending. Start it again to go on")
+            elif row["state"] == "queued":
+                # A queue the START GATE holds is not an empty row: the gate's
+                # own sentence, with how long it has held, from host_room's
+                # note (2026-12-19: "queued" + empty marks hid "load 707
+                # on 384 cores" for 8 builders and 35 resumes).
+                from . import host_room
+                line = host_room.held_line(st)
+                if line:
+                    row["why"] = line
             rows.append(row)
             continue
         wt = Path(a["worktree"])
@@ -2168,15 +2182,16 @@ def status(run: str) -> dict:
                                   (d / f"{tid}.dirty").read_text(errors="replace").splitlines()
                                   if p.strip()]
         rows.append(row)
-    from . import weakness  # lazy: weakness imports this module
+    from . import autoscale, weakness  # lazy: both import this module
     return {"run": run, "root": str(run_dir(run)), "priority": priority(run),
             "packages": packages(run), "members": rows,
+            "roster_gaps": (st.get("roster_gap") or {}),
             "rework_close_recommended": _rework_close_rows(),
             "weakness_open": weakness.open_count_for_status(),
             "model_holds": _model_holds_for_status(),
             "daily_quota_holds": _daily_quota_holds_for_status(),
             "resume_queue": [e for e in resume_queue() if e.get("run") == run],
-            "autoscale": _size_view()}
+            "autoscale": autoscale.view_safe(), "host_headroom": host_headroom.view_safe()}
 
 
 def _rework_close_rows() -> list[dict]:
@@ -2254,17 +2269,6 @@ def packages(run: str) -> list[dict]:
     return [out[pkg] for pkg in sorted(out)]
 
 
-def _size_view() -> dict:
-    """Why the swarm is the size it is: the last decision, and how many there
-    have been. ``{"enabled": False}`` while ``agent.swarm.autoscale`` is unset,
-    which is the shipped state and the only thing a person saw before this."""
-    try:
-        from . import autoscale
-        return autoscale.view()
-    except Exception as exc:      # a size view must never break status
-        return {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
-
-
 # -- events ------------------------------------------------------------------------
 
 def _events_path(run: str) -> Path:
@@ -2321,10 +2325,7 @@ def _observe(run: str, silent_min: float) -> list[dict]:
                                   realrun_asked=_member_file(wt, "scratch/realrun.json")))
                 seen[key] = time.time()
         else:
-            try:
-                idle = (time.time() - log.stat().st_mtime) / 60
-            except OSError:
-                idle = 0
+            idle = host_headroom.silent_min(a, log)   # frozen time is not silence
             key = f"silent:{tid}:{a['pid']}:{int(idle // silent_min)}"
             if idle >= silent_min and key not in seen:
                 new.append(record(run, "silent", tid, idle_min=round(idle)))

@@ -65,7 +65,7 @@ import os
 import re
 import shlex
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -134,8 +134,11 @@ HOST_KINDS = ("login_node", "workstation", "slurm_job")
 
 
 def _declared_host_kind(env: dict) -> str:
-    """The kind the person named: ``DELFIN_HOST_KIND``, else the user
-    setting ``hpc.host_kind``; "" for "guess" (``auto``, unset, unknown).
+    """The kind the person named: ``DELFIN_HOST_KIND``, else the setting
+    ``hpc.host_kind`` as the declared files have it (the personal file
+    over the account's defaults layer, through
+    ``user_settings.load_declared_settings``); "" for "guess" (``auto``,
+    unset, unknown).
 
     The guess only sees that SLURM's client is installed. A group server
     or a workstation can have it too and is not a shared login node: there
@@ -145,12 +148,11 @@ def _declared_host_kind(env: dict) -> str:
     named = str(env.get("DELFIN_HOST_KIND", "")).strip().lower()
     if not named:
         try:
-            import json as _json
-            from delfin.user_settings import get_settings_path
-            data = _json.loads(Path(get_settings_path()).read_text(
-                encoding="utf-8"))
-            hpc = data.get("hpc") if isinstance(data, dict) else None
-            named = str((hpc or {}).get("host_kind") or "").strip().lower()
+            from delfin.user_settings import load_declared_settings
+            hpc = load_declared_settings().get("hpc")
+            if not isinstance(hpc, dict):
+                hpc = {}
+            named = str(hpc.get("host_kind") or "").strip().lower()
         except Exception:
             named = ""
     return named if named in HOST_KINDS else ""
@@ -915,6 +917,11 @@ def sbatch_options(script_text: str, argv: list) -> dict:
             key, val = w, None
             if "=" in w and w.startswith("--"):
                 key, val = w.split("=", 1)
+            elif w[:2] in _SBATCH_VALUED and len(w) > 2 and w[1] != "-":
+                # getopt's attached short form, which sbatch accepts:
+                # `-t72:00` is `--time=72:00`, `-N4` is `--nodes=4`.
+                # Dropped, it left the wall time and node count unchecked.
+                key, val = w[:2], w[2:]
             if val is None and key in _SBATCH_VALUED and i + 1 < len(words):
                 val = words[i + 1]
                 i += 1
@@ -1388,14 +1395,41 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     cores, _mc, problem = check_delfin_control(text, base_dir, geometry_text)
     if problem:
         return Verdict(True, False, "", problem)
+    # The chain findings of THIS CONTROL, named in the verdict (gap
+    # c1-chain-findings-visible): a level/solvent/grid change in the
+    # middle of the chain is a warning the person sees here — by default
+    # the job still runs. The DELFIN_CHAIN_STRICT / agent.chain_strict
+    # switch (the person's own) promotes them to a refusal. The gate owns
+    # the whole decoration — findings, the input text resolution and the
+    # strip the finding values pass through — so this call site stays one
+    # line and the module budget test's ceiling is not raised.
+    from delfin.tools.science_gate import chain_verdict_lines
+    chain_lines = chain_verdict_lines(text, base_dir, geometry_text)
+    if chain_lines:
+        try:
+            from delfin.tools.science_gate import chain_strict
+            strict = chain_strict()
+        except Exception:  # noqa: BLE001 - default is warn, never a guess
+            strict = False
+        if strict:
+            return Verdict(True, False, "",
+                           "chain findings refuse this job "
+                           "(chain_strict is on): "
+                           + " | ".join(chain_lines))
     if pal_is_the_request and cores > int(pal):
         return Verdict(True, False, "", (
             f"{name} asks for {cores} cores and the job requests {pal} "
             "(PAL in CONTROL.txt)"))
     if pal_is_the_request:
         cores = int(pal)
-    return _judge_job_resources(name, cores, time_limit, kind, limits_of,
-                                jobs_now)
+    verdict = _judge_job_resources(name, cores, time_limit, kind, limits_of,
+                                   jobs_now)
+    if chain_lines and verdict.admit:
+        verdict = _dc_replace(
+            verdict,
+            summary=verdict.summary + " | " + " | ".join(chain_lines),
+            notes=list(verdict.notes) + list(chain_lines))
+    return verdict
 
 
 def judge_delfin_submission(folder: Path, pal: int, maxcore: int,

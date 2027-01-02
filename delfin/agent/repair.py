@@ -32,10 +32,21 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from delfin.agent import contained_run as _contained
 from delfin.agent.state_file import write_json_atomic
 
 #: Where the user-global DELFIN settings live; overridable per call for tests.
 DEFAULT_SETTINGS_PATH = Path("~/.delfin/settings.json").expanduser()
+
+#: How long one repair command may run. Generous on purpose: the common
+#: command row is a pip/conda install, which can take minutes on a slow
+#: link or a busy host -- installs are slow, and cutting one off at a
+#: status-line timeout would break the very rows the doctor offers. But
+#: the wait is BOUNDED: the step ran with no timeout at all, so one
+#: hanging line (a ``read``, a stalled download) blocked the whole
+#: doctor/repair call -- and a line reading stdin was reading the
+#: terminal the human types into.
+REPAIR_COMMAND_TIMEOUT_S = 900.0
 
 
 # ---------------------------------------------------------------------------
@@ -179,12 +190,28 @@ def _apply_setting(step: dict, settings: Path, on_line: Callable) -> dict:
 
 
 def _apply_command(step: dict, on_line: Callable) -> dict:
-    """Command step: run the declared shell line and report its result."""
+    """Command step: run the declared shell line and report its result.
+
+    The launch goes through ``contained_run.run_shell`` -- the one owner
+    of shell execution (2026-12-24): it leads a session of its own, gets
+    stdin from /dev/null, and its whole process group is ended when it
+    exits or when ``REPAIR_COMMAND_TIMEOUT_S`` passes. Before that this
+    was ``subprocess.run(command, shell=True, capture_output=True)``: no
+    timeout (one hanging line blocked the doctor call forever), stdin
+    inherited (a ``read`` ate the user's terminal keystrokes), and a
+    backgrounded child outlived the step. The caller's environment is
+    inherited unchanged, as before -- run_shell does not scrub, and this
+    step's contract always was the ambient one.
+    """
     command = step.get("command", "")
     _say(on_line, f"running: {command}")
     try:
-        proc = subprocess.run(command, shell=True, text=True,
-                              capture_output=True)
+        # One contained shell launcher (contained_run.run_shell): its own
+        # session with no controlling terminal, stdin /dev/null, the whole
+        # process group ended when it returns or its time is up. The
+        # caller's environment is inherited as before (env=None).
+        proc = _contained.run_shell(
+            command, timeout=REPAIR_COMMAND_TIMEOUT_S)
         status = "ok" if proc.returncode == 0 else f"exit {proc.returncode}"
         return {
             "ok": proc.returncode == 0, "kind": "command",
@@ -193,6 +220,16 @@ def _apply_command(step: dict, on_line: Callable) -> dict:
             "undo": step.get("undo", ""),
             "output": (proc.stdout or "") + (proc.stderr or ""),
         }
+    except subprocess.TimeoutExpired as exc:
+        # The owner raises with the decoded output so far; report it like
+        # any other failed step instead of letting it escape apply().
+        out = exc.output or ""
+        err = exc.stderr or ""
+        return {"ok": False, "kind": "command", "check": step.get("check", ""),
+                "what": step.get("what", ""),
+                "status": f"timed out after {REPAIR_COMMAND_TIMEOUT_S:g} s",
+                "undo": step.get("undo", ""),
+                "output": out + err}
     except Exception as exc:  # noqa: BLE001 — report, never raise
         return {"ok": False, "kind": "command", "check": step.get("check", ""),
                 "what": step.get("what", ""), "status": f"error: {exc}",

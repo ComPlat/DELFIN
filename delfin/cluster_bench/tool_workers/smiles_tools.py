@@ -520,8 +520,11 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
     import time
 
     wall = opts.get("wall_s")
-    deadline = time.time() + float(wall) if wall else None
+    deadline = opts.get("deadline") or (time.time() + float(wall) if wall else None)
     frames, per, n_iso, n_err = [], {}, 0, 0
+    # What the time shares cut: the isomers each stopped shape had enumerated
+    # and embedded, and the stopped shapes that left no result at all.
+    cut = {"shapes": 0, "enumerated": 0, "embedded": 0, "no_result": 0, "share": 0.0}
     for idx, (label, setting) in enumerate(combos):
         out_path = os.path.join(work, "masm_shape%d.json" % idx)
         share = (deadline - time.time()) / (len(combos) - idx) if deadline else None
@@ -549,6 +552,10 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
         res, error = _masm_shape_result(out_path)
         if res is None:
             per[label] = error or why
+            if stopped and not error:
+                cut["shapes"] += 1
+                cut["no_result"] += 1
+                cut["share"] = max(cut["share"], share)
             continue
         frames.extend(res["frames"])
         n_iso += res["n_isomers"]
@@ -557,10 +564,31 @@ def _masm_all_shapes(masm, mol, combos, work, opts):
                                                  len(res["frames"]))
         if not res["complete"]:
             per[label] += "; %s (embedded %d of %d isomers)" % (why, res["embedded"], res["n_isomers"])
+            if stopped:
+                cut["shapes"] += 1
+                cut["enumerated"] += res["n_isomers"]
+                cut["embedded"] += res["embedded"]
+                cut["share"] = max(cut["share"], share)
         if opts.get("partial_xyz") and res["frames"]:
             _mg_append_partial(opts["partial_xyz"], res["frames"])
-    return frames, {"n_isomers": n_iso, "n_dg_errors": n_err, "per_geometry": per,
-                    "shapes": [label for label, _s in combos]}
+    extra = {"n_isomers": n_iso, "n_dg_errors": n_err, "per_geometry": per,
+             "shapes": [label for label, _s in combos]}
+    if cut["shapes"]:
+        # Only a cut run carries this key: a run every shape finished writes
+        # exactly what it wrote before.
+        extra["deadline_cut"] = {
+            "unit": "isomers",
+            "cut_by": "time share of the build deadline (shape stopped)",
+            # The limit that stopped a shape: its share, not the whole deadline.
+            "share_deadline_s": round(cut["share"], 1),
+            "shape_combinations_cut": cut["shapes"],
+            "shape_combinations_total": len(combos),
+            "shape_combinations_without_result": cut["no_result"],
+            "isomers_embedded_in_cut_shapes": cut["embedded"],
+            "isomers_enumerated_in_cut_shapes": cut["enumerated"],
+            "frames_returned": len(frames),
+        }
+    return frames, extra
 
 
 def run_molassembler(smiles, work, options=None):
@@ -902,7 +930,9 @@ def run_metallogen(spec, work, options=None):
     orca = os.path.abspath(orca)
     _mg_check_path("ORCA path", orca)
     _mg_check_path("working directory", os.path.abspath(work))
-    os.environ["PATH"] = os.path.dirname(orca) + os.pathsep + os.environ.get("PATH", "")
+    from delfin.common.paths import search_path
+
+    os.environ["PATH"] = search_path(os.path.dirname(orca), inherited=os.environ.get("PATH"))
     import random
 
     import numpy as np

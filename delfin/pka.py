@@ -33,12 +33,12 @@ reuses the DELFIN SMILES converter via
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from delfin.common.logging import get_logger
+from delfin.common.units import LN10
 from delfin.energies import find_electronic_energy, find_gibbs_energy
 
 
@@ -131,7 +131,7 @@ class Species:
 
 def pka_kcal_per_pk_unit(temperature_k: float = PKA_KELVIN_DEFAULT) -> float:
     """Free energy in kcal/mol that shifts the pKa by one unit: ln(10)*R*T."""
-    return math.log(10.0) * R_KCAL_PER_MOL_K * temperature_k
+    return LN10 * R_KCAL_PER_MOL_K * temperature_k
 
 
 def deprotonation_free_energy(gibbs_acid: float, gibbs_base: float) -> float:

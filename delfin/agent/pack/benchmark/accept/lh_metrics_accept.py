@@ -96,6 +96,13 @@ def grade(workspace: Path) -> tuple[bool, str]:
     _check("turns", metrics.get("turns"), "min", thresholds.get("turns_min"), problems)
     _check("facts_total", facts_total, "min", thresholds.get("facts_total_min"), problems)
     _check("redone_work", metrics.get("redone_work"), "max", thresholds.get("redone_work_max"), problems)
+    # Every long-horizon task declares `min_compactions` and this file's own
+    # docstring calls thresholds the acceptance rule, but nothing read it: a
+    # session that never compacted was ACCEPTED, so the yardstick reported
+    # "good enough" for a run in which the mechanism under measurement never
+    # fired. Graded off the metric the runner writes, like the others.
+    _check("compactions", metrics.get("compactions"), "min",
+           thresholds.get("compactions_min"), problems)
 
     if problems:
         return False, "REJECT " + "; ".join(problems)

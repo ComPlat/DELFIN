@@ -85,6 +85,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
+from delfin.agent import mcp_credentials
 from delfin.agent.swarm.branch_cage_spread import Spread as _Spread
 
 #: Connections the endpoint forwarder serves at once; one above it is
@@ -888,12 +889,12 @@ def _endpoint_proxy(url: str, connector: Optional[Callable] = None,
         def _payload_refusal(self, url, h, perms):
             return None
 
-        def _refuse(self, conn, code: int, reason: str) -> None:
-            """``EgressProxy._refuse`` knows 403 and 407 (it records the 403);
-            every other code it labelled "Bad Gateway". The 400 and 503 this
-            proxy answers carry their own phrase."""
+        def _refuse(self, conn, code: int, reason: str, *, record=True) -> None:
+            """``EgressProxy._refuse`` knows 403 and 407 (it records the 403
+            unless ``record`` is False); every other code it labelled "Bad
+            Gateway". The 400 and 503 this proxy answers carry their own phrase."""
             if code in (403, 407):
-                return super()._refuse(conn, code, reason)
+                return super()._refuse(conn, code, reason, record=record)
             from http import HTTPStatus
             try:
                 phrase = HTTPStatus(code).phrase
@@ -1001,11 +1002,10 @@ def remove_tree(path) -> None:
 
 
 def _settings() -> dict:
-    try:
-        from delfin.user_settings import load_settings
-        return ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
-    except Exception:
-        return {}
+    """``agent.swarm`` from the person's own file, no shipped default: what the
+    cage hides and runs is the gate's (``gate_ratchet.person_swarm``)."""
+    from . import gate_ratchet
+    return gate_ratchet.person_swarm()
 
 
 def policy() -> str:
@@ -1500,9 +1500,8 @@ def run(cmd: Sequence[str], *, worktree, write: Iterable = (), read: Iterable = 
                          "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
                          "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
         if proxy is not None and proxy.ca_file:
-            # The forwarder's CA and no other: every https target the
-            # command can reach is one the forwarder answers itself.
-            for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+            # The forwarder's CA (it answers every https target); Node adds it to its roots.
+            for name in mcp_credentials._TRUST_VARS:
                 full_env[name] = proxy.ca_file
         for inj in inject:
             # The invariant the injection exists for, checked where the

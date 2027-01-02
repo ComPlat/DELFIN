@@ -1,0 +1,8 @@
+# Excerpt of what `orca --version` printed (ORCA 7.0.0), recorded 2026-12-30:
+# output lines 54-56, 168 and 171, verbatim. Nothing else of the output is kept.
+                         Program Version 7.0.0  -  RELEASE   -
+                                (GIT: $a31a3a38$)
+                          ($2026-11-30 13:56:33 +0100$)
+
+ Your ORCA version has been built with support for libXC version: 7.1.2
+ Your ORCA version has been built with moist version: 1.2.1-alpha

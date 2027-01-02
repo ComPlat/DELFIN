@@ -22,10 +22,15 @@ from .occupier_sequences import (
     remove_existing_sequence_blocks,
 )
 from .utils import (
+    element_of_coordinate_line,
+    first_sphere_takes_the_metal_basis,
+    metal_basis_tag,
     resolve_level_of_theory,
     search_transition_metals,
 )
 from .reporting import generate_summary_report_OCCUPIER
+from .occupier_dcount import is_dcount_sequence
+from .occupier_dcount_source import adopt_finished_candidate, attach_parent_record, dcount_mode, keep_output_aside
 from .orca import run_orca
 from .xyz_io import (
     build_qmmm_block,
@@ -377,6 +382,29 @@ def _is_composite_3c(functional: str) -> bool:
     return str(functional).strip().lower() in _COMPOSITE_3C_KEYWORDS
 
 
+def occupier_geometry_keywords(config, n_atoms: int) -> str:
+    """The geometry part of an OCCUPIER FoB's '!' line.
+
+    It is geom_opt_OCCUPIER (falling back to geom_opt), unchanged, for every
+    input of more than one atom.  A single atom has no geometry to optimise,
+    and ORCA 6.1.1 stops on "Geometry optimization for a single atom
+    requested!": there the leading optimisation keyword (OPT, OPTTS,
+    TIGHTOPT, VERYTIGHTOPT) is dropped, so each spin state is a single point
+    (user decision 2026-12-26), and XYZFile is added, so ORCA still writes
+    ``<base>.xyz``, the geometry the next FoB and the stage result read.
+    Further words of the setting (e.g. NOTRAH) are kept.  The CONTROL check
+    of geom_opt_OCCUPIER is not touched.
+    """
+    geom = str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', '')))
+    if n_atoms != 1:
+        return geom
+    from delfin.common.control_validator import _GEOM_OPT_BASES
+    words = geom.split()
+    if words and words[0].upper() in _GEOM_OPT_BASES:
+        words = words[1:]
+    return " ".join(words + ["XYZFile"])
+
+
 def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multiplicity,
                                   solvent, found_metals, metal_basisset, main_basisset,
                                   config, broken_sym, work_dir=None):
@@ -433,6 +461,8 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
         raise ValueError(error_msg)
 
     enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes', 'true', '1', 'on')
+    # never on a light donor when the job carries ZORA/X2C/DKH (SARC)
+    enable_first = enable_first and first_sphere_takes_the_metal_basis(found_metals or [], config)
     sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
 
     if enable_first:
@@ -476,7 +506,7 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
         composite_tokens = [functional_str]
         if qmmm_range:
             composite_tokens.insert(0, str(config.get('qmmm_option', 'QM/XTB')).strip())
-        for extra in (implicit, str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+        for extra in (implicit, occupier_geometry_keywords(config, len(atoms)),
                       str(config.get('ri_jkx', ''))):
             if extra:
                 composite_tokens.append(extra)
@@ -498,7 +528,7 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
             str(config.get('ri_jkx', '')),
             aux_jk_token,
             implicit,
-            str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+            occupier_geometry_keywords(config, len(atoms)),
         ])
         if freq_flag:
             tokens.append(freq_flag)
@@ -565,7 +595,9 @@ def read_and_modify_file_OCCUPIER(from_index, output_file_path, charge, multipli
                 apply_metal_basis = True
 
         if apply_metal_basis:
-            line = line.rstrip() + f'   NewGTO "{metal_basis}" end'
+            tag = metal_basis_tag(element_of_coordinate_line(line), metal_basis,
+                                  found_metals or [], config)
+            line = line.rstrip() + f"   {tag}"
 
         modified_lines.append(line if line.endswith("\n") else line + "\n")
 
@@ -902,6 +934,8 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
             raise ValueError(error_msg)
 
         enable_first = str(config.get('first_coordination_sphere_metal_basisset', 'no')).lower() in ('yes', 'true', '1', 'on')
+        # never on a light donor when the job carries ZORA/X2C/DKH (SARC)
+        enable_first = enable_first and first_sphere_takes_the_metal_basis(found_metals or [], config)
         sphere_scale_raw = str(config.get('first_coordination_sphere_scale', '')).strip()
 
         if enable_first:
@@ -945,7 +979,7 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
             composite_tokens = [functional_str]
             if qmmm_range:
                 composite_tokens.insert(0, str(config.get('qmmm_option', 'QM/XTB')).strip())
-            for extra in (implicit, str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+            for extra in (implicit, occupier_geometry_keywords(config, len(atoms)),
                           str(config.get('ri_jkx', ''))):
                 if extra:
                     composite_tokens.append(extra)
@@ -971,7 +1005,7 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                 str(config.get('ri_jkx', '')),
                 aux_jk_token,                    # '' or def2/J | SARC/J
                 implicit,
-                str(config.get('geom_opt_OCCUPIER', config.get('geom_opt', ''))),
+                occupier_geometry_keywords(config, len(atoms)),
             ])
             if freq_flag:
                 tokens.append(freq_flag)
@@ -1040,7 +1074,9 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                     apply_metal_basis = True
 
             if apply_metal_basis:
-                line = line.rstrip() + f'   NewGTO "{metal_basis}" end'
+                tag = metal_basis_tag(element_of_coordinate_line(line), metal_basis,
+                                      found_metals or [], config)
+                line = line.rstrip() + f"   {tag}"
 
             modified_lines.append(line if line.endswith("\n") else line + "\n")
 
@@ -1087,7 +1123,12 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
         )
 
         species_delta = infer_species_delta(base)
-        seq_bundle = resolve_sequences_for_delta(config, species_delta)
+        dcount_stage = dcount_mode(config)
+        if dcount_stage:
+            attach_parent_record(config, base)
+            seq_bundle = resolve_sequences_for_delta(config, species_delta, "even" if is_even else "odd")
+        else:
+            seq_bundle = resolve_sequences_for_delta(config, species_delta)
 
         method_token = str(config.get("OCCUPIER_method", "auto") or "auto").strip().lower()
         if method_token == "auto" and seq_bundle:
@@ -1103,6 +1144,9 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
         if not sequence:
             logger.error(f"No sequence found under '{seq_key}' in CONTROL.txt.")
             return
+        # d-count candidates are decided by what their input says, never by an
+        # input left on disk under their index (no pre-scheduling shortcut)
+        dcount_candidates_here = dcount_stage and is_dcount_sequence(sequence)
 
         # Helper to build filename stems: 1 -> "input", n>=2 -> "input{n}"
         def _stem(i: int, base: str = "input") -> str:
@@ -1393,6 +1437,18 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                         fspe_results[idx] = parsed_val
                     return
 
+                if dcount_candidates_here and recalc:
+                    # A d-count candidate is decided by what its input says:
+                    # the same calculation under another index is taken over,
+                    # a finished output of another input is kept aside.
+                    if adopt_finished_candidate(resolve_path(workdir), idx) is not None \
+                            and _should_skip_orca(inp, out):
+                        parsed_val = finder(out)
+                        with results_lock:
+                            fspe_results[idx] = parsed_val
+                        return
+                    keep_output_aside(resolve_path(inp), resolve_path(out))
+
                 # Check for competing ORCA processes that might block execution
                 check_and_warn_competing_processes(inp)
 
@@ -1432,7 +1488,7 @@ def run_OCCUPIER(work_dir: Optional[Path] = None):
                     work=make_work(entry),
                     description=f"FoB index {idx}",
                     dependencies=dependencies_map.get(idx, set()),
-                    precomplete_check=lambda _inp=precomplete_inp, _out=precomplete_out: _should_skip_orca(str(_inp), str(_out)),
+                    precomplete_check=(None if dcount_candidates_here else (lambda _inp=precomplete_inp, _out=precomplete_out: _should_skip_orca(str(_inp), str(_out)))),
                 )
                 cores_bounds = manager.derive_core_bounds(hint=job.description)
                 job.cores_min, job.cores_optimal, job.cores_max = cores_bounds

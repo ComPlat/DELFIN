@@ -51,10 +51,12 @@ Semantics:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
 import secrets
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -79,15 +81,40 @@ _SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 _PARTITION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _JOB_ID = re.compile(r"[0-9]+(?:_[0-9]+)?")
 
+#: The approved files' sha256 sums (``sha256sum -c`` format), uploaded
+#: with them: checked before sbatch and again when the job starts.
+APPROVED_MANIFEST = ".delfin-approved.sha256"
+
 #: Runs on the login node in the job's folder: sbatch with DELFIN's
 #: variables in its environment, the commit's own job script. Arguments:
-#: the folder, the install, the mode, the ORCA input, the job's name, then
-#: sbatch's options. "~/" arrives unexpanded (argv words) and is expanded here.
+#: the folder, the install, the mode, the ORCA input, the job's name, the
+#: sha256 of the approved manifest, then sbatch's options. The uploaded
+#: files must be the approved ones (the manifest is the one approved, its
+#: sums hold) and the folder must hold no other file: ``sha256sum -c`` reads
+#: only the files the manifest names, and a CONTROL.txt or an input placed
+#: next to them would be read by the job unchecked. The job script checks
+#: all three again at its start, from the digest sbatch keeps in the job's
+#: environment. "~/" arrives unexpanded
+#: (argv words) and is expanded here.
 _SUBMIT = r'''set -e
 home_path() { case "$1" in "~") printf '%s' "$HOME" ;; "~/"*) printf '%s/%s' "$HOME" "${1#"~/"}" ;; *) printf '%s' "$1" ;; esac; }
-dir="$(home_path "$1")"; install="$(home_path "$2")"; mode="$3"; inp="$4"; name="$5"; shift 5
+dir="$(home_path "$1")"; install="$(home_path "$2")"; mode="$3"; inp="$4"; name="$5"; approved="$6"; shift 6
 cd "$dir"
+manifest='.delfin-approved.sha256'
+if ! command -v sha256sum >/dev/null 2>&1; then
+  echo "sha256sum (GNU coreutils) is not on this login node: the upload cannot be checked; nothing was submitted" >&2; exit 3
+fi
+if [ "$(sha256sum < "$manifest" | cut -d' ' -f1)" != "$approved" ] || ! sha256sum --quiet --strict -c "$manifest" >&2; then
+  echo "the uploaded files are not the approved ones; nothing was submitted" >&2; exit 3
+fi
+listed="$(sed 's/^[0-9a-f]\{64\}  //' "$manifest" | LC_ALL=C sort)"
+present="$(find . ! -type d ! -path "./$manifest" -printf '%P\n' | LC_ALL=C sort)"
+if [ "$listed" != "$present" ]; then
+  extra="$(printf '%s\n' "$present" | grep -vxF -f <(printf '%s\n' "$listed") | head -5 | tr -c '[:print:]\n' '?' | tr '\n' ' ')"
+  echo "the job's folder holds files that were not approved (${extra% }); nothing was submitted" >&2; exit 3
+fi
 if [ -f "$HOME/.delfin_env.sh" ]; then . "$HOME/.delfin_env.sh"; fi
+export DELFIN_APPROVED_SHA256="$approved"
 export DELFIN_MODE="$mode" DELFIN_JOB_NAME="$name" DELFIN_INP_FILE="$inp"
 export DELFIN_REPO="$install" DELFIN_VENV="$install/.venv"
 export DELFIN_OMPI_HOME="${OPENMPI_PREFIX:-}" DELFIN_ORCA_BASE="${ORCA_BASE:-}"
@@ -118,9 +145,10 @@ class Job:
     files: int
     size: int         # bytes
     #: The files approved, relative to the folder: what is uploaded, and
-    #: with their sizes and times what must still be there at the upload.
+    #: with their sizes and sha256 sums what must still be there at the
+    #: upload, on the cluster before sbatch and when the job starts.
     paths: tuple[str, ...] = ()
-    fingerprint: tuple[tuple[str, int, int], ...] = ()
+    fingerprint: tuple[tuple[str, int, str], ...] = ()
 
 
 class PartialSubmit(RemoteError):
@@ -353,7 +381,9 @@ def _job(workspace: Path, request: Any, refuse, number: int) -> tuple[Optional[J
 def _contents(folder: Path, refuse):
     """(files, bytes, problem, paths, fingerprint) of a job folder as it would
     be uploaded: no link, every file past ``refuse``, within the limits; the
-    results a watcher brought back into it (RESULTS_MARKER) are no part of it."""
+    results a watcher brought back into it (RESULTS_MARKER) are no part of it.
+    The fingerprint is (path, size, sha256) per file: the content, not the
+    time stamp, which a writer sets back at will (``touch -d``)."""
     files = size = 0
     paths, fingerprint = [], []
     for root, dirs, names in os.walk(folder):
@@ -370,19 +400,45 @@ def _contents(folder: Path, refuse):
                 why = refuse(path)
                 if why:
                     return 0, 0, f"{path.relative_to(folder)}: {why}", (), ()
-            st = path.stat()
             rel = path.relative_to(folder).as_posix()
+            if rel == APPROVED_MANIFEST or "\n" in rel or "\\" in rel:
+                return 0, 0, (f"{rel!r}: the name is DELFIN's own or holds a newline or a "
+                              "backslash; rename the file"), (), ()
+            summed = _regular_file_sha256(path)
+            if summed is None:
+                return 0, 0, (f"{rel}: not a regular file (a pipe, a device or a socket); "
+                              "uploads copy only files"), (), ()
+            length, digest = summed
             files += 1
-            size += st.st_size
-            paths.append(rel)
-            fingerprint.append((rel, st.st_size, st.st_mtime_ns))
+            size += length
             if files > MAX_FILES or size > MAX_BYTES:
                 return 0, 0, (f"{folder.name} holds more than {MAX_FILES} files or "
                               f"{MAX_BYTES // (1024 * 1024)} MB; a job folder carries its inputs"), \
                     (), ()
+            paths.append(rel)
+            fingerprint.append((rel, length, digest))
     if not files:
         return 0, 0, f"{folder.name} is empty", (), ()
     return files, size, "", tuple(sorted(paths)), tuple(sorted(fingerprint))
+
+
+def _regular_file_sha256(path: Path) -> Optional[tuple[int, str]]:
+    """(bytes, sha256) of the regular file at ``path`` as read through one
+    descriptor; None for anything else. No link is followed and the open
+    does not wait: a named pipe planted in a folder is refused, not read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return None
+        digest, length = hashlib.sha256(), 0
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+            length += len(chunk)
+    return length, digest.hexdigest()
 
 
 def _control_resources(text: str) -> tuple[int, int, Optional[int], bool]:
@@ -481,19 +537,30 @@ def _submit_one(conn, batch: Batch, job: Job, *, stamp: str, install_dir: str,
     fd, names = tempfile.mkstemp(prefix="delfin-upload-", suffix=".list")
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(b"".join(p.encode("utf-8", "surrogateescape") + b"\0" for p in job.paths))
+            # "./": rsync reads a --files-from line that starts with "#" or
+            # ";" as a comment, and such a file would not be uploaded.
+            fh.write(b"".join(b"./" + p.encode("utf-8", "surrogateescape") + b"\0"
+                              for p in job.paths))
         sent = conn.upload(f"{job.folder}/", f"{relative}/",
                            extra=["--from0", f"--files-from={names}"])
     finally:
         os.unlink(names)
     if not sent.ok:
         raise RemoteError(f"uploading {job.folder.name} failed: {(sent.stderr or '').strip()}")
+    manifest = approved_manifest(job)
+    with tempfile.TemporaryDirectory(prefix="delfin-approved-") as held:
+        (Path(held) / APPROVED_MANIFEST).write_bytes(manifest)
+        sent = conn.upload(f"{held}/", f"{relative}/")
+    if not sent.ok:
+        raise RemoteError(f"uploading {job.folder.name}'s approved sums failed: "
+                          f"{(sent.stderr or '').strip()}")
     options = [f"--job-name={job.name}", f"--partition={batch.partition}", "--ntasks=1",
                f"--cpus-per-task={job.cores}", f"--mem={job.mem_mb}M", f"--time={job.time}",
                f"--signal=B:USR1@{_usr1_offset(job.hours)}",
                f"--comment={_install.job_comment(batch.commit)}"]
     result = conn.run(["bash", "-c", _SUBMIT, "delfin-submit", remote_dir, install_dir,
-                       job.kind, job.input, job.name, *options])
+                       job.kind, job.input, job.name, hashlib.sha256(manifest).hexdigest(),
+                       *options])
     said = (result.stdout or "").strip().splitlines() if result.ok else []
     job_id = said[-1].split(";")[0] if said else ""
     if not _JOB_ID.fullmatch(job_id):
@@ -507,6 +574,13 @@ def _submit_one(conn, batch: Batch, job: Job, *, stamp: str, install_dir: str,
     _record(record)
     say(f"{job.name} is job {job_id} on {conn.cluster.name}")
     return record
+
+
+def approved_manifest(job: Job) -> bytes:
+    """The approved files' sums as ``sha256sum -c`` reads them (``_contents``
+    admits no name with a newline or a backslash, so none is escaped)."""
+    return b"".join(f"{digest}  {rel}\n".encode("utf-8", "surrogateescape")
+                    for rel, _size, digest in job.fingerprint)
 
 
 def _changed_since_approval(job: Job) -> str:
@@ -579,8 +653,11 @@ def batch_from_dict(data: dict) -> Batch:
             name=str(j["name"]), cores=int(j["cores"]), mem_mb=int(j["mem_mb"]),
             time=str(j["time"]), hours=float(j["hours"]), files=int(j["files"]),
             size=int(j["size"]), paths=tuple(str(p) for p in j.get("paths") or ()),
-            fingerprint=tuple((str(p), int(sz), int(mt))
-                              for p, sz, mt in j.get("fingerprint") or ())))
+            # A batch kept before content sums carries a time stamp there:
+            # it matches no sum, so the folder reads as changed and is asked
+            # about again.
+            fingerprint=tuple((str(p), int(sz), str(digest))
+                              for p, sz, digest in j.get("fingerprint") or ())))
     return batch
 
 
@@ -651,15 +728,14 @@ def _pending_locked(write: bool = True):
             kept = {}
         yield kept
         if write:
-            fd2, tmp = tempfile.mkstemp(prefix=".remote_pending-", dir=str(path.parent))
-            try:
-                with os.fdopen(fd2, "w", encoding="utf-8") as fh:
-                    json.dump(kept, fh, indent=1, sort_keys=True)
-                os.replace(tmp, path)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp)
-                raise
+            from delfin.agent import state_file as _sf
+            # indent 1 + sort_keys + json.dump's default ensure_ascii: this
+            # file's on-disk shape. mode_best_effort: mkstemp already sets
+            # 0600 and this fork never chmodded, so a filesystem refusing
+            # chmod must not lose the kept batch. The flock above is what
+            # makes the read-modify-write atomic against another writer.
+            _sf.write_json_atomic(path, kept, indent=1, sort_keys=True,
+                                  mode_best_effort=True, ensure_ascii=True)
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)

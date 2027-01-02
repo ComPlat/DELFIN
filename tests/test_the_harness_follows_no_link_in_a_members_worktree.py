@@ -136,6 +136,10 @@ def landing(tmp_path, monkeypatch):
         {"repo": str(tmp_path), "agents": {"t1": {"worktree": str(wt), "task": {}}}}))
     monkeypatch.setattr(pr_bot, "ROOT", tmp_path)
     monkeypatch.setattr(pr_bot, "check", lambda *a, **k: (False, "stub refusal"))
+    # The base as land() resolves it (refs/remotes/<base>): these tests are
+    # about what follows the resolution, so it answers one fixed commit.
+    monkeypatch.setattr(pr_bot, "_resolved_base",
+                        lambda *a, **k: {"sha": "0" * 40, "why": ""})
     victim = tmp_path / "harness-file.txt"
     victim.write_text("the person's file\n")
     logged: list = []

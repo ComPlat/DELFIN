@@ -15,7 +15,7 @@ logger = get_logger(__name__)
 _BEFORE_RERUN_SUFFIX = ".before-rerun"
 
 
-def _reserve_kept_path(out_path: Path) -> Optional[Path]:
+def _reserve_kept_path(out_path: Path, suffix: str = _BEFORE_RERUN_SUFFIX) -> Optional[Path]:
     """A free sibling name for *out_path*'s kept copy, or None if none can be made.
 
     Reserved with O_EXCL, like ``agent/state_file.quarantine``: a crash after a
@@ -23,7 +23,7 @@ def _reserve_kept_path(out_path: Path) -> Optional[Path]:
     """
     for n in range(100):
         candidate = out_path.with_name(
-            out_path.name + _BEFORE_RERUN_SUFFIX + (f"-{n}" if n else ""))
+            out_path.name + suffix + (f"-{n}" if n else ""))
         try:
             fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -236,8 +236,9 @@ def setup_recalc_mode(force_outputs: Optional[Set[Path]] = None):
     def _goat_wrapper(multiplicity, charge, config):
         return _XTB_GOAT_real(multiplicity, charge, config)
 
-    def _crest_wrapper(PAL, solvent, charge, multiplicity):
-        return _CREST_real(PAL, solvent, charge, multiplicity)
+    def _crest_wrapper(PAL, solvent, charge, multiplicity, input_file="start.txt",
+                       crest_dir="CREST", config=None):
+        return _CREST_real(PAL, solvent, charge, multiplicity, input_file, crest_dir, config)
 
     def _solv_wrapper(input_path, multiplicity, charge, solvent, n_solv, config):
         return _SOLV_real(input_path, multiplicity, charge, solvent, n_solv, config)

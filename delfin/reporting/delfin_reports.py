@@ -7,17 +7,56 @@ from pathlib import Path
 
 from ..common.banners import build_standard_banner
 from ..utils import (
+    level_of_theory_from_inp,
+    relativity_basis_note,
     search_transition_metals,
     select_rel_and_aux,
     get_git_commit_info,
 )
 from ..esd_results import ESDSummary, ISCResult, isc_total_note, observed_isc_rate, sublevel_rates
+from ..common.logging import get_logger
+from ..imag import imaginary_mode_mark
+from .occupier_reports import output_spin_coupled_note
+
+logger = get_logger(__name__)
+
+
+#: The outputs whose Gibbs free energies the redox potentials are computed
+#: from (workflows/pipeline.py, compute_summary).
+_REDOX_STATE_OUTPUTS = ("initial.out", "ox_step_1.out", "ox_step_2.out", "ox_step_3.out",
+                        "red_step_1.out", "red_step_2.out", "red_step_3.out")
 
 
 def _not_a_result(record) -> str:
     """The line's end for a rate that is not a result (esd_results sets ``problem``)."""
     problem = getattr(record, "problem", None)
     return f"  [NOT A RESULT: {problem}]" if problem else ""
+
+
+def _minimum_flag_block(output_dir: Path) -> str:
+    """The run's not-a-verified-minimum notes, one line per flagged stage.
+
+    Reads ``minimum_flags.json``, the record the classic/manual workflow writes
+    per step (delfin/workflows/engine/verified_minimum.py).  The values stay
+    in the report -- this says which structure they stand on, per the
+    2026-12-26 decision (flag, keep).  No record, or a run without classic
+    steps, adds nothing.
+    """
+    from delfin.workflows.engine.verified_minimum import read_record
+
+    lines = []
+    for stage_name, stage in sorted(read_record(Path(output_dir)).items()):
+        if not isinstance(stage, dict):
+            continue
+        if not stage.get("verified") and stage.get("note"):
+            lines.append(f"  ! {stage['note']}")
+        inherited = stage.get("inherited_note")
+        if inherited:
+            lines.append(f"  ! {stage_name} stands downstream of a flagged structure: {inherited}")
+    if not lines:
+        return ""
+    return ("STRUCTURES WITHOUT A VERIFIED MINIMUM (values kept; not skipped):\n"
+            + "\n".join(sorted(set(lines))))
 
 
 def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, E_ox_3,
@@ -104,6 +143,34 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
         except Exception:
             metals = []
     rel_token, aux_jk_token, _use_rel = select_rel_and_aux(metals, config)
+    # A finished run is reported with the level of theory its input states
+    # (initial.inp), not re-derived with today's policy: an old
+    # relativity=none run has ZORA bases in its input, a new one def2 + ECP.
+    # Only a part that differs is taken over, so a run written by this
+    # policy reports exactly as before.
+    ran_differs = False
+    try:
+        inp_path = output_dir / "initial.inp"
+        ran = (level_of_theory_from_inp(inp_path.read_text(encoding="utf-8", errors="replace"),
+                                        metals) if inp_path.is_file() else None)
+    except OSError:
+        ran = None
+    # Only an input that names its basis (level_of_theory_from_inp gives
+    # "" for a 3c composite, 6-31G* or a solvation keyword) is taken over,
+    # Hamiltonian included; a part it does not state keeps the derived value.
+    if ran is not None and ran["main"]:
+        def _differs(stated, derived):
+            return bool(stated) and str(stated).lower() != str(derived or "").lower()
+        if _differs(ran["main"], main_basisset):
+            main_basisset, ran_differs = ran["main"], True
+        if _differs(ran["metal"], metal_basisset):
+            metal_basisset, ran_differs = ran["metal"], True
+        if _differs(ran["aux"], aux_jk_token):
+            aux_jk_token, ran_differs = ran["aux"], True
+        # the Hamiltonian word only: rel_token may carry Rel1C/RelFull after it
+        derived_hamiltonian = (str(rel_token or "").split() or [""])[0]
+        if str(ran["rel_token"]).upper() != derived_hamiltonian.upper():
+            rel_token, ran_differs = ran["rel_token"], True
 
     # solvent helper (argument OR config fallback)
     def _solv_name():
@@ -184,6 +251,25 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
         "E_ref": (fmt_num(E_ref) if E_ref is not None else "need to be referenced!"),
     }
     calculated_block = format_block(calculated_properties)
+    # Every G the potentials are computed from that comes from a structure
+    # with an imaginary mode is named, with the mode (a mark, no change).
+    imag_marks = []
+    for state_out in _REDOX_STATE_OUTPUTS:
+        mark = imaginary_mode_mark(output_dir / state_out, config)
+        if mark:
+            imag_marks.append(f"G({state_out[:-4]}){mark}")
+    if imag_marks and calculated_block:
+        calculated_block += "\n" + "\n".join(imag_marks)
+    # A state computed as a pure spin state whose excess <S^2> looks like one
+    # antiparallel coupled pair (T16) is named, with the excess (a mark, no change).
+    coupled_marks = []
+    for state_out in _REDOX_STATE_OUTPUTS:
+        note = output_spin_coupled_note(output_dir / state_out)
+        if note:
+            coupled_marks.append(f"{state_out[:-4]}: {note}")
+            logger.warning("DELFIN.txt: %s %s", state_out[:-4], note)
+    if coupled_marks:
+        calculated_block = "\n".join(([calculated_block] if calculated_block else []) + coupled_marks)
 
     exp_pairs = [
         ("E_00", str(config.get("E_00_exp", "")).strip()),
@@ -250,7 +336,8 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
                 esd_lines.append("")  # Empty line
                 esd_lines.append("Gibbs Free Energies (Hartree):")
                 for state, gibbs in gibbs_data:
-                    esd_lines.append(f"  {state} = {fmt_hartree(gibbs)}")
+                    mark = imaginary_mode_mark(esd_summary.states[state].source, config)
+                    esd_lines.append(f"  {state} = {fmt_hartree(gibbs)}{mark}")
         if esd_summary.isc:
             if esd_lines:  # Add empty line before ISC section if there's already content
                 esd_lines.append("")
@@ -343,6 +430,9 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
                     esd_lines.append(f"  {transition} (mean) = {fmt_rate(record.rate_mean)}{detail}{_not_a_result(record)}")
         if esd_lines:
             sections.append("ESD:\n" + "\n".join(esd_lines))
+    flag_block = _minimum_flag_block(output_dir)
+    if flag_block:
+        sections.append(flag_block)
     middle = "\n\n".join(sections)
 
     # ---- write file ----------------------------------------------------------
@@ -378,6 +468,12 @@ def generate_summary_report_DELFIN(charge, multiplicity, solvent, E_ox, E_ox_2, 
 
         if metals_line:
             output_parts.append(metals_line)
+
+        # Why a heavy-metal run with relativity=none has the bases it has
+        # (def2 + def2-ECP, utils.relativity_basis_note); None otherwise.
+        relativity_note = None if ran_differs else relativity_basis_note(metals, config)
+        if relativity_note:
+            output_parts.append(f"Note: {relativity_note}")
 
         if method_esd_block:
             output_parts.append("")

@@ -49,7 +49,7 @@ def _freq_out(name: str, imag: int, *, barriers: str = "") -> str:
         # (delfin.imag.collect_imaginary_modes) matches exactly this.
         modes += f"{6 + i}: -21.86 cm**-1 ***imaginary mode***\n"
     if not imag:
-        modes = "no imaginary modes (this is a minimum)\n"
+        modes = "6: 120.00 cm**-1\n"    # a minimum: real modes only
     modes += "Mode 7 84.72 cm**-1\n"
     return (head + modes + barriers
             + "OPTIMIZATION RUN DONE\n")

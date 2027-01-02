@@ -266,7 +266,9 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
       patterns (an existing pattern is never dropped),
     - ``write_allow_globs`` is narrowed to the member's owned scope
       INTERSECTED with whatever is already there (never widened); a fresh
-      member gets exactly its owned scope,
+      member gets exactly its owned scope, and an intersection that comes
+      out empty is refused (:class:`PolicyError`), because an empty list
+      means no write scope at all,
     - the permission mode is never written as bypass: the member starts
       in the mode the person named for its package in the spec
       (``permission_mode``, see :func:`member_mode`), else ``default`` --
@@ -278,7 +280,7 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
     tighten-only in ``kit_settings._merge``, so reading the file back
     through ``kit_settings.load`` on the worktree yields the same policy).
     """
-    from .policy import deny_patterns_for
+    from .policy import PolicyError, deny_patterns_for
     from .. import kit_settings as _ks
 
     wt = repo_dir / member["worktree"]
@@ -320,6 +322,18 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
         merged_globs = [g for g in scope if g in set(existing_globs)]
     else:
         merged_globs = scope
+    # An EMPTY list is not "nothing may be written": the write gate reads
+    # no globs as no write scope at all (api_client._write_in_scope), i.e.
+    # the whole worktree. An owned scope that shares no glob with what the
+    # worktree already allows (another spelling, or another package) would
+    # have widened the member to everything; it is refused instead.
+    if not merged_globs:
+        raise PolicyError(
+            f"member {member.get('name') or member['worktree']!r}: its owned "
+            f"scope {scope} shares no glob with the write scope its worktree "
+            f"already has {existing_globs}; an empty write scope would allow "
+            f"every path, so the launch is refused (align the spec's owned "
+            f"globs with the worktree, or start the member in a new one)")
 
     # never a bypass mode: valid non-bypass modes pass through, everything
     # else (bypass included) falls back to the safe default.
@@ -336,3 +350,100 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
     member_files.mkdir(wt, ".delfin")
     member_files.write_text(wt, ".delfin/settings.json", json.dumps(settings, indent=2))
     return settings_path
+
+
+#: The waves root's operator-only directories, relative to ``wave.root()``:
+#: ``.operator`` (approvals, ``approval.operator_dir``), ``ops`` (the wave
+#: briefs and task lists, the held-out and seeded evaluation sets, the
+#: landing records, the operator's verdicts) and ``reviews`` (the harness's
+#: review records, ``rework.record_path``). No member reads any of them: the
+#: harness reads them outside the cage and hands a member what it needs (a
+#: review as a fenced note, attachments copied into its worktree). The
+#: settings key ``agent.swarm.operator_dirs`` can only ADD to this list.
+OPERATOR_DIRS = (".operator", "ops", "reviews")
+
+
+def operator_paths(cfg: dict[str, Any]) -> list[Path]:
+    """The absolute operator directories under the waves root: the shipped
+    :data:`OPERATOR_DIRS` plus the entries of ``agent.swarm.operator_dirs``.
+    An entry is a relative path below the root; anything else -- a non-list,
+    an empty, absolute or ``..`` entry -- is refused (``WaveError``) rather
+    than read as "hide less"."""
+    from .wave import WaveError, root
+    own = cfg.get("operator_dirs", OPERATOR_DIRS)
+    if not isinstance(own, (list, tuple)):
+        raise WaveError("agent.swarm.operator_dirs must be a list of paths "
+                        "relative to the waves root")
+    out: list[Path] = []
+    for name in (*OPERATOR_DIRS, *own):
+        rel = Path(str(name)) if isinstance(name, str) and name.strip() else None
+        if rel is None or rel.is_absolute() or ".." in rel.parts:
+            raise WaveError(f"agent.swarm.operator_dirs: {name!r} is not a path "
+                            "relative to the waves root")
+        if root() / rel not in out:
+            out.append(root() / rel)
+    return out
+
+
+def refuse_operator_run(run: str, cfg: dict[str, Any]) -> None:
+    """Raise ``WaveError`` when the directory of ``run`` is, or lies inside,
+    an operator directory (:func:`operator_paths`): its members could not
+    see their own worktrees, and the harness would write the run's state
+    into the operator's directory. Called by ``wave.start`` before the run
+    directory is made, and again at every launch (:func:`hidden_cage_paths`).
+    Nothing to refuse with ``hide_ops: false`` or without a run."""
+    from .wave import WaveError, run_dir
+    if not run or cfg.get("hide_ops") is False:
+        return
+    own = run_dir(run)
+    for op in operator_paths(cfg):
+        if own == op or op in own.parents:
+            raise WaveError(f"run {run!r} lies inside the operator directory {op}, "
+                            "which every member's cage hides: choose another run name")
+
+
+def hidden_cage_paths(task: dict[str, Any], cfg: dict[str, Any], *,
+                      run: str = "", record=None) -> list[str]:
+    """The cage-hide list of a wave member: the task's ``hide`` entries add;
+    every operator directory (:func:`operator_paths`) is hidden by default,
+    off only via settings ``hide_ops: false`` (a bool). A launch that runs
+    with it off records a ``hidden_ops_off`` event.
+
+    The cage masks only paths that exist when it is built
+    (``sandbox.run_hidden_paths``), so a missing operator directory is
+    created here (0700): one the operator makes later, mid-run, would
+    otherwise be readable. A run whose own directory lies inside an
+    operator directory (a run called ``ops``) is refused -- its members
+    could not see their own worktrees, and the mask would be given up.
+    Kept here so ``wave.py`` stays within its module-size ceiling.
+    """
+    from .wave import WaveError
+    hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
+    hide.append(str(Path.home() / ".delfin"))
+    if not isinstance(cfg.get("hide_ops", True), bool):
+        raise WaveError("agent.swarm.hide_ops must be a boolean")
+    ops = operator_paths(cfg)
+    if cfg.get("hide_ops") is False:
+        if run:
+            record(run, "hidden_ops_off", "", path=os.pathsep.join(map(str, ops)))
+        return list(dict.fromkeys(hide))
+    refuse_operator_run(run, cfg)
+    for op in ops:
+        try:
+            op.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            pass                       # an entry that cannot exist holds nothing to read
+        hide.append(str(op))
+    return list(dict.fromkeys(hide))
+
+
+def cage_hide_env(task: dict[str, Any], run: str, cfg: dict[str, Any],
+                  repo) -> str:
+    """The member's ``DELFIN_CAGE_HIDE`` launch value: the cage-hide list
+    (``wave._hidden`` -> :func:`hidden_cage_paths`) merged with the repo's
+    denied local paths, deduplicated and joined with ``os.pathsep``. Kept
+    here so ``wave.py`` stays within its module-size ceiling (the same move
+    as :func:`hidden_cage_paths`)."""
+    from . import wave as _wave
+    return os.pathsep.join(list(dict.fromkeys(
+        _wave._hidden(task, run, cfg) + _wave.denied_local_paths(repo, cfg))))

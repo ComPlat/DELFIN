@@ -141,6 +141,36 @@ if [ -z "${SLURM_JOB_ID:-}" ] && [ "${DELFIN_AUTO_RESOURCES:-0}" = "1" ]; then
     exit 0
 fi
 
+# A job whose inputs were approved by content (delfin.remote.jobs: the
+# digest of the approved sums, kept by sbatch in the job's environment)
+# starts only on those inputs: what a queue wait may have changed is not
+# run. A requeued job's folder holds its own results, so only the first
+# start is checked. Unset, nothing here runs.
+if [ -n "${DELFIN_APPROVED_SHA256:-}" ] && [ "${SLURM_RESTART_COUNT:-0}" = "0" ]; then
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        echo "ERROR: sha256sum (GNU coreutils) is not on this node: the job's inputs cannot be checked; the job does not run." >&2
+        exit 3
+    fi
+    if ! ( cd "${SLURM_SUBMIT_DIR:-$PWD}" \
+           && [ "$(sha256sum < .delfin-approved.sha256 | cut -d' ' -f1)" = "$DELFIN_APPROVED_SHA256" ] \
+           && sha256sum --quiet --strict -c .delfin-approved.sha256 >&2 ); then
+        echo "ERROR: the job's inputs are not the approved ones; the job does not run." >&2
+        exit 3
+    fi
+    # No file beside the approved ones: sha256sum -c reads only the files
+    # the sums name. Allowed besides: this job's own Slurm log files.
+    _extra="$(cd "${SLURM_SUBMIT_DIR:-$PWD}" \
+        && find . ! -type d ! -path ./.delfin-approved.sha256 \
+               ! -path "./delfin_${SLURM_JOB_ID:-}.out" ! -path "./delfin_${SLURM_JOB_ID:-}.err" \
+               ! -path "./slurm-${SLURM_JOB_ID:-}.out" -printf '%P\n' | LC_ALL=C sort \
+        | { grep -vxF -f <(sed 's/^[0-9a-f]\{64\}  //' .delfin-approved.sha256) || true; } \
+        | head -5 | tr -c '[:print:]\n' '?' | tr '\n' ' ')" || _extra="(the folder could not be listed)"
+    if [ -n "$_extra" ]; then
+        echo "ERROR: the job's folder holds files that were not approved (${_extra% }); the job does not run." >&2
+        exit 3
+    fi
+fi
+
 # ======================================================================
 # Section 1: Configuration
 # ======================================================================
@@ -275,13 +305,16 @@ fi
 
 if [ -n "$OMPI_HOME" ] && [ -d "$OMPI_HOME" ]; then
     echo "Using custom OpenMPI from $OMPI_HOME"
-    export PATH="$OMPI_HOME/bin:$PATH"
-    export LD_LIBRARY_PATH="$OMPI_HOME/lib:$LD_LIBRARY_PATH"
+    # ${VAR:+:$VAR}: an empty LD_LIBRARY_PATH (set to "" above) must not
+    # leave a trailing ":" -- the loader reads an empty entry as the job's
+    # working directory, where ORCA runs.
+    export PATH="$OMPI_HOME/bin${PATH:+:$PATH}"
+    export LD_LIBRARY_PATH="$OMPI_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
 if [ -n "$ORCA_BASE" ] && [ -d "$ORCA_BASE" ]; then
-    export PATH="$ORCA_BASE:$PATH"
-    export LD_LIBRARY_PATH="$ORCA_BASE:$LD_LIBRARY_PATH"
+    export PATH="$ORCA_BASE${PATH:+:$PATH}"
+    export LD_LIBRARY_PATH="$ORCA_BASE${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export ORCA_DIR="$ORCA_BASE"
     export ORCA_PLOT="$ORCA_BASE/orca_plot"
     export DELFIN_ORCA_BASE="$ORCA_BASE"
@@ -465,7 +498,7 @@ use_venv() {
     # Set outright as well: an activate script names the path the venv was
     # created at, which is not where an unpacked copy lives.
     export VIRTUAL_ENV="$venv"
-    export PATH="$venv/bin:$PATH"
+    export PATH="$venv/bin${PATH:+:$PATH}"
     unset PYTHONHOME 2>/dev/null || true
 }
 
@@ -1838,7 +1871,7 @@ progress_heartbeat() {
         IFS='|' read -r kind counter grad total <<< "$line"
 
         local prev prev_counter="" prev_grad="" prev_stall=0 prev_time=""
-        prev="$(grep -F -m1 "$(printf '%s\t' "$rel")" "$state_file" 2>/dev/null)"
+        prev="$(grep -F -m1 "$(printf '%s\t' "$rel")" "$state_file" 2>/dev/null || true)"
         if [ -n "$prev" ]; then
             IFS=$'\t' read -r _ _ prev_counter prev_grad prev_stall prev_time <<< "$prev"
         fi

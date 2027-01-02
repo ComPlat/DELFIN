@@ -55,7 +55,6 @@ import datetime as _dt
 import json
 import os
 import re
-import threading
 import time
 import unicodedata
 import urllib.error
@@ -66,6 +65,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import source_apis, web_tools
+from ..common.pause_registry import PauseRegistry
 
 __all__ = [
     "SOURCES", "DEFAULT_SOURCES", "federated_search", "merge_records",
@@ -98,19 +98,19 @@ _EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[A-Za-z]{2,}$")
 def contact_email() -> str:
     """The person's optional contact address for polite API use, or "".
 
-    ``DELFIN_CONTACT_EMAIL`` wins; else ``literature.contact_email`` in the
-    user settings file, read without writing it. Never a built-in value.
+    ``DELFIN_CONTACT_EMAIL`` wins; else ``literature.contact_email`` as
+    the declared settings files have it (the personal file over the
+    account's defaults layer, through
+    ``user_settings.load_declared_settings``), read without writing it.
+    Never a built-in value.
     """
     raw = os.environ.get("DELFIN_CONTACT_EMAIL", "").strip()
     if not raw:
         try:
-            from delfin.user_settings import get_settings_path
-            path = get_settings_path()
-            if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8") or "{}")
-                lit = data.get("literature") if isinstance(data, dict) else None
-                if isinstance(lit, dict):
-                    raw = str(lit.get("contact_email") or "").strip()
+            from delfin.user_settings import load_declared_settings
+            lit = load_declared_settings().get("literature")
+            if isinstance(lit, dict):
+                raw = str(lit.get("contact_email") or "").strip()
         except Exception:
             raw = ""
     return raw if _EMAIL_RE.match(raw) else ""
@@ -679,8 +679,10 @@ def sort_records(records: list[dict], how: str = "relevance") -> list[dict]:
 
 _EXECUTOR = _cf.ThreadPoolExecutor(max_workers=8,
                                    thread_name_prefix="delfin-litsearch")
-_COOLDOWN: dict[str, float] = {}
-_COOLDOWN_LOCK = threading.Lock()
+#: After an HTTP 429 a source may not be asked again for _COOLDOWN_S seconds.
+#: The pause-until map is a PauseRegistry (one mechanism, one place) of its
+#: own: the Stack Exchange backoff's whole-API pause must not pause these.
+_COOLDOWN = PauseRegistry()
 
 
 def _one_line(exc: BaseException) -> str:
@@ -702,16 +704,13 @@ def _run_source(key: str, query: str, max_results: int,
     hit = source_apis._cached(ckey)
     if hit is not None:
         return copy.deepcopy(hit["records"])
-    with _COOLDOWN_LOCK:
-        until = _COOLDOWN.get(key, 0.0)
-    if until > time.monotonic():
+    if _COOLDOWN.until(key) > time.monotonic():
         raise SourceError("rate limited (HTTP 429), paused for a minute")
     try:
         records = SOURCES[key].search(query, max_results, timeout_s)
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
-            with _COOLDOWN_LOCK:
-                _COOLDOWN[key] = time.monotonic() + _COOLDOWN_S
+            _COOLDOWN.pause_for(key, _COOLDOWN_S)
         raise SourceError(_one_line(exc)) from exc
     except SourceError:
         raise

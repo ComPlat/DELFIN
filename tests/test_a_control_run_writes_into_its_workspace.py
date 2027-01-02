@@ -243,7 +243,13 @@ def test_the_classic_phase_writes_into_the_workspace_too(
 
     rc, _ = _run(workspace, caller_dir, monkeypatch)
 
-    assert rc == 0
+    # This test's ORCA stand-in (/bin/true) makes classic_initial fail, so the
+    # run has no main result. Since the OCCUPIER-failure wave, that is exactly
+    # what must exit non-zero (task item 3: a classic run whose single ORCA job
+    # failed) -- the old rc == 0 expectation is obsolete. The write-placement
+    # assertions below are unchanged: the input is still written into the
+    # workspace before ORCA runs.
+    assert rc == 1, "classic_initial failed, so the run must exit non-zero"
     assert (workspace / "initial.inp").is_file(), (
         "the initial step's input belongs in the workspace the CONTROL file names; "
         f"workspace holds {sorted(p.name for p in workspace.iterdir())}"

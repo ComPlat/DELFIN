@@ -82,9 +82,17 @@ def settings_keys(root: Path) -> list[str]:
     code = ("import json,sys; sys.path.insert(0, sys.argv[1]);"
             "from delfin.user_settings import DEFAULT_SETTINGS as D;"
             "print(json.dumps(D, default=str))")
-    out = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True,
-                         text=True, timeout=120, cwd=tempfile.gettempdir(), check=True)
-    data = json.loads(out.stdout)
+    res = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True,
+                         text=True, timeout=120, cwd=tempfile.gettempdir())
+    if res.returncode != 0:
+        # A child that cannot import delfin.user_settings must name the
+        # reason (same rule as the argparse walk below): a raw
+        # CalledProcessError leaves M1 with no clue which import failed.
+        raise RuntimeError(
+            "settings_keys child failed (exit %d) importing "
+            "delfin.user_settings from %s: %s"
+            % (res.returncode, root, (res.stderr or "").strip()[-500:]))
+    data = json.loads(res.stdout)
     keys: list[str] = []
 
     def walk(d: dict, prefix: str) -> None:
@@ -159,8 +167,10 @@ def alarm(*_):
     raise TimeoutError()
 signal.signal(signal.SIGALRM, alarm)
 out = {}
+failed = {}
 for prog, target, argv in progs:
     mod, func = target.split(":")
+    key = prog + (" " + argv[0] if argv and argv[0] != "--help" else "")
     try:
         signal.alarm(20)
         fn = getattr(importlib.import_module(mod), func)
@@ -169,14 +179,17 @@ for prog, target, argv in progs:
             fn(argv)
         except TypeError:
             fn()
-        out.setdefault(prog + (" " + argv[0] if argv and argv[0] != "--help" else ""), [])
+        out.setdefault(key, [])
     except Got as g:
-        walk(g.args[0], prog + (" " + argv[0] if argv and argv[0] != "--help" else ""), out)
+        walk(g.args[0], key, out)
     except BaseException as exc:
-        out.setdefault(prog + (" " + argv[0] if argv and argv[0] != "--help" else ""), [])
+        # Never a silent []: M1 would shrink its own denominator.
+        failed[key] = type(exc).__name__ + ": " + str(exc)[:200]
+        out.setdefault(key, [])
     finally:
         signal.alarm(0)
 print("@@CLI@@" + json.dumps(out))
+print("@@FAIL@@" + json.dumps(failed))
 '''
 
 
@@ -208,6 +221,16 @@ def cli_names(root: Path) -> dict[str, list[str]]:
     line = next((ln for ln in res.stdout.splitlines() if ln.startswith("@@CLI@@")), None)
     if line is None:
         raise RuntimeError("argparse walk printed no result: " + res.stderr[-2000:])
+    fline = next((ln for ln in res.stdout.splitlines() if ln.startswith("@@FAIL@@")), None)
+    if fline is None:
+        raise RuntimeError("argparse walk printed no failure report: "
+                           + res.stderr[-2000:])
+    failed = json.loads(fline[len("@@FAIL@@"):])
+    if failed:
+        # A program whose parser could not be walked contributes no flags; that
+        # is an error, never a zero, or M1 shrinks its own denominator.
+        raise RuntimeError("argparse walk failed for " + ", ".join(
+            f"{k!r} ({v})" for k, v in sorted(failed.items())))
     return json.loads(line[len("@@CLI@@"):])
 
 

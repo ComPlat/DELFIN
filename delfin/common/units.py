@@ -28,6 +28,8 @@ a before/after measurement.
 
 from __future__ import annotations
 
+import math
+
 #: Hartree -> kJ/mol.  CODATA 2018.
 HARTREE_TO_KJ_MOL = 2625.4996394798254
 
@@ -41,6 +43,10 @@ KCAL_TO_KJ = 4.184
 HARTREE_TO_EV = 27.211386245988
 
 #: Bohr -> Angstrom.  CODATA 2018 (a_0 = 0.529 177 210 903 A).
+#: Cross-checked against ORCA 6.1.1's own units table (manual sec. 10.3:
+#: ``1 a0 = 0.5291772083 A``), which prints coarser, older display values;
+#: CODATA 2018 is the source of record, not a rival definition to split with
+#: the ORCA table.
 #: ORCA prints Cartesian displacements in bohr and geometries in Angstrom;
 #: this was open-coded in delfin/imag.py as well, and a viewer that displaces
 #: a geometry needs the two ends to agree.
@@ -49,6 +55,11 @@ BOHR_TO_ANGSTROM = 0.529177210903
 #: Molar gas constant in kcal/(mol K).  CODATA 2018: R = 8.314 462 618
 #: J/(mol K) exactly (N_A k_B), over the thermochemical kilocalorie.
 GAS_CONSTANT_KCAL_MOL_K = 8.314462618 / 4184.0
+
+#: ln(10), the factor between a natural and a decimal logarithm
+#: (log10 K = ln K / ln 10).  Exact to double precision; the rounded 2.303
+#: that stood in the log K formulas is 1.8e-4 relative away from it.
+LN10 = math.log(10.0)
 
 
 class UnitError(ValueError):

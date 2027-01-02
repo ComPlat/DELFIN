@@ -32,7 +32,9 @@ on one directory does not stop the next.
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
@@ -131,21 +133,118 @@ def _chmod(path: Path, mode: int) -> bool:
     return True
 
 
-def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
-    """Create ``path`` (with parents) and make it owner-only.
+def ensure_dir_strict(path: Any, *, mode: int = DIR_MODE) -> Path:
+    """Create ``path`` (with parents) and make it owner-only, or raise.
 
     The ``chmod`` is unconditional rather than creation-only: every one of
     these directories already exists on installed machines, created by a
     bare ``mkdir`` under the process umask, so a mode applied only to fresh
-    directories would fix nothing where it matters.  Never raises.
+    directories would fix nothing where it matters.  The ``OSError`` from a
+    refused creation propagates so a caller whose contract is to report a
+    directory it could not make (``trash_paths.make``,
+    ``kept_agent_sessions._write``) keeps that contract.
+
+    Strict also means the result is checked, not assumed: when the
+    directory is not owned by this user, or still grants a bit ``mode``
+    does not (a chmod the filesystem or another owner refused), it raises
+    ``PermissionError``. A caller that is about to move originals into the
+    directory must not do so into one others can read. A filesystem that
+    refuses chmod on a directory that is ALREADY owner-only passes.
+    :func:`ensure_dir` is the never-raising wrapper.
+    """
+    p = Path(path)
+    _make_dir(p, mode)
+    st = os.stat(p)
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and st.st_uid != geteuid():
+        raise PermissionError(
+            errno.EPERM, "directory is owned by another user", str(p))
+    if st.st_mode & 0o777 & ~mode:
+        raise PermissionError(
+            errno.EPERM, f"directory stays {oct(st.st_mode & 0o777)}, wider "
+            f"than {oct(mode)} (chmod refused)", str(p))
+    return p
+
+
+def _make_dir(p: Path, mode: int) -> None:
+    """mkdir (OSError propagates), chmod and root tightening, best effort."""
+    p.mkdir(parents=True, exist_ok=True, mode=mode)
+    _chmod(p, mode)
+    _tighten_state_root_above(p)
+
+
+def ensure_dir(path: Any, *, mode: int = DIR_MODE) -> Path:
+    """Create ``path`` owner-only; on a refused creation, return anyway.
+
+    Tightening must never break the thing it protects, so a recorder that
+    only needs its file written steps over a directory it cannot make.  A
+    caller that has to tell a refusal from a success uses
+    :func:`ensure_dir_strict` and catches what it raises.
     """
     p = Path(path)
     try:
-        p.mkdir(parents=True, exist_ok=True, mode=mode)
+        _make_dir(p, mode)
     except OSError:
-        return p
-    _chmod(p, mode)
-    _tighten_state_root_above(p)
+        pass
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Private directories others could have planted (tmux's rule)
+# ---------------------------------------------------------------------------
+
+class UnsafeDirectory(PermissionError):
+    """A directory that is not safely this user's own; the message says why."""
+
+
+def private_dir_problem(path: Any, *, mode_too: bool = True) -> str | None:
+    """Why *path* is not a private directory of this user, or None.
+
+    The rule tmux and ssh-agent use for a per-user directory in a place
+    other users can write (CWE-377/CWE-379): ``lstat``, so a symlink is
+    seen and not followed; a plain directory; owned by this uid; with
+    ``mode_too``, no group or other bits. Errors from ``lstat`` (a path
+    that does not exist) propagate.
+    """
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return f"{path} is not a plain directory"
+    if st.st_uid != os.getuid():
+        return f"{path} belongs to uid {st.st_uid}, not to you"
+    if mode_too and st.st_mode & _SHARED_BITS:
+        return f"{path} is open to others ({oct(stat.S_IMODE(st.st_mode))})"
+    return None
+
+
+def is_private_dir(path: Any) -> bool:
+    """True when *path* exists and :func:`private_dir_problem` finds nothing."""
+    try:
+        return private_dir_problem(path) is None
+    except OSError:
+        return False
+
+
+def ensure_private_dir(path: Any, *, tighten: bool = True) -> Path:
+    """Create *path* (one level, 0700), or accept it only if it is ours.
+
+    A symlink, a non-directory and another owner raise
+    :class:`UnsafeDirectory`. Group or other bits on the user's own
+    directory are tightened when ``tighten`` (a refused chmod propagates,
+    a chmod that did not take raises), and refused otherwise: in a shared
+    directory such as /tmp a directory that was open may already hold
+    what someone else put there, which a chmod does not take out.
+    """
+    p = Path(path)
+    try:
+        os.mkdir(p, DIR_MODE)
+    except FileExistsError:
+        pass
+    problem = private_dir_problem(p, mode_too=not tighten)
+    if problem is None and tighten and os.lstat(p).st_mode & _SHARED_BITS:
+        os.chmod(p, DIR_MODE)
+        problem = private_dir_problem(p)
+    if problem is not None:
+        raise UnsafeDirectory(problem)
     return p
 
 
@@ -185,11 +284,17 @@ def write_text(path: Any, text: str, *, encoding: str = "utf-8") -> Path:
 
     The file is created with 0600 by ``os.open`` before any content is
     written, so there is no window in which it sits on disk group-readable.
+    On an existing file ``os.open`` ignores the mode, so the descriptor is
+    narrowed with ``os.fchmod`` before the first byte is written as well.
     """
     p = Path(path)
     ensure_dir(p.parent)
     fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
     try:
+        try:
+            os.fchmod(fd, FILE_MODE)
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding=encoding) as fh:
             fh.write(text)
     except Exception:
@@ -351,10 +456,15 @@ def open_append(path: Any, *, encoding: str = "utf-8"):
     ``chmod`` after the first write leaves the file group-readable for the
     duration of that write; passing the mode to ``os.open`` closes that
     window.  On an existing file ``os.open`` ignores the mode, so the
-    caller still tightens it afterwards via :func:`secure_file`.
+    descriptor is narrowed with ``os.fchmod`` before the first appended
+    byte as well.
     """
     p = Path(path)
     fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, FILE_MODE)
+    try:
+        os.fchmod(fd, FILE_MODE)
+    except OSError:
+        pass
     return os.fdopen(fd, "a", encoding=encoding)
 
 
@@ -1293,7 +1403,7 @@ def scratch_state_from_environment(
 __all__ = [
     "DIR_MODE", "FILE_MODE",
     "DEFAULT_RETENTION_DAYS", "DEFAULT_SESSION_RETENTION_DAYS",
-    "StateDir", "ensure_dir", "secure_file", "write_text", "write_text_atomic", "open_append",
+    "StateDir", "ensure_dir", "ensure_dir_strict", "secure_file", "write_text", "write_text_atomic", "open_append",
     "repair_tree", "prune_old", "state_dirs", "run_startup_maintenance",
     "reset_maintenance_flag",
     "USER_STATE_SINKS", "USER_STATE_RESOLVERS", "USER_STATE_REAL_HOME",

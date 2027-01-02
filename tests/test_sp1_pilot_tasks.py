@@ -60,20 +60,23 @@ _FACTS = {
         ("delfin/agent/explore_pilot.py", 49, "check_delegate"),
     ],
     "sp1_control_parsing": [
-        ("delfin/config.py", 604, "parse_control_text"),
-        ("delfin/config.py", 703, "validate_control_text"),
+        ("delfin/config.py", 608, "parse_control_text"),
+        ("delfin/config.py", 711, "validate_control_text"),
     ],
     "sp1_benchmark_runner_entry": [
         ("delfin/agent/benchmark_runner.py", 1435, "run_task"),
-        ("delfin/agent/benchmark.py", 331, "class Task"),
+        # 332 (was 331): q-op-pa-ensure's write_run comment gained one
+        # line when benchmark's run dir went through ensure_dir_strict;
+        # grep the line if it moves again.
+        ("delfin/agent/benchmark.py", 332, "class Task"),
     ],
     "sp1_pilot_harness": [
         ("delfin/agent/explore_pilot.py", 255, "run_pilot"),
         ("delfin/agent/explore_pilot.py", 225, "verify_citations"),
     ],
     "sp1_scoring_result": [
-        ("delfin/agent/benchmark.py", 2036, "score_outcome"),
-        ("delfin/agent/benchmark.py", 560, "BenchmarkResult"),
+        ("delfin/agent/benchmark.py", 2039, "score_outcome"),
+        ("delfin/agent/benchmark.py", 561, "BenchmarkResult"),
     ],
     "sp1_pilot_wiring": [
         ("delfin/agent/explore_pilot.py", 167, "child_runner"),

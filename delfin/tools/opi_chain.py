@@ -159,7 +159,7 @@ def build_orca_input(
     from opi.input import ArbitraryString, ArbitraryStringPos, Input
     from opi.input.blocks.block_freq import BlockFreq
     from opi.input.simple_keywords.approximation import Approximation
-    from opi.input.simple_keywords.base import SimpleKeyword
+    from delfin.opi_compat import keyword_members
     from opi.input.simple_keywords.basis_set import BasisSet
     from opi.input.simple_keywords.dft import Dft
     from opi.input.simple_keywords.dispersion_correction import (  # noqa: E501
@@ -172,8 +172,8 @@ def build_orca_input(
 
     def _lookup(enum_cls: type, keyword: str) -> Any:
         target = str(keyword).lower()
-        for attr in vars(enum_cls).values():
-            if isinstance(attr, SimpleKeyword) and str(attr).lower() == target:
+        for attr in keyword_members(enum_cls):
+            if str(attr).lower() == target:
                 return attr
         return str(keyword)
 
@@ -218,16 +218,9 @@ def build_orca_input(
     if moread:
         # ORCA reads the guess orbitals from a .gbw named in %moinp (manual
         # 2.20.5); copy it into the working dir so ORCA finds it by name.
-        moread_src = Path(moread)
-        src = moread_src if moread_src.is_file() else moread_src.with_suffix(".gbw")
-        if src.is_file():
-            shutil.copy2(src, work_dir / f"{base_name}.gbw")
-            unwritten.append(ArbitraryString(
-                f'%moinp "{base_name}.gbw"', ArbitraryStringPos.BEFORE_COORDS))
-        else:
-            raise FileNotFoundError(
-                f"MOREAD gbw {src} does not exist (refused to write a dangling "
-                "MORead reference)")
+        guess = stage_moread_guess(moread, work_dir, base_name)
+        unwritten.append(ArbitraryString(
+            f'%moinp "{guess}"', ArbitraryStringPos.BEFORE_COORDS))
     if blocks:
         inp.add_blocks(*blocks)
     if unwritten:
@@ -247,6 +240,28 @@ def build_orca_input(
     return work_dir / f"{base_name}.inp"
 
 
+def stage_moread_guess(moread, work_dir: Path, base_name: str) -> str:
+    """Copy the upstream .gbw into *work_dir* as the job's guess file and
+    return the name ``%moinp`` must read.
+
+    The guess never takes the job's own name: ORCA writes
+    ``<base_name>.gbw`` itself when it starts, so a guess copied in under that
+    name is overwritten before it is read and the run ends in GUESS (the
+    same rule the classic ORCA adapter applies).  A missing file is refused
+    rather than written as a dangling reference.
+    """
+    src = Path(moread)
+    if not src.is_file():
+        src = src.with_suffix(".gbw")
+    if not src.is_file():
+        raise FileNotFoundError(
+            f"MOREAD gbw {src} does not exist (refused to write a dangling "
+            "MORead reference)")
+    name = f"{base_name}_guess.gbw"
+    shutil.copy2(src, Path(work_dir) / name)
+    return name
+
+
 def collect_artifacts(work_dir: Path, base_name: str) -> dict:
     """The artifacts ORCA leaves behind in *work_dir* for a finished job
     (gbw / hess / densities), mirroring the classic ``orca.py`` collector."""
@@ -257,6 +272,50 @@ def collect_artifacts(work_dir: Path, base_name: str) -> dict:
         if f.is_file():
             artifacts[key] = f
     return artifacts
+
+
+#: The declared-port name -> (the file suffix ORCA writes for it, the
+#: artifact key the result stores it under).  ``hessian`` is stored under
+#: ``hess``, the key the wiring rule reads (delfin/tools/_wiring.py).
+#: ``qc_output`` is not here: the pipeline surfaces the step's
+#: ``output_file`` under that tag (delfin/tools/pipeline.py
+#: ``_result_artifacts``), so it is never collected from disk.
+_DECLARED_PORT_FILES = {
+    "gbw": (".gbw", "gbw"),
+    "hessian": (".hess", "hess"),
+    "property_json": (".property.json", "property_json"),
+}
+
+
+def collect_declared_artifacts(work_dir: Path, base_name: str,
+                               produces) -> tuple[dict, tuple]:
+    """The artifacts a finished job left, against its contract's declared ports.
+
+    Every declared port whose file exists is in the dict (``hessian`` is
+    collected under the artifact key ``hess`` the wiring rule reads,
+    ``delfin/tools/_wiring.py``); every declared port whose file is missing
+    from *work_dir* is reported in the second element instead of being
+    silently absent.  Reuses :func:`collect_artifacts` for the file scan --
+    this is the same rule the SP adapter applies (orca_sp_opi.py's
+    property_json fill), lifted here so every chain adapter shares one
+    collector.  The chain result carries the missing ports as
+    ``OpiChainResult.missing_artifacts``; the step result reports them in
+    ``data['missing_artifacts']``.
+    """
+    artifacts: dict = dict(collect_artifacts(work_dir, base_name))
+    declared = set(produces or ())
+    missing = []
+    for port in sorted(declared):
+        if port == "qc_output":
+            continue
+        suffix, key = _DECLARED_PORT_FILES.get(port, (None, port))
+        if key not in artifacts and suffix is not None:
+            f = work_dir / f"{base_name}{suffix}"
+            if f.is_file():
+                artifacts[key] = f
+        if key not in artifacts:
+            missing.append(port)
+    return artifacts, tuple(missing)
 
 
 def read_chain_output(
@@ -294,10 +353,10 @@ def read_chain_output(
             result.geometry_path = xyz
     if core.meaningful:
         try:
-            from opi.output.core import Output
+            from delfin.opi_compat import output_reader
 
             if job_kind in (JOB_OPT, JOB_OPT_FREQ):
-                _out = Output(basename=base_name, working_dir=work_dir)
+                _out = output_reader(base_name, work_dir)
                 _out.parse()
                 result.geometry_optimization_converged = bool(
                     _out.geometry_optimization_converged())
@@ -305,9 +364,7 @@ def read_chain_output(
                 # Thermal corrections the freq step carries (thermochemistry,
                 # manual 4.7) and an energy profile can read downstream.
                 try:
-                    from opi.output.core import Output as _O
-
-                    _t = Output(basename=base_name, working_dir=work_dir)
+                    _t = output_reader(base_name, work_dir)
                     _t.parse()
                     for key, fn in (
                         ("free_energy_Eh", _t.get_free_energy),
@@ -449,6 +506,22 @@ def step_result_from(
     data.update(extra)
     if res.error:
         data["error"] = res.error
+    # What the contract declares is what the step hands on: every declared
+    # port whose file the run left is an artifact (gbw -> moread wiring,
+    # hess -> imag_fix), and a declared port the run did not leave is
+    # REPORTED here, never silently absent.
+    artifacts = dict(res.artifacts)
+    adapter_produces = getattr(adapter, "produces", ()) or ()
+    if res.work_dir is not None and res.ok:
+        base_name = "calc"
+        out = Path(res.output_file) if res.output_file else None
+        if out is not None:
+            base_name = out.stem
+        declared, missing = collect_declared_artifacts(
+            Path(res.work_dir), base_name, adapter_produces)
+        artifacts = {**res.artifacts, **declared}
+        if missing:
+            data["missing_artifacts"] = list(missing)
     ok = res.ok and (not res.scf_converged or res.meaningful)
     error_kind = (ErrorKind.NONE if ok
                   else ErrorKind.CONVERGENCE if res.scf_converged is False
@@ -459,7 +532,7 @@ def step_result_from(
         work_dir=work_dir,
         elapsed_seconds=time.monotonic() - start,
         geometry=res.geometry_path,
-        artifacts=dict(res.artifacts),
+        artifacts=artifacts,
         data=data,
         output_file=res.output_file,
         error=res.error,

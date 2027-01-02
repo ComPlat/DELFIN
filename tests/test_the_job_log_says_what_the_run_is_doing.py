@@ -212,6 +212,36 @@ def test_heartbeat_survives_a_missing_run_dir(tmp_path):
     assert "REACHED" in result.stdout
 
 
+
+def test_heartbeat_under_errexit_reports_and_returns_on_every_beat(tmp_path):
+    """The periodic loop runs it under `set -euo pipefail`. A file the state
+    does not list yet (always so on the first beat) made the lookup of its
+    previous line fail, which ended the loop: no sync, rescue or heartbeat
+    after the first one. A listed file must still be found as before."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    script = (
+        "set -euo pipefail\n"
+        f'RUN_DIR="{run_dir}"\n'
+        f'DELFIN_SCRATCH="{tmp_path}"\n'
+        '_SAY_LAST=""\n_SAY_REPEATS=0\nSYNC_INTERVAL=900\n'
+        'scontrol() { printf "%s\\n" "JobId=1 TimeLimit=2-12:00:00 RunTime=0-01:00:00"; }\n'
+        + _HEARTBEAT
+        + "\nprogress_heartbeat\necho REACHED\n"
+    )
+    outputs = []
+    for cycle in (100, 120, 139):
+        (run_dir / "T1.out").write_text(_opt_output(cycle, "0.0250745046"),
+                                        encoding="utf-8")
+        result = _run_bash(script)
+        assert result.returncode == 0, result.stderr
+        assert "REACHED" in result.stdout
+        assert f"opt cycle {cycle}" in result.stdout
+        outputs.append(result.stdout)
+    # The second and third beats read the first beat's line back.
+    assert "STALLED" not in outputs[1] and "STALLED" in outputs[2]
+
+
 # --------------------------------------------------------------------------
 # stall detection and walltime projection across heartbeats
 # --------------------------------------------------------------------------

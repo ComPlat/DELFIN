@@ -41,8 +41,10 @@ from pathlib import Path
 _DET = os.path.dirname(os.path.abspath(__file__))
 
 import warnings  # noqa: E402
-warnings.filterwarnings("ignore")
+# no process-wide warnings filter: run_full silences the battery's numeric
+# warnings while it runs (catch_warnings), nothing else
 
+from delfin.crystaltables import TableOverrideError, check_overrides, table  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # shared helpers
@@ -102,6 +104,8 @@ def adapt_geometry_faults(syms, P, smiles=None):
 
 
 from delfin.weddell.detectors import falsealarm2 as _FA2  # noqa: E402  (WEDDELL2_FALSEALARM2 readings)
+from delfin.weddell.detectors import n_environment as _NENV  # noqa: E402  (WEDDELL2_SP2N: N band per class)
+from delfin.weddell.detectors import _cod_recal as _CR  # noqa: E402  (WEDDELL_COD_RECAL, register slots cod_recal.*)
 
 
 def adapt_hapto_integrity(syms, P, smiles=None):
@@ -356,7 +360,7 @@ def adapt_ligand_specific(syms, P, smiles=None):
                         "where": f"NHC carbene atom {r.get('carbene_idx')} ({r['flag']})",
                         "detail": f"{r['flag']} (N-C-N {r.get('n_c_n_angle')}deg, ring_oop {r.get('ring_oop_max')}A)",
                         "severity": 2.0, "atoms": ([r.get("carbene_idx")] if r.get("carbene_idx") is not None else []) + list(r.get("n_indices", []))})
-        lo, hi = 0.98, 1.30   # terminal M-CO floor -> clean p0.1 (was 1.05; libration-shortened C-O reach ~1.05)
+        lo, hi = _MCO_LO, _M_CO_BAND[1]   # _MCO_LO = _M_CO_BAND[0] unless WEDDELL_COD_RECAL "angle" is on
         for r in rec.get("carbonyl", []):
             co = r.get("c_o_bond")
             # A real carbonyl C=O is ~1.15-1.30 (metal C#O ~1.13).  A C-O >= 1.36 is
@@ -531,10 +535,41 @@ def adapt_aromaticity(syms, P, smiles=None):
 #   aromatic_C 28.7 / aromatic_N 27.5 -> 31 ; vinyl_C 31.9 -> 34 ; generic_sp2_C 31.2 -> 33 ;
 #   generic_sp2_N 25.6 -> 28 ; amide_N 19.3 -> 22 ; imine_N 18.0 -> 21 ; iminium_C 16.8 / carbonyl_C
 #   16.3 -> 20 ; generic_sp2_O 10.2 -> 14 ; default 24.
-_PYR_CTX_THR = {"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "amide_N": 22.0,
-                "imine_N": 21.0, "iminium_C": 20.0, "carbonyl_C": 20.0, "generic_sp2_O": 14.0}
-_PYR_AROM_THR = 31.0
-_PYR_DEFAULT = 24.0
+_M_CO_BAND = table("full_verdict._M_CO_BAND", default=(0.98, 1.30),
+                   generator={"cod": "delfin.weddell.detectors.full_verdict",
+                              "csd": None},
+                   source="CSD-legacy",
+                   what="terminal M-CO floor band, clean p0.1 (full_verdict carbonyl)")
+_PYR_CTX_THR = table("full_verdict._PYR_CTX_THR",
+                     default={"vinyl_C": 34.0, "generic_sp2_C": 33.0, "generic_sp2_N": 28.0, "amide_N": 22.0,
+                     "imine_N": 21.0, "iminium_C": 20.0, "carbonyl_C": 20.0, "generic_sp2_O": 14.0},
+                     generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                "csd": None},
+                     source="CSD-legacy",
+                     what="per-context clean Walsh ceiling (full_verdict pyramidalisation)")
+_PYR_AROM_THR = table("full_verdict._PYR_AROM_THR", default=31.0,
+                      generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                 "csd": None},
+                      source="CSD-legacy",
+                      what="aromatic C/N Walsh ceiling (full_verdict pyramidalisation)")
+_PYR_DEFAULT = table("full_verdict._PYR_DEFAULT", default=24.0,
+                     generator={"cod": "delfin.weddell.detectors.full_verdict",
+                                "csd": None},
+                     source="CSD-legacy",
+                     what="default Walsh ceiling (full_verdict pyramidalisation)")
+# WEDDELL_COD_RECAL (family "angle", register slots cod_recal.mco_lo / cod_recal.pyr_ctx_thr):
+# * the terminal / bridging M-CO C-O floor (adapt_ligand_specific) = p0.1 of the per-crystal shortest M-CO
+#   C-O on the COD (crystal quota), never above the floor of _M_CO_BAND;
+# * the same clean maximum + margin per pyramidalisation context measured on the COD; aromatic C and N
+#   merged into one ceiling as above; a context the COD table lacks keeps its ceiling, and no ceiling
+#   becomes lower (a new context: than _PYR_DEFAULT).
+_MCO_LO = _CR.recal_scalar("mco_lo", "angle", _M_CO_BAND[0])
+_PYR_COD = _CR.recal_dict("pyr_ctx_thr", "angle",
+                          dict(_PYR_CTX_THR, aromatic_C=_PYR_AROM_THR, aromatic_N=_PYR_AROM_THR),
+                          default=_PYR_DEFAULT)
+if _PYR_COD:
+    _PYR_AROM_THR = max(v for k, v in _PYR_COD.items() if k.startswith("aromatic"))
+    _PYR_CTX_THR = {k: v for k, v in _PYR_COD.items() if not k.startswith("aromatic")}
 # ENVIRONMENT-aware p99.9 ceilings from the FULL 307k clean CCDC (user 2026-07-15 "build the p99.9
 # environment table").  Keyed by the atom's topological environment signature -> the eye fires when an sp2
 # centre exceeds its ENVIRONMENT's ceiling, on a BUILD defect OR a defective/disordered crystal
@@ -597,6 +632,9 @@ def adapt_pyramidalization(syms, P, smiles=None):
             except Exception:
                 _force = None
         r = _m.analyze_pyramidalization(_atoms_T(syms, P), force_sp2=_force)
+        # WEDDELL2_SP2N: a nitrogen is judged against the COD band of its chemical environment class
+        # (conjugation partner, metal, N-H; n_environment), not against the band of its neighbour list.
+        _ncls = _NENV.classify_n(syms, P) if _NENV.sp2n_on() else None
         for sp in r.get("sp2_centers", []):
             if _METALS_R3:
                 _nbm = sum(1 for _i in sp.get("neighbor_idxs", [])
@@ -609,12 +647,15 @@ def adapt_pyramidalization(syms, P, smiles=None):
             thr = _PYR_ENV.get(env)
             if thr is None:
                 thr = _PYR_AROM_THR if ctx.startswith("aromatic") else _PYR_CTX_THR.get(ctx, _PYR_DEFAULT)
+            band = f"env[{env}] p99.9 ceiling"
+            if _ncls is not None and sp.get("atom_idx") in _ncls:
+                thr, band = _NENV.n_ceiling(_ncls[sp.get("atom_idx")], thr, band)
             if w <= thr:
                 continue
             idx, nb = sp.get("atom_idx"), sp.get("neighbor_idxs", [])
             out.append({"type": "pyramidal_sp2", "where": _lab(syms, [idx]),
                         "detail": f"{ctx} sp2 centre pyramidalized: Walsh {w:.0f} deg "
-                                  f"(planar sp2 ~0; env[{env}] p99.9 ceiling {thr:.0f})",
+                                  f"(planar sp2 ~0; {band} {thr:.0f})",
                         "severity": round(1.0 + (w - thr) / 20.0, 3),
                         "atoms": ([idx] if idx is not None else []) + list(nb)})
         return out
@@ -1930,6 +1971,21 @@ _DCOUNT_POLY_ENTRY = ("dcount_polyhedron", adapt_dcount_polyhedron, "hard",
 if os.environ.get("WEDDELL2_DCOUNT_POLY", "0").strip() == "1":
     _REGISTRY.append(_DCOUNT_POLY_ENTRY)    # registered only when switched on: off = the registry is unchanged
 
+# WEDDELL2: the COD coordinate likelihood (cod_coord_likelihood) -- a gated note per coordinate
+# beyond the calibrated p99.9 line and the frame's cod_coord_score; never n_hard.  Registered
+# (and the module imported) only when WEDDELL2_COD_LIKELIHOOD=1: off = the registry is unchanged.
+_CODLIK = None
+if os.environ.get("WEDDELL2_COD_LIKELIHOOD", "0").strip() == "1":
+    from delfin.weddell.detectors import cod_coord_likelihood as _CODLIK
+    _REGISTRY.append(_CODLIK.REGISTRY_ENTRY)
+
+# WEDDELL2: the fine order (cod_fine) -- the verdict carries cod_fine = [F, F_met, max_s, n], the
+# mean COD coordinate surprise of the frame, a sort position for both orders; no finding, never
+# n_hard.  The module is imported only when WEDDELL2_FINE_ORDER=1: off = no field, no import.
+_FINE = None
+if os.environ.get("WEDDELL2_FINE_ORDER", "0").strip() == "1":
+    from delfin.weddell.detectors import cod_fine as _FINE
+
 # detectors deliberately LEFT OUT of the verdict (documented, not silently dropped)
 _LEFT_OUT = {
     "find_ligand_collapse": "false-positive: 139 anomalies on 32/60 clean (1.20A heavy cut flags "
@@ -2180,6 +2236,17 @@ def run_full(syms, P, smiles=None, include_core=True):
       {type, where, detail, severity, atoms, sources[], types[], n_detectors_agree}.
     n_hard: findings whose max severity comes from a 'hard'/'topology'/'core' source
       (the silent-on-clean tiers) -> the number calibrated to ~0 on clean CCDC."""
+    # an installed embedded override is read first: a malformed one raises
+    # (slot + file) instead of the adapters below swallowing it as "no finding"
+    check_overrides()
+    # the battery's numeric warnings stay quiet, but only while it runs (not
+    # process-wide: a re-registered crystal table must still warn)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return _run_full_battery(syms, P, smiles, include_core)
+
+
+def _run_full_battery(syms, P, smiles, include_core):
     findings = []
     per_det = {}
     score = None
@@ -2190,6 +2257,8 @@ def run_full(syms, P, smiles=None, include_core=True):
     for key, fn, tier, _types, _note in _REGISTRY:
         try:
             res = fn(syms, P, smiles)
+        except TableOverrideError:
+            raise
         except Exception:
             res = []
         for a in res:
@@ -2200,15 +2269,32 @@ def run_full(syms, P, smiles=None, include_core=True):
         per_det[key] = len(res)
     tier_of = {k: t for k, _, t, _, _ in _REGISTRY}
     tier_of["core"] = "core"
-    merged = _dedup(findings)
+    if _CODLIK is not None:
+        # the likelihood's notes stay out of _dedup: a note never merges into, renames or
+        # re-sources a finding of another detector (each note is its own entry, never hard)
+        notes = [f for f in findings if f.get("source") == "cod_coord_likelihood"]
+        findings = [f for f in findings if f.get("source") != "cod_coord_likelihood"]
+        merged = _dedup(findings) + [
+            {"type": f["type"], "where": f.get("where", ""), "detail": f.get("detail", ""),
+             "severity": float(f.get("severity", 1.0)), "atoms": _norm_atoms(f.get("atoms")),
+             "sources": [f["source"]], "types": [f["type"]]} for f in notes]
+    else:
+        merged = _dedup(findings)
     n_hard = 0
     for m in merged:
         tiers = {tier_of.get(s, "gated") for s in m["sources"]}
         if tiers & {"hard", "topology", "core"}:
             n_hard += 1
         m["hard"] = bool(tiers & {"hard", "topology", "core"})
-    return {"realism_score": score, "n_findings": len(merged), "n_hard": n_hard,
-            "findings": merged, "per_detector": per_det}
+    out = {"realism_score": score, "n_findings": len(merged), "n_hard": n_hard,
+           "findings": merged, "per_detector": per_det}
+    if _CODLIK is not None:                  # the switch is on: the likelihood as a score
+        out["cod_coord_score"] = _CODLIK.verdict_score(syms, P)
+    if _FINE is not None:                    # the switch is on: F as a sort position
+        fine = _FINE.verdict_fine(syms, P)
+        if fine is not None:                 # absent: the frame cannot be scored
+            out["cod_fine"] = fine
+    return out
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ thread and writes :func:`check_html` into the panel.
 from __future__ import annotations
 
 import html
+import math
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -208,7 +209,7 @@ def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
               scope: str = "shown", config: str = JUDGE_CONFIG,
               timeout: Optional[float] = None, workers: Optional[int] = None,
               progress=None, cancel=None, cache=None,
-              on_workers=None) -> Dict[str, Any]:
+              on_workers=None, energy: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The whole check, widget-free: ``{smiles, notes, full, coverage}``.
 
     ``full`` is the judge record of the shown frame (*scope* ``shown``) or of
@@ -227,6 +228,10 @@ def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
     *progress* hears ``(frames judged, frames)``, *on_workers* how many
     children were started, *cancel* (an event) stops it all, and *cache* (a
     ``weddell_judge.JudgeCache``) spares what was judged before.
+
+    *energy* (SORT FRAMES' energy choice, :func:`sort_energies`) adds
+    ``energy``: the energies of the first clean frames of the ensemble, for
+    :func:`order_by_realism`.  ``None`` or method none: no key, as before.
     """
     smiles, notes = choose_smiles(typed_smiles, built_from, shown_xyz)
     ensemble, scope = _what_is_judged(shown_xyz, isomers, scope)
@@ -247,7 +252,13 @@ def run_check(shown_xyz: str, *, isomers: Sequence[Sequence[Any]] = (),
         full = dict(full, notes=[n for n in (full.get("notes") or [])
                                  if not str(n).startswith("no SMILES given")])
         notes.append(NO_SMILES_NOTE)
-    return {"smiles": smiles, "notes": notes, "full": full, "coverage": coverage}
+    out = {"smiles": smiles, "notes": notes, "full": full, "coverage": coverage}
+    if energy and str(energy.get("method") or "none").lower() != "none" and scope == "all" \
+            and ensemble:
+        out["energy"] = sort_energies(full.get("frames") or [],
+                                      [rows for _c, rows in _wj.xyz_frames(ensemble)],
+                                      energy, cancel=cancel)
+    return out
 
 
 def _esc(value: Any) -> str:
@@ -270,20 +281,159 @@ def _score(frame: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def order_by_realism(frames: Sequence[Dict[str, Any]]) -> List[int]:
+def order_by_realism(frames: Sequence[Dict[str, Any]],
+                     energy: Optional[Dict[str, Any]] = None) -> List[int]:
     """The frame indices, most realistic first.
 
     Frames the judge could not read go last; then fewer hard findings first,
-    then the lower score, then the order they were built in.
+    then the lower score, then the order they were built in. When the judge
+    that read the frames had ``WEDDELL2_COD_LIKELIHOOD=1`` (the frames carry
+    ``cod_coord_score``: the surprise beyond the calibrated p99.9 line, 0 for
+    a frame within it), that likelihood comes between the hard findings and
+    the score; a frame without a value counts as 0, so without a table the
+    order is today's. The order follows the readings, not this process's
+    environment: it is the order of the configuration the judge ran with.
+
+    When the judge had ``WEDDELL2_FINE_ORDER=1`` (the frames carry
+    ``cod_fine``), a score up to the dead zone counts as 0
+    (:func:`delfin.weddell.detectors.cod_fine.dead_zone`) and the fine key
+    (scored first, then the lower F, F at the metal, the worst coordinate)
+    comes after the score and before the build order.  Not for an ensemble
+    whose every frame carries the energy of the program that made it (a
+    relaxed ensemble, :func:`file_energies`) while no energy is chosen: it is
+    ordered as with the switch off, F has no effect (user decision 27.12. and 31.12.;
+    :func:`reorder` says so).
+
+    *energy* (``run_check(energy=...)``'s ``result["energy"]``) puts the clean
+    frames it has energies for in energy order, the realism order breaking
+    ties; a head frame without an energy keeps its place, every other frame
+    its realism place behind them.  ``None``, or no frame got an energy: the
+    realism order.
     """
+    applied = _energy_applied(energy)
+    order = _realism_order(frames, _fine_sort_keys(frames, relaxed_stays=not applied))
+    if not applied:
+        return order
+    from delfin.workflows.selection_energy import selection_energy_order
+    head = [row["index"] for row in energy["frames"] if row["index"] in order]
+    energies = {(row["index"], int(m)): value for row in energy["frames"]
+                for m, value in (row.get("energy_kcal") or {}).items()}
+    moved = selection_energy_order(head, energies, energy["multiplicities"],
+                                   energy["first_multiplicity"], energy.get("tie_kcal") or 0.0)
+    first = set(moved)
+    return moved + [k for k in order if k not in first]
+
+
+def _energy_applied(energy: Optional[Dict[str, Any]]) -> bool:
+    return bool(energy and energy.get("frames") and energy.get("applied", True))
+
+
+def _realism_order(frames: Sequence[Dict[str, Any]], fine_keys=None) -> List[int]:
+    """:func:`order_by_realism` without the energy; *fine_keys* from :func:`_fine_sort_keys`
+    (None: today's key)."""
+    codlik_value = _codlik_order_value(frames)
+
     def key(k: int):
         frame = frames[k]
         score = _score(frame)
-        return (bool(frame.get("error")) or score is None,
-                int(frame.get("n_hard") or 0),
-                score if score is not None else float("inf"),
-                k)
+        head = (bool(frame.get("error")) or score is None, int(frame.get("n_hard") or 0))
+        if codlik_value is not None:
+            head += (codlik_value(frame.get("cod_coord_score")),)
+        if fine_keys is None:
+            return head + (score if score is not None else float("inf"), k)
+        dead_zone, fine_key = fine_keys
+        return (head + (dead_zone(score) if score is not None else float("inf"),)
+                + fine_key(frame) + (k,))
     return sorted(range(len(frames)), key=key)
+
+
+def _fine_sort_keys(frames: Sequence[Dict[str, Any]], relaxed_stays: bool = False):
+    """``(dead_zone, fine_key)`` when the judge scored the frames with F (a frame carries
+    ``cod_fine``: the judge ran with WEDDELL2_FINE_ORDER=1), else None (today's order).
+    *relaxed_stays*: None as well for an ensemble that carries file energies
+    (:func:`file_energies`), so F does not reorder it."""
+    from delfin.weddell.detectors.cod_fine import dead_zone, fine_key, fine_scored
+    if not fine_scored(frames) or (relaxed_stays and file_energies(frames)):
+        return None
+    return dead_zone, fine_key
+
+
+def file_energies(frames: Sequence[Dict[str, Any]]) -> bool:
+    """Whether every frame (at least two) carries in its label (the xyz comment line) a total
+    energy as a conformer program writes it: a finite negative number
+    (:func:`delfin.dashboard.energy_labels.extract_comment_energy`: the first decimal number of
+    the line, or an Epreopt value).  Such an ensemble is taken as relaxed.  Limits: relative
+    energies (the first frame 0.0) read as a builder ensemble, and a builder whose every label
+    carries a negative decimal number reads as relaxed."""
+    if len(frames) < 2:
+        return False
+    from delfin.dashboard.energy_labels import extract_comment_energy
+    for frame in frames:
+        value = extract_comment_energy(frame.get("label")) if isinstance(frame, dict) else None
+        if value is None or not math.isfinite(value) or value >= 0.0:
+            return False
+    return True
+
+
+#: What SORT FRAMES says when F stays out of a relaxed ensemble (user decision 27.12.).
+FILE_ENERGY_NOTE = ("Every frame carries the energy of the program that made it (xyz comment "
+                    "line). With no energy chosen, the fine number F does not reorder these "
+                    "frames: WEDDELL's verdict orders them as without F, and the file's order "
+                    "decides among equals. Choose an energy to order them by energy, F breaking "
+                    "ties.")
+
+
+def fine_note(result: Dict[str, Any]) -> Optional[str]:
+    """:data:`FILE_ENERGY_NOTE` when the frames carry ``cod_fine`` and file energies and no energy
+    ordered them, else None."""
+    frames = list((result.get("full") or {}).get("frames") or [])
+    if _energy_applied(result.get("energy")) or _fine_sort_keys(frames) is None:
+        return None
+    return FILE_ENERGY_NOTE if file_energies(frames) else None
+
+
+def _clean_frame(frame: Dict[str, Any]) -> bool:
+    return not frame.get("error") and _score(frame) is not None and not frame.get("n_hard")
+
+
+def sort_energies(frames: Sequence[Dict[str, Any]], rows: Sequence[Sequence[str]],
+                  energy: Dict[str, Any], cancel=None) -> Dict[str, Any]:
+    """Energies of the first K clean frames in realism order, for SORT FRAMES.
+
+    *energy* is the panel's choice: ``method`` (gfnff, gfn2, gxtb), ``mode``
+    (sp, opt), ``charge`` and ``multiplicity`` (the submit form's q and M:
+    stated, never chosen here) and optionally ``k`` (10).  The energies come
+    from the funnel's energy head (:mod:`delfin.workflows.selection_energy`),
+    with its per-frame g-xTB -> GFN2 fallback.
+    """
+    from delfin.workflows import selection_energy as se
+    import time
+    request = se.EnergyRequest(
+        method=se.energy_method_of(energy.get("method")),
+        mode=se.energy_mode_of(energy.get("mode")), k=int(energy.get("k") or 10),
+        context=se.stated_energy_context(energy.get("charge") or 0,
+                                         energy.get("multiplicity") or 1,
+                                         "the submit form's q and M"),
+        workers=max(1, min(8, int(energy.get("workers") or 4))))
+    if not request.on or len(rows) != len(frames):
+        return {}
+    started = time.monotonic()
+    # an energy is being chosen: its head is taken from the realism order with F (if scored)
+    realism = _realism_order(frames, _fine_sort_keys(frames))
+    head = [k for k in realism if _clean_frame(frames[k])][:request.k]
+    found, per_frame, ranked_by, notes = se.compute_selection_energies(
+        {k: rows[k] for k in head}, request, cancel=cancel)
+    return se.energy_record(request, head, found, per_frame, ranked_by, notes,
+                            time.monotonic() - started)
+
+
+def _codlik_order_value(frames: Sequence[Dict[str, Any]]):
+    """The likelihood's sort number when the judge scored the frames with it (a frame carries
+    ``cod_coord_score``: the judge ran with WEDDELL2_COD_LIKELIHOOD=1), else None (today's order)."""
+    if not any(isinstance(f, dict) and "cod_coord_score" in f for f in frames):
+        return None
+    from delfin.weddell.detectors.cod_coord_likelihood import order_value
+    return order_value
 
 
 def reorder(result: Dict[str, Any], order: Sequence[int]) -> Dict[str, Any]:
@@ -291,7 +441,11 @@ def reorder(result: Dict[str, Any], order: Sequence[int]) -> Dict[str, Any]:
     full = dict(result.get("full") or {})
     frames = list(full.get("frames") or [])
     full["frames"] = [dict(frames[k], index=new) for new, k in enumerate(order)]
-    return dict(result, full=full, sorted_by_realism=True)
+    note = fine_note(result)
+    if note is None:
+        return dict(result, full=full, sorted_by_realism=True)
+    return dict(result, full=full, sorted_by_realism=True,
+                notes=list(result.get("notes") or []) + [note])
 
 
 #: What a finding means, in words a chemist reads at a glance. The judge's

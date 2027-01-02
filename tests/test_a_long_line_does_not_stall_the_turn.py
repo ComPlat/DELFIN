@@ -32,6 +32,9 @@ import pytest
 from delfin.agent import verify_guard as vg
 
 
+#: The budget is CPU seconds (time.process_time): a slow regex costs CPU,
+#: while a loaded CI runner only stretches wall time (2.39 s wall for a scan
+#: that takes well under 0.4 s here, 2027-01-02).
 _BUDGET_S = 2.0
 
 
@@ -42,23 +45,23 @@ def _scan(text: str):
 
 @pytest.mark.parametrize("size", [20_000, 100_000])
 def test_one_long_line_is_scanned_quickly(size):
-    start = time.time()
+    start = time.process_time()
     _scan("x" * size)
-    assert time.time() - start < _BUDGET_S
+    assert time.process_time() - start < _BUDGET_S
 
 
 def test_a_long_line_of_path_like_text_is_also_quick():
     """Word characters, slashes and dots, but never a valid extension --
     the shape that maximises the backtracking."""
-    start = time.time()
+    start = time.process_time()
     _scan("delfin/agent/" + ("abc.def/" * 2000))
-    assert time.time() - start < _BUDGET_S
+    assert time.process_time() - start < _BUDGET_S
 
 
 def test_ordinary_text_is_unaffected():
-    start = time.time()
+    start = time.process_time()
     _scan("a finding in delfin/agent/api_client.py:1234\n" * 500)
-    assert time.time() - start < _BUDGET_S
+    assert time.process_time() - start < _BUDGET_S
 
 
 # ---------------------------------------------------------------------------
@@ -108,16 +111,16 @@ def test_an_unknown_extension_is_still_not_a_path():
 
 def test_an_answer_full_of_quantities_is_scanned_quickly():
     text = "2.31 eV " * 2500
-    start = time.time()
+    start = time.process_time()
     vg.scan_for_unsourced_quantities(text)
-    assert time.time() - start < _BUDGET_S
+    assert time.process_time() - start < _BUDGET_S
 
 
 def test_many_functional_claims_are_scanned_quickly():
     text = "Das Spiel funktioniert im Browser. " * 600
-    start = time.time()
+    start = time.process_time()
     vg.scan_for_unexercised_functional_claims(text, exec_commands=[])
-    assert time.time() - start < _BUDGET_S
+    assert time.process_time() - start < _BUDGET_S
 
 
 def test_a_hedge_is_still_found_in_a_long_answer():

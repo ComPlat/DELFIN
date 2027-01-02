@@ -11,6 +11,8 @@ import py3Dmol
 import ipywidgets as widgets
 from IPython.display import clear_output
 
+from delfin.common.paths import contained_path
+from delfin.common.units import BOHR_TO_ANGSTROM
 from .input_processing import smiles_to_xyz, is_smiles
 from .molecule_viewer import (
     _harden_py3dmol, apply_molecule_view_style, coord_to_xyz)
@@ -76,7 +78,7 @@ def _xyz_to_coord(xyz_text, smiles_cache):
         smiles_cache.update(smiles=None, xyz=None, method=None)
         return raw, f'SMILES conversion error: {e}'
 
-    bohr = 1.8897259886
+    bohr = 1.0 / BOHR_TO_ANGSTROM  # the factor coord_to_xyz reads back with
     coord_lines = []
     for line in lines:
         parts = line.split()
@@ -122,6 +124,27 @@ def _xyz_to_coord(xyz_text, smiles_cache):
         return raw, note
 
     return '$coord\n' + '\n'.join(coord_lines) + '\n$end', note
+
+
+def _folder_inside(calc_dir, text, status, what='Job name'):
+    """The folder *text* names under *calc_dir*, or None with a red *status*.
+
+    A missing name, a '..' segment, an absolute path elsewhere or a symlink
+    out of the calc dir is refused, so define's files, a submission and a
+    load never land on or read a folder outside it. A leading '/' of a job
+    name keeps meaning "under the calc dir", as it did before.
+    """
+    text = str(text or '').strip()
+    if what == 'Job name':
+        text = text.lstrip('/')
+    if not text:
+        status.value = f'<span style="color:red;">{_html.escape(what)} required!</span>'
+        return None
+    folder = contained_path(calc_dir, text)
+    if folder is None:
+        status.value = (f'<span style="color:red;">{_html.escape(what)} must name a '
+                        'folder inside the calculations directory.</span>')
+    return folder
 
 
 def create_tab(ctx):
@@ -394,22 +417,27 @@ def create_tab(ctx):
             tm_status.value = f'<span style="color:green;">SMILES converted via {_html.escape(str(method))}</span>'
 
     def handle_start_define(button):
-        job_name = tm_job_name.value.strip().lstrip('/')
-        if not job_name:
-            tm_status.value = '<span style="color:red;">Job name required!</span>'
+        job_dir = _folder_inside(ctx.calc_dir, tm_job_name.value, tm_status)
+        if job_dir is None:
             return
         if not tm_coords.value.strip():
             tm_status.value = '<span style="color:red;">Coordinates required!</span>'
             return
 
         _hide_control_editor()
-        job_dir = ctx.calc_dir / job_name
         state['job_dir'] = job_dir
         job_dir.mkdir(parents=True, exist_ok=True)
 
-        (job_dir / 'delfin_import.json').write_text(
-            json.dumps({'define_commands': [], 'settings': {}}, indent=2)
-        )
+        # An existing job's delfin_import.json holds its recorded Define
+        # commands (the only record of what was typed) and settings; a
+        # restart of Define must not discard them. Only a fresh job dir
+        # gets the empty shape. A damaged file is left for the reader
+        # (_read_import_json), which quarantines it on the next write.
+        import_file = job_dir / 'delfin_import.json'
+        if not import_file.exists():
+            import_file.write_text(
+                json.dumps({'define_commands': [], 'settings': {}}, indent=2)
+            )
 
         coord_text, coord_note = _xyz_to_coord(
             tm_coords.value.strip(), state['smiles_cache'],
@@ -550,11 +578,9 @@ def create_tab(ctx):
         handle_send_input(text_override=cmd)
 
     def handle_tm_save(button):
-        job_name = tm_job_name.value.strip().lstrip('/')
-        if not job_name:
-            tm_status.value = '<span style="color:red;">Job name required!</span>'
+        job_dir = _folder_inside(ctx.calc_dir, tm_job_name.value, tm_status)
+        if job_dir is None:
             return
-        job_dir = ctx.calc_dir / job_name
         state['job_dir'] = job_dir
         if not (job_dir / 'control').exists():
             tm_status.value = '<span style="color:orange;">No control file. Run define first!</span>'
@@ -568,11 +594,9 @@ def create_tab(ctx):
         tm_status.value = f'<span style="color:green;">Saved: {_html.escape(str(job_dir))}</span>'
 
     def handle_tm_submit(button):
-        job_name = tm_job_name.value.strip().lstrip('/')
-        if not job_name:
-            tm_status.value = '<span style="color:red;">Job name required!</span>'
+        job_dir = _folder_inside(ctx.calc_dir, tm_job_name.value, tm_status)
+        if job_dir is None:
             return
-        job_dir = ctx.calc_dir / job_name
         state['job_dir'] = job_dir
         if not (job_dir / 'control').exists():
             tm_status.value = '<span style="color:red;">No control file. Run define first!</span>'
@@ -588,7 +612,7 @@ def create_tab(ctx):
                 tm_control_status.value = f'<span style="color:red;">Control save error: {_html.escape(str(e))}</span>'
 
         result = ctx.backend.submit_turbomole(
-            job_dir=job_dir, job_name=job_name,
+            job_dir=job_dir, job_name=tm_job_name.value.strip().lstrip('/'),
             module=tm_module.value,
             time_limit=tm_slurm_time.value,
             nprocs=tm_nprocs.value,
@@ -632,11 +656,10 @@ def create_tab(ctx):
         if not tm_coords.value.strip():
             tm_status.value = '<span style="color:red;">Enter Coordinates first</span>'
             return
-        load_path = tm_load_path.value.strip()
-        if not load_path:
-            tm_status.value = '<span style="color:red;">Enter path to load from</span>'
+        load_dir = _folder_inside(ctx.calc_dir, tm_load_path.value, tm_status,
+                                  what='Load path')
+        if load_dir is None:
             return
-        load_dir = ctx.calc_dir / load_path if not load_path.startswith('/') else Path(load_path)
         json_file = load_dir / 'delfin_import.json'
         if not json_file.exists():
             tm_status.value = '<span style="color:red;">No delfin_import.json found</span>'

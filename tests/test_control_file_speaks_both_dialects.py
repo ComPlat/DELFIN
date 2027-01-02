@@ -177,14 +177,10 @@ def test_dropping_the_guppy_lines_did_not_drop_their_values(tmp_path):
 def test_occupier_selection_resolves_the_same_as_the_old_pipe_list():
     """The template used to ship `tolerance|truncation|rounding`; every reader
     split on the pipe, so shipping plain `tolerance` must decide identically."""
-    from delfin.reporting.occupier_selection import OccupierSelector
+    from delfin.common.control_validator import resolve_occupier_selection
 
-    def selector(value):
-        return OccupierSelector({"occupier_selection": value}, sequence=[], dev_cache={})
-
-    old = selector("tolerance|truncation|rounding")
-    new = selector("tolerance")
-    assert old.method == new.method == "tolerance"
+    assert resolve_occupier_selection("tolerance|truncation|rounding") == ("tolerance", True)
+    assert resolve_occupier_selection("tolerance") == ("tolerance", True)
 
 
 def _auto_control(tmp_path, head=None, **overrides):
@@ -209,8 +205,9 @@ def _auto_control(tmp_path, head=None, **overrides):
 @pytest.mark.parametrize("head_name", ["OLD_TEMPLATE", "TEMPLATE"])
 def test_stripping_the_sequences_keeps_what_follows_them(tmp_path, head_name):
     """The section used to be cut away up to the `INFOS:` documentation block.
-    Without one, everything behind the sequences went too — and on the copy
-    path that truncation was written back to disk."""
+    Without one, everything behind the sequences went too -- and on the copy
+    path that truncation was written back to disk.  Since 30.12.2026 auto keeps
+    the CONTROL's ladder (user decision): neither it nor what follows goes."""
     from delfin.occupier_sequences import remove_existing_sequence_blocks
 
     head = getattr(define, head_name)   # the old head and the shipped one
@@ -218,7 +215,7 @@ def test_stripping_the_sequences_keeps_what_follows_them(tmp_path, head_name):
     before = control.read_text(encoding="utf-8").splitlines()
     stripped = remove_existing_sequence_blocks(control, persist=False).splitlines()
 
-    assert "OCCUPIER_sequence_profiles:" not in "\n".join(stripped)
+    assert "OCCUPIER_sequence_profiles:" in "\n".join(stripped)
     for survivor in (
         "keyword:basename=[]",
         "co2_coordination=off",
@@ -228,8 +225,8 @@ def test_stripping_the_sequences_keeps_what_follows_them(tmp_path, head_name):
         next(l for l in head.splitlines() if l.startswith("thdy_preopt=")),
     ):
         assert survivor in stripped, f"{survivor!r} was cut away with the sequences"
-    # only the sequence section goes
-    assert 0 < len(before) - len(stripped) < 40
+    # nothing is cut on read
+    assert 0 <= len(before) - len(stripped) < 40
 
 
 def test_an_occupier_auto_run_still_reads_the_keys_behind_the_sequences(tmp_path):

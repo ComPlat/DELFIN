@@ -154,7 +154,7 @@ def test_choices_with_nothing_to_choose_are_off_and_say_why(tab):
 def test_the_start_smiles_goes_with_the_builders_converter(tab, capsys):
     refs, ctx = tab
     _built(refs)
-    refs['build_method'].value = 'CONVERT'
+    refs['build_method'].value = 'QUICK'
     compute = refs['compute']
     compute.buttons['smiles'].value = True
     assert compute.chosen == 'smiles'
@@ -162,9 +162,49 @@ def test_the_start_smiles_goes_with_the_builders_converter(tab, capsys):
     assert len(ctx.backend.calls) == 1, _out(refs, capsys)
     assert (ctx.calc_dir / 'w' / 'input.txt').read_text().strip() == 'O'
     control = (ctx.calc_dir / 'w' / 'CONTROL.txt').read_text()
-    assert 'smiles_converter=NORMAL' in control
+    assert 'smiles_converter=QUICK' in control
     # The CONTROL in the form is the user's: only the job's copy carries it.
-    assert 'smiles_converter=NORMAL' not in refs['control_widget'].value
+    assert 'smiles_converter=QUICK' not in refs['control_widget'].value
+
+
+@pytest.mark.parametrize('preview', ['CONVERT', 'UFF'])
+def test_a_preview_with_the_start_smiles_sends_the_controls_builder(tab, capsys, preview):
+    # Convert and Convert + UFF are previews only (31.12.2026): a job sent from
+    # them with 'Start SMILES' builds with the CONTROL's own builder -- the
+    # tab's template leaves the line open and PRESET=STANDARD fills AUTO --
+    # never with NORMAL, which built something other than the preview.
+    refs, ctx = tab
+    _built(refs)
+    refs['build_method'].value = preview
+    compute = refs['compute']
+    compute.buttons['smiles'].value = True
+    refs['handle_submit'](object())
+    assert len(ctx.backend.calls) == 1, _out(refs, capsys)
+    assert (ctx.calc_dir / 'w' / 'input.txt').read_text().strip() == 'O'
+    control = (ctx.calc_dir / 'w' / 'CONTROL.txt').read_text()
+    lines = [ln.strip() for ln in control.splitlines()
+             if ln.strip().startswith('smiles_converter=')]
+    assert lines == ['smiles_converter=AUTO'], lines
+    assert 'smiles_converter=NORMAL' not in control
+
+
+def test_a_preview_on_an_open_line_without_preset_is_refused_visibly(tab, capsys):
+    # The edge case of an old or own template: no PRESET, the builder line a
+    # choice list.  A preview writes nothing, and the CONTROL check refuses the
+    # open line before anything is sent -- no silent NORMAL build.
+    refs, ctx = tab
+    text = refs['control_widget'].value
+    text = '\n'.join(ln for ln in text.splitlines()
+                     if not ln.strip().startswith(('PRESET=', 'SELECTION=')))
+    text = set_control_value(text, 'smiles_converter', '[AUTO|BEST|MANTA]')
+    refs['control_widget'].value = text
+    _built(refs)
+    refs['build_method'].value = 'CONVERT'
+    refs['compute'].buttons['smiles'].value = True
+    refs['handle_submit'](object())
+    out = _out(refs, capsys)
+    assert ctx.backend.calls == []
+    assert 'SMILES_CONVERTER' in out and 'must be set' in out, out
 
 
 def test_an_edit_stays_with_its_frame_and_is_what_is_sent(tab, capsys):
@@ -238,16 +278,17 @@ def test_new_clears_the_form(tab):
     assert refs['compute'].chosen == 'shown'
 
 
-def test_validate_names_every_job_and_a_taken_folder(tab, capsys):
+def test_the_plan_line_names_every_job_and_a_taken_folder(tab, capsys):
     refs, ctx = tab
     _built(refs)
     (ctx.calc_dir / 'w_2').mkdir()
     compute = refs['compute']
     compute.buttons['frames'].value = True
     compute.all_button.click()
-    refs['handle_validate_control'](object())
-    text = _out(refs, capsys)       # VALIDATE reports where SUBMIT does
-    assert 'w_1' in text and 'w_2' in text and 'already exists' in text
+    # No VALIDATE button (user, 24.12.2026): the plan line under Compute
+    # names every job SUBMIT would create, a taken folder in red.
+    plan = compute.plan.value
+    assert 'w_1' in plan and 'w_2 (exists already)' in plan
     refs['handle_submit'](object())
     assert ctx.backend.calls == []
 
@@ -495,3 +536,24 @@ def test_fukui_still_writes_its_job_and_starts_fresh(tab, capsys):
     assert _body((ctx.calc_dir / 'w' / 'input.txt').read_text()) == _body(_FRAMES[0][0])
     assert 'Submitted Fukui job w' in out
     assert refs['job_name_widget'].value == '' and refs['coords_widget'].value == ''
+
+
+def test_fukui_refuses_a_taken_job_folder_and_leaves_it_untouched(tab, capsys):
+    """Fukui returns before the single-job check for a taken folder, so it
+    checks itself: an earlier job's CONTROL, input and outputs stay."""
+    refs, ctx = tab
+    earlier = ctx.calc_dir / 'w'
+    earlier.mkdir()
+    (earlier / 'CONTROL.txt').write_text('EARLIER CONTROL\n')
+    (earlier / 'input.txt').write_text('CCO\n')
+    (earlier / 'job.out').write_text('EARLIER OUTPUT\n')
+    _built(refs)
+    refs['calculation_widget'].value = 'fukui'
+    refs['handle_submit'](object())
+    out = _out(refs, capsys)
+    assert ctx.backend.calls == [], out
+    assert 'already exists' in out
+    assert (earlier / 'CONTROL.txt').read_text() == 'EARLIER CONTROL\n'
+    assert (earlier / 'input.txt').read_text() == 'CCO\n'
+    assert not (earlier / 'fukui_settings.json').exists()
+    assert refs['job_name_widget'].value == 'w'         # the form is kept

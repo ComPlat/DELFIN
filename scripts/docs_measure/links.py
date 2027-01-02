@@ -147,19 +147,40 @@ def pins(root: Path) -> dict:
     import subprocess
 
     def date(rev: str) -> int:
-        out = subprocess.run(["git", "-C", str(root), "show", "-s", "--format=%ct", rev],
-                             capture_output=True, text=True).stdout.strip()
-        return int(out) if out else 0
+        """HEAD or pin commit date as unix seconds.
 
+        A pin whose date cannot be read is a measurement failure, never
+        age 0: 0 would report the pin as brand new (the opposite of what
+        a pin measures).  The digit check is stricter than an emptiness
+        check -- git printing garbage is as unreadable as printing
+        nothing (coverage.py's child-failure rule: raise with the reason).
+        """
+        res = subprocess.run(["git", "-C", str(root), "show", "-s", "--format=%ct", rev],
+                             capture_output=True, text=True)
+        out = res.stdout.strip()
+        if res.returncode != 0 or not out.isdigit():
+            raise RuntimeError(
+                "pin age unreadable for %s: git exited %d, stderr: %s"
+                % (rev, res.returncode, (res.stderr or "").strip()[-300:]))
+        return int(out)
+
+    # Collect the pins first: a tree with no pin has no age to measure and
+    # is not required to be a git repository (the deterministic verb's own
+    # control test drives it on plain trees).  With a pin, both the pin's
+    # and HEAD's dates are read and either failure is a named error.
+    found = [(page.name, sha, path)
+             for page in sorted((root / "website").glob("*.html"))
+             for sha, path in _PIN_RE.findall(page.read_text(encoding="utf-8"))]
+    if not found:
+        return {"pin_age_days": 0, "pins": {},
+                "pinned_paths_missing_on_this_tree": []}
     head = date("HEAD")
     shas: dict[str, int] = {}
     gone: list[str] = []
-    for page in sorted((root / "website").glob("*.html")):
-        for sha, path in _PIN_RE.findall(page.read_text(encoding="utf-8")):
-            if sha not in shas:
-                t = date(sha)
-                shas[sha] = round((head - t) / 86400) if t else -1
-            if path and not (root / path.rstrip("/")).exists():
-                gone.append(f"website/{page.name}: {path} (pinned at {sha[:9]})")
-    return {"pin_age_days": max(shas.values()) if shas else 0, "pins": shas,
+    for page_name, sha, path in found:
+        if sha not in shas:
+            shas[sha] = round((head - date(sha)) / 86400)
+        if path and not (root / path.rstrip("/")).exists():
+            gone.append(f"website/{page_name}: {path} (pinned at {sha[:9]})")
+    return {"pin_age_days": max(shas.values()), "pins": shas,
             "pinned_paths_missing_on_this_tree": sorted(set(gone))}

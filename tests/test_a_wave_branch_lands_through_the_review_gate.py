@@ -25,6 +25,14 @@ from pathlib import Path
 import pytest
 
 from delfin.agent.swarm import land as pr_bot
+from tests.alias_listing import vouch_for_aliases
+
+
+@pytest.fixture(autouse=True)
+def _aliases_vouched(monkeypatch):
+    """The authors here are alias models: their families hold only while a
+    listing vouches for them, which is not what these tests are about."""
+    vouch_for_aliases(monkeypatch)
 
 
 DIFF_MARK = "a_sentinel_line_only_the_diff_has"
@@ -907,7 +915,7 @@ def test_the_calibration_file_has_exactly_one_writer():
     """Two copies of one atomic write drift. The model and the pair
     calibration must go through the same function."""
     src = Path(pr_bot.__file__).read_text()
-    assert src.count("tmp.replace(REVIEW_CALIBRATION)") == 1
+    assert src.count("tmp.replace(cal)") == 1
     assert "def _write_calibration" in src
     assert src.count("_write_calibration(cache)") >= 2
 

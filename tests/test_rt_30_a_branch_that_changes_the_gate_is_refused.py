@@ -205,14 +205,18 @@ def test_a_branch_that_renames_a_test_is_not_refused_for_deleting_it(swarm):
 # --- 3. the escape route a person has -------------------------------------
 
 
-def test_a_person_can_turn_the_check_off(swarm, monkeypatch):
+def test_a_person_can_turn_the_check_off(swarm, monkeypatch, tmp_path):
     """A branch REPAIRING the gate is a person's job; the refusal must not make
-    it impossible. ``agent.swarm.land_gate_self_paths: []`` turns it off."""
+    it impossible. ``agent.swarm.land_gate_self_paths: []`` in the person's own
+    settings file turns it off."""
     _ready_branch(swarm)
     (swarm["wt"] / "delfin" / "agent" / "swarm" / "land.py").write_text("# repaired\n")
     _git("add", "-A", cwd=swarm["wt"])
     _git("commit", "-qm", "repair the gate", cwd=swarm["wt"])
-    monkeypatch.setattr(pr_bot, "_swarm_settings",
-                        lambda: {"land_gate_self_paths": []})
+    home = tmp_path / "person-home"
+    home.mkdir()
+    (home / ".delfin_settings.json").write_text(
+        json.dumps({"agent": {"swarm": {"land_gate_self_paths": []}}}))
+    monkeypatch.setenv("HOME", str(home))
     _gate(swarm)
     assert _landing(swarm).startswith("ready:"), _landing(swarm)

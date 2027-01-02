@@ -67,14 +67,16 @@ def test_inherited_level_is_not_flagged():
 
 def test_opt_freq_counts_as_its_own_level():
     # the combined adapter sets the level itself; a following sp at another
-    # level is flagged, at the same level is not
+    # level is named as an info (the composite protocol, Bursch et al. 2022:
+    # E_SP(high) + G_corr(low)), not as a warning
     spec = {"name": "s", "steps": [
         _st("orca_opt_freq", "of", charge=0, mult=1, method="B3LYP",
             basis="def2-SVP"),
         _st("orca_sp", "sp", charge=0, mult=1, method="B3LYP",
             basis="def2-TZVP"),
     ]}
-    assert ("level-consistency", "sp", "warning") in _rules(spec)
+    assert ("level-consistency", "sp", "info") in _rules(spec)
+    assert ("level-consistency", "sp", "warning") not in _rules(spec)
 
 
 # ── Rule 2: frequencies after every optimisation; TS needs freq + IRC ────
@@ -144,11 +146,17 @@ def test_branches_are_checked_independently():
 # ── Rule 8: one solvent model + solvent through the chain ────────────────
 
 def test_two_different_solvents_in_one_chain_is_flagged():
+    # a single point in another solvent than its geometry is named (info);
+    # a freq in another solvent than its opt is a warning
     spec = {"name": "s", "steps": [
         _st("orca_opt", "opt", charge=0, mult=1, solvent="water"),
         _st("orca_sp", "sp", charge=0, mult=1, solvent="acetonitrile"),
     ]}
-    assert ("solvent-inconsistent", "sp", "warning") in _rules(spec)
+    assert ("solvent-inconsistent", "sp", "info") in _rules(spec)
+    spec["steps"][1] = _st("orca_freq", "freq", charge=0, mult=1,
+                           solvent="acetonitrile", freq_temp=298.15,
+                           freq_pressure=1.0)
+    assert ("solvent-inconsistent", "freq", "warning") in _rules(spec)
 
 
 def test_one_solvent_through_the_chain_is_silent():
@@ -185,6 +193,11 @@ def test_solvent_model_mismatch_is_flagged():
         _st("orca_sp", "sp", charge=0, mult=1, solvent="water",
             solvent_model="CPCM"),
     ]}
+    # on the geometry: named as an info; between the terms of one energy
+    # difference (two single points): a warning
+    assert ("solvent-inconsistent", "sp", "info") in _rules(spec)
+    spec["steps"][0] = _st("orca_sp", "sp0", charge=0, mult=1,
+                           solvent="water", solvent_model="SMD")
     assert ("solvent-inconsistent", "sp", "warning") in _rules(spec)
 
 

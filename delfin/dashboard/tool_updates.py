@@ -433,10 +433,14 @@ def update(names: Iterable[str], *, on_line: Optional[Callable[[str], None]] = N
 
 
 def _pypi_latest(dist: str) -> Optional[str]:
-    from urllib.request import urlopen
+    """Newest version PyPI lists for ``dist``, via the public-API owner
+    (``source_apis.fetch_json``: guarded stack, size cap, its default
+    timeout in place of the bare 8 this call used to hand ``urlopen``).
+    The caller turns any exception into 'PyPI could not be reached'."""
+    from delfin.agent import source_apis
 
-    with urlopen(f"https://pypi.org/pypi/{dist}/json", timeout=8) as answer:  # noqa: S310 - fixed https host
-        return str(json.load(answer)["info"]["version"])
+    record = source_apis.fetch_json(f"https://pypi.org/pypi/{dist}/json")
+    return str(record["info"]["version"])
 
 
 def check_upstream(table: Iterable[Row], *,

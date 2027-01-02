@@ -51,6 +51,8 @@ import re
 from pathlib import Path
 from typing import Iterable
 
+from delfin.common.paths import is_within
+
 # Every character a shape command may contain. Anything the shell would
 # interpret -- quotes, a backslash, ``$``, a glob, ``~``, a redirect, a
 # separator, a newline, a tab -- is absent, so the words the shell passes
@@ -68,18 +70,24 @@ def _words(command: str):
 
 
 def _inside(arg: str, workspace: str) -> bool:
-    """True when the path word resolves, links followed, into the workspace."""
+    """True when the path word resolves, links followed, into the workspace.
+
+    A relative word is joined onto the workspace BEFORE the shared check
+    (:func:`delfin.common.paths.is_within`) resolves it — resolve() would
+    otherwise fold it against the process cwd, which is not the workspace.
+    The workspace root itself counts as inside (a git apply/hash-object of
+    the root asks nothing outside it).
+    """
     if not arg or arg.startswith("-"):
         return False
     try:
-        root = Path(workspace).resolve(strict=False)
+        root = Path(workspace)
         p = Path(arg)
         if not p.is_absolute():
             p = root / p
-        p = p.resolve(strict=False)
-    except Exception:
+    except (OSError, ValueError):
         return False
-    return p == root or root in p.parents
+    return is_within(p, root)
 
 
 def _git_apply_check(w, workspace: str) -> bool:

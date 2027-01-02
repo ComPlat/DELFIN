@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Tuple
 from delfin.common import orca_input
 
 __all__ = ["parse_override_text", "normalize_target", "target_aliases", "override_groups",
-           "is_pattern", "findings"]
+           "is_pattern", "is_excited_state_job", "findings"]
 
 _OVERRIDE_KEY_RE = re.compile(r"^(keyword|addition|additions)\s*:\s*(.+)$", re.IGNORECASE)
 _VALID_TARGET_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]-]+$")
@@ -62,6 +62,11 @@ def target_aliases(raw: str) -> List[str]:
 
 def is_pattern(target: str) -> bool:
     return target == "all" or any(ch in target for ch in "*?[")
+
+
+def is_excited_state_job(target: str) -> bool:
+    """True for an ESD job's name (S1, T1_TDDFT, S1_T1_ISC_msp1, ...)."""
+    return bool(_NAME_SHAPES[2].match(normalize_target(target)))
 
 
 def _parse_value(lines: List[str], start_idx: int, initial_value: str) -> Tuple[Any, int]:
@@ -212,4 +217,26 @@ def findings(text: str) -> Tuple[List[str], List[str]]:
             reason = orca_input.refused_keyword(token)
             if reason:
                 hints.append(f"{key}: {reason}; it is left out")
+        hints.extend(_catalog_hints(key, kind, values, tokens))
     return errors, list(dict.fromkeys(hints))
+
+
+def _catalog_hints(key: str, kind: str, values: List[str], tokens: List[str]) -> List[str]:
+    """Keywords, blocks and block options of an entry the ORCA 6.1 catalog does not know.
+
+    The catalog of the pre-start input check (delfin.common.orca_input_checks),
+    asked before the entry reaches an input; a hint only, like that check.
+    """
+    try:
+        from delfin.common import orca_input_checks as checks
+        if not checks.catalog_is_readable():
+            return []
+        found = [f"{key}: {token} is not a keyword ORCA 6.1 knows (the catalog of the pre-start "
+                 f"input check); ORCA stops on an unknown keyword"
+                 for token in tokens
+                 if not orca_input.refused_keyword(token) and not checks.known_orca_keyword(token)]
+        if kind != "keyword":
+            found += [f"{key}: {issue.message}" for issue in checks.check_blocks("\n".join(values))]
+        return found
+    except Exception:  # noqa: BLE001 - a hint never breaks the check
+        return []
