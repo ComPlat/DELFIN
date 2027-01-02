@@ -40,6 +40,33 @@ def _no_developer_settings(monkeypatch):
     monkeypatch.setattr(us, "load_declared_settings", lambda *a, **k: {})
 
 
+#: Wall-clock room for a check whose verdict a test asserts. The production
+#: limit (pre.TIME_LIMIT_SECONDS) is wall time: on a loaded CI runner the
+#: worker thread was held past it for a check of 0.03 s of work (run
+#: 53132636503: this file took 15.6 s against 2.7 s in a green shard, and
+#: the run_orca test found no report), so a verdict asked for under the
+#: production limit is a guess about the runner, not about the check.
+_WALL_ROOM = 30 * pre.TIME_LIMIT_SECONDS
+
+
+@pytest.fixture(autouse=True)
+def _checks_get_room_on_the_wall_clock(monkeypatch):
+    """Every check in this file, direct or through orca.run_orca (which looks
+    check_before_start up at call time), runs with ``room`` as its default
+    limit. A test that passes time_limit keeps its own; a test of the
+    timeout itself narrows ``room``."""
+    real = pre.check_before_start
+
+    def with_room(input_path, *, time_limit=None, **kwargs):
+        limit = with_room.room if time_limit is None else time_limit
+        return real(input_path, time_limit=limit, **kwargs)
+
+    with_room.real = real
+    with_room.room = _WALL_ROOM
+    monkeypatch.setattr(pre, "check_before_start", with_room)
+    return with_room
+
+
 def _precheck_codes(findings):
     return {f.code for f in findings}
 
@@ -405,6 +432,29 @@ def test_a_slow_check_is_left_behind(tmp_path, monkeypatch):
     t0 = time.monotonic()
     assert pre.check_before_start(inp, base_dir=tmp_path, time_limit=0.2) == []
     assert time.monotonic() - t0 < 2
+
+
+def test_the_production_limit_is_the_default_the_tests_widen():
+    import inspect
+
+    real = pre.check_before_start.real
+    assert inspect.signature(real).parameters["time_limit"].default == pre.TIME_LIMIT_SECONDS == 10.0
+
+
+def test_a_slow_check_through_run_orca_is_still_not_checked(tmp_path, stand_in_orca, monkeypatch,
+                                                           caplog, _checks_get_room_on_the_wall_clock):
+    """The room hides no real timeout: narrowed, a slow check is left behind and ORCA starts."""
+    monkeypatch.setattr(_checks_get_room_on_the_wall_clock, "room", 0.2)
+    monkeypatch.setattr(pre, "check_text", lambda *a, **k: time.sleep(5) or [])
+    inp = _write_job_inp(tmp_path, WATER.replace("OPT", "OptTigth"))
+    t0 = time.monotonic()
+    with caplog.at_level(logging.INFO):
+        assert orca.run_orca(str(inp), str(tmp_path / "job.out")) is True
+    assert time.monotonic() - t0 < 2
+    assert len(stand_in_orca) == 1
+    assert not pre.sidecar_path(inp).exists()
+    assert any("not checked" in r.getMessage() and "not finished within 0.2 s" in r.getMessage()
+               for r in caplog.records)
 
 
 def test_a_large_input_is_not_read(tmp_path, monkeypatch):

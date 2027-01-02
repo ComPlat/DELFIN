@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from delfin.agent import state_paths
+from delfin.common.paths import is_within
 
 
 def _get_voila_static_root() -> str | None:
@@ -514,7 +515,7 @@ def _default_voila_root() -> Path:
 
     cwd = Path.cwd().resolve()
     home = Path.home().resolve()
-    if cwd not in _broad_roots() and home in cwd.parents:
+    if cwd not in _broad_roots() and is_within(cwd, home, include_root=False):
         return cwd
     return _secure_cache_dir("voila-root").resolve()
 

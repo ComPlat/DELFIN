@@ -89,10 +89,10 @@ would miss it, which is how two of these were once reported as unused.
 
 | Key | Read as | Modules that read it |
 |---|---|---|
-| `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/workflow_builder.py`, `delfin/analysis_tools/conformer_fragment_recognition.py` (+39 more) |
+| `input_file` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy_parity.py`, `delfin/agent/workflow_builder.py`, `delfin/analysis_tools/conformer_fragment_recognition.py` (+39 more) |
 | `NAME` | own name | `delfin/agent/hooks.py`, `delfin/agent/workflow_builder.py`, `delfin/chemdarwin/cli.py`, `delfin/cli.py` (+9 more) |
-| `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy.py`, `delfin/agent/source_apis.py`, `delfin/agent/workflow_builder.py` (+26 more) |
-| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+124 more) |
+| `SMILES` | own name | `delfin/agent/api_client.py`, `delfin/agent/calc_policy_parity.py`, `delfin/agent/source_apis.py`, `delfin/agent/workflow_builder.py` (+26 more) |
+| `charge` | own name | `delfin/agent/briefing.py`, `delfin/agent/calc_policy.py`, `delfin/agent/chat_plots.py`, `delfin/agent/cli_new_workflow.py` (+125 more) |
 | `implicit_solvation_model` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/co2/CO2_Coordinator6.py` (+18 more) |
 | `solvent` | own name | `delfin/agent/api_client.py`, `delfin/agent/briefing.py`, `delfin/agent/engine.py`, `delfin/agent/pack/benchmark/setup/a_small_calc_archive.py` (+71 more) |
 | `PRESET` | own name | `delfin/common/control_validator.py`, `delfin/dashboard/submit_plan.py`, `delfin/workflows/pipeline.py` |
@@ -106,25 +106,25 @@ would miss it, which is how two of these were once reported as unused.
 | `GUPPY_KEEP` | own name | `delfin/common/control_validator.py` |
 | `global_optimizer` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py` (+8 more) |
 | `global_opt_method` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/goat_method.py`, `delfin/dashboard/submit_form.py` (+6 more) |
-| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+121 more) |
-| `oxidation_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+11 more) |
-| `reduction_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+11 more) |
+| `method` | own name | `delfin/agent/api_client.py`, `delfin/agent/bench_ab.py`, `delfin/agent/briefing.py`, `delfin/agent/calc_budget.py` (+123 more) |
+| `oxidation_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+12 more) |
+| `reduction_steps` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/cli_imag.py`, `delfin/cli_report.py` (+12 more) |
 | `calc_potential_method` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli_calculations.py`, `delfin/common/control_validator.py`, `delfin/recalc_control.py` (+1 more) |
 | `E_ref` | own name | `delfin/agent/pack/benchmark/accept/w20_or2_04_redox_potential.py`, `delfin/analysis/results_overview.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+4 more) |
-| `multiplicity_0` | own name | `delfin/agent/calc_policy.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py` (+12 more) |
-| `BrokenSym_0` | own name | `delfin/cli_imag.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` (+2 more) |
-| `multiplicity_ox1` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` |
-| `BrokenSym_ox1` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/workflow_connectivity.py` |
-| `multiplicity_ox2` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `BrokenSym_ox2` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `multiplicity_ox3` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `BrokenSym_ox3` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `multiplicity_red1` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `BrokenSym_red1` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `multiplicity_red2` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `BrokenSym_red2` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `multiplicity_red3` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
-| `BrokenSym_red3` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py` |
+| `multiplicity_0` | own name | `delfin/agent/calc_policy.py`, `delfin/cli.py`, `delfin/cli_fukui.py`, `delfin/cli_report.py` (+13 more) |
+| `BrokenSym_0` | own name | `delfin/cli_imag.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` (+3 more) |
+| `multiplicity_ox1` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` (+1 more) |
+| `BrokenSym_ox1` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py`, `delfin/workflow_connectivity.py` |
+| `multiplicity_ox2` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `BrokenSym_ox2` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `multiplicity_ox3` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `BrokenSym_ox3` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `multiplicity_red1` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `BrokenSym_red1` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `multiplicity_red2` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `BrokenSym_red2` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `multiplicity_red3` | own name | `delfin/cli.py`, `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
+| `BrokenSym_red3` | own name | `delfin/co2/chain_setup.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py` |
 | `OCCUPIER_candidates` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/dashboard/submit_form.py`, `delfin/occupier_dcount_source.py` (+3 more) |
 | `OWN_TREE_PURE_WINDOW` | own name | `delfin/agent/scrub.py`, `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py` (+1 more) |
 | `OWN_progressive_from` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/occupier_auto.py`, `delfin/workflow_connectivity.py` |
@@ -144,10 +144,10 @@ would miss it, which is how two of these were once reported as unused.
 | `odd_seq` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/copy_helpers.py`, `delfin/occupier.py` (+5 more) |
 | `keyword:basename` | own name | **none by name** — see the note below |
 | `additions:basename` | own name | **none by name** — see the note below |
-| `calc_prop_of_interest` | own name | `delfin/common/control_advisory_keys.py`, `delfin/dashboard/submit_form.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+4 more) |
-| `properties_of_interest` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/doc_server/calc_indexer.py`, `delfin/esd_input_generator.py` (+5 more) |
-| `reorganisation_energy` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/dashboard/tab_help.py`, `delfin/doc_server/calc_indexer.py` (+5 more) |
-| `ESD_modul` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/common/control_advisory_keys.py`, `delfin/common/control_validator.py` (+11 more) |
+| `calc_prop_of_interest` | own name | `delfin/common/control_advisory_keys.py`, `delfin/common/spin_parity.py`, `delfin/dashboard/submit_form.py`, `delfin/doc_server/calc_indexer.py` (+5 more) |
+| `properties_of_interest` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py`, `delfin/doc_server/calc_indexer.py` (+6 more) |
+| `reorganisation_energy` | own name | `delfin/common/control_allowed_values.py`, `delfin/common/control_validator.py`, `delfin/common/spin_parity.py`, `delfin/dashboard/tab_help.py` (+6 more) |
+| `ESD_modul` | own name | `delfin/agent/workflow_builder.py`, `delfin/cli.py`, `delfin/common/control_advisory_keys.py`, `delfin/common/control_validator.py` (+12 more) |
 | `ESD_modus` | own name | `delfin/agent/workflow_builder.py`, `delfin/common/control_advisory_keys.py`, `delfin/common/control_validator.py`, `delfin/config.py` (+8 more) |
 | `ESD_T1_opt` | own name | `delfin/common/control_validator.py`, `delfin/config.py`, `delfin/esd_input_generator.py`, `delfin/tools/workflows.py` (+1 more) |
 | `ESD_frequency` | own name | `delfin/common/control_advisory_keys.py`, `delfin/esd_input_generator.py`, `delfin/esd_module.py`, `delfin/tools/_override_jobs.py` (+2 more) |

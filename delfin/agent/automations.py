@@ -36,6 +36,7 @@ from typing import Optional
 
 from .state_paths import state_root
 from . import tool_trace
+from delfin.common.paths import is_within
 
 #: The shape a repeated process must have before it is an automation:
 #: a MINIMUM, not a target — one step repeated twice is a retry, not a
@@ -449,11 +450,9 @@ def get_automation(name: str) -> Automation | None:
     path = _automations_dir() / name
     if not path.is_dir():
         return None
-    try:
-        # Containment: the directory must stay under the store, so a
-        # planted or relocated dir is never read as one automation.
-        path.resolve().relative_to(_automations_dir().resolve())
-    except ValueError:
+    # Containment: the directory must stay under the store, so a
+    # planted or relocated dir is never read as one automation.
+    if not is_within(path, _automations_dir()):
         return None
     try:
         version = int((path / "version").read_text(encoding="utf-8")

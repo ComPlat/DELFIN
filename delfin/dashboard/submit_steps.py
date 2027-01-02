@@ -194,37 +194,57 @@ def split_viewer_css() -> str:
 _VALID = "<span style='color:#2e7d32;font-size:12px'>✓ CONTROL looks valid</span>"
 
 
-def _hints_by_title(control_text: str):
-    """The non-blocking hints on a CONTROL: ESD, ORCA override, OCCUPIER sequence, ORCA name."""
-    from delfin.config import (get_esd_hints, get_occupier_hints, get_orca_name_hints,
-                               get_orca_override_hints)
+def _hints_by_title(control_text: str, geometry_text=None):
+    """The non-blocking hints on a CONTROL: ESD, ORCA override, OCCUPIER sequence, ORCA name,
+    and a multiplicity that misfits a SMILES-only electron count or a key the run does not
+    read (against *geometry_text*, the structure in the input box)."""
+    from delfin.config import (get_esd_hints, get_multiplicity_hints, get_occupier_hints,
+                               get_orca_name_hints, get_orca_override_hints)
     return (("ESD", get_esd_hints(control_text)),
             ("ORCA override", get_orca_override_hints(control_text)),
             ("OCCUPIER sequence", get_occupier_hints(control_text)),
-            ("ORCA name", get_orca_name_hints(control_text)))
+            ("ORCA name", get_orca_name_hints(control_text)),
+            ("Multiplicity", get_multiplicity_hints(control_text, geometry_text)))
 
 
-def hints_for_the_check_line(control_text: str) -> list:
+def hints_for_the_check_line(control_text: str, geometry_text=None) -> list:
     """The hints VALIDATE printed, for the line under the CONTROL, each named."""
-    return [f"{title}: {hint}" for title, hints in _hints_by_title(control_text)
+    return [f"{title}: {hint}" for title, hints in _hints_by_title(control_text, geometry_text)
             for hint in hints]
 
 
+def start_structure_reader(batch_is_the_input, coords_widget):
+    """The Submit tab's reader of the one structure the jobs start from.
+
+    The function returned gives the input box's text, None for a batch (or an
+    empty box): check_line_parts and validation_report hand it to the
+    validator, which checks the multiplicities set against its electrons.
+    """
+    def _start_structure():
+        if batch_is_the_input():
+            return None
+        return coords_widget.value.strip() or None
+    return _start_structure
+
+
 def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
-                     field_text: str, step2_method: str):
+                     field_text: str, step2_method: str, geometry_text=None):
     """What the line under the CONTROL says about *control_text*, the text
     SUBMIT sends: (errors, notes). Errors are the validator's and the
     entry's (submit_form.entry_problems); notes the tool SUBMIT installs
     first, VALIDATE's hints, why step ② and the builder line differ, and the
-    builder SUBMIT writes into an open line of *field_text*."""
+    builder SUBMIT writes into an open line of *field_text*. *geometry_text*
+    is the structure in the input box (None for a batch): the validator
+    checks the multiplicities set against its electrons."""
     from delfin.config import validate_control_text
 
     from . import submit_plan as _submit_plan
     from . import tool_install as _tool_install
-    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles,
+                                    geometry_text=geometry_text)
               + _submit_form.entry_problems(calculation, control_text))
     notes = [_tool_install.missing_note(control_text, input_is_smiles=input_is_smiles),
-             *hints_for_the_check_line(control_text),
+             *hints_for_the_check_line(control_text, geometry_text),
              _submit_plan.why_step2_and_the_line_differ(step2_method, control_text)]
     if input_is_smiles and not _submit_plan.value_of(field_text, "smiles_converter"):
         notes.append(_submit_plan.converter_note(control_text, step2_method).strip("()")
@@ -233,7 +253,7 @@ def check_line_parts(calculation: str, control_text: str, *, input_is_smiles,
 
 
 def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = True,
-                      calculation: str = ""):
+                      calculation: str = "", geometry_text=None):
     """VALIDATE's report on *control_text*: its lines, and whether nothing blocks.
 
     Errors -- the validator's and what keeps the text from running as
@@ -241,15 +261,17 @@ def validation_report(control_text: str, *, input_is_smiles, ok_line: bool = Tru
     (_hints_by_title) and the tools SUBMIT installs first -- the same rule
     it installs by -- do not. The one
     report: SUBMIT prints it, the agent's /control validate shows it.
+    *geometry_text* as in check_line_parts.
     """
     from delfin.config import validate_control_text
 
     from . import tool_install as _tool_install
-    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles)
+    errors = (validate_control_text(control_text, converts_smiles=input_is_smiles,
+                                    geometry_text=geometry_text)
               + _submit_form.entry_problems(calculation, control_text))
     lines = (["CONTROL.txt validation failed:"] + [f"- {err}" for err in errors] if errors
              else ["CONTROL.txt looks valid."] if ok_line else [])
-    for title, hints in _hints_by_title(control_text):
+    for title, hints in _hints_by_title(control_text, geometry_text):
         if hints:
             lines += [f"{title} hints (non-blocking):"] + [f"  ℹ {hint}" for hint in hints]
     try:
@@ -310,3 +332,28 @@ def tools_with_a_structure(coords: widgets.Textarea, *tools: widgets.Widget):
     coords.observe(refresh, names="value")
     refresh()
     return refresh
+
+
+def resolve_co2_submit_mode(control_content: str):
+    """Return (mode, species_delta) derived from optional CONTROL CO2 keys.
+
+    Moved unchanged from tab_submit.create_tab (module-size ratchet).
+    """
+    from delfin.config import parse_control_text
+
+    try:
+        parsed = parse_control_text(control_content, keep_steps_literal=True)
+    except Exception:
+        return 'delfin', None
+
+    raw_flag = parsed.get('co2_coordination', 'off')
+    flag = str(raw_flag).strip().lower()
+    if flag not in {'on', 'yes', 'true', '1'}:
+        return 'delfin', None
+
+    raw_delta = parsed.get('co2_species_delta', 0)
+    try:
+        delta = int(raw_delta)
+    except Exception:
+        delta = 0
+    return 'delfin-co2-chain', delta

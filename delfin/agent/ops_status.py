@@ -498,8 +498,8 @@ def collect(*, repo: Path | str | None = None,
                  f"worktree {r['path']} is "
                  + ("gone from disk" if not r["exists"] else "prunable")
                  + " but still registered",
-                 f"git -C {main_path} worktree prune (removes only the "
-                 "registration of worktrees whose directory is gone)")
+                 f"git -C {main_path} worktree remove {r['path']} (this entry "
+                 "only; a prune would take every missing tree's entry)")
             continue
         if r["bare"]:
             continue
@@ -524,7 +524,7 @@ def collect(*, repo: Path | str | None = None,
                           f"{r['branch_head'][:7]}")
                 holder_row = next((x for x in rows if x["path"] == r["held_by"]),
                                   {})
-                pre = (f"git -C {main_path} worktree prune, then "
+                pre = (f"git -C {main_path} worktree remove {r['held_by']}, then "
                        if holder_row.get("stale") else
                        f"git -C {r['held_by']} checkout --detach, then ")
                 find("held_branch",

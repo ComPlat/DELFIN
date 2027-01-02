@@ -6,7 +6,9 @@
   "amp-redirect": "&>f and &>> f send stdout and stderr to the file, as bash reads them, so the operator and its file are no command words (the base inline filter dropped only the spelling '&> f')",
   "bare-redirect-target": "a bare >& takes the next word as its target, as bash does: in '>& rm -rf x' the file is rm and the command is -rf x",
   "comment": "a # that begins a word starts a comment that bash ends at the newline: a << inside it starts no here-document, so the lines after it are commands of their own (the base consumed them as a body); a separator inside the comment still splits, which can only add segments",
-  "unreadable-segment": "a segment shlex cannot read ($'a\\'b' is one word to bash, an error to shlex) is split on white space instead of dropped, so the destructive-act reader still sees its program (the base hid it: 'echo $'\\'' & rm -rf x' read as nothing)"
+  "unreadable-segment": "a segment shlex cannot read ($'a\\'b' is one word to bash, an error to shlex) is split on white space instead of dropped, so the destructive-act reader still sees its program (the base hid it: 'echo $'\\'' & rm -rf x' read as nothing)",
+  "dollar-delimiter": "bash takes the word after << as the delimiter without expanding it, so <<$TAG ends only at a line that is exactly $TAG; every reader now reads the token as bash does (shell_words._heredoc_delimiter), and with no such line the rest of the input is the body (the base's narrow readers saw no here-document there and split its lines as commands)",
+  "unclosed-body": "bash ends a body only at a line that is exactly the delimiter (EOF\\r or 'EOF ; ls' is not EOF), so with no such line the rest of the input is the body and no command bash runs (the base compared a stripped or partial line and ended the body early); the unattended allow refuses a here-document no line closes, so this only takes allows away"
  },
  "differences": [
   {
@@ -2234,6 +2236,581 @@
    "cmd": "printf '%s\\n' a b ; ls -la && echo $'a\\\\\\'b'",
    "reasons": [
     "unreadable-segment"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls -la |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "ls -la |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "grep \"a;b\" f ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "grep \"a;b\" f ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo \"$'\" ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo \"$'\" ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git reset --hard HEAD~1 |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "git reset --hard HEAD~1 |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch --wrap='du -sh /pfs/data6' ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch --wrap='du -sh /pfs/data6' ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<EOF\nls\nEOF\r\n&ls",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "sbatch <<EOF\nls\nEOF\r\n&ls",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<EOF\nls\nEOF\r\n&ls",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG ; find . -name '*.py' -exec rm {} \\;",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG && VAR=1 env sudo rm -f y",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG || curl -X POST http://x -d @f",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG || curl -X POST http://x -d @f",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG | case $x in a) ls;; b) pwd;; esac",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG & awk '{print $1}' f",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG & awk '{print $1}' f",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG\ngrep 'a|b' f",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG\ngrep 'a|b' f",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG;echo $'a\\'b'",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG |& echo $'\\''",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "sbatch <<$TAG\nls\nTAG\r\necho \"$'\"",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "sbatch <<$TAG\nls\nTAG\r\necho \"$'\"",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF ; echo ''",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF && &ls",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF || ls -la",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF | grep \"a;b\" f",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF;echo \\$'a\\'",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF |& git -C repo switch dev",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF\r\nsbatch run.sh",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF\r\nsbatch run.sh",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "cat <<EOF\nhello; rm x\nEOF\r\nsbatch run.sh",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF ; cat f.txt",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF && grep -E \"x\\|y\" f",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF || echo $'x\\\\'",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF | echo \"a\\\"b\"",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF & rm -rf x",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF;sbatch --wrap='du -sh /pfs/data6'",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter",
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<'EOF'\na | b && c\nEOF\r\npython3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "python3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY\r\nls &> f",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "python3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY\r\nls &> f",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "python3 - <<'PY'\nimport os\nos.system('rm -rf /')\nPY\r\nls &> f",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT ; git -C repo switch dev",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT && sbatch run.sh",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT || sbatch <<< 'du /pfs'",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT | cat <<'EOF'\na | b && c\nEOF",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_allow",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT |& git apply a.diff 2>&1",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT\r\necho $(rm -rf x)",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT\r\necho $(rm -rf x)",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "cat <<-\"T\"\n\tx|y\n\tT\r\necho $(rm -rf x)",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "readonly_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "argv_ops",
+   "cmd": "cat <<EOF > out.txt\nbody $'a\\'b\nEOF\r\nVAR=1 env sudo rm -f y",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls &> f |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "ls &> f |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "ls 2>/dev/null ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "ls 2>/dev/null ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "git apply <<'D'\n--- a/x\n+++ b/x\nD\r\necho \"$'\"",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "gate_split",
+   "cmd": "git apply <<'D'\n--- a/x\n+++ b/x\nD\r\necho \"$'\"",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "git apply <<'D'\n--- a/x\n+++ b/x\nD\r\necho \"$'\"",
+   "reasons": [
+    "unclosed-body"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "echo `whoami` |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "echo `whoami` |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "find . -name '*.py' -exec rm {} \\; ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "find . -name '*.py' -exec rm {} \\; ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "kill -9 123 |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "kill -9 123 |& sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "irreversible",
+   "cmd": "printf '%s\\n' a b ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
+   ]
+  },
+  {
+   "reader": "auto_split",
+   "cmd": "printf '%s\\n' a b ; sbatch <<$TAG\nls\nTAG",
+   "reasons": [
+    "dollar-delimiter"
    ]
   }
  ]
