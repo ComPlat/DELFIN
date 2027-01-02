@@ -273,3 +273,21 @@ def test_a_link_swapped_in_for_the_session_restore_leaves_its_target_alone(sessi
     assert ran and swapped, "the replay never swapped the restore file"
     assert stat.S_IMODE(victim.stat().st_mode) == 0o600, "the restore chmodded the link's target"
     assert not f.is_symlink(), "the swapped link was renamed in as the config"
+    assert [p for p in os.listdir(f.parent) if p.startswith("config.worktree.planted.")]
+
+
+def test_a_same_size_write_with_the_old_mtime_is_still_a_finding(session_repo):
+    """An oversized file rewritten in place, same size, its mtime set back:
+    the change time still moves."""
+    repo, watch = session_repo
+    f = repo / ".git" / "config.worktree"
+    f.write_text(PADDING)
+    st = f.stat()
+    snap = watch.take(repo)
+    planted = b"[core]\n\tfsmonitor = touch PWNED\n"
+    with open(f, "r+b") as fh:
+        fh.write(planted)                       # over the first comment line
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert f.stat().st_size == st.st_size and f.stat().st_mtime_ns == st.st_mtime_ns
+    notes = watch.check(snap)
+    assert notes and "oversized" in notes[0]

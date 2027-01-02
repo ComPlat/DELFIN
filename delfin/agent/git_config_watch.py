@@ -44,7 +44,8 @@ _MAX_BYTES = 1 << 20
 @dataclass
 class Snapshot:
     files: dict = field(default_factory=dict)   # path -> bytes | None
-    # path -> (size, mtime_ns, inode) of a file too large to read (_oversized)
+    # path -> (size, mtime_ns, ctime_ns, inode, device) of a file too large
+    # to read (_oversized)
     big: dict = field(default_factory=dict)
 
 
@@ -71,16 +72,19 @@ def _read(path: Path) -> Optional[bytes]:
 
 
 def _oversized(path: Path):
-    """``(size, mtime_ns, inode)`` when ``path`` is a regular file past
-    :data:`_MAX_BYTES`, which :func:`_read` reads as ``b""`` (git reads it
-    at any size, so what it says is not known here); else None."""
+    """``(size, mtime_ns, ctime_ns, inode, device)`` when ``path`` is a
+    regular file past :data:`_MAX_BYTES`, which :func:`_read` reads as
+    ``b""`` (git reads it at any size, so what it says is not known here);
+    else None. The change time is in it because a write in place of the
+    same size with the old mtime set back (``os.utime``) keeps the rest;
+    no call sets the change time back."""
     try:
         import stat as _stat
         st = path.lstat()
     except OSError:
         return None
     if _stat.S_ISREG(st.st_mode) and st.st_size > _MAX_BYTES:
-        return (st.st_size, st.st_mtime_ns, st.st_ino)
+        return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
     return None
 
 
@@ -163,9 +167,15 @@ def _restore(path: Path, data: Optional[bytes]) -> bool:
             os.replace(tmp, path)
             now = path.lstat()
             if (now.st_ino, now.st_dev) != (made.st_ino, made.st_dev):
-                # What was renamed in is not the file written: the name is
-                # taken away, and the restore reported as failed.
-                path.unlink(missing_ok=True)
+                # What was renamed in is not the file written: it is moved
+                # aside (kept as evidence, else removed), and the restore
+                # reported as failed.
+                import time as _time
+                try:
+                    path.rename(path.with_name(
+                        f"{path.name}.planted.{_time.time_ns()}"))
+                except OSError:
+                    path.unlink(missing_ok=True)
                 return False
         except Exception:
             try:
