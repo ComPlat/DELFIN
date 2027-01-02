@@ -131,7 +131,8 @@ def site_host() -> str:
     """This site's host name: ``socket.gethostname`` up to the first dot,
     the derivation of ``land.py``'s public-message check. "" when the host
     names itself shorter than three characters (a name that short matches
-    prose)."""
+    prose). The rule is ``land._host_names``'s (land.py); the two change
+    together."""
     host = (socket.gethostname() or "").split(".")[0].strip()
     return host if len(host) > 3 else ""
 
@@ -173,6 +174,34 @@ def run(wt, base: str, rev: str = "HEAD") -> list[dict]:
     out += provenance(repo, base, rev, changed, new, texts)
     out += parse_ok(repo, rev, changed, texts)
     out += twins(repo, rev, changed, texts)
+    out += unreadable(repo, rev, changed, texts)
+    return out
+
+
+def unreadable(repo: Path, rev: str, changed: list[str],
+               texts: dict[str, str]) -> list[dict]:
+    """A changed fixture the branch holds but the text read does not give
+    (a symlink, a submodule): every class above skips it, so it is a
+    ``fixture-parse-error`` here instead of a silent pass. A deleted
+    fixture is not at ``rev`` and names nothing."""
+    missing = sorted(p for p in changed if p.startswith(FIXTURE_ROOTS)
+                     and p != PROVENANCE_PATH and p not in texts)
+    if not missing:
+        return []
+    from . import landcheck as lc
+    r = lc._git(["ls-tree", "-r", "-z", rev, "--", *missing], repo)
+    if r.returncode != 0:
+        raise RuntimeError(
+            f"git ls-tree at {rev} failed: {(r.stderr or '')[-200:]!r}")
+    out: list[dict] = []
+    for entry in (r.stdout or "").split("\0"):
+        meta, tab, path = entry.partition("\t")
+        if not tab or path not in missing:
+            continue
+        out.append({"cls": "fixture-parse-error", "file": path, "line": 1,
+                    "text": (f"the check cannot read it as a file (git mode "
+                             f"{meta.split()[0]}): a fixture is a regular "
+                             f"file the branch carries")})
     return out
 
 
@@ -226,13 +255,15 @@ def personal_data(repo: Path, rev: str, changed: list[str], new,
                 # Rule 16: the finding names the rule, never the personal
                 # value -- the matched path text is not quoted into it.
                 hits.append("personal home path")
-            for m in email_re.finditer(line):
-                hits.append(f"e-mail address {m.group(0)!r}")
+            # The same rule for every kind: the finding names the kind,
+            # never the matched value.
+            if email_re.search(line):
+                hits.append("e-mail address")
             if host_re and host_re.search(line):
-                hits.append(f"this site's host name {host!r}")
-            for name in accounts:
-                if re.search(r"\b%s\b" % re.escape(name), line):
-                    hits.append(f"account name {name!r} of the run's state")
+                hits.append("this site's host name")
+            if any(re.search(r"\b%s\b" % re.escape(name), line)
+                   for name in accounts):
+                hits.append("account name of the run's state")
             if hits:
                 out.append({"cls": "fixture-personal-data", "file": path,
                             "line": n,
@@ -394,6 +425,11 @@ def _cut_reproduces(repo: Path, path: str, source: str, actual: str) -> str:
                 f"'cut:<repo path>@<commit> truncate after line N' or "
                 f"'... delete lines M-N'")
     target, commit, edit = parsed
+    if (not re.fullmatch(r"[0-9a-fA-F]{7,40}", commit)
+            or target.startswith("-")):
+        # Only a hex commit id and a plain path reach git's argv.
+        return (f"the cut names {commit!r}:{target!r}, which is not "
+                f"'<repo path>@<hex commit id>'")
     from . import landcheck as lc
     r = lc._git(["rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"], repo)
     if r.returncode != 0 or not (r.stdout or "").strip():

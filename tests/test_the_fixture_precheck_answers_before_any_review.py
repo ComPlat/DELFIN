@@ -12,8 +12,8 @@ same shape that must stay clean:
                                row in ``tests/fixtures/PROVENANCE.json``, or
                                its ``cut`` row does not reproduce the file.
 3. ``fixture-parse``            a ``.json`` fixture does not parse.
-4. ``fixture-twin``             a NOTE: a fixture byte-identical to the
-                                base's own copy.
+4. ``fixture-twin``             a NOTE: two changed fixtures under one
+                                root that are byte-identical.
 
 RED on the base: ``precheck_fixtures`` is this bundle's own module, so on a
 base tree the import fails and every case below fails on its first assertion;
@@ -144,15 +144,41 @@ def test_good_json_fixture_is_a_control(repo):
 # -- 4. fixture-twin (a note) -------------------------------------------------
 
 
-def test_twin_note_when_base_has_same_bytes(repo):
-    from test_the_harness_runs_the_landers_self_check import Repo as _R
-    # the base already carries delfin/mod.py; a fixture identical to it is a twin
-    same = _R.BASE_PRODUCT if hasattr(_R, "BASE_PRODUCT") else "LIMIT = 1\n"
-    repo.change("tests/fixtures/mod_copy.txt", same)
+def test_twin_note_when_two_fixtures_have_the_same_bytes(repo):
+    repo.change("tests/fixtures/one.txt", "the same fixture text\n")
+    repo.change("tests/fixtures/two.txt", "the same fixture text\n")
+    repo.change("tests/fixtures/three.txt", "another fixture text\n")
     repo.commit()
     out = _run(repo)
     twins = [f for f in out if f["cls"] == "fixture-twin"]
-    assert not twins or twins[0]["blocking"] is False
+    assert [t["file"] for t in twins] == ["tests/fixtures/two.txt"], twins
+    assert "tests/fixtures/one.txt" in twins[0]["text"]
+    assert twins[0]["blocking"] is False
+
+
+def test_a_symlinked_fixture_is_not_a_silent_pass(repo, tmp_path):
+    import os
+    outside = tmp_path / "outside.txt"
+    outside.write_text("data the branch does not carry\n")
+    (repo.wt / "tests" / "fixtures").mkdir(parents=True, exist_ok=True)
+    os.symlink(outside, repo.wt / "tests" / "fixtures" / "linked.txt")
+    repo.change("tests/fixtures/plain.txt", "a plain fixture\n")
+    repo.commit()
+    out = _run(repo)
+    hits = [f for f in out if f["file"] == "tests/fixtures/linked.txt"]
+    assert [f["cls"] for f in hits] == ["fixture-parse-error"], out
+    assert "120000" in hits[0]["text"] and hits[0]["blocking"] is True
+    assert not [f for f in out if f["file"] == "tests/fixtures/plain.txt"]
+
+
+def test_a_personal_data_finding_never_quotes_the_value(repo):
+    address = "camper" + "77" + "@" + "example.org"
+    repo.change("tests/fixtures/contact.txt", f"write to {address}\n")
+    repo.commit()
+    out = _run(repo)
+    hits = [f for f in out if f["cls"] == "fixture-personal-data"]
+    assert hits and "e-mail address" in hits[0]["text"], out
+    assert address not in json.dumps(out)
 
 
 # -- mutants (the mutation gate draws them on the changed lines) ---------------

@@ -119,17 +119,6 @@ def test_log_with_program_header_needs_row(repo):
 # -- mutants 97 and 117: the raise lines (fail-closed) ------------------------
 
 
-def test_hygiene_rule_missing_raises(repo, monkeypatch):
-    """Mutants 97 and 117: ``_load_by_path`` and ``_hygiene`` raise when the
-    rule file is missing. Dropping the ``raise`` returns None instead and the
-    caller records NOT MEASURED -- this test asserts the raise."""
-    monkeypatch.setattr(
-        pf, "_hygiene",
-        lambda repo: (_ for _ in ()).throw(RuntimeError("no rule")))
-    with pytest.raises(RuntimeError):
-        pf._hygiene(repo)
-
-
 def test_load_by_path_refuses_an_unloadable_suffix(tmp_path):
     """Mutant 97 directly: a path whose suffix gives no import spec makes
     ``spec_from_file_location`` return None -- dropping the ``raise`` would
@@ -164,8 +153,10 @@ def test_account_names_local_part_only(repo):
 
 
 def test_account_names_skip_empty_identity(repo):
-    """Mutant 149: ``if not value: continue`` negated feeds empty strings
-    into the set -- empty identity must yield no account name."""
+    """Control: no identity configured names no account. (Mutant 149,
+    ``if not value: continue`` negated, is killed by the membership asserts
+    of the local-part and length-gate tests: an empty string fails the
+    length gate here too.)"""
     from delfin.agent.swarm import job  # noqa: F401 -- the mutant's module
     names = pf.run_account_names(pathlib.Path(repo.wt))
     assert names == ()
@@ -308,3 +299,19 @@ def test_account_name_finding_fires_on_a_fixture(repo):
     out = prechecks.run(Path := pathlib.Path(wt), "HEAD~1", "HEAD")
     hits = [f for f in out if f["cls"] == "fixture-personal-data"]
     assert any("account name" in f["text"] for f in hits)
+
+
+def test_a_cut_row_with_an_option_shaped_commit_never_reaches_git(
+        repo, monkeypatch):
+    """A row's commit reaches ``git rev-parse`` only as a hex commit id: a
+    value shaped like an option is refused before any git call."""
+    from delfin.agent.swarm import landcheck as lc
+    calls = []
+    monkeypatch.setattr(lc, "_git", lambda args, wt: calls.append(args))
+    for source in ("cut:src.log@--output=/tmp/x truncate after line 2",
+                   "cut:-src.log@abcdef1 truncate after line 2",
+                   "cut:src.log@HEAD truncate after line 2"):
+        why = pf._cut_reproduces(pathlib.Path(repo.wt), "tests/fixtures/a.out",
+                                 source, "x")
+        assert "hex commit id" in why, (source, why)
+    assert calls == []
