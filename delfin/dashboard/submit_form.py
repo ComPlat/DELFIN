@@ -165,7 +165,11 @@ def completed_for_the_run(calculation: str, field_text: str) -> str:
     if template is None:
         return text
     named = _keys_named_in(text)
-    left_out = set() if named & _new_head_only_keys() else _new_head_only_keys()
+    # OCCUPIER_candidates is a new-head key but no funnel key (the head writes it
+    # in place of OCCUPIER_method, 30.12.2026): a text that names it gets no
+    # funnel for it, and an older text does not get its choice list.
+    funnel = _new_head_only_keys() - {"OCCUPIER_candidates"}
+    left_out = set() if named & funnel else _new_head_only_keys()
     pairs = [(key, value) for key, value in _KEY_VALUE_LINE.findall(control_for_the_field(template))
              if key not in left_out]
     if is_a_control_of_its_own(calculation, text):
@@ -586,12 +590,16 @@ def suggest_job_name(formula: str, taken: Callable[[str], bool] = lambda _n: Fal
 
 #: The build methods behind the one BUILD button: (label, value, the editor
 #: button it presses, the CONTROL smiles_converter that builds the same way
-#: in a submitted job -- None where none does).
+#: in a submitted job -- None where none does).  Convert and Convert + UFF are
+#: previews only (user, 31.12.2026): no job converter builds what they show
+#: (Convert's NORMAL built a different single frame, 0 of 5 equal), so they
+#: write nothing into the builder line and the job builds with the CONTROL's
+#: builder (submit_plan.builder_into).
 BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("AUTO - best of several builders (recommended)", "AUTO", "auto_button", "AUTO"),
     ("Quick - one structure, fast", "QUICK", "convert_smiles_quick_button", "QUICK"),
-    ("Convert - isomer search", "CONVERT", "convert_smiles_button", "NORMAL"),
-    ("Convert + UFF", "UFF", "convert_smiles_uff_button", None),
+    ("Convert - isomer search (preview only)", "CONVERT", "convert_smiles_button", None),
+    ("Convert + UFF (preview only)", "UFF", "convert_smiles_uff_button", None),
     ("BEST - best MANTA", "BEST", "best_button", "BEST"),
     ("MANTA - metal-complex ensemble", "MANTA", "manta_button", "MANTA"),
     ("Architector", "ARCHITECTOR", "architector_button", "ARCHITECTOR"),
@@ -602,9 +610,8 @@ BUILD_METHODS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("MetalloGen", "METALLOGEN", "metallogen_button", "METALLOGEN"),
     ("MeCoBi", "MECOBI", "mecobi_button", "MECOBI"),
     # Metal-free organic SMILES as a conformer ensemble, built here in this
-    # interpreter; CONTROL's smiles_converter has no such mode, so a job
-    # builds with its own line (as for UFF).
-    ("ETKDG - organic conformer ensemble", "ETKDG", "etkdg_button", None),
+    # interpreter; smiles_converter=ETKDG builds the same ensemble in a job.
+    ("ETKDG - organic conformer ensemble", "ETKDG", "etkdg_button", "ETKDG"),
 )
 
 #: The tool the constructor preview line knows a method by, where it is not
@@ -613,12 +620,13 @@ _PREVIEW_TOOLS = {"ETKDG": "etkdg"}
 
 #: Methods worth handing to the cluster when the dashboard runs on a login
 #: node: the metal-complex constructors -- every converter of the one list
-#: but the two plain builders -- plus the two routes, which build the
+#: but the two plain builders and ETKDG, which builds in this interpreter as
+#: it did before it had a converter -- plus the two routes, which build the
 #: heaviest ensembles of all (AUTO picks the builder pair, BEST the best
 #: MANTA).  A route is not a constructor, so it is unioned in from
 #: SMILES_CONVERTER_ROUTES rather than listed here twice.
 _HEAVY_METHODS = frozenset(mode for mode in SMILES_CONVERTER_MODES
-                           if mode not in ("QUICK", "NORMAL")) | set(SMILES_CONVERTER_ROUTES)
+                           if mode not in ("QUICK", "NORMAL") and mode != "ETKDG") | set(SMILES_CONVERTER_ROUTES)
 
 
 def build_methods() -> Tuple[Tuple[str, str, str, Optional[str]], ...]:

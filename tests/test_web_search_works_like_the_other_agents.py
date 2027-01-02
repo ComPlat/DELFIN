@@ -17,6 +17,7 @@ hold DELFIN to that:
 """
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import sys
 
@@ -485,6 +486,9 @@ def test_a_deep_search_asks_no_index_when_the_redaction_failed(monkeypatch):
 
 
 def test_google_is_asked_with_its_key_in_a_header_not_in_the_url(monkeypatch):
+    # Google's JSON API is offered only before search_backends.GOOGLE_ENDS; this
+    # test describes the engine while it is offered, whatever today's date is.
+    monkeypatch.setattr(B, "GOOGLE_ENDS", _dt.date.max)
     key = "google-key-held-by-delfin-0123456"
     monkeypatch.setattr(W, "_known_secret_values", lambda: [key])
     _creds(monkeypatch, GOOGLE_CSE_API_KEY=key, GOOGLE_CSE_CX="cx-1")

@@ -123,21 +123,16 @@ def test_concurrent_callers_all_get_the_placeholder(redactor_fails):
         f"not every caller got the placeholder; saw {sorted(set(results))[:3]}")
 
 
-def test_a_zero_width_broken_token_is_RECORDED_not_claimed():
-    """Current behaviour, recorded so the PR cannot overclaim.
-
-    The shape scanner does not join a token split by a zero-width space. That
-    is not a wrapper defect -- the wrapper can only fail closed, it cannot
-    teach the scanner a new shape -- but it must not be reported as closed.
-    """
+def test_a_zero_width_broken_token_is_redacted():
+    """Flipped by the folded shape passes (``output_guard._FOLDED_SHAPES``):
+    a token split by zero-width spaces is matched on the folded view and its
+    original span redacted. RED on their base: the prefix came back."""
     broken = TOKEN[:4] + "\u200b".join(TOKEN[4:])
 
     out = memory_store._without_secrets(f"token {broken}")
 
     assert isinstance(out, str)
-    assert TOKEN[:4] in out, (
-        "the scanner now catches a zero-width-broken token; the PR follow-up "
-        "list should be updated and this case flipped")
+    assert TOKEN[:4] not in out and "[redacted:" in out, out
 
 
 def test_a_homoglyph_prefix_is_RECORDED_not_claimed():

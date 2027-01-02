@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from delfin.common.logging import get_logger
 from delfin.common.solvation import build_solvation_keyword
-from delfin.common import tddft_settings
+from delfin.common import relativity_table, tddft_settings
 from delfin.common.orca_blocks import collect_output_blocks
 from delfin.common.orca_input import broken_symmetry_sites, job_requests_broken_symmetry, split_jobs
 from delfin.utils import def2_ecp_tag, metal_basis_for_element, resolve_level_of_theory
@@ -230,8 +230,11 @@ def _parse_tddft_and_derive_deltascf(s0_out_path: Path, state: str) -> Optional[
         betaconf = "0"
         logger.info(f"{state}: Singlet config - ALPHACONF {alphaconf}, BETACONF {betaconf}")
     else:
-        # Beta excitation (fallback for other cases)
-        alphaconf = "0,1"  # Still promote alpha
+        # Beta excitation: the beta electron is the one promoted; the alpha
+        # channel stays in its ground configuration ("0", as BETACONF "0" in
+        # the alpha branch).  "0,1" here promoted an alpha electron as well:
+        # two excitations instead of one.
+        alphaconf = "0"
         betaconf = _single_excitation_conf(n, m)
         logger.info(f"{state}: Beta excitation - ALPHACONF {alphaconf}, BETACONF {betaconf}")
 
@@ -1952,6 +1955,9 @@ def create_isc_input(
         keywords.append(solvation_kw)
 
     keywords.append("ESD(ISC)")
+    # the spin-orbit operator, when CONTROL names one (soc_operator; empty is
+    # ORCA's default RI-SOMF(1X))
+    keywords.append(relativity_table.soc_keyword(config))
 
     simple_line = "! " + " ".join(k for k in keywords if str(k).strip())
     simple_line = _rate_scf(simple_line)
@@ -2405,6 +2411,8 @@ def create_phosp_input(
     phosp_keywords = str(config.get("phosp_keywords", "")).strip()
     if phosp_keywords:
         keywords.append(phosp_keywords)
+    # the spin-orbit operator, when CONTROL names one (soc_operator)
+    keywords.append(relativity_table.soc_keyword(config))
 
     keywords = [k for k in keywords if str(k).strip()]
 

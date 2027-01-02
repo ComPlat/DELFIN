@@ -21,9 +21,11 @@ from delfin.occupier_sequences import resolve_sequences_for_delta
 from delfin.imag import run_IMAG
 from delfin.orca import run_orca_with_intelligent_recovery
 from delfin.common.paths import pushd
+from delfin.common.spin_parity import parity_default_multiplicity
 from delfin.occupier_flat_extraction import _cwd_lock
 from delfin.xyz_io import read_xyz_and_create_input3
 from delfin.workflows.engine.classic import (
+    DERIVED_MULTIPLICITY_KEYS,
     WorkflowJob,
     _WorkflowManager,
     _parse_int,
@@ -564,7 +566,7 @@ def build_occupier_jobs(
     def _parity_aligned_default(delta: int) -> int:
         if neutral_electrons is not None:
             actual = neutral_electrons - (base_charge + delta)
-            return 1 if (actual % 2 == 0) else 2
+            return parity_default_multiplicity(actual)
         if multiplicity_guess is not None:
             base_even = (multiplicity_guess % 2 == 1)
             stage_even = base_even if (delta % 2 == 0) else not base_even
@@ -580,9 +582,13 @@ def build_occupier_jobs(
             keys = [f"multiplicity_ox{step}"] if step else []
         else:
             keys = [f"multiplicity_red{step}"] if step else []
+        # cli.py fills every empty slot with the run's starting multiplicity
+        # and lists it (DERIVED_MULTIPLICITY_KEYS); such a value is no
+        # statement of the CONTROL, so the parity-aligned default applies.
+        filled = set(config.get(DERIVED_MULTIPLICITY_KEYS) or ())
         for key in keys:
             value = config.get(key)
-            if value is None:
+            if value is None or key in filled:
                 continue
             try:
                 return int(str(value).strip())
@@ -1579,6 +1585,11 @@ def build_flat_occupier_fob_jobs(config: Dict[str, Any]) -> List[WorkflowJob]:
     reduction_steps = _parse_step_list(config.get("reduction_steps"))
     occ_results: Dict[str, Dict[str, Any]] = config.setdefault("_occ_results_runtime", {})
 
+    from delfin.occupier_dcount import is_dcount_sequence
+    from delfin.occupier_dcount_source import dcount_mode, record_parent
+    if dcount_mode(config):
+        record_parent(config, original_cwd)
+
     control_path = original_cwd / "CONTROL.txt"
     electron_info = calculate_total_electrons_txt(str(control_path))
     neutral_electrons = electron_info[0] if electron_info else None
@@ -1607,7 +1618,16 @@ def build_flat_occupier_fob_jobs(config: Dict[str, Any]) -> List[WorkflowJob]:
 
     def select_sequence(delta: int) -> tuple[str, List[Dict[str, Any]]]:
         parity = compute_is_even(delta)
-        seq_bundle = resolve_sequences_for_delta(config, delta)
+        if dcount_mode(config):
+            # The d-count list is built for one electron parity; told the
+            # stage's, it checks the d count against it (and falls back).
+            hint = None if parity is None else ("even" if parity else "odd")
+            seq_bundle = resolve_sequences_for_delta(config, delta, hint)
+            own = seq_bundle.get("even_seq" if parity else "odd_seq") if parity is not None else None
+            if is_dcount_sequence(own):
+                return ("even_seq" if parity else "odd_seq"), own
+        else:
+            seq_bundle = resolve_sequences_for_delta(config, delta)
         candidate_keys: List[str] = []
         if parity is True:
             candidate_keys.extend(["initial_sequence", "even_seq"])

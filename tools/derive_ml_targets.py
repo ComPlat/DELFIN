@@ -32,6 +32,7 @@ import argparse
 import json
 import signal
 import sys
+import types
 from collections import Counter
 from multiprocessing import Pool
 from pathlib import Path
@@ -176,6 +177,17 @@ def _run_jobs(jobs, fn, out, workers):
 
 
 def main(argv=None):
+    # Pool pickles workers by module path: pickle must import
+    # sys.modules[fn.__module__] to resolve _job_cod/_job_pairs. When the
+    # script is driven in-process under another name (spec_from_file_location,
+    # importlib.util) that name is absent from sys.modules and records-cod
+    # dies with PicklingError ("import of module 'abo_dt' failed") -- register
+    # a module object sharing this globals dict so the worker resolves them.
+    if __name__ not in sys.modules:
+        _m = types.ModuleType(__name__)
+        _m.__file__ = __file__
+        _m.__dict__.update(globals())
+        sys.modules[__name__] = _m
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("records-pairs", "perception-check"):

@@ -1,0 +1,10 @@
+! PBE0 ZORA ZORA-def2-SVP D4 RIJCOSX SARC/J OPT PModel
+%maxcore 1000
+%pal nprocs 4 end
+%scf maxiter 125 end
+* xyz 0 8
+Gd   0.000000   0.000000   0.000000   NewGTO "SARC-ZORA-TZVP" end
+Cl   2.500000   0.000000   0.000000
+Cl  -1.250000   2.165000   0.000000
+Cl  -1.250000  -2.165000   0.000000
+*

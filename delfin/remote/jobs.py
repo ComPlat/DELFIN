@@ -63,6 +63,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from delfin.common.paths import is_within
+
 from . import install as _install
 from .errors import RemoteError
 
@@ -90,8 +92,11 @@ APPROVED_MANIFEST = ".delfin-approved.sha256"
 #: the folder, the install, the mode, the ORCA input, the job's name, the
 #: sha256 of the approved manifest, then sbatch's options. The uploaded
 #: files must be the approved ones (the manifest is the one approved, its
-#: sums hold); the job script checks both again at its start, from the
-#: digest sbatch keeps in the job's environment. "~/" arrives unexpanded
+#: sums hold) and the folder must hold no other file: ``sha256sum -c`` reads
+#: only the files the manifest names, and a CONTROL.txt or an input placed
+#: next to them would be read by the job unchecked. The job script checks
+#: all three again at its start, from the digest sbatch keeps in the job's
+#: environment. "~/" arrives unexpanded
 #: (argv words) and is expanded here.
 _SUBMIT = r'''set -e
 home_path() { case "$1" in "~") printf '%s' "$HOME" ;; "~/"*) printf '%s/%s' "$HOME" "${1#"~/"}" ;; *) printf '%s' "$1" ;; esac; }
@@ -103,6 +108,12 @@ if ! command -v sha256sum >/dev/null 2>&1; then
 fi
 if [ "$(sha256sum < "$manifest" | cut -d' ' -f1)" != "$approved" ] || ! sha256sum --quiet --strict -c "$manifest" >&2; then
   echo "the uploaded files are not the approved ones; nothing was submitted" >&2; exit 3
+fi
+listed="$(sed 's/^[0-9a-f]\{64\}  //' "$manifest" | LC_ALL=C sort)"
+present="$(find . ! -type d ! -path "./$manifest" -printf '%P\n' | LC_ALL=C sort)"
+if [ "$listed" != "$present" ]; then
+  extra="$(printf '%s\n' "$present" | grep -vxF -f <(printf '%s\n' "$listed") | head -5 | tr -c '[:print:]\n' '?' | tr '\n' ' ')"
+  echo "the job's folder holds files that were not approved (${extra% }); nothing was submitted" >&2; exit 3
 fi
 if [ -f "$HOME/.delfin_env.sh" ]; then . "$HOME/.delfin_env.sh"; fi
 export DELFIN_APPROVED_SHA256="$approved"
@@ -307,7 +318,7 @@ def _job(workspace: Path, request: Any, refuse, number: int) -> tuple[Optional[J
         folder = folder.resolve(strict=True)
     except (OSError, RuntimeError):
         return None, f"job {number}: no folder {raw}"
-    if folder == workspace or workspace not in folder.parents or not folder.is_dir():
+    if not is_within(folder, workspace, include_root=False) or not folder.is_dir():
         return None, f"job {number}: {raw} is not a folder inside the workspace"
     files, size, problem, paths, fingerprint = _contents(folder, refuse)
     if problem:

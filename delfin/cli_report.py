@@ -144,6 +144,10 @@ def run_report_mode(config: Dict[str, Any]) -> int:
     # Extract additional info from config
     charge = config.get('charge', 0)
     multiplicity = config.get('multiplicity_0', 1)
+    if str(config.get('method') or '').strip().lower() == 'classic':
+        # classic's DFT steps run at M=1/2 by electron parity, whatever
+        # multiplicity_0 / multiplicity_global_opt say: state what ran.
+        multiplicity = _classic_multiplicity_that_ran(multiplicity, charge)
     solvent = config.get('solvent', '')
     NAME = config.get('NAME', '')
     main_basisset = config.get('main_basisset', '')
@@ -198,6 +202,32 @@ def run_report_mode(config: Dict[str, Any]) -> int:
         return 1
 
     return 0
+
+
+def _classic_multiplicity_that_ran(fallback: Any, charge: Any) -> Any:
+    """The multiplicity of a classic run's initial job, from initial.inp.
+
+    classic computes its DFT steps at the lowest parity spin (user decision
+    28.12.2026), so the CONTROL's multiplicity keys are not what ran. Without
+    initial.inp (calc_initial=no) the lowest spin of the electron count at
+    ``charge``, as run_classic_phase chooses it; ``fallback`` when
+    neither can be read.
+    """
+    from delfin.reporting.delfin_collector import parse_charge_multiplicity
+
+    ran = parse_charge_multiplicity(Path('initial.inp'), job_number=1)
+    if ran is not None:
+        return ran["multiplicity"]
+    try:
+        from delfin.common.spin_parity import parity_default_multiplicity
+        from delfin.utils import calculate_total_electrons_txt
+
+        counted = calculate_total_electrons_txt('CONTROL.txt')
+        if counted is not None:
+            return parity_default_multiplicity(int(counted[0]) - int(charge))
+    except Exception:  # noqa: BLE001 - the report keeps the CONTROL value
+        pass
+    return fallback
 
 
 def _apply_occuper_spin_metadata(config: Dict[str, Any], workspace: Path) -> None:
