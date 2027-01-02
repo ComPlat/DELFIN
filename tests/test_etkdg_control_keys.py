@@ -2,7 +2,8 @@
 
 Route side (funnel_plan -> route -> route_constructors, the PUBLIC path):
 ``AUTO_ORGANIC_ROUTE = yes`` routes ETKDG first for a metal-free SMILES;
-absent/no keeps today's route.  ``ETKDG_CONFORMERS`` rides to the builder.
+absent is the default, on since 31.12.2026; no keeps the earlier route.
+``ETKDG_CONFORMERS`` rides to the builder.
 
 Validation side (N4): bad ``ETKDG_CONFORMERS`` values fail validation
 visibly instead of riding through ``_as_str`` into a broken build.
@@ -46,10 +47,10 @@ def test_control_key_yes_routes_etkdg_first():
     assert "min(300" in joined, joined   # the size rule is in the note
 
 
-def test_control_key_absent_is_today():
+def test_control_key_absent_is_the_default_on():
     out = _plan({})
-    assert "etkdg" not in out["tools"], out
-    assert "ETKDG" not in " ".join(out["notes"]), out
+    assert out["tools"][0] == "etkdg", out
+    assert "ETKDG builds first" in " ".join(out["notes"]), out
 
 
 def test_control_key_no_is_off():
