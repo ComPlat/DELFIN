@@ -29,6 +29,8 @@ from . import managed_policy as _managed_policy
 from . import safe_git
 from pathlib import Path
 
+from delfin.common.paths import is_within_or_unknown
+
 __all__ = [
     "LaunchFinding", "GitInfo", "LaunchReport",
     "inspect_launch_dir", "workspace_refusal_message", "resolve_posture",
@@ -234,7 +236,9 @@ def _check_grant(raw: str, workspace: Path, *, writable: bool
                 REFUSE, "bad_grant",
                 f"{flag} {path}: too broad to hand over — it is your home "
                 "directory or a system root.")
-        if path == workspace or path in workspace.parents:
+        # Inside refuses: a workspace whose place cannot be told may lie
+        # in the grant, so the grant is refused with the ones that hold it.
+        if is_within_or_unknown(workspace, path):
             return None, LaunchFinding(
                 REFUSE, "bad_grant",
                 f"{flag} {path}: that contains the workspace, so it would "

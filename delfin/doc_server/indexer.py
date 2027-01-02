@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from delfin.common.paths import is_within
+
 from . import bibliography as _bibliography
 
 
@@ -574,7 +576,7 @@ def shared_index_reason(path: Path, home: Path | None = None) -> str:
         target = path.resolve()
     except (OSError, RuntimeError):
         return f"{path} could not be resolved, so it is not written"
-    if target == base or base in target.parents:
+    if is_within(path, base):
         return ""
     return (f"{path} is the shared literature index ({target}); it is "
             "read-only for this account. The account owner adds documents to it.")

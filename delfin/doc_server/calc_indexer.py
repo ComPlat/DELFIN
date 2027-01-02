@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from delfin.common.paths import is_within
+
 
 # ---------------------------------------------------------------------------
 # Per-calc extraction
@@ -355,7 +357,7 @@ def _metals_in(folder: Path | None, kv: dict) -> list[str] | None:
     if folder is not None:
         geom = folder / (kv.get("input_file") or "input.txt")
         try:
-            if geom.is_file() and geom.resolve().is_relative_to(folder.resolve()):
+            if geom.is_file() and is_within(geom, folder):
                 if geom.stat().st_size > _GEOMETRY_MAX_BYTES:
                     return None
                 lines = [ln.strip() for ln in geom.read_text(

@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from delfin.common.paths import is_within
+
 #: Reasoning effort as `delfin-agent chat --effort` takes it ("" is the
 #: role's own default).
 EFFORTS = ("", "low", "medium", "high", "xhigh")
@@ -88,9 +90,9 @@ def complete_path(fragment: str, workspace: Path, limit: int = 50) -> list[str]:
     head, slash, stem = fragment.rpartition("/")
     try:
         root = workspace.resolve()
-        base = (root / head).resolve() if slash else root
-        if base != root and root not in base.parents:
+        if slash and not is_within(root / head, root):
             return []
+        base = (root / head).resolve() if slash else root
         out: list[str] = []
         for entry in sorted(base.iterdir(), key=lambda e: e.name):
             if entry.name.startswith(".") and not stem.startswith("."):

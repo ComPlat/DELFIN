@@ -30,6 +30,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from delfin.common.paths import is_within
+
 from . import safe_git
 
 
@@ -146,16 +148,13 @@ def _apply_python(
                           "the file relative to the workspace (+++ b/<rel>)."),
                 "backend": "py",
             }
-        target = (workspace / rel).resolve()
-        try:
-            workspace_root = workspace.resolve()
-            target.relative_to(workspace_root)
-        except ValueError:
+        if not is_within(workspace / rel, workspace):
             return {
                 "status": "check_failed",
                 "error": f"path escapes workspace: {rel}",
                 "backend": "py",
             }
+        target = (workspace / rel).resolve()
         if target.exists():
             try:
                 src = target.read_text(encoding="utf-8")

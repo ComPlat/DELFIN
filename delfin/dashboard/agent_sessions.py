@@ -25,6 +25,7 @@ from typing import Any, Callable, Optional
 
 import ipywidgets as widgets
 
+from delfin.common.paths import is_within, is_within_or_unknown
 from delfin.dashboard import agent_window as _agent_window
 from delfin.dashboard.widget_lifecycle import close_dropped, replace_children
 
@@ -662,15 +663,13 @@ def _worktree_is_orphaned(side: dict, *, saved_workspaces=()) -> str:
     if holder:
         return f"a live session is working in it ({holder})"
     try:
-        root = Path(tree).resolve()
+        Path(tree).resolve()
     except Exception:
         return "its path cannot be resolved"
     for ws in saved_workspaces:
-        try:
-            candidate = Path(str(ws)).expanduser().resolve()
-        except Exception:
-            continue
-        if candidate == root or root in candidate.parents:
+        # Inside refuses the reclaim: a saved folder whose place cannot be
+        # told may lie in the tree.
+        if is_within_or_unknown(Path(str(ws)).expanduser(), tree):
             return "a saved session would be reopened into it"
     return ""
 
@@ -805,7 +804,8 @@ def _live_session_in(workspace, rows=None, *, inside: bool = False) -> str:
     """A label for the live session whose workspace is ``workspace``, or "".
 
     ``inside=True`` also counts a session whose workspace lies below
-    ``workspace``. ``rows`` is a prefetched ``open_sessions()`` list.
+    ``workspace``, or whose place cannot be told (it may lie below).
+    ``rows`` is a prefetched ``open_sessions()`` list.
 
     Liveness is session_presence's answer, not a second one: its records
     carry pid and host and its reader already drops the stale ones. A
@@ -821,8 +821,9 @@ def _live_session_in(workspace, rows=None, *, inside: bool = False) -> str:
         rows = _open_session_rows()
     for row in rows or ():
         try:
-            ws = Path(str(row.get("workspace") or "")).resolve()
-            if ws != here and not (inside and here in ws.parents):
+            ws = Path(str(row.get("workspace") or ""))
+            if not (inside and is_within_or_unknown(ws, here)) \
+                    and ws.resolve() != here:
                 continue
         except Exception:
             continue
@@ -4082,9 +4083,8 @@ def create_tab(ctx: Any, *, build: Optional[Callable] = None, service: Any = Non
             _fill_quick()
         b = folder_view["browser"]
         top = folder_view["typed"]
-        real = os.path.realpath(os.path.expanduser(str(path)))
-        typed = top is not None and (real == str(top)
-                                     or real.startswith(str(top) + os.sep))
+        typed = top is not None and is_within(os.path.expanduser(str(path)),
+                                              str(top))
         shown = b.listing(path, typed=typed)
         if shown["error"]:
             # Stays where it was; says why where the person is looking.

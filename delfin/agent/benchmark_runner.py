@@ -26,6 +26,7 @@ import sys
 import time
 from typing import Any, Callable, Iterable, Optional
 
+from delfin.common.paths import is_within_or_unknown, resolved_within
 from .benchmark import (
     BenchmarkResult,
     Task,
@@ -590,7 +591,8 @@ def _learning_home_checked(learning_home: Path | str) -> Path:
     what the scratch home exists to prevent.
     """
     import os as _os
-    home = Path(learning_home).expanduser().resolve()
+    lh = Path(learning_home).expanduser()
+    home = Path(_os.path.realpath(lh))  # a loop raises nowhere: refused below
     real_homes = {Path(_os.path.expanduser("~")).resolve()}
     try:
         import pwd as _pwd
@@ -599,7 +601,8 @@ def _learning_home_checked(learning_home: Path | str) -> Path:
         pass
     for real in real_homes:
         real_state = real / ".delfin"
-        if home == real or home == real_state or real_state in home.parents:
+        # inside refuses: a home whose place cannot be told may be the state
+        if home == real or is_within_or_unknown(lh, real_state):
             raise ValueError(
                 f"learning home {home} is the user's own state ({real}); "
                 "a learning measurement needs a directory of its own")
@@ -1161,11 +1164,9 @@ def acceptance_path(name: str, root: Path | str | None = None) -> Path:
     comes from a task file, and a task file is data.
     """
     base = (Path(root) if root else Path(os.getcwd())) / _ACCEPTANCE_DIR
-    candidate = (base / str(name)).resolve()
-    if not str(candidate).startswith(str(base.resolve()) + os.sep):
-        raise ValueError(
-            f"acceptance script {name!r} is outside {base}")
-    return candidate
+    if (found := resolved_within(base / str(name), base, include_root=False)) is None:
+        raise ValueError(f"acceptance script {name!r} is outside {base}")
+    return found
 
 
 class _SetupFailed(RuntimeError):
@@ -1231,10 +1232,9 @@ def setup_path(name: str, root: Path | str | None = None) -> Path:
     name comes from a task file, and a task file is data.
     """
     base = (Path(root) if root else Path(os.getcwd())) / _SETUP_DIR
-    candidate = (base / str(name)).resolve()
-    if not str(candidate).startswith(str(base.resolve()) + os.sep):
+    if (found := resolved_within(base / str(name), base, include_root=False)) is None:
         raise ValueError(f"setup script {name!r} is outside {base}")
-    return candidate
+    return found
 
 
 def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:

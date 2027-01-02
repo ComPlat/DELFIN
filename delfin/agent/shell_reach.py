@@ -25,6 +25,8 @@ import re
 import shlex
 from pathlib import Path
 
+from delfin.common.paths import is_within, is_within_or_unknown
+
 #: Where a path goes when the gate cannot know where it leads. No root
 #: contains it, so a path reported under it is refused or asked.
 UNRESOLVED_DIR = Path(
@@ -1485,14 +1487,12 @@ def ephemeral_sink(path, workspace) -> bool:
                 _squeeze(text) in _SAFE_DEVICES
                 or re.fullmatch(r"/dev/fd/\d+", _squeeze(text))):
             return True
-        real = os.path.realpath(text)
         roots = {os.path.realpath(r) for r in scratch}
-        if not any(real == r or real.startswith(r.rstrip("/") + "/") for r in roots):
+        if not any(is_within(text, r) for r in roots):
             return False
-        if workspace is not None:
-            ws = os.path.realpath(str(workspace))
-            if any(ws == r or ws.startswith(r.rstrip("/") + "/") for r in roots):
-                return False
-        return True
+        # A workspace in scratch revokes the sink; one whose place cannot be
+        # told may lie there, so it revokes it too.
+        return workspace is None or not any(
+            is_within_or_unknown(str(workspace), r) for r in roots)
     except Exception:  # best-effort: no sink, so the write is gated
         return False

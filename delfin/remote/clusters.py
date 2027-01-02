@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional, Union
 
+from delfin.common.paths import is_within
 from cluster_tunnel import api as ctun_api
 from cluster_tunnel import config as ctun_config_mod
 
@@ -253,11 +254,11 @@ def _files_out_of_reach(files: list[tuple[str, Any]]) -> list[str]:
         if not path:
             continue
         try:
-            real = Path(path).expanduser().resolve()
-        except OSError:
+            Path(path).expanduser().resolve()
+        except (OSError, RuntimeError):
             problems.append(f"{label} {path} cannot be resolved")
             continue
-        if not any(real == r or r in real.parents for r in roots):
+        if not any(is_within(Path(path).expanduser(), r) for r in roots):
             problems.append(
                 f"{label} {path} lies outside ctun's directories and ~/.ssh, where an "
                 f"agent's command could rewrite it; move it there")
