@@ -3537,12 +3537,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                               margin='0 0 0 auto',
                               overflow='visible'),
     )
-    # Appended to the row rather than written into the list that builds it.
-    # The control then has one place of its own that stays put while the
-    # contents of that list are rearranged around it, which is what a row
-    # holding forty controls gets rearranged for.
-    submit_manip_toolbar.children = (
-        tuple(submit_manip_toolbar.children) + (submit_bug_group,))
+    # Placed by the code rather than written into the list that builds it, so
+    # it keeps its place while the list is rearranged: at the right-hand end
+    # of the first line, just before the first break.  Appended after the
+    # last control it sat past the always-drawn row break, where the controls
+    # around it are mostly hidden, and took a line of its own.
+    _row = list(submit_manip_toolbar.children)
+    _row.insert(_row.index(submit_fs_row_break), submit_bug_group)
+    submit_manip_toolbar.children = tuple(_row)
 
     def _under_home(path):
         """A path as the user thinks of it, with his home written as ``~``."""
@@ -4159,32 +4161,21 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
 
     def _set_ff_notes(notes):
         """Show what the force field had to approximate, under the viewer."""
-        rendered = [html.escape(str(note)) for note in notes if str(note).strip()]
-        if rendered and _server_method():
+        said = [str(note) for note in notes if str(note).strip()]
+        # One line under the viewer, the notes folded behind it.
+        head = f'Force field notes ({len(said)})'
+        if said and _server_method():
             # These come from the field that runs in the browser, which is UFF
             # whatever the method box says -- and read as though GFN had
             # produced them, which is how "GFN behaves exactly like UFF" gets
             # concluded from a panel that never claimed otherwise.
             label = _server_label(submit_ff_dd.value)
-            rendered.insert(0, html.escape(
-                f'These notes are about the live field, which is UFF: it runs '
-                f'in the browser so that dragging follows the mouse. '
-                f'{label} runs when Optimise is pressed, and says so in the '
-                f'status line when it has.'))
-        if not rendered:
-            submit_ff_notes.value = ''
-            return
-        items = ''.join(
-            f'<li style="margin:0 0 2px 0;">{note}</li>' for note in rendered
-        )
-        submit_ff_notes.value = (
-            "<div style='font-size:12px; line-height:1.4; color:#5a6570; "
-            "background:#f6f7f9; border:1px solid #e0e4e8; border-radius:4px; "
-            "padding:6px 10px;'>"
-            "<b style='color:#455a64;'>Force field notes</b>"
-            f"<ul style='margin:4px 0 0 16px; padding:0;'>{items}</ul>"
-            "</div>"
-        )
+            head += ' · live UFF field'
+            said.insert(0, 'These notes are about the live field, which is UFF: '
+                        'it runs in the browser so that dragging follows the '
+                        f'mouse. {label} runs when Optimise is pressed, and '
+                        'says so in the status line when it has.')
+        submit_ff_notes.value = _text.folded_list(head, said) if said else ''
 
     def _ensure_ff_bootstrap():
         # The same, for the 116 KiB force field.
@@ -6165,9 +6156,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                             if driven is None:
                                 schedule_ui_update(
                                     _set_mol_status,
-                                    'Drive coordinate: pick 2 atoms for a '
-                                    'bond, 3 for an angle or 4 for a torsion, '
-                                    'then drag to force it.')
+                                    'Drive coordinate: pick 2 atoms (bond), '
+                                    '3 (angle) or 4 (torsion), then drag.')
                                 continue
                             holding = [int(i) for i in driven['atoms']]
                         _live_answer(current, holding, began, method, label,
@@ -7411,9 +7401,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         atoms = [int(i) for i in (state.get('picked') or ())]
         kind = _CONSTRAINT_KINDS.get(len(atoms))
         if not kind:
-            _set_mol_status('Drive coordinate: pick 2 atoms for a bond, 3 for '
-                            'an angle or 4 for a torsion, then scroll to force '
-                            'it.')
+            _set_mol_status('Drive coordinate: pick 2 atoms (bond), 3 (angle) '
+                            'or 4 (torsion), then scroll.')
             return
         if not (submit_relax_btn.value and _server_method()):
             _set_mol_status('Drive coordinate needs Dynamik Opt on.')
@@ -8925,9 +8914,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 if moved_on and state['thermal_for'] != _structure_fingerprint(
                         _current_xyz() or ''):
                     _set_mol_status(
-                        'A different structure arrived while the energy was '
-                        'being measured, so that anchor '
-                        'belongs to the older one. '
+                        'Structure changed during the measurement; that '
+                        'anchor belongs to the older one.',
                         'Press Set here to take one for this.')
                     return
                 said = note
@@ -9388,10 +9376,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                     state['gfn_settle_forced'] = False
                     state['gfn_settle_rounds'] = 0
                     _set_mol_status(
-                        f'{label}: the settled structure costs {over:+.1f} '
-                        f'kcal/mol, past the {ceiling:.1f} at '
-                        f'{float(submit_temperature.value):g} K \u00b7 left '
-                        f'as it was \u00b7 '
+                        f'{label}: settled at {over:+.1f} kcal/mol, past the '
+                        f'{ceiling:.1f} budget; structure left as it was',
+                        f'Budget at {float(submit_temperature.value):g} K '
+                        f'\u00b7 '
                         f'{_thermal_wait(over, submit_temperature.value)} '
                         f'\u00b7 {_thermal_wants(over)}')
                     return
@@ -9631,10 +9619,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 if submit_thermal_btn.value:
                     submit_thermal_btn.value = False
                     _set_mol_status(
-                        'The structure is no longer being relaxed, so the '
-                        'thermal budget has nothing to measure a drag with '
-                        'and has gone off with it. Switch the relaxation back '
-                        'on to have changes priced again.')
+                        'Relaxation off, so the thermal budget is off too.',
+                        'Without a relaxation the budget has nothing to '
+                        'measure a drag with. Switch the relaxation back on '
+                        'to have changes priced again.')
                     return
                 # Dynamik Opt is the switch for the structure answering the
                 # hand, and a walk a release started is the hand carrying on:
@@ -9680,17 +9668,17 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                             blank, **{'frames': [], 'abandoned': 1})
                     state.pop('walk_from_release', None)
                     _set_mol_status(
-                        'The structure is no longer following your hand, and '
-                        + stopped + ' it had carried on into has stopped with '
-                        'it.')
+                        'Hand released; ' + stopped + ' it had carried on '
+                        'into has stopped too.')
                     return
                 walking = ('the climb' if climbing
                            else 'an optimisation' if optimising else '')
                 _set_mol_status(
-                    'The structure is no longer following your hand.'
-                    + (f' {walking.capitalize()} is still running -- you '
-                       'started it yourself, so its own button is what stops '
-                       'that.' if walking else ''))
+                    'Hand released.'
+                    + (f' {walking.capitalize()} is still running.'
+                       if walking else ''),
+                    *(['You started it yourself, so its own button is what '
+                       'stops that.'] if walking else []))
                 return
             if _server_binary(submit_ff_dd.value) is None:
                 _set_mol_status(f'{label} needs a program that was not found.')
@@ -10931,8 +10919,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         if index in pair and j != index
                     )
                     _set_mol_status(
-                        f'{symbol}: coordination number {len(donors)} — no '
-                        'polyhedron table for that (2 to 9 are covered).'
+                        f'{symbol}: no polyhedron table for '
+                        f'coordination number {len(donors)}.',
+                        'Coordination numbers 2 to 9 are covered.'
                     )
             return
 
@@ -11159,8 +11148,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         if not derived:
             _set_mol_status(
-                'No carbon in the selection — the count only fixes the shape '
-                'for carbon, which has no lone pair.'
+                'No carbon in the selection.',
+                'The count only fixes the shape for carbon, which has no lone '
+                'pair.'
             )
             return
         changed = [
@@ -12557,7 +12547,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 else:
                     _set_mol_status(
                         f'{ends[0]}{first}-{ends[1]}{second} cannot be '
-                        f'{named}: one of them has no valence left for it.'
+                        f'{named}: no valence left on one end.'
                     )
             elif verb == 'delatoms':
                 doomed = [int(p) for p in fields if p.strip().lstrip('-').isdigit()]
@@ -14308,12 +14298,11 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                         break
                     schedule_ui_update(
                         _set_mol_status,
-                        f'{label} is '
-                        + (f'pushing at {force:.0f} kcal/mol/A: '
-                           if pushing else 'walking the scan: ')
-                        + f'step {n} of {steps}, '
-                        f'{held[0]["kind"]} at {reached:.3g}, '
-                        f'{spent:+.1f} kcal/mol so far.', spinner=True)
+                        ('Pushing' if pushing else 'Walking the scan')
+                        + f': step {n}/{steps}, {held[0]["kind"]} '
+                        f'{reached:.3g}, {spent:+.1f} kcal/mol',
+                        f'{label}' + (f', pushing at {force:.0f} kcal/mol/A.'
+                                      if pushing else '.'), spinner=True)
                     # Down the frame channel, not into the box.
                     #
                     # Every write to the box rebuilds the viewer from nothing,
@@ -14446,10 +14435,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                              * _HARTREE_TO_KCAL))
                         schedule_ui_update(
                             _set_mol_status,
-                            f'{label} is walking it back: step {back_n} of '
-                            f'{len(drove) - 1}, {legs[0]["kind"]} at '
+                            f'{label} walking back: step {back_n}/'
+                            f'{len(drove) - 1}, {legs[0]["kind"]} '
                             f'{values[0]:.3g}, {returned[-1][1]:+.1f} '
-                            'kcal/mol.', spinner=True)
+                            'kcal/mol', spinner=True)
                         # Shown as it happens, like the leg before it.  A
                         # return leg nobody can see is a number with no
                         # picture behind it, and the picture is what makes a
@@ -15341,9 +15330,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         if method.lower() not in _saddle.SADDLE_METHODS:
             _set_mol_status(
+                'A saddle search needs GFN2, GFN1, GFN-FF or g-xTB.',
                 'A saddle search here is ORCA\'s optimiser on a semiempirical '
-                'gradient, so choose GFN2, GFN1, GFN-FF or g-xTB. Anything '
-                'with a basis set is a job for the ORCA Builder.')
+                'gradient. Anything with a basis set is a job for the ORCA '
+                'Builder.')
             return
         state['saddle_run'] = True
         state['saddle_stop'] = False
@@ -15518,9 +15508,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             ends = _scan_ends_here()
             if ends:
                 return ends
-            _set_mol_status('The last scan left no two ends to walk between '
-                            'on this structure; run one, or mark two '
-                            'structures.')
+            _set_mol_status('No two ends to walk between: run a scan, or mark '
+                            'two structures.',
+                            'The last scan left no two ends on this '
+                            'structure.')
             return None
         pair = _marked_pair()
         if pair:
@@ -15883,8 +15874,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         wrong = _climb.imaginary_among(cm)
         if not wrong:
             _set_mol_status(
+                'No imaginary mode left: no reaction coordinate to draw.',
                 'No mode of the structure in the box goes the wrong way any '
-                'more, so there is no reaction coordinate to draw.')
+                'more.')
             # And the presses go with it: what the search reported and what a
             # Hessian says now disagree, and the Hessian is the later of the
             # two.
@@ -15910,10 +15902,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             r=run: setattr(submit_gfn_frame, 'value', text)
             if _frame_run_is_current(r) else None)
         _set_mol_status(
-            f'Drawing the mode at {float(cm[picked]):.0f} cm-1: '
+            f'Drawing the mode at {float(cm[picked]):.0f} cm-1 until the '
+            'press is let go.',
             f'{_climb.MODE_SWINGS} swings every {seconds:.0f} s, over and '
-            'over until the press is let go again.',
-            'The atoms it moves are the atoms the reaction moves. A '
+            'over. The atoms it moves are the atoms the reaction moves. A '
             'picture only -- the box does not change.'
             + ('' if amplitude >= _climb.MODE_AMPLITUDE else
                f' Drawn at {amplitude:.2f} A rather than the usual '
@@ -17713,9 +17705,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         method = str(submit_ff_dd.value)
         if method.lower() not in _saddle.SADDLE_METHODS:
             _set_mol_status(
+                'Path and climb need GFN2, GFN1, GFN-FF or g-xTB.',
                 'The path is xtb\'s and the climb is ORCA on a semiempirical '
-                'gradient, so both halves want GFN2, GFN1, GFN-FF or g-xTB. '
-                'Anything with a basis set is a job for the ORCA Builder.')
+                'gradient. Anything with a basis set is a job for the ORCA '
+                'Builder.')
             return
         state['chain_run'] = True
         state['chain_stop'] = False
@@ -17881,9 +17874,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         method = str(submit_ff_dd.value)
         if method.lower() not in _saddle.SADDLE_METHODS:
             _set_mol_status(
+                'A band needs GFN2, GFN1, GFN-FF or g-xTB.',
                 'A band is ORCA relaxing a chain of images on a semiempirical '
-                'gradient, so choose GFN2, GFN1, GFN-FF or g-xTB. Anything '
-                'with a basis set is a job for the ORCA Builder.')
+                'gradient. Anything with a basis set is a job for the ORCA '
+                'Builder.')
             return
         state['band_run'] = True
         state['band_stop'] = False
@@ -17907,11 +17901,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         # So the sentence says what it is doing and that the press ends it,
         # and does not promise a time it cannot know.
         _set_mol_status(
-            f'{label}: relaxing a band of {_saddle.NEB_IMAGES} images between '
+            f'{label}: relaxing a {_saddle.NEB_IMAGES}-image band, then '
+            'climbing from its highest image.',
+            'The band runs between '
             + ('the start and where the push landed' if pushed else
-               'the two ends') + ', then climbing from the highest of them. '
-            'This is the thorough route rather than the quick one; the press '
-            'stops it.', spinner=True)
+               'the two ends') + '. This is the thorough route rather than '
+            'the quick one; the press stops it.', spinner=True)
 
         def _work():
             _watch = _press.frame_watch(
@@ -19010,8 +19005,9 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _set_mol_status(
             'Hydrogens are filled in and trimmed where an edit touches an '
             'atom.' if active else
-            'Hydrogens are left exactly as they are -- what a radical, an '
-            'open site or a fragment to be joined needs.')
+            'Hydrogens are left exactly as they are.',
+            *([] if active else ['That is what a radical, an open site or a '
+                                 'fragment to be joined needs.']))
 
     def on_submit_bond_kinds(change):
         """Whether a double bond is drawn as two lines."""
@@ -19455,8 +19451,7 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         charges = _charges_here()
         if not charges:
             _set_mol_status(
-                'The labels will say the partial charges as soon as there is '
-                'an answer to read them from -- press Optimise, or drag. '
+                'Partial charges appear after the next Optimise or drag.',
                 'Nothing extra is run for them: every server method writes '
                 'them out already.')
             return
@@ -19682,10 +19677,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             return
         if _hand_is_live():
             _set_mol_status(
-                'Dragging drives live dynamics: the molecule answers the hand '
-                'as a force and walks one continuous path, so a reaction, a '
-                'rotation or a rearrangement is followed rather than jumped. '
-                'It runs under xtb with Dynamik Opt on.')
+                'Dragging drives live dynamics (xtb, Dynamik Opt on).',
+                'The molecule answers the hand as a force and walks one '
+                'continuous path, so a reaction, a rotation or a '
+                'rearrangement is followed rather than jumped.')
         else:
             _set_mol_status(
                 'Dragging pulls: the atom follows as far as the chemistry '
@@ -19803,9 +19798,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         submit_gfn_mult.disabled = scanning
         if scanning:
             _set_mol_status(
-                'The multiplicity is scanned: the ones the electron count '
-                'allows are each optimised and the lowest is kept. Three runs '
-                'instead of one.')
+                'Multiplicity scan: each allowed one is optimised, the lowest '
+                'kept.',
+                'The multiplicities the electron count allows are each '
+                'optimised and the lowest is kept. Three runs instead of one.')
 
     def _fill_charge_from_smiles():
         """Take the charge off the SMILES the structure was built from.
@@ -22350,8 +22346,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         if _ketcher.app_directory() is None:
             submit_draw_open_btn.value = False
             _set_mol_status(
+                'Drawing editor unavailable: this dashboard serves no '
+                'directory for it.',
                 'The drawing editor needs a directory the browser can load it '
-                'from, and this dashboard is not serving one.')
+                'from.')
             return
         state['draw_installing'] = True
         _set_mol_status('Looking up the Ketcher build...', spinner=True)
@@ -22371,11 +22369,12 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 submit_draw_update_btn.button_style = 'warning'
                 submit_draw_update_btn.layout.display = ''
                 _set_mol_status(
-                    f'Ketcher {newest["version"]} is not here yet: '
+                    f'Ketcher {newest["version"]} is not installed: press '
+                    'Fetch it to get it.',
                     f'{newest["size"] / 1e6:.0f} MB from '
                     'github.com/epam/ketcher, checked against its pinned '
                     'SHA-256 and unpacked to about 32 MB beside the '
-                    'dashboard. Press Fetch it to get it.')
+                    'dashboard.')
 
             schedule_ui_update(_ask)
 
@@ -22707,9 +22706,10 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                 state.pop('draw_loaded_from', None)
                 submit_draw_open_btn.value = True
                 if kind == 'xyz':
-                    _set_mol_status('An XYZ block cannot be drawn; the editor '
-                                    'opens empty and the coordinates stay '
-                                    'unless something is drawn.')
+                    _set_mol_status('An XYZ block cannot be drawn: the editor '
+                                    'opens empty.',
+                                    'The coordinates stay unless something '
+                                    'is drawn.')
             return
         if submit_draw_open_btn.value and _ketcher.is_installed():
             on_submit_draw_get()

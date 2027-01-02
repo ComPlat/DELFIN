@@ -4179,7 +4179,7 @@ def test_a_budget_that_cannot_price_a_drag_does_not_stand_there_lit_up():
     off = off.split("\n    def ")[0]
     assert "if submit_thermal_btn.value:" in off
     assert "submit_thermal_btn.value = False" in off
-    assert "has gone off with it" in off
+    assert "the thermal budget is off too" in off
 
 
 # ---------------------------------------------------------------------------
