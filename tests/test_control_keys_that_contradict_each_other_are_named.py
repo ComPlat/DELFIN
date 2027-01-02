@@ -14,7 +14,9 @@ Contradictions a CONTROL file or a run could carry without a word:
   like one antiparallel coupled pair (archive class T16), reported unmarked.
 
 Each is a warning (validate, Submit, run start) or a mark in DELFIN.txt
-or OCCUPIER.txt.
+or OCCUPIER.txt; the multiplicity / BrokenSym pair is said once, under
+Multiplicity (spin_parity.redox_broken_sym_findings), and a pair whose parity
+contradicts its multiplicity is an error there.
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from delfin.common import control_validator as cv
-from delfin.config import get_esd_hints, get_orca_name_hints
+from delfin.config import get_esd_hints, get_multiplicity_hints, get_orca_name_hints
 from delfin.define import TEMPLATE
 
 
@@ -54,26 +56,33 @@ def test_every_template_ladder_pair_is_consistent(m, bs):
 
 
 def test_a_manual_pair_that_contradicts_itself_is_named_at_validate():
-    text = "method=manually\nmultiplicity_ox1=2\nBrokenSym_ox1=3,1\n"
-    hints = get_orca_name_hints(text)
-    assert ("multiplicity_ox1=2, BrokenSym_ox1=3,1: multiplicity 2 does not match "
-            "BrokenSym 3,1 under DELFIN's ladder convention m=NA-NB+1 (= 3)") in hints
+    """Shown once, under Multiplicity (spin_parity.redox_broken_sym_findings), not under ORCA name.
+
+    multiplicity 2 with BrokenSym 3,1 (the example before) disagree in parity
+    as well, which the spin check refuses as an error; this pair fits in parity.
+    """
+    text = "method=manually\nmultiplicity_ox1=1\nBrokenSym_ox1=3,1\n"
+    hints = get_multiplicity_hints(text)
+    assert [h for h in hints if h.startswith(
+        "multiplicity_ox1=1, BrokenSym_ox1=3,1: multiplicity 1 does not match "
+        "BrokenSym 3,1 under DELFIN's ladder convention m=NA-NB+1 (= 3). ")] != [], hints
+    assert not any("BrokenSym" in h for h in get_orca_name_hints(text))
 
 
 def test_site_a_must_carry_the_larger_number():
-    hints = get_orca_name_hints("multiplicity_0=3\nBrokenSym_0=1,3\n")
+    hints = get_multiplicity_hints("multiplicity_0=3\nBrokenSym_0=1,3\n")
     assert any("BrokenSym_0=1,3" in h and "NA >= NB" in h for h in hints)
 
 
 def test_a_consistent_or_half_empty_pair_is_quiet():
     for text in ("multiplicity_0=3\nBrokenSym_0=3,1\n", "multiplicity_0=\nBrokenSym_0=3,1\n",
                  "multiplicity_0=3\nBrokenSym_0=\n"):
-        assert not any("BrokenSym" in h for h in get_orca_name_hints(text))
+        assert not any("BrokenSym" in h for h in get_multiplicity_hints(text))
 
 
 def test_the_pair_is_named_at_run_start(monkeypatch):
-    said = _run_start_warnings(monkeypatch, {"multiplicity_red1": "4", "BrokenSym_red1": "3,1"})
-    assert any("multiplicity_red1=4, BrokenSym_red1=3,1" in s for s in said)
+    said = _run_start_warnings(monkeypatch, {"multiplicity_red1": "5", "BrokenSym_red1": "3,1"})
+    assert any("multiplicity_red1=5, BrokenSym_red1=3,1" in s for s in said)
 
 
 # --- ESD lists ------------------------------------------------------------
@@ -123,7 +132,7 @@ def test_e_ref_and_potential_reference_are_named_at_run_start(monkeypatch):
 
 
 def test_the_template_raises_none_of_the_new_notes():
-    notes = get_orca_name_hints(TEMPLATE)
+    notes = get_orca_name_hints(TEMPLATE) + get_multiplicity_hints(TEMPLATE)
     assert not any("BrokenSym" in n or "potential_reference" in n for n in notes)
 
 
@@ -136,6 +145,7 @@ VIBRATIONAL FREQUENCIES
      5:            0.00 cm**-1
      6:          {f} cm**-1 ***imaginary mode***
      7:           54.10 cm**-1
+
 """
 
 

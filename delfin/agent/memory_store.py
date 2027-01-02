@@ -21,6 +21,9 @@ from . import state_file as _state_file
 from .state_paths import state_root
 from typing import Any
 
+from delfin.common.paths import (contained_path, is_within_or_unknown,
+                                 resolved_within)
+
 from . import german as _german
 from . import safe_git
 
@@ -710,23 +713,20 @@ def register_office_workspace(path: Path | str) -> None:
 
 
 def is_office_workspace(path: Path | str) -> bool:
-    """True when ``path`` is a registered office folder or lies inside one."""
-    try:
-        target = Path(path).expanduser().resolve()
-    except OSError:
-        return False
+    """True when ``path`` is a registered office folder or lies inside one.
+
+    Inside REFUSES here (a checkout's hooks are ineligible, a memory is
+    filed in the office domain whatever the write asked for), so a path
+    whose place cannot be told (a link loop, a component past PATH_MAX or
+    behind EACCES) counts as inside a registered folder. A registered
+    folder that is no reachable directory any more (removed, behind EACCES,
+    a stale mount) is skipped: nothing can be worked on inside it, and
+    counting it would make every folder an office folder."""
+    target = Path(path).expanduser()
     with _OFFICE_WS_LOCK:
         known = set(_load_office_workspaces())
-    for entry in known:
-        try:
-            root = Path(entry)
-            if target == root:
-                return True
-            target.relative_to(root)
-            return True
-        except (OSError, ValueError):
-            continue
-    return False
+    return any(os.path.isdir(entry) and is_within_or_unknown(target, entry)
+               for entry in known)
 
 
 def _spec_memory_domain(role_id: str) -> str:
@@ -832,9 +832,10 @@ def filter_memory_index(
                 survivors += 1
             continue
         rel = match.group(1).strip()
+        target = contained_path(memory_dir, rel)
+        if target is None:
+            continue
         try:
-            target = (memory_dir / rel).resolve()
-            target.relative_to(Path(memory_dir).resolve())
             text = target.read_text(encoding="utf-8", errors="replace")
         except (OSError, ValueError):
             continue
@@ -1944,10 +1945,9 @@ def record_memory_recall(
     except OSError:
         return 0
     for fname in wanted:
-        try:
-            p = (resolved_memory_dir / fname).resolve()
-            p.relative_to(resolved_memory_dir)
-        except (OSError, ValueError):
+        p = resolved_within(resolved_memory_dir / fname, resolved_memory_dir,
+                            include_root=False)
+        if p is None:
             continue
         if not p.is_file():
             continue
@@ -2021,10 +2021,9 @@ def record_stale_hits(
     except OSError:
         return 0
     for fname in wanted:
-        try:
-            p = (resolved_memory_dir / fname).resolve()
-            p.relative_to(resolved_memory_dir)
-        except (OSError, ValueError):
+        p = resolved_within(resolved_memory_dir / fname, resolved_memory_dir,
+                            include_root=False)
+        if p is None:
             continue
         if not p.is_file():
             continue

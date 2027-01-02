@@ -326,11 +326,14 @@ def export_rev(repo: "Path | str", rev: str, dest: "Path | str") -> Path:
     """
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    # Imported here: the prior-art step reads rev_blobs with ``delfin`` as a
+    # bare namespace package, where delfin.common's __init__ cannot import.
+    from delfin.common.paths import resolved_within
     root = dest.resolve()
     targets: list[tuple[Path, bytes]] = []
     for rel, data in rev_blobs(repo, rev):
-        target = (dest / rel).resolve()
-        if root not in target.parents:
+        target = resolved_within(dest / rel, root, include_root=False)
+        if target is None:
             raise ValueError(f"git ls-tree {rev}: a path leaves the export: {rel!r}")
         targets.append((target, data))
     for target, data in targets:

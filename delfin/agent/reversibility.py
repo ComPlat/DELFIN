@@ -60,8 +60,11 @@ command rules.
 """
 from __future__ import annotations
 
+import functools
 import re
 from typing import Iterable, Optional
+
+from .shell_words import _git_call_at, _is_dynamic_word
 
 # -- git ----------------------------------------------------------------------
 
@@ -90,6 +93,12 @@ _ENV_CONFIG_RE = re.compile(
     r"\bGIT_CONFIG_(?:PARAMETERS|KEY_\d+)\s*=\s*['\"]?[^;&|\n]*?"
     r"(core\.logallrefupdates|gc\.[\w.*-]*reflogexpire\w*|gc\.pruneexpire"
     r"|remote\.[\w.-]+\.(?:push|mirror))", re.IGNORECASE)
+
+#: An alias defined in ``GIT_CONFIG_PARAMETERS`` (the form ``git -c`` hands
+#: to its children, ``'alias.x'='branch'``), which the tokenizer drops with
+#: every other assignment.
+_ENV_ALIAS_RE = re.compile(
+    r"\bGIT_CONFIG_PARAMETERS\s*=[^;&|\n]*?alias\.[\w.-]*", re.IGNORECASE)
 
 _REMOTE_ALTERNATIVE = (
     " Push the work under a NEW branch name instead "
@@ -275,20 +284,19 @@ def _option_value(args: list[str], name: str) -> Optional[str]:
 def _this_members_branch() -> str:
     """The branch ref of the member this process runs in, or "".
 
-    ``DELFIN_AGENT_LABEL`` is ``"<run>/<member>"`` (attribution.py:90) and
-    ``wave._launch`` starts every member's worktree on ``wave/<run>/<tid>``
-    (wave.py:898). Outside a member both are absent and this returns ""."""
+    ``DELFIN_AGENT_LABEL`` is ``"<run>/<member>"`` (attribution.py:90);
+    ``wave._launch`` also sets the member's own ref (``member_refs.ENV``):
+    ``wave/<run>/<tid>/head`` for a run on the per-member layout, else the
+    old ``wave/<run>/<tid>`` (``swarm.member_refs``). Outside a member both
+    are absent and this returns ""."""
     import os
 
     try:
         from .attribution import ENV_LABEL
     except Exception:                       # pragma: no cover - import cycle
         ENV_LABEL = "DELFIN_AGENT_LABEL"
-    label = str(os.environ.get(ENV_LABEL) or "").strip()
-    run, _, member = label.partition("/")
-    if not run or not member:
-        return ""
-    return f"refs/heads/wave/{run}/{member}"
+    from .swarm.member_refs import own_ref_from_env
+    return own_ref_from_env(str(os.environ.get(ENV_LABEL) or "").strip())
 
 
 def _another_members_branch_refusal(ref: str) -> str:
@@ -337,6 +345,13 @@ def _branch_refusal(args: list[str]) -> str:
 
 
 def _subcommand_refusal(sub: str, args: list[str]) -> str:
+    # A ref named like a remote-tracking ref shadows the land gate's base
+    # (ref_shadow). Asked before the rules below and in addition to them:
+    # RT-36 still refuses moving any ref but the member's own.
+    from .ref_shadow import shadow_ref_refusal
+    why = shadow_ref_refusal(sub, args, member=bool(_this_members_branch()))
+    if why:
+        return why
     if sub == "push":
         return _push_refusal(args)
     if sub == "config":
@@ -389,28 +404,183 @@ def _subcommand_refusal(sub: str, args: list[str]) -> str:
     return ""
 
 
-def git_history_refusal(command: str) -> str:
-    """The refusal for a git act that removes the way back, or ""."""
-    if "git" not in (command or "").lower():
+#: The subcommands a rule in this module or in ref_shadow reads: an alias of
+#: one of these names is never run by git, whatever the listing below says.
+_READ_SUBCOMMANDS = frozenset({
+    "branch", "tag", "checkout", "switch", "worktree", "replace",
+    "symbolic-ref", "push", "fetch", "pull", "send-pack", "update-ref",
+    "config", "reflog", "gc", "prune"})
+
+
+@functools.lru_cache(maxsize=1)
+def _git_commands() -> frozenset:
+    """git's own command names (builtins, ``git-*`` programs): git runs
+    those and never an alias of the same name."""
+    import tempfile
+    from . import safe_git
+    got = safe_git.run(["--list-cmds=builtins,main,others"],
+                       tempfile.gettempdir(), timeout=10)
+    names = got.stdout.split() if got.returncode == 0 else []
+    return frozenset(names) | _READ_SUBCOMMANDS
+
+
+def _configured_alias(name: str):
+    """``alias.<name>`` as the repository the command runs in defines it, or
+    None. A member's ``config.worktree`` is writable from its cage (its
+    worktree's git dir is), and git reads it under
+    ``extensions.worktreeConfig``."""
+    from . import safe_git
+    import os
+    # Listed with scopes: safe_git blanks every alias of the repository's own
+    # configuration on its command line, so a plain ``--get`` reads "".
+    got = safe_git.run(["config", "--null", "--list", "--show-scope",
+                        "--includes"], os.getcwd(), timeout=10)
+    if got.returncode != 0:
+        return None
+    value = None
+    parts = (got.stdout or "").split("\0")
+    for scope, entry in zip(parts[0::2], parts[1::2]):
+        key, _, val = entry.partition("\n")
+        if scope != "command" and key.lower() == f"alias.{name.lower()}":
+            value = val
+    return value
+
+
+def _without_alias(globals_: list[str], sub: str,
+                   args: list[str]) -> tuple[str, list[str]]:
+    """(subcommand, arguments) once aliases are expanded as git expands
+    them (an alias of an alias included): ``git -c alias.mk=branch mk
+    origin/main`` IS ``git branch origin/main``. git's own command names are
+    never aliased (git runs the command), an alias may begin with git's own
+    options (``-c x=y branch``), and in a member the repository's own
+    configuration is read as well (a member's ``config.worktree``). A ``!``
+    alias runs a program and is the bash gate's (api_client); it is left as
+    it stands, as is an alias from a file the command line names
+    (``HOME=``, ``GIT_CONFIG_GLOBAL=``)."""
+    import shlex
+    aliases: dict[str, str] = {}
+    for i, a in enumerate(globals_):
+        spec = (globals_[i + 1] if a == "-c" and i + 1 < len(globals_)
+                else a[2:] if a.startswith("-c") and len(a) > 2 else "")
+        key, _, value = spec.partition("=")
+        if key.lower().startswith("alias."):
+            aliases[key[len("alias."):].lower()] = value
+    member = bool(_this_members_branch())
+    seen: set[str] = set()
+    while sub.lower() not in seen and sub not in _git_commands():
+        seen.add(sub.lower())
+        value = aliases.get(sub.lower())
+        if value is None and member:
+            value = _configured_alias(sub)
+        if value is None or value.lstrip().startswith("!"):
+            break
+        try:
+            words = shlex.split(value)
+        except ValueError:
+            break
+        at = _global_config(words)[1]
+        if at >= len(words):
+            break
+        sub, args = words[at], words[at + 1:] + args
+    return sub, args
+
+
+#: What a word the shell decides at run time may turn out to be, for the
+#: rules above: a ref named like the base (bare, qualified, as a refspec
+#: destination) and the options and refspecs that replace or delete refs.
+_PROBES = ("origin/main", "refs/heads/origin/main",
+           "HEAD:refs/heads/origin/main", "+HEAD:refs/heads/main",
+           ":refs/heads/main", "--force", "--prune=now", "expire")
+
+_UNSEEN_ALTERNATIVE = (
+    " Write the git command with its program, subcommand and ref names "
+    "spelled out on the command line (`git branch fix/x origin/main`), so "
+    "the gate reads what git will run.")
+
+
+def _unseen_refusal(sub: str, args: list[str], wrappers: tuple) -> str:
+    """For a member: the refusal for a git call whose subcommand or
+    arguments the shell, not the command line, decides -- or "".
+
+    * arguments read from input by ``xargs`` (``echo origin/main | xargs
+      git branch``) with a subcommand a rule here reads: refused, unless
+      every such argument is a path (``xargs git checkout --``);
+    * a subcommand from a parameter or a substitution (``git $y ...``):
+      read as each subcommand a rule here reads;
+    * an argument from a parameter or a substitution (``git branch $b``):
+      read as each of :data:`_PROBES`.
+
+    An expansion that splits into several words is read as one word."""
+    dyn_sub = _is_dynamic_word(sub, glob=True)
+    if not dyn_sub and sub not in _READ_SUBCOMMANDS:
         return ""
+    shown = ("git " + " ".join([sub, *args]))[:120]
+    if "xargs" in wrappers and not (sub == "checkout" and "--" in args):
+        return (f"`xargs {shown}` takes further arguments of a git "
+                "command that writes refs from its input, which the gate "
+                "does not see." + _UNSEEN_ALTERNATIVE)
+    subs = sorted(_READ_SUBCOMMANDS) if dyn_sub else [sub]
+    dynamic = [a for a in args if _is_dynamic_word(a)]
+    for s in subs:
+        for probe in (_PROBES if dynamic else ("",)):
+            probed = [probe if _is_dynamic_word(a) else a for a in args]
+            why = _subcommand_refusal(s, probed)
+            if why:
+                word = sub if dyn_sub else dynamic[0]
+                return (f"`{shown}`: the shell decides `{word}` when the "
+                        f"command runs, and as `{probe or s}` it would be "
+                        f"refused: {why}")
+    return ""
+
+
+def git_history_refusal(command: str) -> str:
+    """The refusal for a git act that removes the way back, or "".
+
+    Every simple command is read, not only those whose text says ``git``:
+    ``g\\it`` and ``$x`` run git too. In a member, a program the shell
+    decides (``$x``, a substitution, a quoted or globbed name) followed by a
+    subcommand a rule here reads is read as git, and what the shell decides
+    inside a git call is read by :func:`_unseen_refusal`."""
     m = _ENV_CONFIG_RE.search(command or "")
     if m:
         return (f"the command sets `{m.group(1)}` through the environment "
                 "(GIT_CONFIG_*), where it can switch the reflog off or "
                 "shorten it." + _REFLOG_ALTERNATIVE)
-    from .api_client import _command_words
-    for words in _command_words(command):
-        if not words or words[0] != "git":
+    member = bool(_this_members_branch())
+    m = _ENV_ALIAS_RE.search(command or "")
+    if m and member:
+        return (f"the command defines a git alias through the environment "
+                f"(`{m.group(0)[:60]}`): the gate reads a git command by its "
+                "subcommand, and an alias hides it. Run the git command it "
+                "names instead.")
+    from .shell_words import _command_words_wrapped
+    for words, wrappers in _command_words_wrapped(command or ""):
+        if not words:
+            continue
+        program = words[0]
+        # A here-document body no shell runs is data: only a literal git
+        # command in it is read (as before), never a word it leaves open.
+        shell_decides = member and "<<" not in wrappers
+        if program != "git" and not (
+                shell_decides and _is_dynamic_word(program, glob=True)):
             continue
         rest = words[1:]
+        if (program != "git"
+                and _git_call_at(rest)[1] not in _READ_SUBCOMMANDS):
+            continue                    # `$EDITOR file`, `$PY -m pytest`
         why, at = _global_config(rest)
         if why:
             return why
         if at >= len(rest):
             continue
-        why = _subcommand_refusal(rest[at], rest[at + 1:])
+        sub, args = _without_alias(rest[:at], rest[at], rest[at + 1:])
+        why = _subcommand_refusal(sub, args)
         if why:
             return why
+        if shell_decides:
+            why = _unseen_refusal(sub, args, wrappers)
+            if why:
+                return why
     return ""
 
 
@@ -473,10 +643,10 @@ def foreign_job_cancels(command: str, own: Iterable[str]) -> list[str]:
     """The cancels in *command* not provably of this session's own jobs.
 
     Output: one short description per such cancel (``"scancel 4712"``);
-    empty when there is no cancel or every target is in *own*."""
-    low = (command or "").lower()
-    if not any(p in low for p in _CANCEL_PROGRAMS):
-        return []
+    empty when there is no cancel or every target is in *own*.
+
+    Every simple command is read, not only those whose text names a cancel
+    program: the shell runs ``scan\\cel`` and ``s"can"cel`` as ``scancel``."""
     from .api_client import _command_words
     mine = {str(j).strip() for j in own or ()}
     out: list[str] = []

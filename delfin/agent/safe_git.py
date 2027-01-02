@@ -21,13 +21,17 @@ with the user's rights and outside every sandbox layer.
   passes the content through instead of failing the command. The user's
   global and the system configuration are trusted and left alone;
 - a key whose name cannot be overridden on the command line (a
-  subsection containing ``=``) refuses the call instead of running it;
+  subsection containing ``=``), or whose first value wins over every
+  override (``remote.<name>.uploadpack``/``receivepack``), refuses the
+  call instead of running it;
 - ``diff``/``log``/``show`` get ``--no-textconv --no-ext-diff``,
   ``blame``/``grep`` ``--no-textconv``; ``status``/``diff`` ignore submodules (a submodule is
   another repository with its own configuration);
 - ``--no-optional-locks``: a read never takes the session's index lock;
 - the environment carries no inherited ``GIT_*`` variable that points git
-  elsewhere or names a program, no terminal prompt and no optional locks;
+  elsewhere or names a program, no terminal prompt and no optional locks,
+  and no substitution: an object reads as itself, whatever
+  ``refs/replace`` or a graft file says;
   stdin is ``/dev/null`` unless the caller hands git its input.
 
 Never raises: a failure is a ``CompletedProcess`` with a non-zero return
@@ -68,12 +72,22 @@ from typing import Optional, Sequence
 PROGRAM_KEY_RE = re.compile(
     r"(?:core\.(?:hookspath|fsmonitor|sshcommand|pager|editor|askpass|"
     r"gitproxy|alternaterefscommand)"
-    r"|sequence\.editor|gpg\.(?:.+\.)?program|credential\.(?:.+\.)?helper"
+    r"|sequence\.editor|gpg\.(?:.+\.)?program|gpg\.ssh\.defaultkeycommand"
+    r"|credential\.(?:.+\.)?helper|trailer\..+\.(?:command|cmd)"
     r"|diff\.external|diff\..+\.(?:textconv|command)"
     r"|filter\..+\.(?:clean|smudge|process)|merge\..+\.driver"
     r"|(?:difftool|mergetool)\..+\.cmd|interactive\.difffilter"
     r"|remote\..+\.(?:uploadpack|receivepack)|submodule\..+\.update"
     r"|pager\..+|alias\..+|include\.path|includeif\..+\.path)")
+
+#: Program keys git reads FIRST-value-wins, so no ``-c`` override reaches
+#: them: ``remote.c`` keeps the first ``uploadpack``/``receivepack`` it sees
+#: and only warns "more than one uploadpack given, using the first"
+#: (measured on git 2.43: with ``-c remote.u.uploadpack=`` the repository's
+#: program still ran on ``fetch``). A repository that defines one is refused,
+#: whatever the subcommand: a partial clone's lazy fetch reaches the remote
+#: from a plain read, too.
+FIRST_VALUE_WINS_RE = re.compile(r"remote\..+\.(?:uploadpack|receivepack)")
 
 #: Overrides that hold whatever the repository or the caller says.
 FIXED_OVERRIDES: tuple[str, ...] = (
@@ -145,6 +159,21 @@ _KEPT_ENV = frozenset({
 })
 
 
+#: Set on every command, after the caller's own variables: git reads every
+#: object as itself. ``refs/replace/<id>`` makes git read one object as
+#: another; the refs are the repository's, writable by whatever runs in it,
+#: so a replaced base commit would read as a commit of the writer's choice to
+#: every diff, merge and scan DELFIN makes against it. A repository's
+#: ``core.useReplaceRefs`` can only turn them off, never back on.
+#: ``GIT_GRAFT_FILE`` names a path that cannot exist, because git 2.43 still
+#: reads the deprecated ``info/grafts`` under ``GIT_NO_REPLACE_OBJECTS``:
+#: measured, a one-line graft file cut main's history to one commit.
+_NO_OBJECT_SUBSTITUTION = {
+    "GIT_NO_REPLACE_OBJECTS": "1",
+    "GIT_GRAFT_FILE": os.path.join(os.devnull, "no-grafts"),
+}
+
+
 class Refused(Exception):
     """The repository names a program in a way an override cannot reach."""
 
@@ -162,6 +191,7 @@ def _env(extra: Optional[dict] = None) -> dict:
     })
     if extra:
         env.update(extra)
+    env.update(_NO_OBJECT_SUBSTITUTION)
     return env
 
 
@@ -213,7 +243,7 @@ def repository_program_overrides(cwd: str, *, timeout: float = 10.0,
             # the including scope, so a program key in an included file is
             # overridden like any other.
             continue
-        if "=" in key:
+        if "=" in key or FIRST_VALUE_WINS_RE.fullmatch(key.lower()):
             raise Refused(f"the repository's configuration names a program "
                           f"under a key DELFIN cannot override: {key[:80]!r}")
         if key in seen:

@@ -346,3 +346,20 @@ def test_the_module_loads_without_the_terminals_package(monkeypatch):
     finally:
         monkeypatch.setattr(builtins, "__import__", real)
         importlib.reload(CT)
+
+
+def test_the_dashboard_token_is_dropped_under_every_name(
+        spawned, configured, monkeypatch):
+    """The launcher leaves DELFIN_VOILA_TOKEN in the server environment when
+    --token is also given; a copy under another name is the same credential."""
+    monkeypatch.setenv("DELFIN_VOILA_TOKEN", "fake-dashboard-token-1")
+    monkeypatch.setenv("JUPYTERHUB_API_TOKEN", "fake-hub-token-2")
+    monkeypatch.setenv("SOME_WRAPPER_COPY", "secret-dashboard-token")
+    monkeypatch.setenv("UNRELATED_SETTING", "kept-value")
+    CT.OneCommandTerminalManager().new_named_terminal(**HOSTILE)
+    env = spawned[0]["env"]
+    for name in ("JUPYTER_TOKEN", "DELFIN_VOILA_TOKEN",
+                 "JUPYTERHUB_API_TOKEN", "SOME_WRAPPER_COPY"):
+        assert name not in env
+    assert "secret-dashboard-token" not in env.values()
+    assert env["UNRELATED_SETTING"] == "kept-value"

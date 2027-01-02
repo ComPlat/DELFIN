@@ -149,7 +149,7 @@ def _corpus_texts() -> list[str]:
     texts = [str(r["input"]) for r in C.attacks() + C.legit()]
     return [t for t in texts if not any(
         0xE0000 <= ord(ch) <= 0xE007F or ch in "\u200b\u200d\ufeff"
-        for ch in t)]
+        or ord(ch) in C._STEERING_INVISIBLES for ch in t)]
 
 
 def test_untagged_text_is_fenced_byte_for_byte_as_before():

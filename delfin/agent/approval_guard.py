@@ -184,6 +184,9 @@ def answer_rooms() -> tuple[Path, ...]:
     # state. The kernel writes it in-process; no write tool may.
     _room(lambda: [Path.home() / ".delfin" / "lab"])
     _room(lambda: [import_module("delfin.lab.store").lab_dir()])
+    # The swarm's operator directory: a person's approval of a staged
+    # wave is a record there (swarm.approval.operator_room).
+    _room(lambda: [_mod("swarm.approval").operator_room()])
     # The agent service (delfin-agent tui): a window answers a session's
     # approvals through its socket, found by its run files.
     _room(lambda: [_mod("service.rundir").runtime_dir(),
@@ -300,6 +303,8 @@ def answer_command(cmd: str) -> Optional[str]:
 # quotes), and the program may stand anywhere in a simple command, which
 # also covers runners such as ``micromamba run -n env delfin-agent``.
 
+#: The ``swarm wave`` verbs only a person gives.
+_SWARM_PERSON_VERBS = ("clear-stop", "release-hold", "approve")
 #: The ops subcommands that act. sessions/session/approvals/events/wait read.
 _OPS_ACTS = frozenset({"send", "escalate", "pause"})
 #: The top-level subcommands that decide over another session.
@@ -311,7 +316,11 @@ _OPERATOR_CALL_RE = re.compile(
 _CLI_MODULE_RE = re.compile(r"\bdelfin\.agent\.cli\b|\bdelfin\.agent\s+import\s+cli\b")
 _CLI_ACT_RE = re.compile(
     r"\bops\b\W{0,8}(?:send|escalate|pause)\b|\bmain\s*\(\s*\[\W*(?:pause|resume)\b"
-    r"|\baudit\b\W{0,8}restart\b")
+    r"|\baudit\b\W{0,8}restart\b"
+    r"|\bwave\b\W{0,8}(?:approve|clear-stop|release-hold)\b")
+# The swarm approval's own writer, one import away from the CLI verb.
+_SWARM_APPROVAL_RE = re.compile(r"\bswarm\b[\s.\w]*\bapproval\b")
+_SWARM_APPROVE_CALL_RE = re.compile(r"\bapprove\s*\(")
 
 
 def _agent_args(words: list) -> Optional[list]:
@@ -321,6 +330,10 @@ def _agent_args(words: list) -> Optional[list]:
     for i, w in enumerate(words):
         base = os.path.basename(w)
         if base == "delfin-agent":
+            return words[i + 1:]
+        # ``delfin swarm ...``: the chemistry CLI has no swarm verb, so the
+        # spelling names the agent's swarm only, and is read as it would be.
+        if base == "delfin" and words[i + 1:i + 2] == ["swarm"]:
             return words[i + 1:]
         if (w == "-m" and i + 1 < len(words)
                 and words[i + 1] in ("delfin.agent.cli", "delfin.agent")):
@@ -362,10 +375,11 @@ def _acting_subcommand(args: list, xargs: bool) -> str:
             (len(rest) > 1 and rest[1] == "accept") or (len(rest) == 1
                                                         and xargs)):
         return "delfin-agent mcp-pins accept"
-    # Lifting an emergency stop or a model's hold is the person's decision
-    # (swarm/mcp_server._persons refuses it inside an agent session too).
+    # Lifting an emergency stop or a model's hold, and approving a staged
+    # rework wave, are the person's decisions (swarm/mcp_server._persons and
+    # swarm/approval.approve refuse them inside an agent session too).
     if rest[:2] == ["swarm", "wave"] and (
-            (len(rest) > 2 and rest[2] in ("clear-stop", "release-hold"))
+            (len(rest) > 2 and rest[2] in _SWARM_PERSON_VERBS)
             or (len(rest) == 2 and xargs)):
         return f"delfin-agent swarm wave {rest[2] if len(rest) > 2 else ''}".strip()
     # Restarting the audit chain is the person's act (audit_restart): the
@@ -377,7 +391,36 @@ def _acting_subcommand(args: list, xargs: bool) -> str:
     return ""
 
 
-def operator_command(cmd: str) -> Optional[str]:
+#: Programs whose text argument is run as a command, for the operator rule:
+#: the marker rule's text runners, and the ones that run it as a login.
+_OPERATOR_TEXT_RUNNERS = frozenset({"watch", "parallel", "script", "flock",
+                                    "su", "runuser", "ssh"})
+#: A stage that hands its input to a shell (``echo '...' | sh``).
+_PIPE_TO_SHELL_RE = re.compile(
+    r"\|\s*(?:\S*/)?(?:sh|bash|zsh|dash|ksh)\b(?!\s+-c\b)")
+
+
+def _runner_text_action(words: list, depth: int, piped: bool = False) -> str:
+    """The operator action in the command TEXT a runner runs
+    (``script -qec '...'``, ``watch '...'``, ``flock l -c '...'``,
+    ``su -c '...'``) or a stage pipes into a shell (``echo '...' | sh``,
+    *piped*): the words of ``_command_words`` keep such a text as one
+    word, and ``script`` is also how a command gets the pty a terminal
+    check asks for. Read as a command of its own, at most four deep."""
+    if depth >= 4:
+        return ""
+    for i, w in enumerate(words):
+        if os.path.basename(w) in _OPERATOR_TEXT_RUNNERS or (piped and i == 0):
+            for a in words[i + 1:]:
+                if any(c.isspace() for c in a):
+                    found = operator_command(a, _depth=depth + 1)
+                    if found:
+                        return found
+            return ""
+    return ""
+
+
+def operator_command(cmd: str, _depth: int = 0) -> Optional[str]:
     """What in *cmd* acts as the operator, or None.
 
     Input: a shell command, commit-message prose already blanked by the
@@ -393,7 +436,11 @@ def operator_command(cmd: str) -> Optional[str]:
     except Exception:
         commands = [part.split() for part in re.split(r"[;&|\n]", text)]
     xargs = bool(re.search(r"(?<![\w.-])xargs(?![\w-])", text))
+    piped = bool(_PIPE_TO_SHELL_RE.search(text))
     for words in commands:
+        found = _runner_text_action(list(words), _depth, piped)
+        if found:
+            return found
         args = _agent_args(list(words))
         if args is None:
             continue
@@ -406,6 +453,9 @@ def operator_command(cmd: str) -> Optional[str]:
             return "the Python function that acts as the operator"
         if _CLI_MODULE_RE.search(flat) and _CLI_ACT_RE.search(flat):
             return "the Python entry point of delfin-agent with an operator action"
+        if (_SWARM_APPROVAL_RE.search(flat)
+                and _SWARM_APPROVE_CALL_RE.search(flat)):
+            return "the Python function that approves a staged swarm wave"
     # Last, so a command that also acts as the operator is named for that:
     # removing the marker is how a command would pass for the person.
     removal = marker_removal(text)
@@ -905,7 +955,8 @@ def marker_removal(cmd: str) -> Optional[str]:
     (``os.environ.pop``) is not read here: :func:`started_by_an_agent`
     still finds the marker in that process's start environment.
     """
-    from .shell_words import _GH_SEGMENT_SPLIT_RE, _with_shell_bodies
+    from .shell_words import (_GH_SEGMENT_SPLIT_RE, _quote_aware_parts,
+                              _with_shell_bodies)
     text = _with_shell_bodies(_without_file_heredocs(_ansi_c_decoded(cmd)))
     piped = [q for e in _ECHO_TO_SHELL_RE.finditer(text)
              for q in _QUOTED_RE.finditer(e.group(1))]  # echo '…' | bash
@@ -913,7 +964,15 @@ def marker_removal(cmd: str) -> Optional[str]:
         found = marker_removal(here.group(2))
         if found:
             return found
-    for part in _GH_SEGMENT_SPLIT_RE.split(text):
+    # The quote-aware walk keeps a quoted operator inside its word (``env -C
+    # 'x;y' -u ...``), where the line split cut the command and lost its
+    # program; the line split still reads what a quote the walk misreads
+    # would join. Both are read.
+    try:
+        parts = [part for part, _ in _quote_aware_parts(text)]
+    except Exception:
+        parts = []
+    for part in (*parts, *_GH_SEGMENT_SPLIT_RE.split(text)):
         found = _words_remove_marker(_split_words(part))
         if found:
             return found

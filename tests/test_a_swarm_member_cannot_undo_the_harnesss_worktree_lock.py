@@ -14,7 +14,7 @@ with the directory present or missing).
 member in the reason. Measured 2026-12-28 for this rebuild: a LOCKED
 registration also survives `worktree prune` when its directory is GONE, and
 `worktree add` then refuses "a missing but locked worktree" (rc 128) -- so
-`_worktree_back`, which prunes stale registrations before re-adding, unlocks
+`_worktree_back`, which drops its stale registration before re-adding, unlocks
 first. Without the unlock a resume after a directory loss raises straight
 out of `_launch` again, the failure `_worktree_back` exists to fix.
 
@@ -187,7 +187,7 @@ def test_a_resume_over_an_intact_worktree_keeps_the_lock_and_the_branch(waves):
     assert listed.returncode == 0, listed.stderr
     assert str(wt) in listed.stdout and " locked" in listed.stdout, listed.stdout
     head = _git(wt, "rev-parse", "--abbrev-ref", "HEAD")
-    assert head.stdout.strip() == "wave/r4/d", head.stderr
+    assert head.stdout.strip() == "wave/r4/d/head", head.stderr
     assert "member work" in _git(wt, "log", "--oneline", "-1").stdout
 
 
@@ -195,7 +195,7 @@ def test_a_resume_after_a_directory_loss_re_adds_and_relocks(waves):
     """The measured interaction this rebuild fixes: a locked registration
     survives ``worktree prune`` even with the directory missing, and
     ``worktree add`` then refuses "a missing but locked worktree" (rc 128,
-    measured on git 2.43). ``_worktree_back`` unlocks before it prunes, so
+    measured on git 2.43). ``_worktree_back`` unlocks before it drops the entry, so
     the member comes back on its branch with the lock renewed."""
     out = wave.start("r3", [_task("c")], waves["repo"], wait=False)
     assert out["started"] == ["c"], out
@@ -218,7 +218,7 @@ def test_a_resume_after_a_directory_loss_re_adds_and_relocks(waves):
     assert listed.returncode == 0, listed.stderr
     assert str(wt) in listed.stdout and " locked" in listed.stdout, listed.stdout
     head = _git(wt, "rev-parse", "--abbrev-ref", "HEAD")
-    assert head.stdout.strip() == "wave/r3/c", head.stderr
+    assert head.stdout.strip() == "wave/r3/c/head", head.stderr
     assert "member work" in _git(wt, "log", "--oneline", "-1").stdout
 
 # --- the member's own cage cannot lift the lock ---------------------------

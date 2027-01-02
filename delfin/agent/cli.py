@@ -6847,18 +6847,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "the terminal rendering")
     report.set_defaults(func=cmd_report)
 
-    # prompt-size — where the tokens of the system prompt live
-    psize = sub.add_parser(
-        "prompt-size",
-        help="Per-section chars/estimated tokens of the composed system "
-             "prompt, split into the cacheable stable prefix and the "
-             "per-turn volatile tail",
-    )
-    psize.add_argument("--role", default="solo_agent",
-                       help="Role id to compose for (default: solo_agent)")
-    psize.add_argument("--mode", default="solo",
-                       help="Mode id to compose for (default: solo)")
-    psize.set_defaults(func=cmd_prompt_size)
+    # debrief — what a finished session cost the person, as findings; the
+    # verb, parser and handler live in cli_debrief.py (the audit_cmd pattern).
+    from .cli_debrief import configure_parser as _debrief_configure
+    from .cli_debrief import add_prompt_size_parser as _psize_add
+    _debrief_configure(sub)
+    _psize_add(sub, handler=cmd_prompt_size)
 
     # metrics — one row of numbers per commit: reachability, what each agent
     # is offered, and quality with its spread; the parser block (record /

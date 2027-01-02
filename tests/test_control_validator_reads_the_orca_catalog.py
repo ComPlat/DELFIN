@@ -322,9 +322,10 @@ def test_vv10_dispersion_is_accepted(disp):
 
 
 def test_the_writer_lists_stay_closed():
-    # DELFIN's writers map only these: a catalog word for another
-    # relativistic method or solvation model is still refused.
-    for value in ("DKH1", "IORA", "NESC"):
+    # DELFIN's writers map only these: a catalog word for a relativistic
+    # method ORCA 6.1.1 does not run, or another solvation model, is still
+    # refused (DKH1 and IORA are offered since 2026-12-26).
+    for value in ("NESC", "RESC", "DKH3", "IORAMM"):
         with pytest.raises(ValueError):
             cv._as_relativity(value)
     for value in ("ALPB", "SMD18", "DRACO"):
