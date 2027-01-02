@@ -68,8 +68,8 @@ from pathlib import Path
 
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
-               host_headroom, ref_guard, run_order, stall_reader, startable,
-               wave)
+               host_headroom, member_objects, ref_guard, run_order, stall_reader,
+               startable, wave)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1234,10 +1234,14 @@ def _tick(start_tasks: bool) -> dict:
     # its ageing orders the loop (2026-12-30: new runs waited behind stages).
     did["resumes"] = []
     everyone, cfg = wave.live_members(), wave.settings()
+    # Members' commits imported (ids rehashed), the store checked: before any start or stage.
+    objects = member_objects.tick(wave.runs_oldest_first())
     fair = st.get("start_share")                     # the share's count, kept here
     if not isinstance(fair, dict):
         fair = st["start_share"] = {}
     order, offer = run_order.plan(fair, cfg)
+    offer = {**offer, "runs": [r for r in offer.get("runs") or []      # a start checks out:
+                               if not (objects.get(r) or {}).get("objects_held")]}  # held, none
     did["start_share"] = run_order.give(offer, everyone, cfg, fair) if start_tasks else []
     for run in order:
         rd: dict = {}
@@ -1246,10 +1250,12 @@ def _tick(start_tasks: bool) -> dict:
         except Exception as exc:                  # a drain that cannot run is said
             did["resumes"].append({"error": f"{type(exc).__name__}: {str(exc)[:160]}"})
         state = wave.load_state(run)
+        rd.update(objects.get(run) or {})
+        held = rd.get("objects_held", "")      # a store failing its check is read by none
         # Only a run started through this interface (wave_start sets it) is
         # driven: the root may hold runs another tool started, and their
-        # queued tasks are not this tick's to launch.
-        if start_tasks and state.get("driven") is True:
+        # queued tasks are not this tick's to launch. A start checks out.
+        if start_tasks and state.get("driven") is True and not held:
             try:
                 tasks = json.loads((wave.run_dir(run) / "tasks.json").read_text())
                 rd.update(startable.start_or_why_not(run, tasks, state, everyone, cfg))
@@ -1262,7 +1268,7 @@ def _tick(start_tasks: bool) -> dict:
                 run, live={m["id"] for m in everyone if m["run"] == run})
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        if state.get("stages"):
+        if state.get("stages") and not held:
             try:
                 rd["stage"] = stages.advance(run)
             except wave.WaveError as exc:

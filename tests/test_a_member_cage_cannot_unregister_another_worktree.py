@@ -75,11 +75,29 @@ def world(tmp_path, monkeypatch):
     # pass without the mount (measured: 2 of 11 red on main with a lock).
     g("worktree", "add", "-q", "-b", "other-br", str(other), cwd=repo)
     monkeypatch.setenv("DELFIN_SWARM_RUN", "w999")
+    # The member's own object store, as wave._launch makes it (member_objects).
+    from delfin.agent.swarm import member_objects
+    launch: dict = {}
+    member_objects.launch_env(tmp_path, own.name, repo, own, launch)
+    for k, v in launch.items():
+        monkeypatch.setenv(k, v)
     monkeypatch.setenv("DELFIN_AGENT_LABEL", "w999/t1")   # as wave._launch
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     A._GIT_ROOTS_CACHE.clear()
-    yield {"repo": repo, "own": own, "other": other, "env": env, "g": g}
+    yield {"repo": repo, "own": own, "other": other, "env": env, "g": g,
+           "priv": Path(launch[member_objects.ENV])}
     shutil.rmtree(other.parent, ignore_errors=True)
+
+
+def _imported(repo, priv, branch):
+    """The member's commits taken into the shared store, as the tick does
+    (``member_objects.import_run``) before the harness reads a member branch."""
+    from delfin.agent.swarm import member_objects
+    tip = subprocess.run(["git", "rev-parse", f"refs/heads/{branch}"], cwd=repo,
+                         capture_output=True, text=True).stdout.strip()
+    got = member_objects.import_tips(repo, Path(repo) / ".git", priv, [tip],
+                                     Path(priv).with_name(".import"))
+    assert not got["refused"], got
 
 
 def _caged(world, cmd: str):
@@ -111,6 +129,7 @@ def test_the_member_still_commits_on_its_own_branch(world):
                         "&& git status --short && git log --oneline -1 "
                         "&& git worktree list")
     assert run.returncode == 0, run.stderr
+    _imported(world["repo"], world["priv"], "wave/w999/t1")
     assert "mine" in world["g"]("log", "--oneline", "-1", "wave/w999/t1",
                                 cwd=world["repo"])
 
@@ -205,6 +224,7 @@ def test_the_member_moves_its_own_branch(world):
                         "&& git reset -q --hard HEAD~1 "
                         "&& git update-ref refs/heads/wave/w999/t1 HEAD")
     assert run.returncode == 0, run.stderr
+    _imported(world["repo"], world["priv"], "wave/w999/t1")
     assert "one-b" in world["g"]("log", "--format=%s", "-1", "wave/w999/t1",
                                  cwd=world["repo"])
 
@@ -223,5 +243,6 @@ def test_the_member_fetches(world, tmp_path):
     run = _caged(world, "git fetch -q --refmap= origin main "
                         "&& git merge -q --ff-only FETCH_HEAD")
     assert run.returncode == 0, run.stderr
+    _imported(world["repo"], world["priv"], "wave/w999/t1")
     assert world["g"]("log", "--format=%s", "-1", "wave/w999/t1",
                       cwd=world["repo"]) == "upstream"
