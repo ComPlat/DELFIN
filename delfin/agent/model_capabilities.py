@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.request
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -946,7 +946,7 @@ def _save_disk_cache() -> None:
             #: may now mean something else: start from this process's
             #: findings rather than carry rows that cannot be trusted.
             entries = {}
-        entries.update({k: v.__dict__ for k, v in _CACHE.items()
+        entries.update({k: asdict(v) for k, v in _CACHE.items()
                         if v.source == "live"})
         out = {"_v": _CACHE_VERSION, "entries": entries}
         tmp = _CACHE_PATH.with_suffix(".json.tmp")

@@ -335,8 +335,10 @@ def test_a_shipped_default_is_no_persons_record(swarm, monkeypatch, setting):
 
 #: Ratcheted files that are no self path, because members change them for
 #: other reasons: the wave job module (one function of it is the signer
-#: identity) and the size budget's test (its limits and its measuring code).
-_ROWS_ONLY = ("delfin/agent/swarm/job.py", "tests/test_no_agent_module_grows_past_its_budget.py")
+#: identity), the size budget's test (its limits and its measuring code), and
+#: the two modules that hold where an operator key is sent (RT-47).
+_ROWS_ONLY = ("delfin/agent/swarm/job.py", "tests/test_no_agent_module_grows_past_its_budget.py",
+              "delfin/agent/model_capabilities.py", "delfin/agent/provider_table.py")
 
 
 def test_every_rule_reads_on_the_shipped_source():

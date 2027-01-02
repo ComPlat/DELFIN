@@ -24,7 +24,8 @@ What counts as loosening, per :data:`RULES` row:
 * ``closed``   -- an entry the base did not have was added;
 * ``floor``    -- the number went down;  ``ceiling`` -- the number went up;
 * ``fraction`` -- a floor that must also stay within (0, 1];
-* ``same``     -- the value changed at all;
+* ``same``     -- the value changed at all (a value that is no literal, such
+  as a table of records, is compared by its syntax tree, comments aside);
 * ``rule``     -- the function's code changed (its docstring aside).
 
 "Cannot tell" never reads as "not loosened". The head of a rule file is
@@ -98,6 +99,17 @@ RULES: tuple[tuple[str, str, str], ...] = (
     ("delfin/agent/swarm/land.py", "REVIEW_ATTEMPTS", "ceiling"),
     ("delfin/agent/swarm/land.py", "MAX_REVIEW_DIFF", "ceiling"),
     ("delfin/agent/model_families.py", "MODEL_FAMILY", "kept"),
+    # Where an operator credential is sent. The harness runs main, so a landed
+    # endpoint IS the host the review, the real run's forwarder, the roster
+    # listing and the doctor hand the person's key to: the two gateway URLs,
+    # the provider table (every record's endpoint and key name) and the code
+    # that pairs a URL with a key. Any change needs the person's allow.
+    ("delfin/agent/model_capabilities.py", "_KIT_BASE_URL", "same"),
+    ("delfin/agent/model_capabilities.py", "_BLABLADOR_BASE_URL", "same"),
+    ("delfin/agent/model_capabilities.py", "_models_url", "rule"),
+    ("delfin/agent/provider_table.py", "PROVIDERS", "same"),
+    ("delfin/agent/provider_table.py", "base_url", "rule"),
+    ("delfin/agent/provider_table.py", "live_checks", "rule"),
     # The signer identity a landed branch's commits must carry, when the
     # person's settings name none (``land.identity_email``), and the git call
     # it reads ``git config`` through.
@@ -312,6 +324,8 @@ def _value(source: str, name: str, kind: str, tree=None):
     try:
         return ast.literal_eval(value)
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
+        if kind == "same":      # a table of records: its code is the value
+            return "expr:" + _digest(ast.dump(value))
         raise ValueError("not a literal") from exc
 
 
