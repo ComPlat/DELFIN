@@ -203,11 +203,22 @@ def _commit_as(swarm, env_extra: dict, message: str):
     assert r.returncode == 0, r.stderr
 
 
+#: The section the gate asks of a branch that changes more than tests
+#: (``_commit_as`` adds extra.txt): these cases measure what comes after it.
+_PROOF_OF_EFFECT = (
+    "\n## Proof of effect\n"
+    "- Entry path: the wave's land stage (extra.txt)\n"
+    "- Real run: the inline-xyz probe\n"
+    "- Evidence: tests/test_new.py red on the base, green on the branch\n"
+    "- Artifact: the run's realrun record\n")
+
+
 def _ready_proof(swarm):
     """Everything the gate needs from the branch itself: a table naming the
     test that is red on the base and green here, and a real run that reached it."""
     _record_real_run(swarm)
-    _write_pr(swarm, _proof_table(("g1", "tests/test_new.py", "inline-xyz", "done")))
+    _write_pr(swarm, _proof_table(("g1", "tests/test_new.py", "inline-xyz", "done"))
+              + _PROOF_OF_EFFECT)
 
 
 # --- 0. The control: a branch that meets every rule passes on BOTH trees ---

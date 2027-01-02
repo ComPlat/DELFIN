@@ -852,6 +852,26 @@ jobs:
           pip install -c .github/ci/constraints-ci.txt pyyaml
           python .github/ci/prior_art_check.py --range "HEAD^1..HEAD"
 
+      - name: No new dead code, and the pull request proves its effect
+        # Two checks of one script, no model call and no test run:
+        # (1) a function, class, public method, module or terminal-client
+        # export that something names and nothing calls fails unless
+        # tests/fixtures/uncalled_symbols.txt holds it (the stricter tier of
+        # the caller ratchet, delfin.agent.commit_metrics.uncalled);
+        # (2) the description carries '## Proof of effect' naming the entry
+        # path, the real run, the evidence and the artifact, the tests it
+        # names exist, and it mentions the changed code. Documentation-only
+        # and test-only changes are exempt; a merge-train batch is not asked
+        # for a section of its own. The description, the title and the
+        # number reach the script through the environment only. Uses the
+        # pyyaml installed by the step above.
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python .github/ci/effect_check.py --range "HEAD^1..HEAD"
+
       - name: Install ruff
         run: |
           python -m pip install -c .github/ci/constraints-ci.txt --upgrade pip

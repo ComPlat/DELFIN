@@ -69,7 +69,12 @@ def _git(*args: str, cwd: Path) -> str:
 
 def _pr_md(wt: Path) -> None:
     (wt / "scratch").mkdir(exist_ok=True)
-    (wt / "scratch" / "PR.md").write_text("Bundle the change\n\nThe body.\n")
+    (wt / "scratch" / "PR.md").write_text(
+        "Bundle the change\n\nThe body.\n\n## Proof of effect\n"
+        "- Entry path: the wave's land stage (delfin/bundle.py)\n"
+        "- Real run: the fixture's landing\n"
+        "- Evidence: BUNDLE is 1 on the branch, absent on the base\n"
+        "- Artifact: the run's events.jsonl\n")
 
 
 def _outcomes(repo: Repo) -> dict:
@@ -181,6 +186,26 @@ def test_control_a_run_without_a_fixer_lands_zz_land(repo):
     _final(repo, TID)
     _pr_md(repo.wt)
     assert _outcomes(repo)[TID][0] == "ready"
+
+
+def test_a_pr_md_without_its_proof_of_effect_is_refused_by_the_land_loop(repo):
+    """The land loop itself asks: the same run that is ready with the
+    section (the control above) is refused without it, and for that reason.
+    Fails when the call in ``land.land`` is removed or answered with ""."""
+    _final(repo, TID)
+    (repo.wt / "scratch").mkdir(exist_ok=True)
+    (repo.wt / "scratch" / "PR.md").write_text("Bundle the change\n\nThe body.\n")
+    outcome, why = _outcomes(repo)[TID]
+    assert outcome == "refused", (outcome, why)
+    assert "Proof of effect" in why, why
+    # one missing line of the four is the same refusal, by its name
+    (repo.wt / "scratch" / "PR.md").write_text(
+        "Bundle the change\n\n## Proof of effect\n"
+        "- Entry path: the wave's land stage (delfin/bundle.py)\n"
+        "- Real run: the fixture's landing\n"
+        "- Artifact: the run's events.jsonl\n")
+    outcome, why = _outcomes(repo)[TID]
+    assert outcome == "refused" and "no 'Evidence:' line" in why, (outcome, why)
 
 
 def test_the_cut_of_a_one_stage_line_is_zz_land(repo):

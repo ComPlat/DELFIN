@@ -57,7 +57,7 @@ from delfin.common.paths import is_within
 #: the same function. Read as a module, not ``from ... import name``, so a
 #: test that patches the derivation patches it for both callers.
 from . import gate_python, gate_ratchet  # gate_ratchet: gate values only get stricter
-from delfin.agent import pre_pr_check as _whole_tree_guards
+from delfin.agent import ci_proof_of_effect, pre_pr_check as _whole_tree_guards
 #: The ONE trailer policy: this stage checks and composes through it rather
 #: than carrying a second definition of the line.
 from delfin.agent import commit_policy as _policy
@@ -136,7 +136,7 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/patch_coverage.py",
     # The lander's self-check (w174: config files, caged-run pins, the JUnit
     # read, the mutation proof) and the member's git rules (sibling-branch guard).
-    "delfin/agent/swarm/landcheck.py",
+    "delfin/agent/swarm/landcheck.py", "delfin/agent/ci_proof_of_effect.py",
     "delfin/agent/swarm/junit_cases.py",
     "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
@@ -4367,7 +4367,7 @@ def land(runs=None, *, dry_run: bool = True, only=None, log=print) -> list[dict]
             lines = combined.strip().splitlines()
             title, body = lines[0].lstrip("# ").strip(), "\n".join(lines[1:]).strip()
             # The PR text is public too: one rule, ``_public_text_leak``.
-            if leak := _public_text_leak(title + "\n" + body):
+            if leak := _public_text_leak(title + "\n" + body) or ci_proof_of_effect.refusal(wt, base, body):
                 done("refused", f"PR.md: {leak}; rewrite it")
                 continue
             if re.search(r"\bWIP\b|budget ran out", title, re.I):

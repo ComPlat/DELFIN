@@ -359,3 +359,77 @@ def test_the_count_only_goes_down(measured):
     assert len(unmounted) <= 13, (
         f"{len(unmounted)} capabilities the product does not reach, against "
         "a ceiling of 13")
+
+
+# ---------------------------------------------------------------------------
+# The stricter tier: named somewhere, called nowhere
+# ---------------------------------------------------------------------------
+# The census above asks whether anything NAMES a function. Measured
+# 2027-01-02, that passes a function named only in a docstring or in its own
+# body, every class, every method and every module. ``commit_metrics.uncalled``
+# asks for a CODE reference of those, and its list
+# (tests/fixtures/uncalled_symbols.txt) has the ledger's semantics.
+
+@pytest.fixture(scope="module")
+def uncalled_row():
+    from delfin.agent import commit_metrics
+
+    row = commit_metrics.uncalled(ROOT)
+    assert not row.get("error"), row.get("error")
+    return row
+
+
+def test_no_symbol_is_newly_uncalled(uncalled_row):
+    new = uncalled_row["newly_uncalled"]
+    names = uncalled_row["uncalled_names"]
+    assert not new, (
+        "something names these and nothing calls them: "
+        + ", ".join(f"{names[k]} {k}" for k in new)
+        + ". Wire it into the entry path that is to use it, delete it, or -- "
+          "if it is reached in a way this scan cannot read -- add it to "
+          "tests/fixtures/uncalled_symbols.txt with the reason.")
+
+
+def test_the_uncalled_list_holds_no_symbol_that_is_called_again(uncalled_row):
+    gone = uncalled_row["stale_in_ledger"]
+    assert not gone, (
+        "these are called now, or gone; take them out of "
+        f"tests/fixtures/uncalled_symbols.txt: {gone}")
+
+
+def test_the_uncalled_count_only_goes_down(uncalled_row):
+    """79 on 2027-01-02: 24 functions, 2 classes, 21 methods, 23 modules and
+    9 exports of the terminal client. The ledger's row count is the ceiling
+    and the count must EQUAL it; ``ci_proof_of_effect._UNCALLED_MAX_ROWS`` is
+    how many rows the ledger may hold, and the pull-request check fails on
+    one more. Paid down, not raised: lower it with every row that leaves."""
+    from delfin.agent import ci_proof_of_effect
+
+    most = ci_proof_of_effect._UNCALLED_MAX_ROWS
+    assert most <= 79, (
+        f"_UNCALLED_MAX_ROWS is {most}: it was 79 on 2027-01-02 and is "
+        "lowered, not raised")
+    assert uncalled_row["ceiling"] <= most, (
+        f"the uncalled ledger holds {uncalled_row['ceiling']} rows, against {most}")
+    assert uncalled_row["uncalled"] == uncalled_row["ceiling"], (
+        f"{uncalled_row['uncalled']} symbols nothing calls, and "
+        f"{uncalled_row['ceiling']} ledger rows: they must be the same")
+
+
+def test_every_uncalled_row_carries_its_reason(tmp_path):
+    """A row without a '#' reason line directly above it is refused by the
+    reader, and so is one reason line over two rows."""
+    from delfin.agent import commit_metrics
+
+    good = tmp_path / "good.txt"
+    good.write_text("# header\n\n# only tests call it\nfunction\ta.py::f\n")
+    assert commit_metrics.read_uncalled_ledger(good) == {"a.py::f": "function"}
+    for text in ("function\ta.py::f\n",
+                 "# header\n\nfunction\ta.py::f\n",
+                 "#\nfunction\ta.py::f\n",
+                 "# why\nfunction\ta.py::f\nfunction\ta.py::g\n",
+                 "# why\nfunction a.py::f\n"):
+        bad = tmp_path / "bad.txt"
+        bad.write_text(text)
+        with pytest.raises(ValueError):
+            commit_metrics.read_uncalled_ledger(bad)

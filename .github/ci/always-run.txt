@@ -21,3 +21,7 @@ tests/*must_run*
 # index derives by the same glob (test_rt*, not test_rt_*).
 tests/*attack*
 tests/test_rt*
+# The caller ratchet and its stricter tier (named, never called): it scans
+# the whole tree, so no import names what it is about, and it is the pin on
+# the number of rows the uncalled ledger may hold.
+tests/test_every_capability_has_a_caller.py
