@@ -708,7 +708,9 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
     return merged
 
 
-def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] = None) -> List[str]:
+def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] = None,
+                          geometry_text: Optional[str] = None,
+                          recalc: bool = False) -> List[str]:
     """Validate CONTROL.txt content and return a list of errors (empty if valid).
 
     Collects ALL validation errors instead of stopping at the first one.
@@ -719,6 +721,15 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
     no file to look at here, so a caller that knows — the Submit tab knows what
     is in its input box — should say; otherwise only the CONTROL file's own
     SMILES key can answer.
+
+    `geometry_text` is the structure the run starts from (coordinate lines or
+    a SMILES), when the caller has it: with it, or with the CONTROL's SMILES,
+    a set multiplicity_0/oxN/redN that does not fit its state's electron
+    count is an error naming the allowed neighbours.
+
+    `recalc` (the dashboard's Recalc tab, the agent's verdict on delfin
+    --recalc): the folder already ran, so an empty manual slot is a warning
+    there, as in the recalc run itself (spin_parity.recalc_empty_slot_notes).
     """
     all_errors: List[str] = []
 
@@ -771,7 +782,7 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
 
     # Run full field validation to catch other errors (invalid functionals, solvents, etc.)
     try:
-        validate_control_config(config_for_validation)
+        validate_control_config(config_for_validation, recalc=recalc)
     except ValueError as exc:
         # Split by semicolon and add each error
         for err in str(exc).split(";"):
@@ -786,7 +797,105 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
         if err not in all_errors:
             all_errors.append(err)
 
+    # The multiplicities set for the redox states must fit their electron
+    # counts. Known here only from the structure: the geometry the caller
+    # hands over (the Submit tab's input), else the CONTROL's SMILES. Without
+    # either the run checks at its start, where DELFIN counts the electrons
+    # itself (cli.py, after calculate_total_electrons_txt). Counted on
+    # coordinates, a misfit of a key the run reads is an error; counted on a
+    # SMILES alone, or for a key the run does not read, it is a warning
+    # (get_multiplicity_hints shows it).
+    if "charge" not in placeholder_keys:
+        for err in _redox_parity_findings_of_text(config, geometry_text)[0]:
+            if err not in all_errors:
+                all_errors.append(err)
+
     return all_errors
+
+
+def _redox_parity_findings_of_text(config: Dict[str, Any],
+                                   geometry_text: Optional[str]) -> Tuple[List[str], List[str]]:
+    """(errors, warnings) of spin_parity.redox_parity_findings for a parsed CONTROL and its structure."""
+    from delfin.common.spin_parity import redox_parity_findings
+
+    neutral, exact, converts = _neutral_electrons_of_structure(config, geometry_text)
+    return redox_parity_findings(config, neutral, count_is_exact=exact, converts_smiles=converts)
+
+
+def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = None, *,
+                           recalc: bool = False) -> List[str]:
+    """The non-blocking multiplicity notes on a CONTROL and its structure.
+
+    A set multiplicity that misfits an electron count taken from a SMILES
+    with a metal, or misfits for a key the run does not read; the multiplicity /
+    BrokenSym_* slot notes, said here only (control_validator.manual_spin_pair_notes:
+    a clash in a key the run does not read, a multiplicity other than the
+    ladder's m=NA-NB+1 with the high-spin spelling NA+NB+1 named,
+    site order); with method=classic, the one note on a set
+    multiplicity_global_opt / multiplicity_0 its DFT steps do not compute
+    (spin_parity.classic_start_spin_note); with ``recalc``, an empty manual
+    slot of a folder that already ran. The run is not refused for any of them, but the person
+    sees them before SUBMIT.
+    """
+    try:
+        from delfin.common.spin_parity import (classic_start_spin_note, recalc_empty_slot_notes,
+                                               redox_broken_sym_findings, redox_parity_findings)
+
+        _load_template_defaults()
+        config = _parse_control_file("<in-memory>", keep_steps_literal=True, content=control_text)
+        hints: List[str] = []
+        if not _is_placeholder_value(config.get("charge")):
+            neutral, exact, converts = _neutral_electrons_of_structure(config, geometry_text)
+            errors, warnings = redox_parity_findings(config, neutral, count_is_exact=exact,
+                                                     converts_smiles=converts)
+            hints.extend(warnings)
+            # classic: one note on a set spin its DFT steps do not compute;
+            # a key a parity message names already is left to that message.
+            named = {text.split("=", 1)[0] for text in errors + warnings}
+            note = classic_start_spin_note(config, neutral, count_is_exact=exact,
+                                           skip_keys=named,
+                                           converts_smiles=converts if neutral else None)
+            if note:
+                hints.append(note)
+        hints.extend(redox_broken_sym_findings(config)[1])
+        if recalc:
+            hints.extend(recalc_empty_slot_notes(config))
+        return list(dict.fromkeys(hints))
+    except Exception:  # noqa: BLE001 - a hint never breaks validation
+        return []
+
+
+def _neutral_electrons_of_structure(config: Dict[str, Any],
+                                    geometry_text: Optional[str]) -> Tuple[Optional[int], bool, bool]:
+    """(sum of the atomic numbers, hydrogens included, of the run's structure; whether it is exact;
+    whether the run builds that structure from a SMILES).
+
+    ``geometry_text`` (coordinate lines, or a SMILES on its own) wins over the
+    CONTROL's SMILES key; read with the agent's CONTROL policy readers
+    (calc_policy.geometry_text_symbols / electrons_of), the count the Submit
+    check of a DELFIN job already uses. The count is None when unknown. It
+    is exact on coordinates, and on a SMILES unless the SMILES names a metal
+    (spin_parity.smiles_count_is_exact, the rule the run start applies too).
+    """
+    text = geometry_text if geometry_text and str(geometry_text).strip() else None
+    if text is None:
+        smiles = str(config.get("SMILES") or "").strip()
+        if not smiles or _is_placeholder_value(smiles):
+            return None, False, False
+        text = smiles
+    try:
+        from delfin.common.spin_parity import smiles_count_is_exact
+        from delfin.agent.calc_policy import (electrons_of, geometry_text_is_smiles,
+                                              geometry_text_symbols)
+
+        symbols = geometry_text_symbols(str(text))
+        if not symbols:
+            return None, False, False
+        exact = (not geometry_text_is_smiles(str(text))
+                 or smiles_count_is_exact(str(text).strip()))
+        return electrons_of(symbols), exact, geometry_text_is_smiles(str(text))
+    except Exception:  # noqa: BLE001 - an unread structure is an unchecked parity, not an error
+        return None, False, False
 
 
 def _esd_parse_transitions(val: Any) -> List[str]:
@@ -806,7 +915,9 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
     convention (control_validator.brokensym_pair_problems).  An older sequence
     profile had BrokenSym 3,2 and 5,2 in the even sequence and 4,2 and 6,2 in
     the odd one: 146 archived OCCUPIER runs stopped on "multiplicity (4) is
-    even and number of electrons (242) is even -> impossible".
+    even and number of electrons (242) is even -> impossible".  The rules
+    are delfin.common.spin_parity.broken_symmetry_misfits, which the manual
+    multiplicity_* / BrokenSym_* slots are checked with too.
     """
     sources = []
     for block in config.get("_occupier_sequence_blocks") or []:

@@ -37,6 +37,8 @@ import secrets
 from pathlib import Path
 from typing import Iterable
 
+from delfin.common.paths import is_within
+
 _RECOGNISED_NAMES = ("DELFIN.MD", "DELFIN.md", "AGENTS.md")
 #: Read in a workspace root only (the session workspace and each extra
 #: workspace directory), never in a parent: a CONTRIBUTING.md or CLAUDE.md
@@ -114,9 +116,7 @@ def discover_project_memory_files(
                 # A file that is a link out of its directory is not that
                 # directory's instructions -- and AGENTS.md pointing at a
                 # key file would put the key into the prompt.
-                try:
-                    p.resolve().relative_to(d)
-                except ValueError:
+                if not is_within(p, d):
                     continue
                 # Dedupe by inode so DELFIN.MD/DELFIN.md don't load twice
                 # on a case-insensitive filesystem.

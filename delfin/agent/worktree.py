@@ -100,6 +100,24 @@ def _run_git(repo: Path, *args: str) -> str:
     return result.stdout
 
 
+def drop_entry(repo, path) -> bool:
+    """Remove the ONE worktree registered at ``path``; True when git did.
+
+    Never ``git worktree prune``: prune deletes the registration of EVERY
+    worktree of the repository whose directory is missing at that moment --
+    another run's or session's tree that was moved away or sits on an
+    unmounted drive comes back as a ``.git`` file pointing at nothing.
+    ``worktree remove --force`` drops this entry whether ``path`` is still
+    there or already gone (a run ended halfway). A locked entry is kept
+    (that needs ``--force`` twice): lift the lock first. Never raises.
+    """
+    try:
+        return safe_git.run(["worktree", "remove", "--force", str(path)],
+                            repo, timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
 def _is_git_repo(path: Path) -> bool:
     try:
         return safe_git.run(["rev-parse", "--git-dir"], path,
