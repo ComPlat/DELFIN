@@ -4270,10 +4270,14 @@ def test_the_budget_goes_with_the_hand_that_pulls():
     assert part._thermal_live() is True
 
     part.submit_hand_dd.value = "move"
-    # The temperature goes with it: nothing on screen reads it now ("What
-    # is it?" being offered is not reading it), and a box nothing reads is a
-    # control that does nothing.
-    assert not any(_shown(w) for w in group), "it has nothing exact to say here"
+    # The temperature goes with it unless something else on screen reads it
+    # ("What is it?" being offered is not reading it): a box nothing reads is
+    # a control that does nothing.  MD reads it, since it starts at T.
+    budget = [w for w in group if w is not part.submit_temperature]
+    assert not any(_shown(w) for w in budget), "it has nothing exact to say here"
+    assert _shown(part.submit_temperature) == part.submit_md.offered()
+    if part.submit_md.offered():
+        assert part.submit_temperature.tooltip == "Temperature in kelvin, read by MD."
     assert not _shown(part.submit_pull_slider), "a placement has no force"
     assert part._thermal_live() is False, "and nothing reads it while it is off"
     assert part.submit_thermal_btn.value is True, "the setting is not thrown away"
@@ -4282,7 +4286,8 @@ def test_the_budget_goes_with_the_hand_that_pulls():
     # the pull slider was shown unconditionally there, so choosing a method
     # while placing an atom brought back a control with nothing to act on.
     part._refresh_method_controls()
-    assert not any(_shown(w) for w in group)
+    assert not any(_shown(w) for w in budget)
+    assert _shown(part.submit_temperature) == part.submit_md.offered()
     assert not _shown(part.submit_pull_slider)
 
     part.submit_hand_dd.value = "pull"

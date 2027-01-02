@@ -3397,8 +3397,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             # nothing else: down to a minimum, down through a set, up to a
             # transition state.
             submit_optts_btn,
-            submit_relax_btn, submit_auto_btn, submit_md.button,
-            submit_climb_way, submit_climb_btn,
+            submit_relax_btn, submit_auto_btn,
+            submit_climb_way, submit_climb_btn, submit_md.button,
             submit_settle_btn,
             # The budget and Keep bonds belong to the hand, not to the method:
             # both are about what a *drag* is allowed to do, and both are only
