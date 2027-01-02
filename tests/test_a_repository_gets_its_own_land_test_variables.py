@@ -306,6 +306,20 @@ def test_a_path_the_cage_hides_is_refused(setup, monkeypatch, target):
         _cage(m)
 
 
+def test_a_path_in_a_hidden_data_root_is_refused(setup, monkeypatch):
+    """A data root (``cage_roots.hidden_roots``: here one the person's
+    settings add) is never handed to branch code as a test variable."""
+    from delfin.agent import cage_roots
+    data = setup["tmp"] / "held-out"
+    (data / "gate").mkdir(parents=True)
+    monkeypatch.setattr(cage_roots, "configured",
+                        lambda key="hidden_roots": [str(data)] if key == "hidden_roots" else [])
+    m = _member(setup["tmp"], "project", _SEES)
+    _configure(monkeypatch, m["repo"], {"SQC_TOOL": str(data / "gate")})
+    with pytest.raises(branch_cage.CageUnavailable, match="hides"):
+        _cage(m)
+
+
 def test_a_socket_is_refused(setup, monkeypatch):
     m = _member(setup["tmp"], "project", _SEES)
     path = setup["tmp"] / "svc.sock"

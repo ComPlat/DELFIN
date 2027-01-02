@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -363,12 +364,13 @@ def write_member_settings(member: dict[str, Any], repo_dir: Path,
 OPERATOR_DIRS = (".operator", "ops", "reviews")
 
 
-def operator_paths(cfg: dict[str, Any]) -> list[Path]:
+def operator_paths(cfg: dict[str, Any], base: Path | None = None) -> list[Path]:
     """The absolute operator directories under the waves root: the shipped
     :data:`OPERATOR_DIRS` plus the entries of ``agent.swarm.operator_dirs``.
     An entry is a relative path below the root; anything else -- a non-list,
     an empty, absolute or ``..`` entry -- is refused (``WaveError``) rather
-    than read as "hide less"."""
+    than read as "hide less". ``base``: the waves root when the caller has
+    it without ``wave.settings`` (``cage_roots.operator_roots``)."""
     from .wave import WaveError, root
     own = cfg.get("operator_dirs", OPERATOR_DIRS)
     if not isinstance(own, (list, tuple)):
@@ -380,8 +382,9 @@ def operator_paths(cfg: dict[str, Any]) -> list[Path]:
         if rel is None or rel.is_absolute() or ".." in rel.parts:
             raise WaveError(f"agent.swarm.operator_dirs: {name!r} is not a path "
                             "relative to the waves root")
-        if root() / rel not in out:
-            out.append(root() / rel)
+        top = base if base is not None else root()
+        if top / rel not in out:
+            out.append(top / rel)
     return out
 
 
@@ -446,4 +449,38 @@ def cage_hide_env(task: dict[str, Any], run: str, cfg: dict[str, Any],
     as :func:`hidden_cage_paths`)."""
     from . import wave as _wave
     return os.pathsep.join(list(dict.fromkeys(
-        _wave._hidden(task, run, cfg) + _wave.denied_local_paths(repo, cfg))))
+        _wave._hidden(task, run, cfg) + _wave.denied_local_paths(repo, cfg)
+        + data_root_hides(task, run, cfg, repo))))
+
+
+def data_root_hides(task: dict[str, Any], run: str, cfg: dict[str, Any],
+                    repo) -> list[str]:
+    """What of the data roots a member's cage masks: everything under
+    ``cage_roots.hidden_roots`` (the SQC data and keys, drafts, the shared
+    scratch disk, the operator directory; ``agent.swarm.hidden_roots`` adds)
+    and under the member's own run directory, except what the member works
+    in -- its worktree, its temp folder, the repository's git directory, the
+    harness and DELFIN it runs, its interpreter and the directories on its
+    PATH -- and the directories on the way to them
+    (``cage_roots.complement``). So a sibling member's worktree and a held-out
+    store are masked as the cage is built, whether or not a task lists them
+    in ``hide``. The rest of the home is the member cage's own default-deny."""
+    from delfin.agent import cage_roots
+    from . import member_tmp
+    from .wave import run_dir
+    tid = str(task.get("id") or "")
+    keep = [run_dir(run) / tid if run and tid else None,
+            member_tmp.folder(cfg, run, tid) if run and tid else None,
+            Path(repo) / ".git" if repo else None,
+            # What the member's own process runs: the harness checkout, the
+            # DELFIN it imports (the shell cage's helper lives beside this
+            # module) and the interpreter's prefixes.
+            Path(str(cfg["harness"])).expanduser() if cfg.get("harness") else None,
+            Path(__file__).resolve().parents[2],
+            sys.prefix, sys.base_prefix,
+            *[p for p in str(os.environ.get("PATH") or "").split(os.pathsep)
+              if os.path.isabs(p)]]
+    roots = cage_roots.hidden_roots()
+    if run and tid:
+        roots.append(str(run_dir(run)))
+    return cage_roots.complement(roots, [str(k) for k in keep if k])

@@ -110,7 +110,7 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/land.py",
     "delfin/agent/swarm/land_routes.py",
     "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",
-    "delfin/agent/swarm/member_files.py",
+    "delfin/agent/swarm/member_files.py", "delfin/agent/cage_roots.py",
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
     "delfin/agent/swarm/wave.py",
@@ -177,7 +177,7 @@ _GATE_SELF_PATHS = (
 _PIN_PREFIXES = ("delfin/agent/swarm/land", "delfin/agent/swarm/stages",
                  "delfin/agent/swarm/branch_cage", "delfin/agent/swarm/member_files",
                  "delfin/agent/swarm/realrun", "delfin/agent/swarm/patch_coverage",
-                 "delfin/agent/reversibility")
+                 "delfin/agent/reversibility", "delfin/agent/cage_roots")
 
 
 def _gate_modules(self_paths) -> tuple[str, ...]:

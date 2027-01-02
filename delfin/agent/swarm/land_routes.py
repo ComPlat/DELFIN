@@ -227,7 +227,8 @@ def test_cage(wt, run: str) -> dict:
     that looks like a path (``/``, ``~`` or ``.``) and is not absolute; and an
     absolute path that is missing, neither a regular file nor a directory,
     a home directory or one containing it, or equal to, under or containing
-    a path the cage masks (``branch_cage.masked_paths``), ``~/.delfin`` or
+    a path the cage masks (``branch_cage.masked_paths``), a hidden data root
+    (``cage_roots.hidden_roots``), ``~/.delfin`` or
     ``~/.ssh``; a directory, or a program's bound prefix, that holds a socket,
     fifo or device or is too large to check (``branch_cage.special_file_in``);
     and, with the mapping set, no run or a run with no repository
@@ -259,7 +260,7 @@ def test_cage(wt, run: str) -> dict:
     if not isinstance(values, dict) or not values:
         refuse("gives no {name: value} mapping")
     homes = branch_cage.hidden_homes()
-    guarded = [*branch_cage.masked_paths(homes),
+    guarded = [*branch_cage.masked_paths(homes), *branch_cage.cage_roots.hidden_roots(),
                *(os.path.join(h, d) for h in homes for d in (".delfin", ".ssh"))]
     setenv: dict[str, str] = {}
     read: list[str] = []

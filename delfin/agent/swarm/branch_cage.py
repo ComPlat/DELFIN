@@ -16,8 +16,10 @@ the secret list and the hide list are ``sandbox``'s):
 
 * filesystem -- ``/`` read-only; ``/tmp`` and ``/run`` fresh tmpfs (no
   agent, bus, tmux or docker socket of the host); every home directory of
-  the account (``$HOME`` and the passwd entry's) a fresh tmpfs, remounted
-  read-only. Bound back: the worktree and the caller's ``write`` dirs
+  the account (``$HOME`` and the passwd entry's) and every data root of
+  ``cage_roots.hidden_roots`` outside them (``/schwarm``; the person's
+  ``agent.swarm.hidden_roots`` adds) a fresh tmpfs, remounted read-only
+  (``cage_roots.deny_roots``). Bound back: the worktree and the caller's ``write`` dirs
   read-write; the interpreter's prefix, the ``PYTHONPATH`` and ``PATH``
   entries under a hidden home, the worktree's git metadata and the
   caller's ``read`` paths read-only. The git ``config`` files are masked
@@ -71,7 +73,6 @@ code; any other value means the cage.
 from __future__ import annotations
 
 import os
-import pwd
 import re
 import shutil
 import socket
@@ -85,7 +86,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
-from delfin.agent import mcp_credentials
+from delfin.agent import cage_roots, mcp_credentials
 from delfin.agent.swarm.branch_cage_spread import Spread as _Spread
 
 #: Connections the endpoint forwarder serves at once; one above it is
@@ -1065,19 +1066,8 @@ def _under(path: str, root: str) -> bool:
 
 
 def hidden_homes() -> list[str]:
-    """The account's home directories the cage replaces: ``$HOME`` and the
-    passwd entry's home, resolved, once each. Never ``/``."""
-    out: list[str] = []
-    cands = [str(Path.home())]
-    try:
-        cands.append(pwd.getpwuid(os.getuid()).pw_dir)
-    except (KeyError, OSError):
-        pass
-    for c in cands:
-        r = _real(c)
-        if r != "/" and os.path.isdir(r) and r not in out:
-            out.append(r)
-    return out
+    """The account's home directories the cage replaces (``cage_roots.account_homes``)."""
+    return cage_roots.account_homes()
 
 
 def _git_metadata(worktree: str) -> list[str]:
@@ -1294,16 +1284,17 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     exe = _bwrap()
     if not exe:
         raise CageUnavailable("bubblewrap (bwrap) is not installed on this host")
-    cmd = list(cmd)
+    cmd, read = list(cmd), list(read)
     if status_fd >= 0:
         cmd = [sys.executable, "-I", "-c", _ANNOUNCE, str(int(status_fd)), *cmd]
     homes = hidden_homes()
+    trees = cage_roots.deny_roots(homes)
     wt = _real(worktree)
     rw = [wt, _real(home)] + [_real(p) for p in write]
     for p in rw:
         if not os.path.isdir(p):
             raise CageUnavailable(f"the cage cannot bind {p}: it does not exist")
-        if any(_under(h, p) for h in homes):
+        if any(_under(h, p) for h in trees):
             raise CageUnavailable(
                 f"the cage cannot make {p} writable: it holds the home directory")
     ro: list[str] = []
@@ -1328,12 +1319,20 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
     # whole home back, and never one under a mask (a mask covers only what
     # lies under a bind, so a bind under it would not be masked).
     masks = masked_paths(homes)
+    # Data roots under a home (~/sqc_data): masked again where a bind brings
+    # them back, unless the caller's ``read`` or the git metadata names them.
+    explicit = {_real(p) for p in read} | set(_git_metadata(wt))
+    data_masks = cage_roots.nested_roots(trees, homes)
+    for p in rw:        # a writable bind inside one would open it
+        if any(_under(p, m) for m in data_masks):
+            raise CageUnavailable(f"the cage cannot make {p} writable: it lies in a hidden data root")
 
     def needed(p: str) -> bool:
         return ((os.path.isdir(p) or os.path.isfile(p))
-                and not any(_under(h, p) for h in homes)
+                and not any(_under(h, p) for h in trees)
                 and not any(_under(p, m) for m in masks)
-                and (any(_under(p, h) for h in homes) or _under(p, "/tmp")))
+                and (p in explicit or not any(_under(p, m) for m in data_masks))
+                and (any(_under(p, h) for h in trees) or _under(p, "/tmp")))
 
     binds: list[tuple[str, str]] = [(p, "--bind") for p in dict.fromkeys(rw)]
     named = {p for p, _ in binds}
@@ -1359,7 +1358,7 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
             f = os.path.join("/run/systemd/resolve", name)
             if os.path.isfile(f):
                 args += ["--ro-bind", f, f]
-    for h in homes:
+    for h in trees:
         if not _under(h, "/tmp"):
             args += ["--tmpfs", h]
         else:
@@ -1379,14 +1378,15 @@ def argv(cmd: Sequence[str], *, worktree, home: str, write: Iterable = (),
                 args += ["--ro-bind", stand_in, f]
     # Secrets a bind brought back, masked after every bind (masked_paths).
     bound = [p for p, _ in binds]
-    for m in dict.fromkeys(masks):
+    for m in dict.fromkeys(masks + [m for m in data_masks if not any(
+            b in explicit and _under(b, m) for b in bound)]):
         if not any(_under(m, b) for b in bound):
             continue
         if os.path.isdir(m):
             args += ["--tmpfs", m]
         elif os.path.isfile(m):
             args += ["--ro-bind", "/dev/null", m]
-    for h in homes:
+    for h in trees:
         if not _under(h, "/tmp"):
             args += ["--remount-ro", h]
     for var in _OUTER_ONLY_ENV:
