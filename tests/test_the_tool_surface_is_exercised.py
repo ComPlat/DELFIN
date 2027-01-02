@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import types
 import textwrap
 from pathlib import Path
 
@@ -518,6 +520,16 @@ def test_a_fetched_page_arrives_as_text_inside_the_fence(box, perms,
     The transport is replaced by a canned page, so the check does not
     depend on a network or on a third party's server being up; the live
     test below covers the transport where it is reachable.
+
+    ``web_fetch`` runs ``_check_url`` first, and its IP check resolves the
+    host. On a machine whose resolver is down (a cage, an offline CI
+    runner) that lookup fails before the transport is ever reached, and
+    the refusal is the resolver's answer, not the fence's. So the
+    resolver is stood in here — ``web_tools.socket`` is swapped for this
+    module only, never globally — with example.com's documented address,
+    and every product check stays alive: the deny-list patterns and the
+    private/loopback IP class check run on the stand-in's answer, the
+    user-named-host decision and the transport stand-in are unchanged.
     """
     from delfin.agent import web_tools
     page = (b"<html><head><title>T</title><script>var x=1;</script></head>"
@@ -526,6 +538,25 @@ def test_a_fetched_page_arrives_as_text_inside_the_fence(box, perms,
     monkeypatch.setattr(web_tools, "_fetch_bytes",
                         lambda url, timeout_s, *a, **k:
                         (page, "text/html; charset=utf-8"))
+    # The resolver stand-in: example.com's documented address (RFC 2606
+    # / the example.com record), a public IP, so the IP-class check in
+    # _check_url answers "public" exactly as it does on a resolved host.
+    class _Resolver:
+        @staticmethod
+        def getaddrinfo(host, *a, **k):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     ("93.184.216.34", 0))]
+    monkeypatch.setattr(web_tools, "socket",
+        types.SimpleNamespace(getaddrinfo=_Resolver.getaddrinfo))
+    # The held-credential lookup is stood in at the product's own seam:
+    # ``_known_secret_values`` is the one function a test replaces with a
+    # plain list (its docstring says so). In a cage the credential store
+    # cannot be read and the lookup fails closed -- ``_check_url`` refuses
+    # the URL with the lookup's error, not the fence's verdict. An empty
+    # complete list is the documented "nothing is held" answer: a store
+    # that is merely absent refuses nothing, and the egress check runs on
+    # it exactly as on a machine with no credentials held.
+    monkeypatch.setattr(web_tools, "_known_secret_values", lambda: [])
     # The user named the page: in bypass a host neither known nor named
     # is refused before anything is sent (web_fetch's host decision).
     perms.user_named_urls.add("https://example.com")

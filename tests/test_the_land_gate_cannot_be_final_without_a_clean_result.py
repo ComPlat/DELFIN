@@ -448,7 +448,15 @@ def test_a_run_that_stops_before_its_report_is_a_finding_not_a_crash(repo):
     repo.change("tests/conftest.py", "import os\nos._exit(3)\n")
     repo.change("tests/test_new.py", "def test_new():\n    assert True\n")
     repo.commit()
-    got = landcheck.run(repo.wt, repo.base)
+    # The cage runner is stood in (the file's own seam, _real_pytest): on a
+    # host whose user namespaces are refused the cage refuses before any code
+    # runs and the duty answers "the cage for branch code cannot be built",
+    # which is the host's answer, not this test's claim. The claim here is the
+    # no-verdict path -- a conftest that ends the interpreter before the
+    # report is written -- and that is measured with the product's own JUnit
+    # reading either way.
+    got = landcheck.run(repo.wt, repo.base, caged_pytest=_real_pytest,
+                        cage=(True, ""))
     assert got["ok"] is False
     assert any("gave no verdict" in f for f in got["findings"]), got["findings"]
 

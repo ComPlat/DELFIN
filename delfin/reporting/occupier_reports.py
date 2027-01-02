@@ -12,6 +12,8 @@ from ..common.logging import get_logger
 from ..common.units import HARTREE_TO_KCAL_MOL
 from ..utils import (
     search_transition_metals,
+    select_rel_and_aux,
+    set_main_basisset,
 )
 from ..parser import extract_last_J3
 from ..orca_read import Quantity, read
@@ -299,6 +301,31 @@ def _thermally_populated(sequence, boltzmann_weights):
     return populated
 
 
+def _sequence_source_note(config, sequence, is_even) -> str:
+    """The OCCUPIER.txt line naming where the sequence came from (OCCUPIER_candidates=dcount only).
+
+    Written in the stage folder (the report runs there), so the parent record
+    is found beside or above it.  Outside dcount mode "" and the report is
+    byte-identical to before, unless OCCUPIER_candidates held an unknown value
+    that ran as auto: then the line says so (review N4).
+    """
+    from ..common.control_validator import unknown_candidates_note
+    from ..occupier_dcount_source import attach_parent_record, dcount_mode, sequence_note
+    if not dcount_mode(config):
+        try:
+            return unknown_candidates_note(config)
+        except Exception as exc:  # noqa: BLE001 - a note must never stop the report
+            logger.debug("OCCUPIER unknown-value note failed: %s", exc)
+            return ""
+    try:
+        cfg = dict(config)
+        attach_parent_record(cfg, Path.cwd())
+        return sequence_note(cfg, infer_species_delta(), sequence, is_even)
+    except Exception as exc:  # noqa: BLE001 - a note must never stop the report
+        logger.debug("OCCUPIER sequence source note failed: %s", exc)
+        return ""
+
+
 def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, solvent, config, main_basisset, sequence):
     """Generate the OCCUPIER summary report using the revised selection logic.
 
@@ -424,19 +451,14 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
         return None
 
     # ----------------------- CONTROL fallbacks for method line -----------------
-    rel = str(config.get("relativity", "none")).strip().lower()
-    rel_token_ctl = "ZORA" if rel == "zora" else ""
-    aux_jk_token_ctl = str(config.get('aux_jk_rel' if rel == 'zora' else 'aux_jk', '')).strip()
-
-    if rel == "zora":
-        metal_basisset_rep_ctl = str(config.get("metal_basisset_rel", config.get("metal_orbital_basis_zora", ""))).strip()
-    else:
-        metal_basisset_rep_ctl = str(config.get("metal_basisset",     config.get("metal_orbital_basis",      ""))).strip()
-
     try:
         metals = search_transition_metals(str(config.get("input_file", "input.txt")).strip() or "input.txt")
     except Exception:
         metals = []
+    # the Hamiltonian keyword, aux and metal basis the writers chose for
+    # these metals (every relativity value, not ZORA only)
+    rel_token_ctl, aux_jk_token_ctl, _use_rel = select_rel_and_aux(metals, config)
+    metal_basisset_rep_ctl = str(set_main_basisset(metals, config, log_note=False)[1] or "").strip()
 
     def implicit_token():
         model = str(config.get('implicit_solvation_model', '')).strip()
@@ -922,7 +944,8 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
         for idx, _f in valid_all:
             path = Path(file_for_index(idx))
             if path.exists():
-                modes = [freq for _mode, freq in collect_imaginary_modes(str(path))]
+                # None (cut-off block) gives no hint: unknown, not a minimum
+                modes = [freq for _mode, freq in collect_imaginary_modes(str(path)) or ()]
                 if modes:
                     imag_by_idx[idx] = modes
     imag_hints: list[str] = []
@@ -1132,6 +1155,9 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
     if boltzmann_warning:
         info_block += f"{boltzmann_warning}\n"
     info_block += f"{spin_note}\n"
+    source_note = _sequence_source_note(config, sequence, is_even)
+    if source_note:
+        info_block += f"{source_note}\n"
     warning_block = f"{info_block}\n" if info_block else "\n\n"
 
     decided = " -> ".join(decision) if min_fspe_index is not None else "no preferred state"

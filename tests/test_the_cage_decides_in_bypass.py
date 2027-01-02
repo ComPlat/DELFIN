@@ -395,7 +395,7 @@ def test_only_bypass_gets_the_workspace_masks(scene):
     assert not bypass_cage.applies(attended)
     assert bypass_cage.applies(scene.perms)
     assert str(scene.ws / ".delfin" / "settings.json") in (
-        bypass_cage.readonly_configs(scene.perms, [str(scene.ws)]))
+        bypass_cage.readonly_protected(scene.perms, [str(scene.ws)]))
 
 
 # --- the review of the first version (each red on 7e75f7640) ----------------
@@ -534,7 +534,7 @@ def test_a_failing_config_list_refuses_with_one_event(scene, monkeypatch):
     def _broken(*a, **k):
         raise bypass_cage.CageIncomplete("config list unavailable")
 
-    monkeypatch.setattr(bypass_cage, "readonly_configs", _broken)
+    monkeypatch.setattr(bypass_cage, "readonly_protected", _broken)
     SE.clear()
     result = _run(scene, "echo ran > ran.txt")
     assert not (scene.ws / "ran.txt").exists(), result
