@@ -20,6 +20,9 @@ filesystem.)
 * :func:`attached_option_path` -- ``-f/etc/x`` names ``/etc/x``.
 * :func:`is_option_value` -- a one-character delimiter attached to its
   option (``cut -d/``, ``awk -F/``) is text, not a path.
+* :func:`deny_views` -- one command as the program receives it (quotes
+  removed, ``$'..'`` decoded, adjacent strings joined, a git alias given on
+  the line resolved), for the deny tier.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ from __future__ import annotations
 import glob as _glob
 import os
 import re
+import shlex
+from collections.abc import Callable, Iterator
 from typing import Optional
 
 from .shell_reach import _MAX_WORDS as BRACE_LIMIT  # noqa: F401
@@ -252,3 +257,134 @@ def link_before_dotdot(path) -> bool:
             if os.path.realpath(head) != os.path.normpath(head):
                 return True
     return False
+
+
+#: What the deny tier reads for a git alias whose value is not read here;
+#: ``shell_deny`` refuses it. A NUL cannot stand in a command a shell runs,
+#: so no real command is this text.
+UNRESOLVED_GIT_ALIAS = "\x00git alias not resolved\x00"
+
+_QUOTING = frozenset("'\"\\")
+#: A word the shell hands over that reads, joined back into a line, as
+#: that word and nothing more: no white space, no operator, no quote.
+_PLAIN = re.compile(r"[^\s;&|()<>`'\"\\]+")
+#: A line that may name a git alias: the fast path reads nothing else.
+_ALIAS_HINT = re.compile(r"alias|GIT_CONFIG", re.IGNORECASE)
+_SHELL_OR_EVAL = re.compile(r"sh|bash|zsh|dash|ksh|eval")
+
+
+def _passed(head: str) -> tuple[list[str], list[str], list[bool]]:
+    """The words of one command as the shell passes them (*values*), each
+    as the deny tier reads it (*shown*), and whether it was written with a
+    quote or a backslash. A word that is not plain after quote removal is
+    ``_`` in *shown*, because it is one argument (a message, a pattern),
+    never a command or an operator. A token shlex cannot read stays as
+    written."""
+    values: list[str] = []
+    shown: list[str] = []
+    quoted: list[bool] = []
+    for tok in _TOKEN.findall(visible(head)):
+        words = [tok]
+        if set(tok) & _QUOTING:
+            try:
+                words = shlex.split(tok)
+            except ValueError:
+                words = [tok]
+            if not words:
+                words = [""]
+            shown.extend(w if _PLAIN.fullmatch(w) else ("''" if not w else "_")
+                         for w in words)
+        else:
+            shown.append(tok)
+        values.extend(words)
+        quoted.extend([tok != words[0] or len(words) > 1] * len(words))
+    return values, shown, quoted
+
+
+def _git_alias_views(rest: list[str], seg: str,
+                     inner: Optional[Callable]) -> Iterator[str]:
+    """What a git call (*rest*: its words after ``git``) runs once an alias
+    defined on its own line is expanded: the git call it turns into, the
+    command line a ``!`` alias runs (read through *inner*, the deny tier's
+    own views, when given), and :data:`UNRESOLVED_GIT_ALIAS` for an alias
+    not read (from the environment, ``--config-env``, a value that does not
+    split) or written into the configuration for a later call. The
+    expansion is ``reversibility._without_alias``, the one every git rule
+    reads."""
+    from .reversibility import _ENV_ALIAS_RE, _global_config, _without_alias
+    if _ENV_ALIAS_RE.search(seg):
+        yield UNRESOLVED_GIT_ALIAS
+        return
+    at = _global_config(rest)[1]
+    if at >= len(rest) or rest[at].startswith("-"):
+        return
+    bodies: list = []
+    sub, args = _without_alias(rest[:at], rest[at], rest[at + 1:], bodies)
+    if (sub, args) != (rest[at], rest[at + 1:]):
+        yield " ".join(["git"] + _passed(shlex.join([sub] + args))[1])
+    for body in bodies:
+        if body is None:
+            yield UNRESOLVED_GIT_ALIAS
+        elif inner is not None:
+            yield from inner(body)
+        else:
+            yield body
+    if sub == "config":
+        from .api_client import _GIT_CONFIG_READ_WORDS
+        keys = [k for k, a in enumerate(args) if a.lower().startswith("alias.")]
+        if (keys and not _GIT_CONFIG_READ_WORDS & set(args)
+                and any(not a.startswith("-") for a in args[keys[0] + 1:])):
+            yield UNRESOLVED_GIT_ALIAS
+
+
+def deny_views(head: str, seg: str = "", *,
+               peel: Optional[Callable[[str], str]] = None,
+               inner: Optional[Callable[[str], Iterator[str]]] = None
+               ) -> Iterator[str]:
+    """One command (*head*, from its first real word; *seg*, the whole
+    segment it stands in) as the program it runs receives it, for the deny
+    patterns. ``r''m -rf x``, ``"r"m``, ``$'\\x72m'`` and ``\\rm`` are all
+    ``rm`` once the shell has removed the quotes and joined the strings, and
+    ``git st''ash`` is ``git stash``; a pattern read on the written text saw
+    none of them. Yields nothing when nothing is rewritten.
+
+    * the words as passed (:func:`_passed`), joined with single spaces;
+    * that line from its first real word again (*peel*, the deny tier's
+      ``_command_head``): ``e''nv git stash`` runs ``git stash``;
+    * for a git call, what a ``-c alias.<x>=...`` on the same line makes it
+      (:func:`_git_alias_views`); an alias form not read is refused there;
+    * for a shell or ``eval`` written with a quote, the views *inner* (the
+      deny tier's own, one level deeper) gives the line as passed.
+
+    Additional views only: the written text is still read by the caller, so
+    this can refuse more and never less. A quoted word that holds a space
+    or an operator is one argument and is blanked (``echo 'r''m -rf is bad'``
+    is a sentence, not a delete). Cost: one token pass and one ``shlex``
+    call per quoted word, only for a command with a quote, a backslash or
+    an alias; anything raised is read as an alias not resolved (refused).
+    """
+    if not (set(head) & _QUOTING or _ALIAS_HINT.search(seg or head)):
+        return
+    try:
+        values, shown, quoted = _passed(head)
+        text = " ".join(shown)
+        views = [text] if text != head else []
+        start = peel(text) if peel is not None else text
+        if start and start != text and text.endswith(start):
+            views.append(start)
+        drop = len(shown) - len(start.split()) if text.endswith(start) else 0
+        git = (values[drop:] if 0 <= drop < len(values)
+               and os.path.basename(values[drop]) == "git" else [])
+        found = list(_git_alias_views(git[1:], seg or head, inner)) if git else []
+        # A shell or eval written with a quote (``"bash" -c '...'``) is not
+        # one the caller opens: the line as passed is read again, where
+        # its body is found.
+        if (inner is not None and not git and 0 <= drop < len(values)
+                and quoted[drop] and _SHELL_OR_EVAL.fullmatch(
+                    os.path.basename(values[drop]))):
+            found.extend(inner(shlex.join(values[drop:])))
+    except Exception:
+        yield UNRESOLVED_GIT_ALIAS
+        return
+    yield from views
+    yield from found

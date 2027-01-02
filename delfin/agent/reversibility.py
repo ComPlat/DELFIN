@@ -92,11 +92,13 @@ _ENV_CONFIG_RE = re.compile(
     r"(core\.logallrefupdates|gc\.[\w.*-]*reflogexpire\w*|gc\.pruneexpire"
     r"|remote\.[\w.-]+\.(?:push|mirror))", re.IGNORECASE)
 
-#: An alias defined in ``GIT_CONFIG_PARAMETERS`` (the form ``git -c`` hands
-#: to its children, ``'alias.x'='branch'``), which the tokenizer drops with
-#: every other assignment.
+#: An alias defined in the environment, which the tokenizer drops with
+#: every other assignment: ``GIT_CONFIG_PARAMETERS`` (the form ``git -c``
+#: hands to its children, ``'alias.x'='branch'``) or a
+#: ``GIT_CONFIG_KEY_<n>=alias.x`` key (its value in ``GIT_CONFIG_VALUE_<n>``).
 _ENV_ALIAS_RE = re.compile(
-    r"\bGIT_CONFIG_PARAMETERS\s*=[^;&|\n]*?alias\.[\w.-]*", re.IGNORECASE)
+    r"\bGIT_CONFIG_(?:PARAMETERS\s*=[^;&|\n]*?|KEY_\d+\s*=\s*['\"]?)"
+    r"alias\.[\w.-]*", re.IGNORECASE)
 
 _REMOTE_ALTERNATIVE = (
     " Push the work under a NEW branch name instead "
@@ -444,8 +446,8 @@ def _configured_alias(name: str):
     return value
 
 
-def _without_alias(globals_: list[str], sub: str,
-                   args: list[str]) -> tuple[str, list[str]]:
+def _without_alias(globals_: list[str], sub: str, args: list[str],
+                   bodies: Optional[list] = None) -> tuple[str, list[str]]:
     """(subcommand, arguments) once aliases are expanded as git expands
     them (an alias of an alias included): ``git -c alias.mk=branch mk
     origin/main`` IS ``git branch origin/main``. git's own command names are
@@ -454,12 +456,26 @@ def _without_alias(globals_: list[str], sub: str,
     configuration is read as well (a member's ``config.worktree``). A ``!``
     alias runs a program and is the bash gate's (api_client); it is left as
     it stands, as is an alias from a file the command line names
-    (``HOME=``, ``GIT_CONFIG_GLOBAL=``)."""
+    (``HOME=``, ``GIT_CONFIG_GLOBAL=``).
+
+    *bodies*, when given, receives what the expansion stopped at: the
+    command line a ``!`` alias runs (its text, then the arguments, as git
+    hands them to ``sh -c``), and None for an alias whose value is not read
+    here (``--config-env=alias.x=VAR``, a value shlex cannot split). The
+    deny tier judges the first and refuses the second
+    (``shell_expand.deny_views``)."""
     import shlex
     aliases: dict[str, str] = {}
+    from_env: set[str] = set()
     for i, a in enumerate(globals_):
         spec = (globals_[i + 1] if a == "-c" and i + 1 < len(globals_)
                 else a[2:] if a.startswith("-c") and len(a) > 2 else "")
+        if a == "--config-env" or a.startswith("--config-env="):
+            spec = (a.split("=", 1)[1] if "=" in a else
+                    globals_[i + 1] if i + 1 < len(globals_) else "")
+            if spec.lower().startswith("alias."):
+                from_env.add(spec[len("alias."):].partition("=")[0].lower())
+            continue
         key, _, value = spec.partition("=")
         if key.lower().startswith("alias."):
             aliases[key[len("alias."):].lower()] = value
@@ -467,14 +483,23 @@ def _without_alias(globals_: list[str], sub: str,
     seen: set[str] = set()
     while sub.lower() not in seen and sub not in _git_commands():
         seen.add(sub.lower())
+        if sub.lower() in from_env and bodies is not None:
+            bodies.append(None)
+            break
         value = aliases.get(sub.lower())
         if value is None and member:
             value = _configured_alias(sub)
-        if value is None or value.lstrip().startswith("!"):
+        if value is not None and value.lstrip().startswith("!"):
+            if bodies is not None:
+                bodies.append(" ".join([value.lstrip()[1:], shlex.join(args)]))
+            break
+        if value is None:
             break
         try:
             words = shlex.split(value)
         except ValueError:
+            if bodies is not None:
+                bodies.append(None)
             break
         at = _global_config(words)[1]
         if at >= len(words):
