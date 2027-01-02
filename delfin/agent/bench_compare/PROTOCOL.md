@@ -203,7 +203,8 @@ Rules:
   names the file; a winner from selection may still have seen it fixed in
   another place, and the vault confirmation has to be read with that in mind;
 - the vault's task list, hidden files and cached PR texts live in an
-  owner-only directory outside the store and outside every cage's view. The
+  owner-only directory apart from the other parts, which no agent is given
+  (see "Where the store lives"). The
   store's manifests, candidate list and logs no longer name its tasks;
 - a new task set is split by the same command with a new salt; tasks are
   never moved between parts afterwards.
@@ -221,6 +222,18 @@ one per line, sorted (`tasks.list_digest`):
 
 Source files shared across parts: compare/selection 3, compare/vault 8,
 selection/vault 1.
+
+## Where the store lives (added 2027-01-02)
+
+Before 18:48 UTC on 2027-01-02 the store (task lists, hidden files,
+snapshots, split lists, arms file) lay in a scratch directory that swarm
+sessions, which ran in that time, could read. The task set is therefore
+treated as possibly seen by the swarm: a harness loop run by the swarm
+must not take it as unseen. The arms of this comparison could not read it
+(`cage_paths.hide_roots`). Since 18:48 UTC the store, the vault part
+included, is in an owner-only operator directory outside every cage's
+view (checked by listing it from inside a cage); the five smoke tasks
+follow when the running smoke ends.
 
 ## The big run (R02)
 
