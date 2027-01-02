@@ -88,6 +88,7 @@ from rdkit import Chem
 
 from delfin.weddell.detectors import metric_coord_shape as MCS
 from delfin.weddell.detectors import _oxidation_state_eye as OX
+from delfin.common.constructor_inputs import mol_keeping_hydride_charge
 
 
 # --- named thresholds (measured on crystal structures, see the module docstring) ---
@@ -236,7 +237,9 @@ def analyze_dcount_poly(syms, P, smiles: Optional[str],
         result["note"] = "no SMILES -> d-count undeterminable, silent"
         return result
     try:
-        mol = Chem.MolFromSmiles(smiles)
+        # a hydride written as an atom ([H-]->[Pt+2]) keeps its charge: the default
+        # parse drops it and the centre read one oxidation state too high (d8 -> d7)
+        mol = mol_keeping_hydride_charge(smiles)
     except Exception:
         mol = None
     if mol is None:

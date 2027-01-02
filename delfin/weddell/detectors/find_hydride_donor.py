@@ -168,6 +168,11 @@ def prior_band(metal, mode):
 # ===================================================================================================
 # 1) STRUCTURAL hydride / borohydride contacts from the SMILES graph
 # ===================================================================================================
+def _terminal_hydride_on() -> bool:
+    """WEDDELL2_TERMINAL_HYDRIDE=1: terminal hydrides are read from the metal's H count (default off)."""
+    return os.environ.get("WEDDELL2_TERMINAL_HYDRIDE", "0").strip() == "1"
+
+
 def hydride_contacts_from_smiles(smi):
     """Every coordinating hydride / borohydride / agostic contact in the SMILES, from the GRAPH (an
     explicit H bonded to a coordination CENTRE), classified by that H's OTHER heavy neighbour.  Returns
@@ -180,10 +185,21 @@ def hydride_contacts_from_smiles(smi):
                          "donor":"H"}
         terminal M-H    {"mode":"mh",   "m":rdkit_metal, "h":rdkit_H, "metal":sym, "donor":"H"}
     Empty list if the SMILES has no metal-bonded H.  rdkit atom idx (build/crystal placement via the
-    heavy correspondence for the metal + B; the H is resolved geometrically per structure)."""
+    heavy correspondence for the metal + B; the H is resolved geometrically per structure).
+
+    A TERMINAL hydride never becomes a graph atom: RDKit's parse folds it into the metal's H count
+    in every spelling ([FeH+], [H][Fe+], [H-]->[Fe+2]), so the loop below finds none and the axis is
+    silent on every terminal M-H.  Under WEDDELL2_TERMINAL_HYDRIDE=1 (default off, Paper-1 byte
+    identity) the metal's H count is read too, one terminal contact per H ("h": None -- the H is
+    placed geometrically anyway), from the reading that keeps a hydride's charge."""
     if Chem is None:
         return []
-    m = Chem.MolFromSmiles(smi)
+    terminal = _terminal_hydride_on()
+    if terminal:
+        from delfin.common.constructor_inputs import mol_keeping_hydride_charge
+        m = mol_keeping_hydride_charge(smi)
+    else:
+        m = Chem.MolFromSmiles(smi)
     if m is None:
         return []
     cen = _center_elems([a.GetSymbol() for a in m.GetAtoms()])
@@ -214,6 +230,12 @@ def hydride_contacts_from_smiles(smi):
                              "metal": msym, "donor": "H"})
         else:                                                # terminal hydride M-H
             contacts.append({"mode": "mh", "m": mk, "h": a.GetIdx(), "metal": msym, "donor": "H"})
+    if terminal:                                             # terminal hydrides held in the H count
+        for a in m.GetAtoms():
+            if a.GetSymbol() in cen:
+                for _ in range(int(a.GetTotalNumHs())):
+                    contacts.append({"mode": "mh", "m": a.GetIdx(), "h": None, "metal": a.GetSymbol(),
+                                     "donor": "H"})
     for (mk, bk), g in bh_group.items():
         contacts.append({"mode": "bh", "m": mk, "b": bk, "metal": g["metal"], "donor": "B",
                          "h_bridge": sorted(g["h"])})

@@ -81,7 +81,10 @@ def _species(smiles: str) -> dict:
     # calls and restore in finally.)
     RDLogger.DisableLog("rdApp.*")
     try:
-        mol = Chem.MolFromSmiles(str(smiles))
+        # A hydride written as an atom of its own ([H-]->[Fe+2]) keeps its
+        # charge: RDKit's default parse drops it, one unit per hydride.
+        from delfin.common.constructor_inputs import mol_keeping_hydride_charge
+        mol = mol_keeping_hydride_charge(str(smiles))
         if mol is None:
             entry.update(ok=False,
                          error="RDKit cannot parse this SMILES")

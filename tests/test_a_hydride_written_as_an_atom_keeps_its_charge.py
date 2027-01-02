@@ -1,0 +1,252 @@
+"""A hydride written as an atom of its own keeps its charge in every DELFIN reading.
+
+RDKit's default parse removes a terminal H atom and adds it to its
+neighbour's H count (RemoveHs, removeHydrides=True); for a hydride written
+as an atom ([H-]->[Fe+2], [H-][Fe+2]) it drops the H's minus with it.  The
+complex then read one unit too positive and the metal one oxidation state
+too high (measured 02.01.2027 on main 93d247963): [FeH(NH3)5]+ written
+[H-]->[Fe+2](<-N)x5 came out Fe(III) d5 with a CONTROL shift of -1 and seven
+OCCUPIER candidates instead of Fe(II) d6 with three; Pt(II) read Pt(III),
+Ru(0) read Ru(I); WEDDELL's d8 polyhedron check lost the centre; the scheme
+check put +2 on a +1 species.  One reader
+(:func:`delfin.common.constructor_inputs.mol_keeping_hydride_charge`) folds
+such a hydride into the metal with its charge, as the bracket form [FeH+]
+that every reader already read right.  A hydride counts as H- and raises
+the metal's oxidation state by one (IUPAC 2016 oxidation-state rules,
+Karen et al.).
+"""
+from __future__ import annotations
+
+import sys
+
+import numpy as np
+import pytest
+
+pytest.importorskip("rdkit")
+
+from rdkit import Chem  # noqa: E402
+
+import delfin.common.constructor_inputs as CI  # noqa: E402
+# read through the module, so a test fails on its own assertion, not at collection, on a tree without it
+_READER = getattr(CI, "mol_keeping_hydride_charge", None)
+
+
+def mol_keeping_hydride_charge(smi):
+    assert _READER is not None, "delfin.common.constructor_inputs.mol_keeping_hydride_charge is missing"
+    return _READER(smi)
+
+
+FE_DATIVE = "[H-]->[Fe+2](<-N)(<-N)(<-N)(<-N)<-N"
+FE_CHARGE_SEP = "[H-][Fe+2](<-N)(<-N)(<-N)(<-N)<-N"
+FE_BRACKET = "[FeH+](<-N)(<-N)(<-N)(<-N)<-N"
+FE_H_ATOM = "[H][Fe+](<-N)(<-N)(<-N)(<-N)<-N"
+PT_DATIVE = "[H-]->[Pt+2](<-[Cl-])(<-P(C)(C)C)<-P(C)(C)C"
+PT_BRACKET = "[PtH](Cl)(<-P(C)(C)C)<-P(C)(C)C"
+RU_DATIVE = "[H-]->[Ru](<-[C-]#[O+])<-[C-]#[O+]"
+RU_BRACKET = "[RuH-](<-[C-]#[O+])<-[C-]#[O+]"
+# HRh(PMe3)4, Rh(I) d8: four heavy donors, the H not counted by the geometry
+RH_DATIVE = "[H-]->[Rh+](<-P(C)(C)C)(<-P(C)(C)C)(<-P(C)(C)C)<-P(C)(C)C"
+RH_BRACKET = "[RhH](<-P(C)(C)C)(<-P(C)(C)C)(<-P(C)(C)C)<-P(C)(C)C"
+
+
+def _sig(mol):
+    return (Chem.MolToSmiles(mol), Chem.GetFormalCharge(mol),
+            [(a.GetSymbol(), a.GetFormalCharge(), a.GetTotalNumHs()) for a in mol.GetAtoms()])
+
+
+# ----------------------------------------------------------------- the reader
+
+@pytest.mark.parametrize("written, bracket", [
+    (FE_DATIVE, FE_BRACKET),
+    (FE_CHARGE_SEP, FE_BRACKET),
+    ("[Fe+2](<-[H-])(<-N)(<-N)(<-N)(<-N)<-N", FE_BRACKET),
+    (PT_DATIVE, "[PtH+](<-[Cl-])(<-P(C)(C)C)<-P(C)(C)C"),
+    (RU_DATIVE, RU_BRACKET),
+    ("[H-]->[Ir+3](<-[H-])(<-P(C)(C)C)<-P(C)(C)C", "[IrH2+](<-P(C)(C)C)<-P(C)(C)C"),
+    (RH_DATIVE, RH_BRACKET),
+])
+def test_a_hydride_written_as_an_atom_reads_as_its_bracket_form(written, bracket):
+    # red before: the default parse puts +1 per hydride on the complex
+    assert _sig(mol_keeping_hydride_charge(written)) == _sig(Chem.MolFromSmiles(bracket))
+    assert Chem.GetFormalCharge(Chem.MolFromSmiles(written)) \
+        == Chem.GetFormalCharge(Chem.MolFromSmiles(bracket)) + written.count("[H-]")
+
+
+@pytest.mark.parametrize("smiles", [
+    FE_BRACKET, FE_H_ATOM, "[H-].[Na+]", "[BH4-]", "[2H-]->[Fe+2]", "[Fe+2]<-[H-]->[Fe+2]",
+    "[H]C([H])([H])[H]", "[H][H]", "[Hf+4].[Cl-].[Cl-].[Cl-].[Cl-]", "[Hg](C)C",
+    "N->[Pt+2](<-N)(Cl)Cl", "[H][C@@](F)(Cl)Br", "c1ccncc1",
+    "C1=CC2=CC=CC3=C2[N+](=C1)[Pd-2]1([Se]3)[Se]C2=C3C(=CC=C2)C=CC=[N+]31",
+])
+def test_every_other_smiles_reads_exactly_as_the_default_parse(smiles):
+    # [FeH+], [H][Fe+] and a free [H-] were read right before and stay byte for byte;
+    # an isotope or a bridging H is kept as an atom, as the default parse keeps it
+    default, read = Chem.MolFromSmiles(smiles), mol_keeping_hydride_charge(smiles)
+    assert Chem.MolToMolBlock(read) == Chem.MolToMolBlock(default)
+    assert _sig(read) == _sig(default)
+
+
+def test_an_unreadable_smiles_stays_unreadable():
+    assert mol_keeping_hydride_charge("not a smiles") is None
+    assert mol_keeping_hydride_charge("[H-]->[B](F)(F)F") is None     # no metal, not folded
+
+
+# ----------------------------------------------------------------- OCCUPIER d count
+
+def _parent(smiles, charge):
+    from delfin.occupier_dcount_source import parent_from_smiles
+    info = parent_from_smiles(smiles, charge)
+    assert info["status"] == "ok", info
+    return info
+
+
+def _candidates(smiles, charge):
+    from delfin.occupier_dcount_source import dcount_resolution
+    info = _parent(smiles, charge)
+    config = {"OCCUPIER_candidates": "dcount", "_occupier_dcount_parent": info, "charge": charge}
+    seq, note = dcount_resolution(config, 0, None)
+    assert seq is not None, note
+    return [(e.get("m"), e.get("BS")) for e in seq]
+
+
+@pytest.mark.parametrize("smiles, charge, os_, d", [
+    (FE_DATIVE, 1, 2, 6), (FE_CHARGE_SEP, 1, 2, 6), (FE_BRACKET, 1, 2, 6), (FE_H_ATOM, 1, 2, 6),
+    (PT_DATIVE, 0, 2, 8), (PT_BRACKET, 0, 2, 8),
+    (RU_DATIVE, -1, 0, 8), (RU_BRACKET, -1, 0, 8),
+])
+def test_the_dcount_parent_reads_the_hydride_as_h_minus(smiles, charge, os_, d):
+    # red before: the dative and charge-separated forms read Fe(III) d5, Pt(III) d7, Ru(I) d7
+    info = _parent(smiles, charge)
+    assert (info["os"], info["d"]) == (os_, d), info
+    assert int(info.get("charge_shift") or 0) == 0, info      # the SMILES is the CONTROL species
+
+
+def test_a_dative_hydride_gets_the_candidates_of_its_bracket_form():
+    # red before: Fe 7 candidates (d5 with a -1 shift) instead of 3, Pt 5 instead of 2
+    fe = _candidates(FE_DATIVE, 1)
+    assert fe == _candidates(FE_BRACKET, 1)
+    assert [m for m, _bs in fe] == [1, 3, 5] and len(fe) == 3
+    pt = _candidates(PT_DATIVE, 0)
+    assert pt == _candidates(PT_BRACKET, 0)
+    assert [m for m, _bs in pt] == [1, 3] and len(pt) == 2
+
+
+# ----------------------------------------------------------------- WEDDELL d count / polyhedron
+
+@pytest.fixture
+def _no_crystal_data(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "ccdc", None)
+    monkeypatch.setenv("WEDDELL_CALIBRATION_DIR", str(tmp_path / "no_tables"))
+    monkeypatch.setenv("WEDDELL_CRYSTAL_DIR", str(tmp_path / "no_crystals"))
+    for k in ("EYE_CCDC_DIR", "EYE_SMILES_POOL", "WEDDELL_SMILES_POOL"):
+        monkeypatch.delenv(k, raising=False)
+
+
+def _cn4(metal, donors, kind, d=2.20):
+    if kind == "sp4":
+        pts = [(d, 0, 0), (-d, 0, 0), (0, d, 0), (0, -d, 0)]
+    else:
+        t = d / np.sqrt(3.0)
+        pts = [(t, t, t), (t, -t, -t), (-t, t, -t), (-t, -t, t)]
+    return [metal] + list(donors), np.array([[0, 0, 0]] + pts, float)
+
+
+@pytest.mark.parametrize("smiles", [RH_DATIVE, RH_BRACKET])
+def test_a_d8_hydride_built_tetrahedral_is_flagged_in_every_spelling(smiles, _no_crystal_data):
+    # red before for the dative form: read Rh(II) d7, so the d8 check dropped out silently
+    from delfin.weddell.detectors import dcount_polyhedron as DCP
+    syms, P = _cn4("Rh", ["P", "P", "P", "P"], "td4")
+    res = DCP.analyze_dcount_poly(syms, P, smiles)
+    assert res["n_flagged"] == 1, res
+    assert (res["flags"][0]["os"], res["flags"][0]["d"]) == (1, 8)
+    syms, P = _cn4("Rh", ["P", "P", "P", "P"], "sp4")
+    assert DCP.analyze_dcount_poly(syms, P, smiles)["n_flagged"] == 0
+
+
+# ----------------------------------------------------------------- scheme check
+
+def test_a_scheme_species_with_a_dative_hydride_carries_its_own_charge():
+    from delfin.lab.scheme_check import _species, check_scheme
+    sp = _species(FE_DATIVE)
+    # red before: charge +2, formula H16FeN5+2
+    assert (sp["charge"], sp["formula"]) == (1, "H16FeN5+")
+    assert (sp["charge"], sp["formula"]) == (_species(FE_BRACKET)["charge"], _species(FE_BRACKET)["formula"])
+    v = check_scheme({"reactants": ["[Fe+2](<-N)(<-N)(<-N)(<-N)<-N", "[H-]"], "products": [FE_DATIVE]})
+    assert v["ok"] is True, v["reasons"]                      # +2 - 1 = +1 on both sides
+
+
+# ----------------------------------------------------------------- converted-geometry check
+
+_RU_XYZ = """6
+
+Ru 0.000 0.000 0.000
+H 0.000 0.000 1.600
+C 1.900 0.000 0.000
+O 3.050 0.000 0.000
+C -1.900 0.000 0.000
+O -3.050 0.000 0.000
+"""
+
+
+def test_the_converted_geometry_check_reads_the_hydride_charge_one_way():
+    # both charge readings of check_converted_complex go through the one reader: a
+    # dative hydride gives no charge finding (a reader change in one of them would)
+    from delfin.smiles_converter import check_converted_complex
+    kinds = {f["kind"] for f in check_converted_complex(RU_DATIVE, _RU_XYZ)}
+    assert "charge" not in kinds and "atom_count" not in kinds and "h_count" not in kinds, kinds
+
+
+# ----------------------------------------------------------------- WEDDELL terminal-hydride axis
+
+@pytest.mark.parametrize("smiles", [FE_DATIVE, FE_CHARGE_SEP, FE_BRACKET, FE_H_ATOM])
+def test_a_terminal_hydride_is_a_contact_only_under_its_switch(smiles, monkeypatch):
+    from delfin.weddell.detectors import find_hydride_donor as HY
+    monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)
+    assert HY.hydride_contacts_from_smiles(smiles) == []      # off: as before (Paper-1 identity)
+    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "1")
+    got = HY.hydride_contacts_from_smiles(smiles)
+    assert [(c["mode"], c["metal"]) for c in got] == [("mh", "Fe")], got
+
+
+@pytest.mark.parametrize("smiles", ["N->[Pt+2](<-N)(Cl)Cl", "[H-].[Na+]", "c1ccncc1"])
+def test_the_terminal_hydride_switch_changes_nothing_without_a_metal_hydride(smiles, monkeypatch):
+    from delfin.weddell.detectors import find_hydride_donor as HY
+    monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)
+    off = HY.hydride_contacts_from_smiles(smiles)
+    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "1")
+    assert HY.hydride_contacts_from_smiles(smiles) == off == []
+
+
+# ----------------------------------------------------------------- mutants the tests must see
+
+def _fold_dropping_the_charge(smi):
+    """Mutant: the H goes into the metal's H count, its charge is lost (= the old default parse)."""
+    return Chem.MolFromSmiles(smi)
+
+
+def _fold_dropping_the_h(smi):
+    """Mutant: the charge goes to the metal, the H is lost."""
+    mol = mol_keeping_hydride_charge(smi)
+    if mol is None or "[H-]" not in smi:
+        return mol
+    rw = Chem.RWMol(mol)
+    for a in rw.GetAtoms():
+        if a.GetSymbol() in ("Fe", "Pt", "Ru", "Rh", "Ir"):
+            a.SetNumExplicitHs(0)
+            a.SetNoImplicit(True)
+    out = rw.GetMol()
+    Chem.SanitizeMol(out)
+    return out
+
+
+@pytest.mark.parametrize("mutant", [_fold_dropping_the_charge, _fold_dropping_the_h])
+def test_a_broken_fold_turns_the_checks_red(mutant, monkeypatch, _no_crystal_data):
+    from delfin.weddell.detectors import dcount_polyhedron as DCP
+    monkeypatch.setattr(CI, "mol_keeping_hydride_charge", mutant)
+    monkeypatch.setattr(DCP, "mol_keeping_hydride_charge", mutant)
+    with pytest.raises(AssertionError):
+        test_the_dcount_parent_reads_the_hydride_as_h_minus(FE_DATIVE, 1, 2, 6)
+    with pytest.raises(AssertionError):
+        test_a_d8_hydride_built_tetrahedral_is_flagged_in_every_spelling(RH_DATIVE, None)
+    with pytest.raises(AssertionError):
+        test_a_scheme_species_with_a_dative_hydride_carries_its_own_charge()

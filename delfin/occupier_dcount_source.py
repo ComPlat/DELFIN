@@ -125,10 +125,16 @@ def parent_smiles(config: Dict[str, Any], root: Optional[Path] = None) -> Tuple[
 
 
 def _parent_mol(smiles: str):
-    """(mol, sanitised) of the parent SMILES; a mol read only unsanitised is not trusted for the cut."""
+    """(mol, sanitised) of the parent SMILES; a mol read only unsanitised is not trusted for the cut.
+
+    A hydride written as an atom of its own ([H-]->[Fe+2]) keeps its charge
+    (it is read as [FeH+]): RDKit's default parse drops it, and the cut then
+    read the metal one oxidation state too high.
+    """
     from rdkit import Chem, RDLogger
+    from delfin.common.constructor_inputs import mol_keeping_hydride_charge
     RDLogger.DisableLog("rdApp.*")
-    mol = Chem.MolFromSmiles(smiles)
+    mol = mol_keeping_hydride_charge(smiles)
     if mol is not None:
         return mol, True
     mol = Chem.MolFromSmiles(smiles, sanitize=False)

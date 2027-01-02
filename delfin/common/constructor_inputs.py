@@ -27,9 +27,10 @@ default ``'default'`` reproduces the old runs and the cluster batch.
 
 from __future__ import annotations
 
-__all__ = ["input_for", "BuildError", "charge_separate_dative", "strict_key", "dative_from_spec"]
+__all__ = ["input_for", "BuildError", "charge_separate_dative", "strict_key", "dative_from_spec",
+           "mol_keeping_hydride_charge"]
 
-from delfin.common.external_builders import BuildError, split_complex_smiles
+from delfin.common.external_builders import _NON_METALS, BuildError, split_complex_smiles
 
 AS_DRAWN = "as drawn"
 DATIVE = "dative"
@@ -44,6 +45,67 @@ def _rdkit_mol(smi):
     pp = Chem.SmilesParserParams()
     pp.removeHs = False
     return Chem.MolFromSmiles(smi, pp)
+
+
+def mol_keeping_hydride_charge(smi):
+    """``Chem.MolFromSmiles(smi)``, but a charged H on a metal keeps its charge.
+
+    RDKit's default parse removes a terminal H atom and adds it to its
+    neighbour's H count; for a hydride written as an atom of its own
+    ([H-]->[Fe+2], [H-][Fe+2]) it drops the H's minus with it, so the complex
+    reads one unit too positive and the metal one oxidation state too high.
+    Here the SMILES is read with every H kept (the parse of :func:`_rdkit_mol`)
+    and each charged H on a single bond or arrow to a metal is folded into
+    that metal, its charge included: [H-]->[Fe+2] becomes [FeH+], the bracket
+    form every DELFIN reader already reads right (H counted as hydride, the
+    metal +1 per H).  The remaining hydrogens are removed as the default parse
+    removes them, so the atoms keep the default order.  A SMILES without such
+    a hydride, or one that cannot be read with its hydrogens kept, comes back
+    as the default parse, byte for byte.  None when RDKit cannot read it.
+    The second reading is silent: RDKit's log is blocked for it only, never
+    switched off for the process.
+    """
+    from rdkit import Chem, rdBase
+
+    default = Chem.MolFromSmiles(smi)
+    if "H" not in str(smi):
+        return default
+    pp = Chem.SmilesParserParams()
+    pp.removeHs = False
+    try:
+        with rdBase.BlockLogs():
+            kept = Chem.MolFromSmiles(smi, pp)
+    except Exception:  # noqa: BLE001 - unreadable with its H: the default reading stands
+        kept = None
+    if kept is None:
+        return default
+    fold = []
+    for atom in kept.GetAtoms():
+        if atom.GetAtomicNum() != 1 or atom.GetFormalCharge() == 0 or atom.GetIsotope():
+            continue
+        if atom.GetDegree() != 1:
+            continue                                    # bridging H stays an atom, as by default
+        metal = atom.GetNeighbors()[0]
+        if metal.GetSymbol() in _NON_METALS:
+            continue
+        fold.append((atom.GetIdx(), metal.GetIdx()))
+    if not fold:
+        return default
+    rw = Chem.RWMol(kept)
+    for h, m in fold:
+        metal = rw.GetAtomWithIdx(m)
+        metal.SetFormalCharge(metal.GetFormalCharge() + rw.GetAtomWithIdx(h).GetFormalCharge())
+        metal.SetNumExplicitHs(metal.GetNumExplicitHs() + 1)
+        metal.SetNoImplicit(True)
+    for h, _m in sorted(fold, reverse=True):
+        rw.RemoveAtom(h)
+    try:
+        with rdBase.BlockLogs():
+            folded = rw.GetMol()
+            Chem.SanitizeMol(folded)
+            return Chem.RemoveHs(folded, implicitOnly=False, updateExplicitCount=True, sanitize=True)
+    except Exception:  # noqa: BLE001 - the fold must never lose a SMILES the default reads
+        return default
 
 
 def _rdkit_mol_any(smi):
