@@ -184,6 +184,9 @@ def answer_rooms() -> tuple[Path, ...]:
     # state. The kernel writes it in-process; no write tool may.
     _room(lambda: [Path.home() / ".delfin" / "lab"])
     _room(lambda: [import_module("delfin.lab.store").lab_dir()])
+    # The swarm's operator directory: a person's approval of a staged
+    # wave is a record there (swarm.approval.operator_room).
+    _room(lambda: [_mod("swarm.approval").operator_room()])
     # The agent service (delfin-agent tui): a window answers a session's
     # approvals through its socket, found by its run files.
     _room(lambda: [_mod("service.rundir").runtime_dir(),

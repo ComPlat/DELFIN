@@ -111,6 +111,27 @@ def approvals_dir() -> Path:
     return operator_dir() / "approvals"
 
 
+def operator_room() -> Path:
+    """The operator directory as an answer room (``approval_guard
+    .answer_rooms``): every write tool and shell write target refuses a
+    path in it, and bubblewrap binds it read-only where a session's
+    workspace is the waves root or holds it. Both digests a record carries
+    are computable from the run directory, so the record is only the
+    person's while no agent can write here.
+
+    Made (0700, with ``approvals/``) when the waves root exists and it does
+    not: a room that does not exist is not bound, and a command could
+    create it. Not made without a waves root, which only a swarm makes.
+    Never raises."""
+    d = operator_dir()
+    try:
+        if d.parent.is_dir() and not os.path.lexists(d):
+            (d / "approvals").mkdir(parents=True, mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
 def _run_name(run: str) -> str:
     """Validate a run name through ``wave.run_dir`` (one rule for names)."""
     from . import wave
@@ -272,6 +293,11 @@ def hold_reason(run: str) -> str:
         except (rework.RecordError, wave.WaveError, TypeError, ValueError) as exc:
             return f"its rework state record fails closed ({exc})"
     p = record_path(run)
+    # A link on the way is a directory an agent made before it was a room
+    # (no waves root yet); the link itself is not bound and can be turned.
+    if any(os.path.islink(q) for q in (operator_dir(), approvals_dir(), p)):
+        return ("its approval record fails closed (a symbolic link on its "
+                "path; remove it, then re-approve)")
     if not p.exists():
         return ("is staged and awaits a person's approval "
                 f"(`delfin-agent swarm wave approve {run if pr is None else pr}`)")
