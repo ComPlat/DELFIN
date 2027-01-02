@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from delfin import crystaltables as CT
+from delfin.common.paths import is_within_or_unknown
 
 _PKG = Path(__file__).resolve().parent
 _DELFIN = _PKG.parent
@@ -196,9 +197,9 @@ def write_manifest(root: Path, source: str, csd_version: Optional[str], steps: D
 
 # ------------------------------------------------------------------------------------------- build
 def _ct_inside_repo(p: Path) -> bool:
-    try:
-        p.resolve().relative_to(_REPO.resolve())
-    except ValueError:
+    # Inside refuses the write: a path whose place cannot be told (a link
+    # loop, a component past PATH_MAX) may lie in the repository.
+    if not is_within_or_unknown(p, _REPO):
         return False
     from delfin.agent import safe_git
     return safe_git.is_checkout(_REPO)

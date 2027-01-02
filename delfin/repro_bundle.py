@@ -52,6 +52,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from delfin.common.paths import is_within
 from delfin.cluster_bench.provenance import cbatch_sha256_file
 from delfin.provenance_record import MISSING, PROVENANCE_FILE, read_record
 
@@ -379,11 +380,9 @@ def _inside_run(run_root: Path, rel: str) -> Path:
         if here.is_symlink():
             raise RuntimeError(f"input path {_plain_name(rel)!r} runs "
                                "through a symbolic link; refusing to export it")
-    try:
-        here.resolve().relative_to(run_root.resolve())
-    except (OSError, RuntimeError, ValueError):
+    if not is_within(here, run_root):
         raise RuntimeError(f"input path {_plain_name(rel)!r} does not resolve "
-                           "inside the run folder; refusing to export it") from None
+                           "inside the run folder; refusing to export it")
     return here
 
 

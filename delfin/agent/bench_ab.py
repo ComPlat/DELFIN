@@ -49,6 +49,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Sequence
 
+from delfin.common.paths import is_within_or_unknown
+
 from . import provider_table as _provider_table
 
 #: Two-sided interval, the same z ``benchmark.wilson_interval`` uses for
@@ -2246,10 +2248,9 @@ def run(*,
         # the failure mode that cost this package's own working tree once (see
         # tests/test_bench_ab.py::_factory). The identity of a real side is
         # checked separately, below, by the attempt that imported from it.
-        repo_resolved = repo_path.resolve()
         for info in opened:
-            path = Path(getattr(info, "path", info)).resolve()
-            if path == repo_resolved or repo_resolved.is_relative_to(path):
+            # A tree whose place cannot be told may hold the repository: kept.
+            if is_within_or_unknown(repo_path, getattr(info, "path", info)):
                 continue
             try:
                 _wt.exit_worktree(info, keep_if_changed=False)
