@@ -390,6 +390,28 @@ def test_nightly_a_crash_is_not_hidden_as_a_resume_refusal():
         bn.run = _orig
 
 
+def test_the_run_suite_docstring_has_no_whitespace_only_blank_lines():
+    """The run_suite docstring's blank lines are EMPTY, not padded.
+
+    A docstring "blank" line that holds only spaces is trailing
+    whitespace a linter strips and a reviewer reads as an artefact.
+    Red on the base: lines 1634, 1640 and 1649 of benchmark_runner.py
+    each hold two spaces instead of being empty.
+    """
+    import inspect
+    from delfin.agent import benchmark_runner as br
+
+    src = inspect.getsource(br.run_suite)
+    lines = src.split("\n")
+    # The docstring is the first element; its blank lines are the
+    # whitespace-only ones inside it.
+    offending = [i for i, ln in enumerate(lines)
+                 if ln != "" and ln.strip() == ""]
+    assert not offending, (
+        f"whitespace-only lines at docstring offsets {offending}: "
+        f"{[repr(lines[i]) for i in offending]}")
+
+
 # ---------------------------------------------------------------------------
 # The reader's refusal branches, one test per branch: every refusal the
 # journal can raise must be reachable and must say WHY (fail closed with

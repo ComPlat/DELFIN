@@ -1631,13 +1631,13 @@ def run_suite(
     run_args: dict | None = None,
 ) -> list[BenchmarkResult]:
     """Run every task and return scored (optionally aggregated) results.
-  
+
     ``repeats`` is forwarded to ``run_task`` so each task is sampled
     N times; the returned list still has one entry per task with the
     aggregate stats.  ``progress`` fires once per task with the final
     aggregated result; ``on_replicate`` fires for each individual
     sample as it lands. ``learning_home`` is forwarded to ``run_task``.
-  
+
     ``resume`` (a journal path) turns the run into a resumable one:
     every finished task already stamped in the journal is skipped and
     its result reused, and every newly finished task is appended to the
@@ -1646,7 +1646,7 @@ def run_suite(
     :class:`bench_resume.ResumeRefused` naming the axis. ``run_args``
     are the run's own settings folded into the journal's stamps.
     """
-  
+
     import os as _os
     _root = Path(_os.getcwd())
     # Held for the whole suite, before the fingerprint is taken: the
