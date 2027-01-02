@@ -412,6 +412,30 @@ def test_the_run_suite_docstring_has_no_whitespace_only_blank_lines():
         f"{[repr(lines[i]) for i in offending]}")
 
 
+def test_the_resume_module_declares_its_public_surface_at_the_end():
+    """bench_resume's ``__all__`` sits at the END of the module.
+
+    A module's public surface is read once, at the end, after every
+    definition it names exists -- that is where it belongs. Red on the
+    base: ``__all__`` is declared at line 250, in the middle of the
+    module, before ``run_task_loop`` and ``read_journal`` are defined.
+    """
+    import inspect
+    from delfin.agent import bench_resume as bmr
+
+    src = inspect.getsource(bmr)
+    lines = src.split("\n")
+    decl = [i for i, ln in enumerate(lines) if ln.startswith("__all__")]
+    assert len(decl) == 1, f"expected exactly one __all__, found {decl}"
+    # Every name in the surface must be defined before the declaration
+    # reads it -- which is why the declaration goes last.
+    last_def = max(i for i, ln in enumerate(lines)
+                   if ln.startswith("def ") or ln.startswith("class "))
+    assert decl[0] > last_def, (
+        f"__all__ at source line {decl[0] + 1} precedes the last "
+        f"definition at line {last_def + 1}; move __all__ to the end")
+
+
 # ---------------------------------------------------------------------------
 # The reader's refusal branches, one test per branch: every refusal the
 # journal can raise must be reachable and must say WHY (fail closed with

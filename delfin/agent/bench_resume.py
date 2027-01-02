@@ -247,10 +247,6 @@ def open_journal(path: Path | str, *, tasks: Iterable[Any], model: str,
     return jr
 
 
-__all__ = ["ResumeJournal", "ResumeRefused", "STAMP_KEY",
-           "open_journal", "resume_stamp", "read_journal"]
-
-
 def run_task_loop(tasks, out, *, model, backend, provider, profile_name,
                   engine_factory, max_tokens, repeats, progress,
                   on_replicate, run_once, learning_home,
@@ -321,3 +317,7 @@ def read_journal(path: Path | str) -> ResumeJournal:
     stamp, rows, skipped = _read(p)
     return ResumeJournal(path=p, stamp=stamp, rows=rows,
                          skipped_lines=skipped)
+
+
+__all__ = ["ResumeJournal", "ResumeRefused", "STAMP_KEY",
+           "open_journal", "resume_stamp", "read_journal"]
