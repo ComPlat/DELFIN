@@ -70,8 +70,8 @@ add_key() {
     # The bootstrap's own check, so one route cannot accept what the other
     # refuses. One line only: a second would be appended unchecked.
     if ! printf '%s\n' "$line" \
-        | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$'; then
-        echo "not one ed25519 public key line; nothing was added" >&2
+        | grep -Eq '^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$'; then
+        echo "not one ed25519 or ecdsa-sha2-nistp256 public key line; nothing was added" >&2
         exit 1
     fi
     body="$(printf '%s' "$line" | cut -d' ' -f2)"
@@ -179,8 +179,8 @@ enroll() {
     IFS= read -r line || true
     line="${line%$'\r'}"
     if ! printf '%s\n' "$line" \
-        | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$'; then
-        echo "not one ed25519 public key line; nothing was added" >&2
+        | grep -Eq '^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]{1,64})?$'; then
+        echo "not one ed25519 or ecdsa-sha2-nistp256 public key line; nothing was added" >&2
         exit 1
     fi
     body="$(printf '%s' "$line" | cut -d' ' -f2)"

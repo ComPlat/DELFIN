@@ -98,6 +98,12 @@ def test_anything_that_is_not_one_ed25519_line_is_refused(home):
     assert "not a key" not in _keys(home)
 
 
+def test_a_key_held_by_the_pcs_security_chip_is_let_in_the_same_way(home):
+    chip = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY="
+    _run(home, "--add-key", "simone", stdin=chip + " pc\n")
+    assert "restrict,port-forwarding,pty " + chip + " delfin-launcher-simone" in _keys(home)
+
+
 def test_a_second_line_cannot_ride_in_on_the_first(home):
     """The bootstrap refuses a multi-line value for this reason: the check
     reads a line, so a second one would be appended unchecked."""
