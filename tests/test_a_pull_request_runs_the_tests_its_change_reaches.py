@@ -404,6 +404,22 @@ def test_the_always_run_file_names_the_guards():
         assert any(word in p for p in patterns), word
 
 
+def test_the_red_team_replay_runs_in_every_selected_run():
+    """The corpus replay, the suite index and every cage regression the
+    index derives (``tests/test_rt*``) are pinned, so a change to a gate
+    whose suite no import reaches still replays the recorded attacks."""
+    patterns = st.always_run_patterns(
+        (CI_DIR / "always-run.txt").read_text(encoding="utf-8"))
+    tests_dir = ROOT / "tests"
+    wanted = ["tests/test_every_recorded_attack_is_blocked.py",
+              "tests/test_every_attack_suite_is_registered.py"]
+    wanted += sorted(f"tests/{p.name}" for p in tests_dir.glob("test_rt*.py"))
+    assert len(wanted) > 2
+    missing = [f for f in wanted
+               if not any(st._match(f, p) for p in patterns)]
+    assert not missing, missing
+
+
 # --------------------------------------------------------------------------
 # the selection over real commits
 # --------------------------------------------------------------------------

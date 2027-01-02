@@ -9,6 +9,7 @@ import logging
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
+from delfin.common import relativity_table
 from delfin.common.control_advisory_keys import ADVISORY_KEYS as _ADVISORY_KEYS
 from delfin.common.tddft_settings import (
     coerce_additions as coerce_tddft_additions,
@@ -1150,6 +1151,20 @@ def _as_yes_no(value: Any) -> str:
     return "yes" if text in {"yes", "true", "1", "on"} else "no"
 
 
+def _as_yes_no_default_yes(value: Any) -> str:
+    """yes | no for a switch that is on by default: empty (or a [placeholder])
+    is yes, so a CONTROL file that leaves the line open gets the default the
+    code applies (auto_builder._organic_route_yes reads it the same way)."""
+    text = str(value if value is not None else "").strip().lower()
+    if not text or (text.startswith("[") and text.endswith("]")):
+        return "yes"
+    if text in {"yes", "true", "1", "on", "y"}:
+        return "yes"
+    if text in {"no", "false", "0", "off", "n"}:
+        return "no"
+    raise ValueError("must be yes or no")
+
+
 def _as_on_off(value: Any) -> str:
     text = str(value or "off").strip().lower()
     if text in {"on", "yes", "true", "1", "enable", "enabled"}:
@@ -1711,22 +1726,33 @@ def _as_soscfhessup(value: Any) -> str:
     raise ValueError("must be LSR1, LBFGS, LPOWELL, or LBOFILL")
 
 
-_RELATIVITY_VALUES = {"ZORA", "X2C", "DKH", "DKH2"}
+# The Hamiltonians ORCA 6.1.1 offers, from the one table
+# (delfin/common/relativity_table.py).
+_RELATIVITY_VALUES = set(relativity_table.HAMILTONIANS)
 
 
 def _as_relativity(value: Any) -> str:
-    """Coerce relativity: accepts ZORA, X2C, DKH (DKH2), or empty/none."""
-    if value is None or value == "":
-        return "none"
-    text = str(value).strip()
-    if not text:
-        return "none"
-    upper = text.upper()
-    if upper in {"NONE", "NO"}:
-        return "none"
-    if upper in _RELATIVITY_VALUES:
-        return upper
-    raise ValueError("must be ZORA, X2C, DKH, DKH2, or none")
+    """Coerce relativity: ZORA, IORA, DKH (DKH2), DKH1, X2C, DLU-X2C, or empty/none.
+
+    A value ORCA 6.1.1 does not run (DKH3, IORAMM, NESC, the removed /RI
+    variants, ...) is refused with the reason (relativity_table.REFUSED).
+    """
+    return relativity_table.canonical_relativity(value)
+
+
+def _as_relativity_basis(value: Any) -> str:
+    """Coerce relativity_basis: auto (default) or as_given."""
+    return relativity_table.canonical_relativity_basis(value)
+
+
+def _as_relativity_one_center(value: Any) -> str:
+    """Coerce relativity_one_center: on, off, or empty (ORCA's choice)."""
+    return relativity_table.canonical_one_center(value)
+
+
+def _as_soc_operator(value: Any) -> str:
+    """Coerce soc_operator: an ORCA spin-orbit operator keyword, or empty."""
+    return relativity_table.canonical_soc_operator(value)
 
 
 def _as_aux_jk(value: Any) -> str:
@@ -2323,6 +2349,222 @@ def _as_occupier_method(value: Any) -> str:
         return "auto"
     raise ValueError("must be auto or manually")
 
+OCCUPIER_CANDIDATES_HELP = (
+    "Where OCCUPIER's spin candidates come from; one switch, four modes. "
+    "auto (default): the start takes the CONTROL's own ladder (OCCUPIER_sequence_profiles; without "
+    "one, the template's), each oxidation and "
+    "reduction follows the winner rules. "
+    "custom: the CONTROL ladder for every step (manually is read as custom). "
+    "dcount: the start takes the full d-count list (the spin ladder of the metal's d count read "
+    "from the SMILES, metal- and ligand-centred states, see OCCUPIER_initial_bs), each oxidation "
+    "and reduction keeps every pure m of the d-count list, the metal spin coupled to one ligand radical "
+    "in broken symmetry (at an oxidation only after an open-shell winner), the ligand radicals a "
+    "closed-shell drawing hides, and the other broken-symmetry states the winner rules give around the "
+    "preceding winner (OWN_TREE_PURE_WINDOW and OWN_BS_IN_OXIDATION shape only these); OCCUPIER.txt "
+    "names what was left out (the full list where no winner is recorded). "
+    "dcount_all: the full d-count list at every step. "
+    "Both d-count modes need no ladder of their own and fall back to it, with the reason in "
+    "OCCUPIER.txt, without a SMILES (and without metal_oxidation_state), with several metals, an "
+    "implausible oxidation state or a high one without an oxo, imido, nitrido or fluoride donor. "
+    "The older key OCCUPIER_method=auto|manually (manually = custom) is still read; where both are set and disagree, "
+    "OCCUPIER_candidates wins. A bracket with one mode ([dcount]) is that mode; a list of several "
+    "runs as auto (with a warning unless it is the template's four). An unknown value warns, says so "
+    "in OCCUPIER.txt and runs as auto."
+)
+METAL_OXIDATION_STATE_HELP = (
+    "With OCCUPIER_candidates=dcount or dcount_all: the oxidation state of the metal in the starting structure "
+    "(e.g. +3), used instead of the one read from the SMILES. Empty reads it from the SMILES. With a "
+    "start geometry and no SMILES, setting it lets dcount run (the metal is taken from the geometry)."
+)
+OCCUPIER_INITIAL_BS_HELP = (
+    "Expert key, read only with OCCUPIER_candidates=dcount or dcount_all: whether the starting structure (initial "
+    "stage, no charge change) also gets ligand-radical and broken-symmetry candidates. auto (default, "
+    "nothing to set): only with redox-active ligand units on the metal (catecholate, iminosemiquinone, "
+    "phenylenediamide, dithiolene, formazanate, an N^N diimine such as bpy, phen, terpy, bipyrimidine, "
+    "pyridyl-imine, pyridyl-triazole or pyrazolylpyridine, porphyrin, phthalocyanine, corrole), one ligand "
+    "radical per unit (two chelating units in one molecule count twice, terpy or a porphyrin once) and "
+    "three in all, the ligand-to-ligand states with two or three units only; a complex without one (aqua, "
+    "ammine, halide, phosphine, CO, acac) gets its metal spins only. yes: one, two and three ligand "
+    "radicals for every complex. no: metal spins "
+    "only. The log and OCCUPIER.txt say in one line what auto chose and why."
+)
+_INITIAL_BS_WARNED: set = set()
+
+
+def _as_occupier_initial_bs(value: Any) -> str:
+    """auto, yes or no; an unknown value warns and runs as auto (a typo never stops a run)."""
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("", "auto"):
+        return "auto"
+    if text in ("yes", "true", "on", "1"):
+        return "yes"
+    if text in ("no", "false", "off", "0"):
+        return "no"
+    if text not in _INITIAL_BS_WARNED:
+        _INITIAL_BS_WARNED.add(text)
+        logger.warning("OCCUPIER_initial_bs=%s is not auto, yes or no; running as auto", value)
+    return "auto"
+
+
+#: The two d-count sub-modes (user decision 30.12.2026): dcount derives each
+#: oxidation and reduction from the preceding step's winner, dcount_all takes
+#: the full d-count list at every step.
+DCOUNT_CANDIDATES = ("dcount", "dcount_all")
+#: The four modes the template's choice list offers, in its order.
+TEMPLATE_CANDIDATE_CHOICES = ("auto", "custom", *DCOUNT_CANDIDATES)
+#: Where validation keeps an unknown OCCUPIER_candidates value that runs as
+#: auto, so OCCUPIER.txt can name it (review N4).
+UNKNOWN_CANDIDATES_KEY = "_occupier_candidates_unknown"
+
+
+def unknown_candidates_note(config) -> str:
+    """The OCCUPIER.txt line for an unknown OCCUPIER_candidates value that ran as auto, else ""."""
+    written = str((config or {}).get(UNKNOWN_CANDIDATES_KEY) or "").strip()
+    if not written:
+        return ""
+    return (f"Sequence source: OCCUPIER_candidates={written} is not auto, custom, dcount or dcount_all; "
+            f"ran as {resolve_occupier_candidates(config)} (see the log for a did-you-mean)")
+
+
+def _choice_list_options(text: str):
+    """The modes a bracket [a|b|...] names, or None when one is not a mode (or none is named)."""
+    options = [t.strip() for t in str(text).strip()[1:-1].lower().split("|") if t.strip()]
+    if options and all(o in {"auto", "custom", "manually", *DCOUNT_CANDIDATES} for o in options):
+        return options
+    return None
+
+
+def occupier_candidates_choice_list(value: Any) -> bool:
+    """Whether a written OCCUPIER_candidates is a choice list (two or more modes, or no mode), so not set.
+
+    The template's untouched [auto|custom|dcount|dcount_all] and any other
+    list of two or more modes are not a choice; a bracket with exactly one
+    mode is (review I2).  An empty value is not set either.
+    """
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return True
+    if not (text.startswith("[") and text.endswith("]")):
+        return False
+    options = _choice_list_options(text)
+    return options is None or len(options) != 1
+
+
+def _note_choice_list(value: Any) -> None:
+    """Warn once when a bracket is not the template's four modes (a narrowed list, or no mode in it)."""
+    text = str(value).strip()
+    options = _choice_list_options(text)
+    if options is not None and set(options) == set(TEMPLATE_CANDIDATE_CHOICES) and len(options) == 4:
+        return
+    if text.lower() in _CANDIDATES_WARNED:
+        return
+    _CANDIDATES_WARNED.add(text.lower())
+    what = "a list of several modes, not one" if options is not None else "not a list of the four modes"
+    logger.warning("OCCUPIER_candidates=%s is %s; running as the untouched choice list (auto, or what "
+                   "OCCUPIER_method says). Write one of auto, custom, dcount, dcount_all to choose.",
+                   value, what)
+
+
+def _occupier_candidates_token(value: Any) -> str:
+    """auto, custom, dcount or dcount_all for a written value, "" for anything else.
+
+    manually (the older name, as in OCCUPIER_method=manually) is custom, read
+    without a warning (user decision 30.12.2026: "manually" already names a
+    method=[classic|manually|OCCUPIER] value).
+
+    The template's untouched choice list ([auto|custom|dcount|dcount_all],
+    NEW_TEMPLATE since 30.12.2026) is auto, read without a warning; so is any
+    list of two or more modes (with a warning, :func:`_note_choice_list`).  A
+    bracket with exactly one mode is that mode ([dcount] is dcount: a user who
+    picks by deleting the other options, review I2).
+    """
+    text = str(value or "auto").strip().lower() or "auto"
+    if text.startswith("[") and text.endswith("]"):
+        options = _choice_list_options(text)
+        if options is None:
+            return ""
+        if len(options) >= 2:
+            return "auto"
+        text = options[0]
+    if text in {"custom", "manually"}:
+        return "custom"
+    if text in {"auto", *DCOUNT_CANDIDATES}:
+        return text
+    return ""
+
+
+def _as_occupier_candidates(value: Any) -> str:
+    """One of the four modes; an unknown value warns (with a did-you-mean) and runs as auto."""
+    token = _occupier_candidates_token(value)
+    if token:
+        return token
+    text = str(value).strip().lower()
+    near = text.replace("-", "_").replace(" ", "_")
+    if near in {"dcount_all", "dcountall", "dcount_full", "dcountfull", "dcount_every"}:
+        guess = ["dcount_all"]
+    elif near in {"manual", "own"}:
+        guess = ["custom"]
+    else:
+        guess = difflib.get_close_matches(near, ["auto", "custom", *DCOUNT_CANDIDATES], n=1, cutoff=0.6)
+    if text not in _CANDIDATES_WARNED:
+        _CANDIDATES_WARNED.add(text)
+        logger.warning("OCCUPIER_candidates=%s is not auto, custom, dcount or dcount_all%s; running as auto",
+                       value, f" (did you mean {guess[0]}?)" if guess else "")
+    return "auto"
+
+
+_CANDIDATES_WARNED: set = set()
+
+
+def _from_method(method: str) -> str:
+    """The mode the older OCCUPIER_method names: manually is custom, anything else auto."""
+    return "custom" if method == "manually" else "auto"
+
+
+def resolve_occupier_candidates(config) -> str:
+    """auto, custom, dcount or dcount_all: OCCUPIER_candidates, else the older OCCUPIER_method.
+
+    OCCUPIER_candidates replaced OCCUPIER_method (auto|manually; manually is custom) and adds
+    dcount.  A CONTROL with only the older key reads as before.  Where both
+    are set and disagree, the new key wins and the run says so (dcount and
+    auto agree: dcount builds on the auto workflow).
+    """
+    method_raw = str(config.get("OCCUPIER_method", "") or "").strip()
+    try:
+        method = _as_occupier_method(method_raw) if method_raw else ""
+    except ValueError:
+        method = ""
+    explicit = str(config.get("OCCUPIER_candidates", "") or "").strip()
+    if occupier_candidates_choice_list(explicit):   # empty, or a choice list (review I2): not set
+        if explicit:
+            _note_choice_list(explicit)
+        return _from_method(method)
+    resolved = _occupier_candidates_token(explicit)
+    if not resolved:
+        return _from_method(method)
+    implied = "manually" if resolved == "custom" else "auto"
+    if method and method != implied and (resolved, method_raw) not in _CANDIDATES_WARNED:
+        _CANDIDATES_WARNED.add((resolved, method_raw))
+        logger.warning(
+            "CONTROL sets OCCUPIER_candidates=%s and OCCUPIER_method=%s, which disagree. "
+            "Using OCCUPIER_candidates=%s; drop OCCUPIER_method to settle it.",
+            resolved, method_raw, resolved,
+        )
+    return resolved
+
+
+def _as_metal_oxidation_state(value: Any) -> str:
+    from delfin.occupier_dcount import parse_oxidation_state
+
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ""
+    try:
+        parse_oxidation_state(text)
+    except ValueError as exc:
+        raise ValueError(f"must be {exc}") from None
+    return text
+
 
 def _as_ap_method(value: Any) -> int | None:
     """Coerce APMethod tokens into ORCA-compatible integers."""
@@ -2826,7 +3068,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help="Memory per core in MB that each ORCA process gets.  Total memory is roughly PAL x maxcore, and the SLURM --mem line is derived from it.  Defaults follow the job type when empty: the manual table says 4500; Fukui-style CLI runs fall back to 3000, ESD input generation to 6000.  Keep below the node's per-core share so PAL x maxcore fits in the allocation.",
              allowed="positive integer, MB per core (e.g. 1000-6000; must satisfy PAL x maxcore <= node memory)"),
     FieldSpec("smiles_converter", _as_smiles_converter, default="",
-             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + " (ETKDG builds metal-free SMILES only and refuses a metal). AUTO builds with MANTA2 and Molassembler and lets WEDDELL pick (the measured pair; AUTO_THOROUGH adds rxembed for CN 7+ and hapto); BEST builds what the best-version resolver names (today MANTA2). Both run the selection and funnel (docs/CONSTRUCTOR_FUNNEL.md). Required for a SMILES run.",
+             help="How a SMILES input becomes 3D coordinates: QUICK (one embedding, fast), NORMAL (multi-seed embedding with force-field refinement), MANTA (isomer-conformer ensemble of a metal complex), or the external constructors " + ", ".join(SMILES_CONVERTER_MODES[3:]) + " (ETKDG builds metal-free SMILES only and refuses a metal). AUTO builds with MANTA2 and Molassembler and lets WEDDELL pick (the measured pair; AUTO_THOROUGH adds rxembed for CN 7+ and hapto; a metal-free SMILES builds ETKDG first, AUTO_ORGANIC_ROUTE); BEST builds what the best-version resolver names (today MANTA2). Both run the selection and funnel (docs/CONSTRUCTOR_FUNNEL.md). Required for a SMILES run.",
              allowed="one of: " + ", ".join(SMILES_CONVERTER_MODES + SMILES_CONVERTER_ROUTES) + " (empty = no SMILES input)"),
     FieldSpec("MECOBI_RELAX", _as_yes_no, default="yes",
              help="smiles_converter=MECOBI only: yes (default) delivers MeCoBi's end product as shipped, every structure relaxed with its own GFN2-xTB; no builds without that relaxation, for construction-only comparisons.",
@@ -2957,11 +3199,11 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("AUTO_THOROUGH", _as_yes_no, default="",
              help="smiles_converter=AUTO only: yes adds rxembed (when installed) for a metal with coordination number 7 or more or a hapto ligand. Measured CN7+ 20.0 -> 28.6 % first frame = crystal isomer on n = 54, at about 15x the build time; not validated on held-out data yet.",
              allowed="yes or no (empty = no)"),
-    FieldSpec("AUTO_ORGANIC_ROUTE", _as_yes_no, default="no",
-             help="smiles_converter=AUTO only: yes builds a metal-free SMILES's first frame with the ETKDG ensemble (RDKit ETKDGv3 + MMFF94s, seed-fixed, delfin/common/etkdg_builder.py) before the measured MANTA2 + Molassembler pair, which stays as the comparison arm; a metal builds exactly as before. The ensemble size is min(300, 10 + 20 * rotatable bonds); ETKDG_CONFORMERS overrides it.",
-             allowed="yes or no (empty = no)"),
+    FieldSpec("AUTO_ORGANIC_ROUTE", _as_yes_no_default_yes, default="yes",
+             help="smiles_converter=AUTO only, on by default: yes builds a metal-free SMILES's first frame with the ETKDG ensemble (RDKit ETKDGv3 + MMFF94s, seed-fixed, delfin/common/etkdg_builder.py) before the measured MANTA2 + Molassembler pair, which stays as the comparison arm; Molassembler is left out when the SMILES sets R/S or E/Z (it enumerates every stereoisomer instead of keeping the declared one). A metal builds exactly as before. no gives AUTO's route from before the switch, tool for tool; it is read from this CONTROL line only (the process environment does not reach it in a job), so the CONTROL line is the way to switch it off. The ensemble size is min(300, 10 + 20 * rotatable bonds); ETKDG_CONFORMERS overrides it.",
+             allowed="yes or no (empty = yes)"),
     FieldSpec("ETKDG_CONFORMERS", _as_etkdg_conformer_count, default="",
-              help="smiles_converter=ETKDG or AUTO_ORGANIC_ROUTE=yes only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
+              help="smiles_converter=ETKDG or AUTO_ORGANIC_ROUTE=yes (the default) only: embeds this many ETKDG conformers instead of the size rule min(300, 10 + 20 * rotatable bonds), at most 2000. The built ensemble is stereo-checked, ordered by MMFF94s energy and pruned by heavy-atom RMSD before anything is ranked.",
               allowed="integer 1 to 2000 (empty = the size rule)"),
     FieldSpec("SELECTION", _as_selection, default="",
              help="WEDDELL judges every built frame, puts them in WEDDELL's order, drops frames with a hard finding (never all of them) and keeps the frames SELECTION_SCOPE asks for; that is the ensemble MANTA_SCREEN sees. Every decision is written to SELECT/selection_report.json. NONE (or empty) keeps the old path. AUTO and BEST select with WEDDELL unless this says NONE.",
@@ -3059,7 +3301,16 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("initial_guess", _as_initial_guess, default="PModel",
              help="SCF initial guess, e.g. PModel (default), Hcore, or a reader."),
     FieldSpec("relativity", _as_relativity, default="none",
-             help="Relativistic method for heavy elements: ZORA, X2C, DKH (DKH2), or none. Switches the basis to the _rel variants; with none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead."),
+             help="Scalar-relativistic Hamiltonian for a 4d/5d/4f/5f metal: ZORA, IORA, DKH (= DKH2), DKH1, X2C, DLU-X2C, or none. Switches the basis to the _rel variants; under DKH and X2C a *_rel basis left at the template follows the Hamiltonian (relativity_basis). With none a 4d/5d/4f metal gets the def2 bases with the def2-ECP and def2/J instead. X2C is ORCA's recommended Hamiltonian; IORA uses the ZORA bases (ORCA has no IORA-contracted sets)."),
+    FieldSpec("relativity_basis", _as_relativity_basis, default="auto",
+             help="auto: under DKH/DKH1/DKH2 and X2C/DLU-X2C, a main_basisset_rel, metal_basisset_rel or aux_jk_rel left at the template value (ZORA-def2-SVP, SARC-ZORA-TZVP, SARC/J) follows the Hamiltonian (DKH-def2-SVP, SARC-DKH-TZVP, SARC/J; x2c-SVPall, x2c-TZVPall, x2c/J). as_given: write the *_rel keys exactly as they are. ZORA and IORA are not affected.",
+             allowed="auto (default) or as_given"),
+    FieldSpec("relativity_one_center", _as_relativity_one_center, default="",
+             help="One-centre approximation of the relativistic Hamiltonian: on writes Rel1C, off writes RelFull, empty leaves ORCA's choice (one-centre for ZORA/IORA/DKH gradients and Hessians, the full treatment for single points). on is refused with X2C/DLU-X2C (ORCA 6.1.1 stops).",
+             allowed="on, off, or empty"),
+    FieldSpec("soc_operator", _as_soc_operator, default="",
+             help="Spin-orbit operator of the ESD ISC and phosphorescence jobs: RI-SOMF(1X), SOMF(1X), RI-SOMF, SOMF, RI-SOMF(4X), SOMF(4X), RI-SOMF(4XS), SOMF(4XS), VEFF-SOC, VEFF(-2X)-SOC or ZEFF-SOC. Empty: ORCA's default, RI-SOMF(1X). Spin-orbit jobs need an all-electron basis on every atom: with an ECP atom the run is refused.",
+             allowed="an ORCA spin-orbit operator keyword, or empty"),
     FieldSpec("geom_opt", _as_geom_opt, default="OPT",
              help="ORCA geometry-optimisation keyword, e.g. OPT, OPTTS, LOPT; extra ORCA flags may follow."),
     FieldSpec("geom_opt_OCCUPIER", _as_geom_opt, default="OPT",
@@ -3101,7 +3352,16 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("deltaSCF_SOSCFHESSUP", _as_soscfhessup, default="LSR1",
              help="Hessian update for the SOSCF optimiser in deltaSCF excited-state jobs: LSR1 (default), LBFGS, LPOWELL, or LBOFILL."),
     FieldSpec("OCCUPIER_method", _as_occupier_method, default="auto",
-             help="How OCCUPIER builds its candidate configurations: auto (generate from the previous winner per redox step) or manually (you provide the structures)."),
+             help="Older name of OCCUPIER_candidates, still read: auto, or manually (OCCUPIER_candidates=custom: the CONTROL ladder for every step). OCCUPIER_candidates wins where both are set."),
+    FieldSpec("OCCUPIER_candidates", _as_occupier_candidates, default="auto",
+             help=OCCUPIER_CANDIDATES_HELP,
+             allowed="one of: auto, custom, dcount, dcount_all (empty or a choice list of several modes = auto, or what OCCUPIER_method says; a bracket with one mode = that mode; manually = custom)"),
+    FieldSpec("metal_oxidation_state", _as_metal_oxidation_state, default="",
+             help=METAL_OXIDATION_STATE_HELP,
+             allowed="oxidation state of the metal in the starting structure, e.g. +3, 3 or III (empty = read from the SMILES)"),
+    FieldSpec("OCCUPIER_initial_bs", _as_occupier_initial_bs, default="auto",
+             help=OCCUPIER_INITIAL_BS_HELP,
+             allowed="one of: auto, yes, no (empty = auto; anything else warns and runs as auto)"),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
              help="MANUALLY mode: multiplicity of the neutral state. Empty lets the spin from the input structure stand. Also the ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),
@@ -3423,7 +3683,7 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
     knowingly or carry defaults, and warning about them would be noise
     (QS ruling, CT1 wave 24).
 
-    The four findings, each traced to where its contradiction bites:
+    The five findings, each traced to where its contradiction bites:
 
     1. ``solvent`` without ``implicit_solvation_model`` -- the solvation
        keyword builder returns "" with no word (delfin/common/solvation.py:31-32)
@@ -3441,6 +3701,9 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
        those keys are read by the OCCUPIER workflow only, so with
        method=classic/manually they are inert in a way the writer probably
        did not intend.
+    5. ``OCCUPIER_initial_bs`` set to yes or no without
+       OCCUPIER_candidates=dcount -- only the d-count candidates read it
+       (delfin/occupier_dcount_source.py, initial_ligand_radicals).
     """
     notes: list[str] = []
 
@@ -3554,6 +3817,14 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
             f"determine multiplicity\" (delfin/co2/chain_setup.py:371-375, "
             f"delfin/occupier_auto.py:135, delfin/workflows/pipeline.py:327-331). "
             f"Set method=OCCUPIER to feed the CO2 setup."
+        )
+
+    # 5. OCCUPIER_initial_bs only shapes the d-count candidates.
+    initial_bs = str(config.get("OCCUPIER_initial_bs", "") or "").strip().lower()
+    if initial_bs in ("yes", "no") and resolve_occupier_candidates(config) not in DCOUNT_CANDIDATES:
+        notes.append(
+            f"OCCUPIER_initial_bs={initial_bs} is read only with OCCUPIER_candidates=dcount or dcount_all; "
+            f"ignored here (OCCUPIER_candidates={resolve_occupier_candidates(config)})."
         )
 
     return notes
@@ -4136,6 +4407,33 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
             fills["OCCUPIER_compare"] = derived
             validated["_alias_fills"] = fills
 
+    # OCCUPIER_candidates replaced OCCUPIER_method.  Without the new key the
+    # older one decides, as before, and OCCUPIER_candidates mirrors it; with
+    # it, OCCUPIER_method follows (dcount builds on the auto workflow), so
+    # every reader of OCCUPIER_method sees the same choice.
+    # The derived key is an alias fill: the template defaults merged in by
+    # read_control_file / OCCUPIER_parser must not put "auto" back over it.
+    candidates = resolve_occupier_candidates(config)
+    derived: dict[str, Any] = {}
+    written = config.get("OCCUPIER_candidates")
+    if not occupier_candidates_choice_list(written) and not _occupier_candidates_token(written):
+        # an unknown value runs as auto; OCCUPIER.txt says so as well as the log (review N4)
+        validated[UNKNOWN_CANDIDATES_KEY] = str(written).strip()
+    if not occupier_candidates_choice_list(written):
+        validated["OCCUPIER_candidates"] = candidates
+        method = "manually" if candidates == "custom" else "auto"
+        validated["OCCUPIER_method"] = method
+        if _unset_control_value(config.get("OCCUPIER_method")) and method != "auto":
+            derived["OCCUPIER_method"] = method
+    else:
+        validated["OCCUPIER_candidates"] = candidates
+        if candidates != "auto":
+            derived["OCCUPIER_candidates"] = candidates
+    if derived:
+        fills = dict(validated.get("_alias_fills") or {})
+        fills.update(derived)
+        validated["_alias_fills"] = fills
+
     errors.extend(_global_opt_method_errors(validated))
     _method = _valid_global_opt_mlip(validated)
     if _method and not _global_opt_method_errors(validated):
@@ -4165,6 +4463,14 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
         logger.warning("CONTROL validation: %s", note)
 
     errors.extend(_aux_ri_findings(validated)[0])
+    # How the relativity keys combine (relativity_table.control_findings);
+    # what depends on the elements is checked at the run's start.
+    rel_errors, rel_warnings = relativity_table.control_findings(validated)
+    errors.extend(rel_errors)
+    for note in rel_warnings:
+        if note not in _LOGGED_NOTES:
+            _LOGGED_NOTES.add(note)
+            logger.warning("CONTROL validation: %s", note)
     # Values the checks above do not refuse but a reader or ORCA would not
     # take as meant: warnings, each one once per process.
     # The ESD list checks show on the Submit tab under ESD (config.get_esd_hints);

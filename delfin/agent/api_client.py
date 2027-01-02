@@ -49,6 +49,7 @@ from . import bypass_scope as _bypass_scope
 # same object. The code below reads them as _shell_sandbox.<name>: one
 # place of lookup, so a patch of that module reaches every caller.
 from . import shell_sandbox as _shell_sandbox
+from ..common.paths import is_within, is_within_or_unknown
 from .shell_sandbox import (  # noqa: F401
     _bwrap_functional,
     _landlock_functional,
@@ -2672,11 +2673,9 @@ def _canonical_patch_arguments(arguments: Any, perms: Any) -> Optional[str]:
 
     def _read(rel: str) -> Optional[str]:
         root = Path(ws).resolve()
-        path = (root / rel).resolve()
-        try:
-            path.relative_to(root)
-        except ValueError:
+        if not is_within(root / rel, root):
             raise ValueError(f"{rel} is outside the workspace")
+        path = (root / rel).resolve()
         if _is_secret_path(perms, path):
             raise ValueError(f"{rel} matches a secret deny-glob")
         if not path.exists():
@@ -2944,13 +2943,15 @@ def _bash_symlink_escapes(cmd: str, workspace: Path) -> list[str]:
                     if not (joined.exists() or joined.parent.exists()):
                         continue
                     resolved = joined.resolve()
-                except (OSError, RuntimeError):
+                except RuntimeError:      # a loop up to 3.12
+                    resolved = joined
+                except OSError:
                     continue
                 if str(resolved).startswith(_SYSTEM_PATH_PREFIXES):
                     continue
                 if _is_safe_device(resolved) or _is_safe_device(token):
                     continue
-                if resolved == ws or str(resolved).startswith(str(ws) + "/"):
+                if is_within(joined, ws):   # unplaceable: reported
                     continue
                 out.append(f"{token} -> {resolved}")
                 break
@@ -5783,7 +5784,7 @@ def _own_scratch_target(perms: Any, target: str, cwd: Path, journal: dict,
             return False
         parent = Path(os.path.realpath(str(lexical.parent)))
         full = parent / lexical.name
-        if full == ws or not full.is_relative_to(ws) or os.path.islink(str(full)):
+        if not is_within(full, ws, include_root=False) or os.path.islink(str(full)):
             return False
         if not os.path.lexists(str(full)):
             return str(full) in made_here
@@ -7847,19 +7848,9 @@ def _workspace_is_locked(workspace) -> bool:
     """True when *workspace* is (or lies inside) a folder that is locked."""
     if workspace is None:
         return False
-    try:
-        resolved = Path(workspace).expanduser().resolve()
-    except OSError:
-        return False
-    for root in _locked_workspace_roots():
-        if resolved == root:
-            return True
-        try:
-            resolved.relative_to(root)
-            return True
-        except ValueError:
-            continue
-    return False
+    asked = Path(workspace).expanduser()   # refusing: unplaceable is locked
+    return any(is_within_or_unknown(asked, root)
+               for root in _locked_workspace_roots())
 
 
 def _hook_workspace(perms) -> "Path | None":
@@ -10068,10 +10059,10 @@ def _is_forbidden_workspace_root(path: Path | str | None) -> bool:
     if str(p) in _FORBIDDEN_WORKSPACE_DIRS:
         return True
     try:
-        home = Path.home().resolve()
+        home = Path.home()
     except Exception:
         return False
-    return p == home or p in home.parents
+    return is_within_or_unknown(home, Path(path).expanduser())
 
 
 # Directories a single approved READ never widens into. Reading
@@ -10410,6 +10401,10 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # it decides which variables a child process sees and what a tool
     # result may carry, and was guarded here while it lived above.
     "delfin/agent/scrub.py",
+    # The secret detection the land gate and the scrub use.
+    "delfin/agent/output_guard.py",
+    "delfin/agent/secret_shapes.py",
+    "delfin/agent/secret_fold.py",
     # What the second opinion does without a verdict (moved 2026-12-12).
     "delfin/agent/watcher_floor.py",
     # The cage a shell command runs in (moved 2026-12-14).
@@ -14907,7 +14902,7 @@ def _scoped_test_dir(edited_paths: list, workspace) -> Optional[Path]:
             return None
         import os as _os
         common = Path(_os.path.commonpath([str(d) for d in dirs]))
-        if common != ws and ws not in common.parents:
+        if not is_within(common, ws):
             return None                       # edited outside the workspace
         cur = common
         inner: Optional[Path] = None
@@ -14920,7 +14915,7 @@ def _scoped_test_dir(edited_paths: list, workspace) -> Optional[Path]:
                     inner = inner or cur
                 else:
                     return cur
-            if cur == ws or ws not in cur.parents:
+            if not is_within(cur, ws, include_root=False):
                 return inner
             cur = cur.parent
     except Exception:
@@ -16038,10 +16033,10 @@ def bind_agent_workspace(
         return None
     try:
         resolved = Path(str(path)).expanduser().resolve()
-        home = Path.home().resolve()
+        home = Path.home()
     except (OSError, RuntimeError, ValueError):
         return None
-    if (resolved == home or resolved in home.parents
+    if (is_within_or_unknown(home, Path(str(path)).expanduser())
             or resolved == Path(resolved.anchor) or not resolved.is_dir()):
         return None
     try:
@@ -21043,7 +21038,7 @@ class _DocToolExecutor:
                     real = fp.resolve(strict=True)
                 except (OSError, RuntimeError):
                     continue
-                if real != scan_root and scan_root not in real.parents:
+                if not is_within(real, scan_root):
                     links_outside += 1
                     continue
                 if perms is not None and _is_secret_path(perms, real):
@@ -21247,9 +21242,8 @@ class _DocToolExecutor:
             given = Path(rel_path).expanduser()
             if not given.is_absolute():
                 return False
-            ws = Path(workspace).resolve()
-            given = given.resolve(strict=False)
-            return given != ws and given in ws.parents
+            # A hint, not a gate: an unplaceable path names no ancestor.
+            return is_within(workspace, given, include_root=False)
         except (OSError, ValueError, RuntimeError):
             return False
 
@@ -25021,8 +25015,7 @@ class _DocToolExecutor:
                                              "multi_edit"):
                 return ""
             target = Path(resolved).resolve()
-            ws = Path(perms.workspace).resolve()
-            if not target.is_relative_to(ws):
+            if not is_within(resolved, perms.workspace):
                 return ""
             old: Optional[str]
             if target.exists():
@@ -30966,12 +30959,9 @@ def _in_runtime_masked_dir(path) -> bool:
     closed."""
     try:
         from delfin.agent.sandbox import runtime_masked_dirs
-        real = Path(path).expanduser().resolve()
-        for d in runtime_masked_dirs():
-            base = Path(d)
-            if real == base or base in real.parents:
-                return True
-        return False
+        asked = Path(path).expanduser()
+        return any(is_within_or_unknown(asked, d)
+                   for d in runtime_masked_dirs() if d)
     except Exception:
         return True
 
@@ -32083,17 +32073,9 @@ def _caged_readonly_paths(perms) -> list[str]:
         roots = [Path(getattr(perms, "workspace", "."))]
     for g in _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", ".")):
         _add(g)
-    rels: set[str] = set()
-    for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
-        g = str(g)
-        while g.startswith("**/"):
-            g = g[3:]
-        if g.endswith("/**"):
-            g = g[:-3]
-        if g and not any(ch in g for ch in "*?["):
-            rels.add(g)
+    rels = _bypass_cage.protected_literals(perms)
     for r in roots:
-        for rel in sorted(rels):
+        for rel in rels:
             _add(r / rel)
     # The memory and lesson stores in the home directory
     # (_is_memory_store_path), which a granted ~/.delfin would otherwise
@@ -32185,15 +32167,15 @@ def _bypass_layer_refusal(perms, kind: str) -> list[str]:
     return _shell_sandbox._refusal_argv(why) if why else []
 
 
-def _unasked_readonly(perms, roots, caged_unasked: bool) -> "list[str] | str":
+def _unasked_readonly(perms, roots, caged_unasked: bool, cmd="", cwd="."):
     """What a command nobody saw gets read-only: the caged admission's whole
-    list, bypass's workspace configuration, else nothing. A list that
-    cannot be built answers the refusal reason (one event recorded)."""
+    list, bypass's protected paths (bypass_cage.unasked_hold), else nothing.
+    A str refuses: a list not built (one event), a git *cmd* (held_git)."""
     try:
         if caged_unasked:
             return _caged_readonly_paths(perms)
         if _bypass_cage.applies(perms):
-            return _bypass_cage.readonly_configs(perms, roots)
+            return _bypass_cage.unasked_hold(perms, roots, cmd, cwd)
         return []
     except _bypass_cage.CageIncomplete as exc:
         return _bypass_cage.refusal(exc)
@@ -32429,7 +32411,7 @@ def _bash_isolation_argv(
     # by renaming a parent. bwrap binds from the host view and recursively,
     # so a later bind of an ancestor would hide an earlier one beneath it:
     # the writable binds go shallow first.
-    _caged_ro = _unasked_readonly(perms, roots, caged_unasked)
+    _caged_ro = _unasked_readonly(perms, roots, caged_unasked, cmd, run_cwd)
     if isinstance(_caged_ro, str):
         return _shell_sandbox._refusal_argv(_caged_ro)
     _rooms: list[str] = []

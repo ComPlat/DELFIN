@@ -273,10 +273,22 @@ def read_mlip_opt(work_dir: Path | str, *, base_name: str = "extopt") -> dict:
         except OSError:
             out_text = ""
 
-    terminated = "ORCA TERMINATED NORMALLY" in out_text
-    geom_converged = "THE OPTIMIZATION HAS CONVERGED" in out_text
-    # The frequency block ORCA prints after a (Num)Freq run.
-    frequencies = "VIBRATIONAL FREQUENCIES" in out_text
+    # Convergence and termination through the shared reader (delfin.orca_read):
+    # last-occurrence, bounded-tail, case-folded verdicts -- a stale banner
+    # earlier in the output (a restarted run, a quoted line) no longer reads as
+    # the verdict (manual 6.1.1, 4.1.12).  The energy read below stays on
+    # ``read`` for the same reason.
+    terminated = bool(read(work_dir, base_name,
+                           Quantity.TERMINATED_NORMALLY).value)
+    geom_converged = read(work_dir, base_name,
+                          Quantity.GEOMETRY_CONVERGED).value
+    # The frequency block ORCA prints after a (Num)Freq run.  No shared-reader
+    # Quantity answers "did the .out print a VIBRATIONAL FREQUENCIES block"
+    # (see scratch/PR.md NEEDS delfin/orca_read.py), so this stays a marker
+    # check on the bounded tail, not the whole file.
+    from delfin.orca_read import _tail_text
+
+    frequencies = "VIBRATIONAL FREQUENCIES" in _tail_text(out_path)
 
     energy_Eh: Optional[float] = None
     energy_unit = "Eh"

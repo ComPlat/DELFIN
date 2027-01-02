@@ -414,15 +414,11 @@ def connect(rec: dict, *, port: int, open_browser: bool | None = None,
     _say("  Ctrl+C closes only this tunnel -- the dashboard keeps running.")
     _say("  Back in later:  delfin-voila --attach     All of them:  delfin-voila --list")
     _say("  End it:         delfin-voila --stop")
-    if open_browser and token:
-        opener = os.environ.get("BROWSER")
-        if opener:
-            try:
-                subprocess.Popen([opener, f"{url}?token={token}"],
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
+    if open_browser and token and os.environ.get("BROWSER"):
+        # Never as an argument: /proc/<pid>/cmdline is readable by every user.
+        from delfin import browser_open
+        browser_open.open_url(f"{url}?token={token}",
+                              state_dir() / f"{cur['job']}.open.html")
     try:
         return int(tunnel.wait() or 0)
     except KeyboardInterrupt:
