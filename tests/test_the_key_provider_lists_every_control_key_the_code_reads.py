@@ -41,6 +41,7 @@ INTERNAL_KEYS = {
     "_preset_fills": "workflow preset bookkeeping",
     "_keep_built_structure": "workflow stage bookkeeping",
     "_global_opt_stage_kept": "workflow stage bookkeeping",
+    "_electron_count_source": "run-start bookkeeping: where the electron count came from",
     "_guppy_goat_completed": "workflow stage bookkeeping",
     "_multiplicity_display": "CLI display helper, not a CONTROL key",
     "_multiplicity_guess": "CLI display helper, not a CONTROL key",

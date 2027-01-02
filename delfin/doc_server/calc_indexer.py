@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from delfin.common.paths import is_within
+
 
 # ---------------------------------------------------------------------------
 # Per-calc extraction
@@ -355,7 +357,7 @@ def _metals_in(folder: Path | None, kv: dict) -> list[str] | None:
     if folder is not None:
         geom = folder / (kv.get("input_file") or "input.txt")
         try:
-            if geom.is_file() and geom.resolve().is_relative_to(folder.resolve()):
+            if geom.is_file() and is_within(geom, folder):
                 if geom.stat().st_size > _GEOMETRY_MAX_BYTES:
                     return None
                 lines = [ln.strip() for ln in geom.read_text(
@@ -435,6 +437,15 @@ def _extract_from_control_txt(text: str, folder: Path | None = None) -> dict[str
     rec["functional"] = kv.get("functional", "")
     rec["dispersion"] = _clean_dispersion(kv.get("disp_corr")) or ""
     rec["multiplicity"] = kv.get("multiplicity_0", "")
+    if kv.get("method", "").strip().lower() == "classic" and folder is not None:
+        # classic's DFT steps run at M=1/2 by electron parity (user decision
+        # 28.12.2026), whatever multiplicity_0 says: a run that wrote its
+        # initial.inp is filed under the multiplicity that ran.
+        from delfin.reporting.delfin_collector import parse_charge_multiplicity
+
+        ran = parse_charge_multiplicity(Path(folder) / "initial.inp", job_number=1)
+        if ran is not None:
+            rec["multiplicity"] = str(ran["multiplicity"])
     metals = _metals_in(folder, kv)
     main, metal, relativity = "", "", ""
     if metals is not None and ("main_basisset" in kv or "main_basisset_rel" in kv):

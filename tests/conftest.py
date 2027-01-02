@@ -897,6 +897,19 @@ _SHARED_LEDGERS = (
 
 
 @pytest.fixture(autouse=True)
+def _each_test_starts_outside_a_recalc(monkeypatch):
+    """spin_parity's record of a recalc run (mark_this_run_a_recalc) is a
+    process-wide flag that cli.main sets; a test that runs a recalc in-process
+    would otherwise leave every later test reading CONTROLs as a recalc."""
+    try:
+        from delfin.common import spin_parity as _sp
+        monkeypatch.setattr(_sp, "_RUN_IS_A_RECALC", [False])
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _each_test_starts_its_own_network_mode(monkeypatch):
     """``egress_proxy.network_mode`` keeps the first answer of a process
     as its ceiling (a session cannot loosen it). In the suite one process

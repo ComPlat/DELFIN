@@ -7,7 +7,7 @@ import math
 import functools
 import logging
 import re
-from typing import Any, Callable, Iterable, Mapping, MutableMapping
+from typing import Any, Callable, Iterable, Mapping, MutableMapping, Optional
 
 from delfin.common import relativity_table
 from delfin.common.control_advisory_keys import ADVISORY_KEYS as _ADVISORY_KEYS
@@ -2587,7 +2587,7 @@ def _as_ap_method(value: Any) -> int | None:
     try:
         parsed = int(candidate)
     except Exception as exc:  # noqa: BLE001
-        raise ValueError("must be an integer (e.g. 1-4) or 'none'") from exc
+        raise ValueError("must be 1, 2, 3, or none") from exc
 
     if parsed <= 0:
         return None
@@ -3053,6 +3053,22 @@ def _is_placeholder_literal(value: Any, literal: str) -> bool:
     return str(value or "").strip() == literal
 
 
+#: What every multiplicity_oxN / multiplicity_redN help says about who reads it.
+_REDOX_MULTIPLICITY_HELP = (
+    "Ignored with method=OCCUPIER: OCCUPIER picks multiplicity and broken symmetry "
+    "per charge itself from its sequence. (It falls back to this key only when the "
+    "OCCUPIER.txt of the state is missing; IMAG reads BrokenSym_* with any method.) "
+    "Needed only for method=manually, where you set it yourself: an empty slot of a "
+    "switched-on step is refused (the message suggests the parent's neighbours "
+    "M-1 / M+1), never filled; a recalc of a folder that already ran only warns. "
+    "A set value that does not fit the "
+    "electron count of this charge is refused with the allowed neighbours M-1 / M+1 "
+    "when the run uses it (method=manually with this step switched on), otherwise "
+    "it is a warning; DELFIN never changes it. Counted on a SMILES that names a metal "
+    "(RDKit's hydrogens) a misfit is a warning too, and the run checks on the built "
+    "structure.")
+
+
 CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("NAME", _as_str, default="",
              help="Project name, used in file names and reports. Optional."),
@@ -3061,7 +3077,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("charge", _as_charge, required=True,
              help="System charge, required: an integer like -2, 0, or +3. In OCCUPIER workflows it is the redox state the walk starts from."),
     FieldSpec("multiplicity_global_opt", _as_int, allow_none=True,
-             help="Override the multiplicity used for the pre-optimisation / global-optimisation stage."),
+             help="Override the multiplicity used for the pre-optimisation / global-optimisation stage; every method starts its geometry from it (the structure build from a SMILES, xTB pre-optimisation, GOAT, CREST, solvator). method=classic computes its DFT states with the lowest parity spin (1 or 2) whatever is set here, and says so; for another spin state use OCCUPIER or manually. A set value must fit the electron count at charge (odd multiplicity for an even count): otherwise validation refuses it with the allowed neighbours M-1 / M+1 and never changes it."),
     FieldSpec("PAL", _as_pal, default=6,
              help="Total CPU cores for ORCA across the whole run. One pool hands them out: a job that can use more gets more when nothing else is waiting. pal_jobs caps how many jobs run at once."),
     FieldSpec("maxcore", _as_optional_positive_int, default=4500,
@@ -3363,44 +3379,44 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
              help=OCCUPIER_INITIAL_BS_HELP,
              allowed="one of: auto, yes, no (empty = auto; anything else warns and runs as auto)"),
     FieldSpec("multiplicity_0", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the neutral state. Empty lets the spin from the input structure stand. Also the ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
+             help="MANUALLY mode: multiplicity of the state at charge (the CONTROL's own charge). Empty lets the starting multiplicity stand (multiplicity_global_opt, else the parity of the electron count). With method=OCCUPIER the initial OCCUPIER run picks multiplicity and broken symmetry of this state itself from its sequence and reads multiplicity_0 only for the reorganisation-energy single point (as a fallback when OCCUPIER has no result) or when OCCUPIER.txt is missing; method=classic computes its DFT states with the lowest parity spin (1 or 2) and reads it only for the ESD S0 IP/EA job. With any method, the structure build from a SMILES reads it when multiplicity_global_opt is empty (the constructor funnel does; QUICK, NORMAL and legacy MANTA do not, but the check treats every SMILES build alike on purpose: it does not follow the converter routing, and a value of the wrong parity is wrong for the state whoever reads it). With co2_coordination=on and a method other than OCCUPIER the CO2 module always reads the key of co2_species_delta. A set value must fit the electron count (odd multiplicity for an even count): otherwise validation names the allowed neighbours M-1 / M+1 and never changes the value. The ox/red families below follow the same naming (multiplicity_ox1 .. ox3, multiplicity_red1 .. red3).",
              allowed="integer 1, 2, 3, ... (1 = singlet, 2 = doublet, ...)"),
     FieldSpec("BrokenSym_0", _as_str, default="",
              help="MANUALLY mode: broken-symmetry orbital pairing for the neutral state, e.g. 1,1 means occupy alpha orbital 1 and beta orbital 1 in exchange. Empty = plain multiplicity calculation without BS.",
              allowed="comma-separated orbital indices like 1,1 or 2,1 (empty = no BS)"),
     FieldSpec("multiplicity_ox1", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the +1 redox state; further oxidation steps follow as multiplicity_ox2, multiplicity_ox3.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the +1 redox state (charge + 1); further oxidation steps follow as multiplicity_ox2, multiplicity_ox3. " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (method=manually refuses it empty for a switched-on step)"),
     FieldSpec("BrokenSym_ox1", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the +1 state, same format as BrokenSym_0; further steps ox2, ox3.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_ox2", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the +2 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the +2 redox state (charge + 2). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (method=manually refuses it empty for a switched-on step)"),
     FieldSpec("BrokenSym_ox2", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the +2 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_ox3", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the +3 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the +3 redox state (charge + 3). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (method=manually refuses it empty for a switched-on step)"),
     FieldSpec("BrokenSym_ox3", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the +3 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_red1", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the -1 redox state; further reduction steps as multiplicity_red2, multiplicity_red3.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the -1 redox state (charge - 1); further reduction steps as multiplicity_red2, multiplicity_red3. " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (method=manually refuses it empty for a switched-on step)"),
     FieldSpec("BrokenSym_red1", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the -1 state, same format as BrokenSym_0; further steps red2, red3.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_red2", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the -2 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the -2 redox state (charge - 2). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (method=manually refuses it empty for a switched-on step)"),
     FieldSpec("BrokenSym_red2", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the -2 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
     FieldSpec("multiplicity_red3", _as_int, default=None, allow_none=True,
-             help="MANUALLY mode: multiplicity of the -3 redox state.",
-             allowed="integer (empty = derive)"),
+             help="Multiplicity of the -3 redox state (charge - 3). " + _REDOX_MULTIPLICITY_HELP,
+             allowed="integer of the parity the state's electron count allows (method=manually refuses it empty for a switched-on step)"),
     FieldSpec("BrokenSym_red3", _as_str, default="",
              help="MANUALLY mode: broken-symmetry pairing of the -3 state.",
              allowed="comma-separated orbital indices (empty = no BS)"),
@@ -3445,7 +3461,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("OWN_TREE_PURE_WINDOW", _as_int, default=None, allow_none=True,
              help="OCCUPIER auto mode: width of the pure-spin-state window around the previous winner's m value when generating candidates."),
     FieldSpec("approximate_spin_projection_APMethod", _as_ap_method, default=2,
-             help="Spin-projection method for the broken-symmetry (BS) energies (ORCA APMethod): e.g. 1 (Noodleman) or 2 (Yamaguchi/Ruiz-style)."),
+             help="Spin-projection method for the broken-symmetry (BS) energies (ORCA APMethod): 1 (Noodleman), 2 (Ruiz), 3 (Yamaguchi), or none (no projection)."),
     FieldSpec("co2_coordination", _as_on_off, default="off",
              help="Turn on the CO2 coordination workflow: candidates for how CO2 coordinates to the substrate are built and ranked across the redox states."),
     FieldSpec("co2_species_delta", _as_int, default=0,
@@ -3805,18 +3821,24 @@ def cross_key_consistency_notes(config: Mapping[str, Any]) -> list[str]:
     # <species>_OCCUPIER/OCCUPIER.txt from delfin/co2/chain_setup.py:83-92,
     # job_dir/<species>.xyz copied inside run_occuper_phase only,
     # delfin/workflows/pipeline.py:327-331). A classic or manually run
-    # spends its whole DFT chain and then the CO2 setup aborts with
-    # "Could not determine multiplicity for species ..." because all three
-    # sources are empty (delfin/co2/chain_setup.py:371-375).
+    # writes neither, so the CO2 setup falls through to the CONTROL keys of
+    # co2_species_delta (multiplicity_0, or multiplicity_oxN / _redN, with
+    # its BrokenSym_*; delfin/co2/chain_setup.py:358-369). Only when that
+    # multiplicity is empty does it abort with "Could not determine
+    # multiplicity for species ..." (delfin/co2/chain_setup.py:371-375),
+    # after the whole DFT chain. A set value is used as written (the parity
+    # check refuses one that cannot fit, spin_parity.redox_keys_the_run_reads).
     co2 = str(config.get("co2_coordination", "") or "").strip().lower()
     if method and method != "occupier" and co2 == "on":
         notes.append(
-            f"co2_coordination=on but method={method}: the CO2 setup reads its "
-            f"spin and geometry artifacts from the OCCUPIER phase only, so this "
-            f"run reaches the CO2 step without them and aborts with \"Could not "
-            f"determine multiplicity\" (delfin/co2/chain_setup.py:371-375, "
-            f"delfin/occupier_auto.py:135, delfin/workflows/pipeline.py:327-331). "
-            f"Set method=OCCUPIER to feed the CO2 setup."
+            f"co2_coordination=on but method={method}: without the OCCUPIER phase "
+            f"the CO2 setup finds no spin artifacts and takes the multiplicity and "
+            f"BrokenSym of co2_species_delta from CONTROL.txt (multiplicity_0, or "
+            f"multiplicity_oxN / multiplicity_redN). If that multiplicity is empty it "
+            f"aborts with \"Could not determine multiplicity\" after the DFT chain "
+            f"(delfin/co2/chain_setup.py:358-375, delfin/occupier_auto.py:135, "
+            f"delfin/workflows/pipeline.py:327-331). Set it, or use method=OCCUPIER "
+            f"to feed the CO2 setup."
         )
 
     # 5. OCCUPIER_initial_bs only shapes the d-count candidates.
@@ -3969,18 +3991,12 @@ def _aux_ri_findings(config: Mapping[str, Any]) -> tuple[list[str], list[str]]:
 def brokensym_ladder_multiplicity(na: int, nb: int) -> int:
     """The multiplicity DELFIN's ladder pairs with ``BrokenSym NA,NB``: m = NA - NB + 1.
 
-    ORCA 7.0 manual 5.28: NA spin-up electrons on site A, NB spin-down
-    electrons on site B, M_S = (NA - NB)/2 for the broken-symmetry state. The
-    OCCUPIER template ladder (delfin/define.py, even_seq/odd_seq) writes the
-    multiplicity of that M_S next to the pair (m=1 with 1,1; m=3 with 3,1).
-    Which multiplicity belongs in the ORCA xyz line together with BrokenSym is
-    not settled: the manual's 5.28 example writes the high-spin one
-    (``BrokenSym 1,1`` with ``* xyz 0 3``), its 5.1.10 examples the
-    broken-symmetry one (``brokensym 3,3`` with ``* xyz 0 1``). Every check of a
-    multiplicity against a BrokenSym pair reads it from here, so a change of
-    convention is this one line.
+    The convention lives in delfin.common.spin_parity.brokensym_ladder_multiplicity,
+    next to the three rules every BrokenSym check asks (broken_symmetry_misfits).
     """
-    return na - nb + 1
+    from delfin.common import spin_parity
+
+    return spin_parity.brokensym_ladder_multiplicity(na, nb)
 
 
 def brokensym_pair_problems(m: Any, bs: Any, parity: str | None = None) -> list[str]:
@@ -3988,37 +4004,23 @@ def brokensym_pair_problems(m: Any, bs: Any, parity: str | None = None) -> list[
 
     ``parity`` ("even"/"odd", the electron count) adds the check that NA+NB
     unpaired electrons fit the electron count; without it that is not checked.
+    The rules are spin_parity.broken_symmetry_misfits, which the manual
+    slots are checked with too (spin_parity.redox_broken_sym_findings).
     """
+    from delfin.common import spin_parity
+
     text = _pair_text(bs)
     if not text:
         return []
-    try:
-        na, nb = (int(x) for x in text.split(","))
-    except ValueError:
+    pair = spin_parity.parse_broken_sym_pair(text)
+    if pair is None:
         return [f"BS {text!r} is not two numbers NA,NB"]
-    problems: list[str] = []
-    if parity is not None and ((na + nb) % 2 == 0) != (parity == "even"):
-        problems.append(
-            f"BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
-            f"{parity} number of electrons; ORCA stops this run ('multiplicity ... -> impossible')"
-        )
-    else:
-        try:
-            m_val = int(m)
-        except (TypeError, ValueError):
-            m_val = None
-        expected = brokensym_ladder_multiplicity(max(na, nb), min(na, nb))
-        if m_val is not None and m_val != expected:
-            problems.append(
-                f"multiplicity {m_val} does not match BrokenSym {na},{nb} under DELFIN's "
-                f"ladder convention m=NA-NB+1 (= {expected})"
-            )
-    if na < nb:
-        problems.append(
-            f"BrokenSym {na},{nb}: ORCA wants site A to carry the larger number of unpaired "
-            f"electrons (NA >= NB, ORCA 7.0 manual 5.28)"
-        )
-    return problems
+    na, nb = pair
+    try:
+        m_val = int(m)
+    except (TypeError, ValueError):
+        m_val = None
+    return [problem for _rule, problem in spin_parity.brokensym_pair_texts(na, nb, m_val, parity)]
 
 
 def _pair_text(bs: Any) -> str:
@@ -4028,28 +4030,23 @@ def _pair_text(bs: Any) -> str:
     return str(bs or "").strip()
 
 
-#: The MANUALLY spin slots: multiplicity_<slot> with BrokenSym_<slot>.
-_SPIN_SLOTS = ("0", "ox1", "ox2", "ox3", "red1", "red2", "red3")
-
-
 def manual_spin_pair_notes(config: Mapping[str, Any]) -> list[str]:
-    """A note per MANUALLY slot whose multiplicity and BrokenSym pair contradict each other.
+    """The warnings on the MANUALLY slots whose multiplicity and BrokenSym pair contradict each other.
 
-    Only a slot that sets both is checked: an empty multiplicity leaves the
-    spin to the run, an empty BrokenSym is a plain spin state.
+    One message per contradiction, from the one check of the slots
+    (spin_parity.redox_broken_sym_findings; slots 0, ox1-ox3, red1-red3):
+    a multiplicity other than the ladder's m=NA-NB+1 (naming the high-spin
+    spelling NA+NB+1, which runs the same in ORCA) and a pair with NA < NB.
+    A pair whose parity contradicts the multiplicity set with it is an error
+    there for a slot whose two keys the run both reads (ORCA stops such a run or
+    computes a wrong number of electrons), and a warning
+    here for one it does not. The Submit tab shows these under Multiplicity
+    (config.get_multiplicity_hints) and validate_control_config logs them, so
+    control_value_notes leaves them out.
     """
-    notes = []
-    for slot in _SPIN_SLOTS:
-        m = config.get(f"multiplicity_{slot}")
-        bs = config.get(f"BrokenSym_{slot}")
-        pair = _pair_text(bs)
-        if m is None or str(m).strip() == "" or not pair:
-            continue
-        if _is_placeholder_text(m) or _is_placeholder_text(pair):
-            continue
-        for problem in brokensym_pair_problems(m, pair):
-            notes.append(f"multiplicity_{slot}={m}, BrokenSym_{slot}={pair}: {problem}")
-    return notes
+    from delfin.common import spin_parity
+
+    return spin_parity.redox_broken_sym_findings(config)[1]
 
 
 def _is_placeholder_text(value: Any) -> bool:
@@ -4122,13 +4119,14 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
     validated: the Submit tab and the agent show them as hints
     (delfin.config.get_orca_name_hints); a run logs them at its start.
     Keys of a module this CONTROL leaves off (ESD, deltaSCF) get no note.
+    The multiplicity / BrokenSym slot notes are not here: they come once,
+    from spin_parity.redox_broken_sym_findings (manual_spin_pair_notes).
     """
     from delfin.common.control_advisory_keys import inert_keys
 
     inert = inert_keys(config)
     notes = [_advisory_note(spec, config.get(spec.name)) for spec in CONTROL_FIELD_SPECS
              if spec.advisory and spec.name not in inert]
-    notes += manual_spin_pair_notes(config)
     notes.append(occupier_selection_note(config.get("occupier_selection")))
     return [n for n in notes if n] + _aux_ri_findings(config)[1] + _orca_value_notes(config)
 
@@ -4138,8 +4136,15 @@ def control_value_notes(config: Mapping[str, Any]) -> list[str]:
 _LOGGED_NOTES: set[str] = set()
 
 
-def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
-    """Validate and coerce CONTROL configuration values."""
+def validate_control_config(config: MutableMapping[str, Any], *,
+                            recalc: Optional[bool] = None) -> dict[str, Any]:
+    """Validate and coerce CONTROL configuration values.
+
+    ``recalc``: the CONTROL is read for a recalc of a folder that already
+    ran (the dashboard's Recalc tab, the agent's verdict on delfin --recalc).
+    None means the run's own mode (spin_parity.this_run_is_a_recalc, which
+    cli.py sets), so read_control_file in a recalc run needs no argument.
+    """
     if "sc_smiles_converter" in config and "thdy_smiles_converter" not in config:
         config["thdy_smiles_converter"] = config["sc_smiles_converter"]
     if "sc_preopt" in config and "thdy_preopt" not in config:
@@ -4297,6 +4302,40 @@ def validate_control_config(config: MutableMapping[str, Any]) -> dict[str, Any]:
                     _validate_sequence_list(block["even_seq"], f"sequence block #{block_idx} even_seq")
                 if "odd_seq" in block:
                     _validate_sequence_list(block["odd_seq"], f"sequence block #{block_idx} odd_seq")
+
+    # Cross-field: a BrokenSym_* pair set for a redox state against the
+    # multiplicity set for it, by the rules occupier_sequence_problems applies
+    # to the OCCUPIER sequences (delfin.common.spin_parity). No electron count
+    # is needed for these; the multiplicities against the electron count are
+    # checked where the structure is known (config.validate_control_text with
+    # the Submit geometry or the CONTROL's SMILES, and cli.py at the run start).
+    from delfin.common.spin_parity import manual_empty_slot_errors, redox_broken_sym_findings
+
+    bs_errors, bs_warnings = redox_broken_sym_findings(validated)
+    errors.extend(bs_errors)
+    # method=manually: every switched-on redox step needs the multiplicity
+    # the person chose (user decision 28.12.); an empty slot is refused here,
+    # at Submit and at the run start (read_control_file), never filled.
+    # A recalc re-reads a folder that already ran, possibly before this
+    # rule: there it is a warning on every recalc path (``recalc``: the
+    # Recalc tab, the agent's verdict on delfin --recalc; None: the run's
+    # own mode, which cli.py records), and the manual job keeps the value
+    # it ran with.
+    from delfin.common.spin_parity import recalc_empty_slot_notes, this_run_is_a_recalc
+
+    empty_slots = manual_empty_slot_errors(validated)
+    in_recalc = this_run_is_a_recalc() if recalc is None else bool(recalc)
+    if empty_slots and in_recalc:
+        for note in recalc_empty_slot_notes(validated):
+            if note not in _LOGGED_NOTES:
+                _LOGGED_NOTES.add(note)
+                logger.warning("CONTROL validation: %s", note)
+    else:
+        errors.extend(empty_slots)
+    for note in bs_warnings:
+        if note not in _LOGGED_NOTES:
+            _LOGGED_NOTES.add(note)
+            logger.warning("CONTROL validation: %s", note)
 
     # Also report dispersion/functional compatibility if both fields parse.
     disp_raw = config.get("disp_corr", "")

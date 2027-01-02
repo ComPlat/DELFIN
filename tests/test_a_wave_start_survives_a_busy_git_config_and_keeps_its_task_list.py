@@ -95,20 +95,23 @@ def test_any_other_config_failure_raises_at_once(monkeypatch, tmp_path):
     assert len(writes) == 1
 
 
-def test_a_worktree_key_is_read_and_written_in_the_worktree_scope(monkeypatch, tmp_path):
+def test_the_shared_config_write_offers_no_worktree_scope(monkeypatch, tmp_path):
+    """A member worktree's key goes through ``worktree_config`` (a link the
+    member planted at ``config.worktree`` is never written through); this
+    write only knows the repository's own ``--local`` scope."""
     calls = []
 
     def fake_git(repo, *args, cwd=None, env=None):
-        calls.append((args, cwd))
+        calls.append(args)
         if "--get" in args:
             raise subprocess.CalledProcessError(1, args, "", "")
         return ""
 
     monkeypatch.setattr(wave, "_git", fake_git)
-    wt = tmp_path / "wt"
-    wave._git_config_set(tmp_path, "remote.origin.pushurl", "nowhere", cwd=wt, worktree=True)
-    assert calls == [(("config", "--worktree", "--get", "remote.origin.pushurl"), wt),
-                     (("config", "--worktree", "remote.origin.pushurl", "nowhere"), wt)]
+    with pytest.raises(TypeError):
+        wave._git_config_set(tmp_path, "remote.origin.pushurl", "nowhere",
+                             cwd=tmp_path / "wt", worktree=True)
+    assert calls == []
 
 
 # -- the run's task list -------------------------------------------------------------
@@ -163,8 +166,9 @@ def test_a_member_start_does_not_rewrite_a_set_worktree_config(waves, monkeypatc
     wave.start("k3", [_task("b", "prmd")], waves["repo"], wait=False)
     _wait_ended("k3", "b")
     # The repository-wide key was set by the first member; the second start
-    # writes only its own worktree's push URL, never the shared .git/config.
-    assert all("--worktree" in w for w in writes), writes
+    # writes only its own worktree's push URL, never the shared .git/config:
+    # into a private copy (``--file``) that worktree_config renames into place.
+    assert writes and all(w[1] == "--file" for w in writes), writes
 
 
 # -- the tick's output ---------------------------------------------------------------

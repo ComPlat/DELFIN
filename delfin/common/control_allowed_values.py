@@ -90,7 +90,7 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "OCCUPIER_method": "one of: auto, manually (empty = auto; older name of OCCUPIER_candidates, manually = custom)",
     "OWN_progressive_from": "yes or no (true/1/on also read as yes; empty = no)",
     "OWN_TREE_PURE_WINDOW": "an integer (energy window), or empty",
-    "approximate_spin_projection_APMethod": "one of: 1 (Noodlemann), 2 (Yamaguchi/Ruiz-style); default 2",
+    "approximate_spin_projection_APMethod": "one of: 1 (Noodleman), 2 (Ruiz), 3 (Yamaguchi), or none (no projection, ORCA APMethod 0); default 2",
     # --- Block 4: CO2 placement + TDDFT + ESD lists + hyperpol/TADF + stability
     "co2_coordination": "on or off (yes/true/1/enable also read as on)",
     "co2_species_delta": "an integer charge delta (0 = initial adduct, +1, -1, ...)",

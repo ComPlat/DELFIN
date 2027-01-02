@@ -38,6 +38,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from delfin.common.paths import is_within
+
 #: The leaf. A name, not a dot-directory: it is meant to be found, and a
 #: session that is told "put it in the handover directory" has to be able
 #: to see it in a listing.
@@ -108,9 +110,7 @@ def contains(path: str | Path, workspace: str | Path) -> bool:
         room = directory_for(workspace, create=False)
         if room is None:
             return False
-        here = Path(path).expanduser().resolve()
-        room = room.resolve() if room.exists() else room
-        return here == room or room in here.parents
+        return is_within(Path(path).expanduser(), room)
     except Exception:
         return False
 

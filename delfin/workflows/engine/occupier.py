@@ -21,9 +21,11 @@ from delfin.occupier_sequences import resolve_sequences_for_delta
 from delfin.imag import run_IMAG
 from delfin.orca import run_orca_with_intelligent_recovery
 from delfin.common.paths import pushd
+from delfin.common.spin_parity import parity_default_multiplicity
 from delfin.occupier_flat_extraction import _cwd_lock
 from delfin.xyz_io import read_xyz_and_create_input3
 from delfin.workflows.engine.classic import (
+    DERIVED_MULTIPLICITY_KEYS,
     WorkflowJob,
     _WorkflowManager,
     _parse_int,
@@ -564,7 +566,7 @@ def build_occupier_jobs(
     def _parity_aligned_default(delta: int) -> int:
         if neutral_electrons is not None:
             actual = neutral_electrons - (base_charge + delta)
-            return 1 if (actual % 2 == 0) else 2
+            return parity_default_multiplicity(actual)
         if multiplicity_guess is not None:
             base_even = (multiplicity_guess % 2 == 1)
             stage_even = base_even if (delta % 2 == 0) else not base_even
@@ -580,9 +582,13 @@ def build_occupier_jobs(
             keys = [f"multiplicity_ox{step}"] if step else []
         else:
             keys = [f"multiplicity_red{step}"] if step else []
+        # cli.py fills every empty slot with the run's starting multiplicity
+        # and lists it (DERIVED_MULTIPLICITY_KEYS); such a value is no
+        # statement of the CONTROL, so the parity-aligned default applies.
+        filled = set(config.get(DERIVED_MULTIPLICITY_KEYS) or ())
         for key in keys:
             value = config.get(key)
-            if value is None:
+            if value is None or key in filled:
                 continue
             try:
                 return int(str(value).strip())
