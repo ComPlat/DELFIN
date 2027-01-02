@@ -121,6 +121,9 @@ ROWS: dict[str, tuple[str, ...] | str] = {
     # a list of runs; a named run that was never started is refused.
     "wave measure": _PRECOND,
     "wave gaming": _PRECOND,
+    # `wave proposals` (this branch's base) takes a list of runs and two
+    # flags; the unknown-run and bad-argument rows are its refusals.
+    "wave proposals": _PRECOND,
     "weakness scan": ("arguments",),
     "weakness list": ("arguments",),
     "weakness show": ("arguments",),

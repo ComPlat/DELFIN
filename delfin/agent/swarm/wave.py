@@ -58,7 +58,7 @@ from ..child_reap import reap as _reap_children, remember as _keep_child
 from . import gate_ratchet, gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard, spec  # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
-from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths, refuse_operator_run
+from .launch import OPERATOR_DIRS, cage_hide_env, copy_collected_arms, hidden_cage_paths, refuse_operator_run
 from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1322,9 +1322,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
         if p.is_file():
             member_files.mkdir(wt, "scratch")
             member_files.write_bytes(wt, f"scratch/{p.name}", p.read_bytes())
-    for ref in collected_refs(run, task, load_state(run)):
-        orun, _, otid = ref.partition("/")
-        _copy_in(run_dir(orun) / otid, wt, f"scratch/arms/{otid}")
+    copy_collected_arms(run, tid, task, wt)   # launch.py: arms_scratch_missing events
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1", DELFIN_MEMBER_REF=f"refs/heads/{branch}",
                DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),

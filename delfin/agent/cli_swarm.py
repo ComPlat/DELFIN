@@ -72,6 +72,14 @@ def _add_measure_parsers(wsub) -> None:
     w.add_argument("--since", type=float, default=None, metavar="EPOCH",
                    help="Count only ledger lines stamped at or after this time")
     w.add_argument("--json", action="store_true", help="Print the report as JSON")
+    p = wsub.add_parser(
+        "proposals", help="What the members proposed, merged, plus pipeline health",
+        description="delfin/agent/swarm/proposals.py: members' scratch/proposals.json, "
+                    "identical rows merged, then per-run health. Read-only.")
+    p.add_argument("runs", nargs="*", metavar="RUN", help="Limit to these runs")
+    p.add_argument("--days", type=int, default=3, metavar="N",
+                   help="Leave out runs whose members all started over N days ago")
+    p.add_argument("--json", action="store_true", help="Print the report as JSON")
 
 
 def _add_recall_parser(wsub) -> None:
@@ -845,6 +853,10 @@ def _cmd_wave(args: argparse.Namespace) -> int:
         out = M.h_release_hold(args.model, args.reason)
     elif verb == "friction":
         out = M.h_friction(args.runs or None)
+    elif verb == "proposals":
+        from .swarm import proposals
+        return proposals.main([*args.runs, "--days", str(args.days),
+                               *(["--json"] if args.json else [])])
     elif verb == "measure":
         from .swarm import measurement
         return measurement.main([*(args.runs or []),
