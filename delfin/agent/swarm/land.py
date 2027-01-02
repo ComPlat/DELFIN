@@ -139,23 +139,13 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/junit_cases.py",
     "delfin/agent/swarm/mutation_proof.py",
     "delfin/agent/reversibility.py",
-    # What a member may claim and do (spec scope, roles, modes), how a bundle
-    # is reviewed and when a review blocks, what the swarm proposes, the recall
-    # bar, and the ratchet on their values (``gate_ratchet``): the code that
-    # reads a value is as much the gate as the value.
-    "delfin/agent/swarm/spec.py", "delfin/agent/swarm/review_verdict.py",
-    "delfin/agent/swarm/compose.py", "delfin/agent/swarm/weakness.py",
-    "delfin/agent/swarm/review_recall.py", "delfin/agent/swarm/gate_ratchet.py",
-    # What the checks below decide by, in modules of their own: the ignored and
-    # nested-repository judge, the encoded-text rule, the test interpreter, the
-    # trailer policy, whose family may review whose, and the review corpus.
-    "delfin/agent/swarm/land_base.py", "delfin/agent/swarm/encoded_text.py",
-    "delfin/agent/swarm/gate_python.py", "delfin/agent/commit_policy.py",
-    "delfin/agent/model_families.py", "delfin/agent/swarm/review_corpus.tar.gz",
-    # Which suites the land duty always runs, the one reader of the keys, and
-    # the runner handed the cage's status line and the branch run's report.
-    "delfin/agent/pre_pr_check.py", "delfin/agent/credential_read.py",
-    "delfin/agent/contained_run.py",
+    # Member scope, review verdicts, proposals, the recall bar, the ratchet on their values, and what
+    # the checks below decide by (land_base .. contained_run): reading a value is as much the gate.
+    "delfin/agent/swarm/spec.py", "delfin/agent/swarm/review_verdict.py", "delfin/agent/swarm/compose.py",
+    "delfin/agent/swarm/weakness.py", "delfin/agent/swarm/review_recall.py", "delfin/agent/swarm/gate_ratchet.py",
+    "delfin/agent/swarm/land_base.py", "delfin/agent/swarm/encoded_text.py", "delfin/agent/swarm/gate_python.py",
+    "delfin/agent/commit_policy.py", "delfin/agent/model_families.py", "delfin/agent/swarm/review_corpus.tar.gz",
+    "delfin/agent/pre_pr_check.py", "delfin/agent/credential_read.py", "delfin/agent/contained_run.py",
     # The suites that pin the gate. This tuple is presented as covering them,
     # so it has to: a change to one of these rewrites the proof the gate reads
     # just as surely as a change to the gate itself, and ``tests/conftest.py``

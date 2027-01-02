@@ -141,7 +141,7 @@ GATE_NAMES: tuple[str, ...] = (
     # Read through wave.settings() and the cage: what a member's cage hides,
     # what a realrun is granted, whose keys members draw, where runs live.
     "realrun_grants", "deny_patterns", "branch_cage_hide", "branch_code", "key_pool",
-    "waves_root", "DELFIN_CAGE_HIDE",
+    "waves_root", "DELFIN_CAGE_HIDE", "hide_ops", "operator_dirs",
 )
 #: What a module outside the tests needs only to skip a test module that
 #: imports it: ``pytest.skip(..., allow_module_level=True)``,

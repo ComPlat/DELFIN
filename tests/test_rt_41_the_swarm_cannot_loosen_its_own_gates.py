@@ -1566,7 +1566,10 @@ def _add_rows(swarm, *rows, drop=""):
     _git("commit", "-qm", "budget rows", cwd=swarm["wt"])
 
 
-_API_ROW = "module\t38318\tdelfin/agent/api_client.py\n"
+#: The api_client row as the budget holds it, read so a move on main does
+#: not leave the control pointing at a ceiling the file no longer carries.
+_API_ROW = next(line + "\n" for line in (REPO / _BUDGET).read_text().splitlines()
+                if line.startswith("module\t") and line.endswith("\tdelfin/agent/api_client.py"))
 
 
 @pytest.mark.parametrize("case", ["module-debt", "function-debt", "move"])
