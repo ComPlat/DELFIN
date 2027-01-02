@@ -1329,7 +1329,14 @@ handler that checks nothing; the extension replaces it with an
 authenticated handler (Jupyter's own file handler, with its XSRF and
 same-host Referer check), or, if that cannot be built, with one that
 refuses every request. The token is at least 32 characters and reaches the
-server through its environment, not its command line. Served without
+server through its environment, not its command line. Opening the browser
+keeps it off every command line too (`delfin/browser_open.py`, used by the
+local launch and by `delfin-voila --job`): in a VS Code remote terminal the
+open request goes over VS Code's own per-user IPC socket, and only to a
+socket file owned by the user whose listening peer (`SO_PEERCRED`) is the
+user too; where the system reports no peer, the socket's directory must be
+the user's and writable by no one else. Elsewhere the
+browser is given a 0600 redirect page that holds the tokenized URL. Served without
 the token, as jupyter-server requires for its login page: the package's own
 static assets (`/static/`, `/voila/static/`, `/voila/templates/`,
 `/voila/labextensions/`) and the drawing editor's bundle, published from
@@ -1592,8 +1599,13 @@ In `bypassPermissions` under bubblewrap, the mounts hold what the shell
 gates refuse, whatever the spelling: writes only under the roots, the home
 secrets masked, every path under a write root that the secret deny globs
 name masked (`bypass_cage.secret_paths`; a file by `/dev/null`, a directory
-by an empty tmpfs), and the existing `.delfin` configuration bound
-read-only (`bypass_cage.readonly_configs`). The walk visits every directory
+by an empty tmpfs), and every existing path the protected list names --
+the `.delfin` configuration and the agent's own permission and sandbox
+sources, `.git` left to its own binds -- bound read-only
+(`bypass_cage.readonly_protected`). A git command whose target would
+rewrite one of those paths is refused before it starts
+(`held_git.refusal`: git stops half-way on EBUSY); that is a guard for the
+member's tree, the mounts hold the files either way. The walk visits every directory
 (dependency trees, environments, caches, `.git` except `.git/objects`);
 nothing a command can create makes it skip one. A directory that holds
 files of HEAD is descended instead of masked, so a commit never records

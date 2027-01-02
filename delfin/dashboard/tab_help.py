@@ -44,8 +44,9 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
             ("SMILES converter",
              "Builds 3D coordinates from a SMILES: QUICK (one embedding, fast), "
              "NORMAL (multi-seed embedding + force-field refinement), MANTA "
-             "(metal-complex ensemble), or the external constructors "
-             + ", ".join(SMILES_CONVERTER_MODES[3:]) + ".",
+             "(metal-complex ensemble), the external constructors "
+             + ", ".join(m for m in SMILES_CONVERTER_MODES[3:] if m != "ETKDG")
+             + ", or ETKDG (metal-free organic conformer ensemble).",
              "smiles_converter, thdy_smiles_converter"),
             ("MANTA structure funnel",
              "Isomer-conformer ensemble of a metal complex: build, deduplicate, "
@@ -89,7 +90,7 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
              "separately), RI approximations, SCF initial guess.",
              "functional, main_basisset, metal_basisset, main_basisset_rel, "
              "metal_basisset_rel, aux_jk, aux_jk_rel, ri_jkx, initial_guess, "
-             "relativity"),
+             "relativity, relativity_basis, relativity_one_center, soc_operator"),
             ("Solvation",
              "Implicit solvation model and solvent for every DFT job.",
              "implicit_solvation_model, solvent"),
@@ -170,10 +171,6 @@ _FEATURE_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] =
         "Automation & operation",
         "Driving many systems and reading the results.",
         (
-            ("Multi-run CONTROL (RUNS)",
-             "One CONTROL file drives many systems; unattended mode runs without "
-             "interaction. See docs/unattended_mode.md.",
-             "RUNS"),
             ("QMMM region splitting",
              "A ``$`` separator line splits QM and MM regions; preserved for "
              "follow-up jobs. No CONTROL key needed.",

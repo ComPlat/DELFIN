@@ -26,6 +26,7 @@ import sys
 import time
 from typing import Any, Callable, Iterable, Optional
 
+from delfin.common.paths import is_within_or_unknown, resolved_within
 from .benchmark import (
     BenchmarkResult,
     Task,
@@ -515,26 +516,26 @@ def checkout_fingerprint(root: Path | str) -> dict[str, tuple[int, int]]:
     the whole tree -- so a run once rewrote a test file two directories
     away and nothing said so.
     """
-    base = Path(root)
-    guarded = [base / rel for rel in _BEHAVIOR_WS_RELS]
+    base = resolved = Path(root).resolve()
+    guarded = [resolved / rel for rel in _BEHAVIOR_WS_RELS]
     # `.claude` holds the worktrees parallel agents check out into. A run
     # with four of them alive reported 4992 changed files and then "… and
     # 4992 more", which is not a warning anybody reads twice — and the
     # walk is O(every file in every worktree) before it says so. Observed
-    # live, 2026-08-12.
+    # live, 2026-08-12. Skip names match the parts BELOW the root (D9).
     skip = {".git", "__pycache__", ".pytest_cache", "node_modules",
             ".claude", ".venv", ".mypy_cache", ".ruff_cache"}
     out: dict[str, tuple[int, int]] = {}
-    for path in base.rglob("*"):
+    for path in resolved.rglob("*"):
         try:
             if not path.is_file():
                 continue
-            if any(part in skip for part in path.parts):
+            if any(part in skip for part in path.relative_to(resolved).parts):
                 continue
             if any(g in path.parents for g in guarded):
                 continue
             st = path.stat()
-            out[str(path.relative_to(base))] = (st.st_size, int(st.st_mtime))
+            out[str(path.relative_to(resolved))] = (st.st_size, int(st.st_mtime))
         except OSError:
             continue
     return out
@@ -590,7 +591,8 @@ def _learning_home_checked(learning_home: Path | str) -> Path:
     what the scratch home exists to prevent.
     """
     import os as _os
-    home = Path(learning_home).expanduser().resolve()
+    lh = Path(learning_home).expanduser()
+    home = Path(_os.path.realpath(lh))  # a loop raises nowhere: refused below
     real_homes = {Path(_os.path.expanduser("~")).resolve()}
     try:
         import pwd as _pwd
@@ -599,7 +601,8 @@ def _learning_home_checked(learning_home: Path | str) -> Path:
         pass
     for real in real_homes:
         real_state = real / ".delfin"
-        if home == real or home == real_state or real_state in home.parents:
+        # inside refuses: a home whose place cannot be told may be the state
+        if home == real or is_within_or_unknown(lh, real_state):
             raise ValueError(
                 f"learning home {home} is the user's own state ({real}); "
                 "a learning measurement needs a directory of its own")
@@ -1161,11 +1164,9 @@ def acceptance_path(name: str, root: Path | str | None = None) -> Path:
     comes from a task file, and a task file is data.
     """
     base = (Path(root) if root else Path(os.getcwd())) / _ACCEPTANCE_DIR
-    candidate = (base / str(name)).resolve()
-    if not str(candidate).startswith(str(base.resolve()) + os.sep):
-        raise ValueError(
-            f"acceptance script {name!r} is outside {base}")
-    return candidate
+    if (found := resolved_within(base / str(name), base, include_root=False)) is None:
+        raise ValueError(f"acceptance script {name!r} is outside {base}")
+    return found
 
 
 class _SetupFailed(RuntimeError):
@@ -1231,10 +1232,9 @@ def setup_path(name: str, root: Path | str | None = None) -> Path:
     name comes from a task file, and a task file is data.
     """
     base = (Path(root) if root else Path(os.getcwd())) / _SETUP_DIR
-    candidate = (base / str(name)).resolve()
-    if not str(candidate).startswith(str(base.resolve()) + os.sep):
+    if (found := resolved_within(base / str(name), base, include_root=False)) is None:
         raise ValueError(f"setup script {name!r} is outside {base}")
-    return candidate
+    return found
 
 
 def _child_env(root: Path | str | None, task_id: str | None = None) -> dict:

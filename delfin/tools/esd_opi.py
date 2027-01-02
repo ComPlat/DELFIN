@@ -30,6 +30,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from delfin.common import relativity_table
 from delfin.common.logging import get_logger
 from delfin.utils import def2_ecp_tag, metal_basis_for_element
 
@@ -1012,6 +1013,8 @@ def write_esd_rate_opi_input(
 
         toks = _rate_tokens(level("RKS"))
         toks.append("ESD(ISC)")  # classic: RKS first, ESD(ISC) after solvation
+        if relativity_table.soc_keyword(config):
+            toks.append(relativity_table.soc_keyword(config))
         s_root = init_root if init_type == "S" else (
             final_root if final_type == "S" else 1)
         t_root = init_root if init_type == "T" else (
@@ -1118,6 +1121,8 @@ def write_esd_rate_opi_input(
         phosp_keywords = str(config.get("phosp_keywords", "")).strip()
         if phosp_keywords:
             toks.extend(phosp_keywords.split())
+        if relativity_table.soc_keyword(config):
+            toks.append(relativity_table.soc_keyword(config))
         toks = _rate_tokens(toks)
         phosp_dosoc = tddft_settings.coerce_bool(
             config.get("ESD_PHOSP_DOSOC", "TRUE"), "ESD_PHOSP_DOSOC")

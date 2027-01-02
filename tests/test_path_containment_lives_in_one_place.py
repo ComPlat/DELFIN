@@ -464,104 +464,43 @@ INLINE_ALLOW = {
         ALLOW["agent/workspace_trust.py::_escapes_workspace"],
     "agent/audit_log.py::_under_workspace":
         ALLOW["agent/audit_log.py::_under_workspace"],
+    "agent/import_origin.py::note_for_command":
+        "display only: picks the shadowed-import note for a command, gates nothing",
+    "agent/import_origin.py::shadowed_packages":
+        "display only: lists the packages the shadowing note names",
+    "agent/role_specs.py::_spec_source":
+        "display only: labels a mode row pack/user/pack+user",
+    "agent/unrestorable.py::_root_of":
+        "display only: names the root in a refusal message already decided",
+    "dashboard/branch_preview.py::banner_info":
+        "display only: the preview banner's inside flag",
+    "dashboard/calculations_browser/job_status.py::calc_collect_local_job_status_dirs":
+        "display only: maps queue rows to the folder that gets a status dot",
+    "remote/__init__.py::state_dirs":
+        "normalisation: drops a directory already covered by a listed one",
+    "runtime_setup.py::describe_installation_source":
+        "display only: labels an install local/cluster/system",
 }
 
 #: In a file of the safety frame (swarm/spec.py PROTECTED_GLOBS): moved
-#: only with the user's approval.
-INLINE_PROTECTED = frozenset({
-    "api.py::_resolve_within_roots",
-    "agent/api_client.py::_bash_symlink_escapes",
-    "agent/api_client.py::bind_agent_workspace",
-    "agent/api_client.py::_execute_grep_file",
-    "agent/api_client.py::_in_runtime_masked_dir",
-    "agent/api_client.py::_is_ancestor_of_workspace",
-    "agent/api_client.py::_is_forbidden_workspace_root",
-    "agent/api_client.py::_keep_unapproved_change",
-    "agent/api_client.py::_own_scratch_target",
-    "agent/api_client.py::_read",
-    "agent/api_client.py::_scoped_test_dir",
-    "agent/api_client.py::_workspace_is_locked",
-    "agent/sandbox.py::_in_workspace",
-    "agent/sandbox.py::_is_tree_walk_root",
-    "agent/shell_sandbox.py::_inside",
-})
+#: only with the user's approval. Empty: a new one is routed, not listed.
+INLINE_PROTECTED: frozenset = frozenset()   # all 15 routed 2026-12-31
 
 #: Found on the first walk (2026-12-31), not yet routed through the owner.
 #: Each conversion removes its line; the list only shrinks (stale names fail
 #: below), and a new inline check is not added here but routed.
 INLINE_BACKLOG = frozenset({
-    "agent/artifact_check.py::_own",
-    "agent/automations.py::get_automation",
     "agent/bash_jobs.py::job_using",
-    "agent/bench_ab.py::run",
     "agent/bench_ab.py::subprocess_runner",
     "agent/bench_gate.py::compare_entries_in_tree",
-    "agent/benchmark_runner.py::acceptance_path",
-    "agent/benchmark_runner.py::_learning_home_checked",
-    "agent/benchmark_runner.py::setup_path",
-    "agent/bug_report.py::_resolve_referenced",
-    "agent/cage_binds.py::mount_pins",
-    "agent/calc_policy.py::trusted_program",
-    "agent/exchange.py::contains",
-    "agent/import_origin.py::note_for_command",
-    "agent/import_origin.py::shadowed_packages",
-    "agent/launch_guard.py::_check_grant",
-    "agent/mcp_launch_line.py::_local_runner",
-    "agent/patch_apply.py::_apply_python",
-    "agent/project_introspect.py::_scan_manifests",
-    "agent/project_memory.py::discover_project_memory_files",
-    "agent/prompt_loader.py::_gather_memory_entries",
-    "agent/quality.py::export_rev",
-    "agent/remote_gate.py::inside",
-    "agent/remote_gate.py::workspace_dir",
-    "agent/repl_commands.py::complete_path",
-    "agent/role_specs.py::_spec_source",
     "agent/scoreboard.py::_under_root",
-    "agent/service/bridge.py::_cmd_merge",
-    "agent/service/bridge.py::_in_own_tree",
-    "agent/service/choices.py::complete_path",
-    "agent/service/supervisor.py::inside",
-    "agent/shell_reach.py::ephemeral_sink",
     "agent/slurm_tests.py::_node_visible",
-    "agent/swarm/land.py::_proof_cell_refusal",
-    "agent/trash_paths.py::exposed",
-    "agent/trash_paths.py::is_own_trash",
-    "agent/trash_paths.py::_kind",
-    "agent/turn_verification.py::_read",
-    "agent/unrestorable.py::_root_of",
-    "agent/wait_registry.py::_resolve_workspace_path",
-    "agent/watch_checks.py::_inside",
     "agent/worktree.py::_default_parent",
-    "cli_voila.py::_default_voila_root",
     "cli_voila.py::_stage_notebook_under_root",
     "common/weddell_judge.py::_network_fs_of",
-    "crystaltables/cli.py::_ct_inside_repo",
-    "crystaltables/generators/weddell_embedded.py::_in_git_work_tree",
-    "dashboard/agent_sessions.py::_browse",
-    "dashboard/agent_sessions.py::_live_session_in",
-    "dashboard/agent_sessions.py::_worktree_is_orphaned",
     "dashboard/backend_slurm.py::_own_openmpi_home",
-    "dashboard/branch_preview.py::banner_info",
     "dashboard/branch_preview.py::verify_import",
-    "dashboard/calculations_browser/job_status.py::calc_collect_local_job_status_dirs",
-    "dashboard/chat_artifacts.py::_files_named_in_answer",
-    "dashboard/ketcher.py::_member_target",
-    "dashboard/tab_calculations_browser.py::_calc_link_leaves_root",
-    "dashboard/tab_calculations_browser.py::_calc_read_staged_upload_payload",
-    "dashboard/tab_calculations_browser.py::_calc_resolve_within_root",
-    "dashboard/tab_literature.py::_resolve_literature_path",
-    "doc_server/calc_indexer.py::_metals_in",
-    "doc_server/indexer.py::shared_index_reason",
-    "gibbs_profile/discover.py::discover",
-    "gibbs_profile/discover.py::_outputs",
-    "messenger/activation.py::ask_dashboard",
     "orca_knowledge/experience.py::_walk_records",
-    "orca.py::_path_is_within",
-    "remote/clusters.py::_files_out_of_reach",
-    "remote/__init__.py::state_dirs",
-    "remote/jobs.py::_job",
-    "repro_bundle.py::_inside_run",
-    "runtime_setup.py::describe_installation_source",
 })
 
 

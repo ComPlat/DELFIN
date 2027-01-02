@@ -137,9 +137,71 @@ _ASSIGNMENT = re.compile(
 # ``éhttps://``) or start with a digit: the lookahead asks only that the run
 # hold a letter. A password the old spelling already redacted is not taken
 # (and counted) a second time.
+#
+# This later pass (the first-pass spelling is ``_AT_A_BOUNDARY``) also takes
+# what that one leaves: JSON's ``:\/\/`` spelling of ``://``, a password of
+# one or two characters (the first pass asks for three; measured over 2000
+# member logs, every 1-2 character URL password was a fixture like
+# ``http://a:b@h``, a credential shape, and nothing else matched), and a raw
+# ``@`` in the password. The userinfo runs to the LAST ``@`` of the
+# authority, where urllib and curl split it, so ``u:pa55@word@h`` loses
+# ``pa55@word``, not only ``pa55``. An inner ``@`` is taken only when another
+# ``@`` follows before whitespace, a ``/``, a quote or ``< >``: each
+# lookahead reads up to the next ``@``, which the match then consumes, so
+# the pass stays linear.
+# The user may be empty (``redis://:PW@host``, Redis's own spelling of a
+# password with no user name). The password holds no ``[`` or ``]``: RFC 3986
+# keeps both out of the userinfo, and without them a regex in source code
+# (``ssh://(?:[^@/]+@)?``) is not read as a two-character password.
+_URL_SCHEME_SEP = r"(?:://|:\\/\\/)"
 _URL_PASSWORD = re.compile(
     r"(?i)(?<![a-z0-9+.\-])(?=[a-z0-9+.\-]*?[a-z])"
-    r"[a-z0-9+.\-]*://[^/\s:@]+:(?!\[redacted:)([^@\s/]{3,})@")
+    r"[a-z0-9+.\-]*" + _URL_SCHEME_SEP + r"[^/\s:@]*:(?!\[redacted:)"
+    r"((?:[^@\s/\[\]]|@(?=[^@\s/\"'<>]*@))+)@")
+
+# A URL whose userinfo is ONE field, no ``:``: ``https://TOKEN@host``. That
+# field is a user name (``ssh://git@host``) or a token used as one (GitHub,
+# GitLab and Azure DevOps all accept ``https://<token>@host`` for git over
+# HTTPS). Taken only when it reads as a token: 16 characters or more of the
+# token alphabet, then the credential plausibility check
+# (``output_guard._plausible_user_token``: two character classes, six
+# distinct characters, or 32/40/64 hex, the shape of a classic token). A user
+# name (``git``, ``alice``, ``no-password-here``) is left.
+_URL_USER_TOKEN = re.compile(
+    r"(?i)(?<![a-z0-9+.\-])(?=[a-z0-9+.\-]*?[a-z])"
+    r"[a-z0-9+.\-]*" + _URL_SCHEME_SEP + r"([a-z0-9_.~%+\-]{16,})@")
+
+# A ``user:password@host`` with no scheme, as a proxy variable spells it
+# (``HTTPS_PROXY=u:p@proxy:3128``, ``u:p@h1:3128;v:p@h2:3128``). No scheme
+# anchors it, so the shape around it does: it starts a token (the start of
+# the text, or after whitespace, a quote, ``=``, ``(``, ``,`` or ``;``); the
+# user is of the URL's unreserved alphabet, holds a letter (``10:30@home`` is
+# a time) and is not ``mailto``/``sip``/``xmpp``/``acct`` (``mailto:a@b.c``
+# names an address) or a mail header ``To:``/``Cc:``/``Bcc:``/``From:``; and
+# a proxy's HOST follows: a bracketed IPv6 (a zone id allowed), a dotted IPv4,
+# a name with a port, or a dotted name whose last label is letters (a
+# top-level domain); a name holds a lower-case letter (a matrix product
+# ``x:x@W`` has none) and is not ``sha<digits>``. Then a numeric port at most
+# and the end of the token (a ``/`` or a full stop may close it). So an
+# address (``a@b.c``), scp's ``git@host:path``, an image digest
+# (``img:1.2@sha256:...``), ``--opt=X:ABC@123`` and ``ref:abc123@main/x``
+# are left, and so is a host of one label with no port:
+# ``ecosystem:name@version`` (the MCP preflight's allow-list entries,
+# ``npm:x@1.0.0-beta.1``), a watch id ``ci:x@y``, a level of theory
+# ``method:B3LYP@def2-TZVP`` and ``lambda v:v@h`` have that shape. The cost:
+# a proxy value with neither a port nor a dot (``u:p@proxy``) is not taken.
+# The password runs to the last ``@`` as in the URL rule. Linear: the user
+# alphabet holds none of the start characters, so every ``:`` is reached from
+# at most one start, and the password holds no ``:``, so the password runs of
+# two starts never overlap.
+_SCHEMELESS_PASSWORD = re.compile(
+    r"(?:^|(?<=[\s\"'`=(,;]))(?!(?i:mailto|sips?|xmpp|acct|to|cc|bcc|from):)"
+    r"(?=[A-Za-z0-9._~%+\-]*[A-Za-z])[A-Za-z0-9._~%+\-]+:(?!\[redacted:)"
+    r"((?:[^\s@/:\"'`<>\[\]{}()\\]|@(?=[^\s@/:\"'`<>\[\]{}()\\]*@))+)@"
+    r"(?:\[[0-9A-Za-z:.%]+\]|\d{1,3}(?:\.\d{1,3}){3}"
+    r"|(?!sha\d)(?=[A-Za-z0-9.\-]*[a-z])"
+    r"(?:(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,63}|[A-Za-z0-9.\-]+(?=:\d)))"
+    r"(?::\d{1,5})?(?=\.?(?:[\s\"'`,;)\]\\/]|\Z))")
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S{3,})")
 
 # A SHORT password in a ``password=`` / ``passwd:`` / ``pwd=`` assignment.
@@ -190,4 +252,9 @@ _AT_A_BOUNDARY = {
 _REST_OF_A_TOKEN = {
     "slack-token": re.compile(r"\[redacted:slack-token\][A-Za-z0-9]+"),
     "provider-api-key": re.compile(r"\[redacted:provider-api-key\][A-Za-z0-9_]+"),
+    # The first-pass URL rule stops a password at its first ``@``
+    # (``u:pa55@word@h`` kept ``word``): the rest of the userinfo, to the
+    # last ``@`` before the host, goes into the same marker.
+    "url-password": re.compile(
+        r"\[redacted:url-password\](?:@[^@\s/\"'<>]*)+(?=@)"),
 }
