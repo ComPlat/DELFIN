@@ -43,7 +43,10 @@ from delfin.ontology.core.rules import Finding
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "fixtures" / "result_critic_base_verdicts.json"
-CORPUS = sorted((ROOT / "tests" / "fixtures").rglob("*.out"))
+# The result critic judges ORCA outputs; a CREST output (tests/fixtures/
+# crest_real) is a different program's log and is read by run_evidence.
+CORPUS = sorted(p for p in (ROOT / "tests" / "fixtures").rglob("*.out")
+                if "crest_real" not in p.parts)
 FOLDER_CORPUS = [
     ROOT / "tests" / "fixtures" / "gibbs_profile" / "synthetic" / "orca6" / s
     for s in ("saddle", "cation", "")
