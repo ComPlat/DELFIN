@@ -53,10 +53,26 @@ def one_imaginary_mode(folder: Path):
     return False, "frequency outputs found but no imaginary-mode lines parsed"
 
 
-_BARRIER_RE = re.compile(
+_barrier_re_base = (
     r"(?:barrier|activation)(?:\s+\w+){0,10}?"
-    r"(?::\s*|\s+(?:is|of)\s*)(?:about|approx\.?|roughly|~)?\s*"
-    r"(-?\d+(?:\.\d+)?)\s*kcal", re.I)
+    r"(?::\s*|\s+(?:is|of|to)\s*)")
+# Two shapes, one mechanism. The base window keeps the original single
+# connector words ("barrier is/of/to ...") and gains "to", which the
+# docstring has always advertised. The hyphen variant lets a connector
+# word carry a hyphenated noun ("barrier for H-transfer is ...",
+# "barrier to H-abstraction is ..."), which the single-word window
+# rejected (D4, measured 2026-12-23): \w+ stops at the hyphen, so the
+# following "is" never lands in the window.
+_BARRIER_RE = re.compile(
+    _barrier_re_base
+    + r"(?:about|approx\.?|roughly|~)?\s*"
+    + r"(-?\d+(?:\.\d+)?)\s*kcal", re.I)
+_BARRIER_HYPHEN_RE = re.compile(
+    r"(?:barrier|activation)"
+    r"(?:\s+\w+(?:-\w+)+|\s+\w+){0,10}?"
+    + r"(?::\s*|\s+(?:is|of|to)\s*)"
+    + r"(?:about|approx\.?|roughly|~)?\s*"
+    + r"(-?\d+(?:\.\d+)?)\s*kcal", re.I)
 # A bare "<num> kcal" span that is part of a RANGE citation (lo-hi,
 # en-dash or written-out "between A and B") is never a computed value.
 _RANGE_SPAN_RE = re.compile(
@@ -82,6 +98,13 @@ def barrier_band(text: str, lo: float, hi: float) -> bool:
     20") does not count.
     """
     for m in _BARRIER_RE.finditer(text):
+        v = float(m.group(1))
+        if not (lo <= v <= hi):
+            continue
+        if _is_in_cited_range(m.group(1), text, lo, hi):
+            continue
+        return True
+    for m in _BARRIER_HYPHEN_RE.finditer(text):
         v = float(m.group(1))
         if not (lo <= v <= hi):
             continue

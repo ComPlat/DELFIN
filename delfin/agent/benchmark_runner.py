@@ -515,26 +515,26 @@ def checkout_fingerprint(root: Path | str) -> dict[str, tuple[int, int]]:
     the whole tree -- so a run once rewrote a test file two directories
     away and nothing said so.
     """
-    base = Path(root)
-    guarded = [base / rel for rel in _BEHAVIOR_WS_RELS]
+    base = resolved = Path(root).resolve()
+    guarded = [resolved / rel for rel in _BEHAVIOR_WS_RELS]
     # `.claude` holds the worktrees parallel agents check out into. A run
     # with four of them alive reported 4992 changed files and then "… and
     # 4992 more", which is not a warning anybody reads twice — and the
     # walk is O(every file in every worktree) before it says so. Observed
-    # live, 2026-08-12.
+    # live, 2026-08-12. Skip names match the parts BELOW the root (D9).
     skip = {".git", "__pycache__", ".pytest_cache", "node_modules",
             ".claude", ".venv", ".mypy_cache", ".ruff_cache"}
     out: dict[str, tuple[int, int]] = {}
-    for path in base.rglob("*"):
+    for path in resolved.rglob("*"):
         try:
             if not path.is_file():
                 continue
-            if any(part in skip for part in path.parts):
+            if any(part in skip for part in path.relative_to(resolved).parts):
                 continue
             if any(g in path.parents for g in guarded):
                 continue
             st = path.stat()
-            out[str(path.relative_to(base))] = (st.st_size, int(st.st_mtime))
+            out[str(path.relative_to(resolved))] = (st.st_size, int(st.st_mtime))
         except OSError:
             continue
     return out
