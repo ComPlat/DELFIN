@@ -1646,6 +1646,8 @@ def _enter_recalc_mode(force_outputs: Optional[set[Path]] = None) -> None:
     _load_full_cli_dependencies()
 
     os.environ["DELFIN_RECALC"] = "1"
+    from delfin.common.spin_parity import mark_this_run_a_recalc
+    mark_this_run_a_recalc(True)
 
     wrappers, _reals = setup_recalc_mode(force_outputs=force_outputs)
 
@@ -1858,6 +1860,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     os.environ["DELFIN_RECALC"] = "1" if RECALC_MODE else "0"
+    # The CONTROL check's own record of the mode (an empty manual slot of a
+    # folder that already ran is a warning in a recalc), set before the
+    # CONTROL is read; never read back from the environment.
+    from delfin.common.spin_parity import mark_this_run_a_recalc
+    mark_this_run_a_recalc(RECALC_MODE)
 
     if RECALC_MODE:
         _enter_recalc_mode(force_rerun_outputs)
@@ -2149,6 +2156,52 @@ def main(argv: list[str] | None = None) -> int:
         for key, value in default_config.items():
             config.setdefault(key, value)
     
+        # A SMILES input is built into start.txt next (pipeline.normalize_input_file),
+        # and the build reads multiplicity_global_opt, else multiplicity_0
+        # (constructor_funnel). So the parity is checked on the SMILES count
+        # before the build can use a multiplicity its electrons cannot have;
+        # the check after the build repeats it on the built structure.
+        smiles_converts = False
+        pre_build = None
+        parity_notes_logged = set()
+        try:
+            from delfin.utils import _parse_control_for_input_file, _smiles_the_build_reads
+            from delfin.workflows.pipeline import _structure_kept_by_recalc
+            input_path = _parse_control_for_input_file(str(control_file_path))
+            input_text = input_path.read_text(encoding="utf-8", errors="ignore")
+            # The build's own detector (pipeline.normalize_input_file).
+            smiles_converts = _smiles_the_build_reads(input_text) is not None
+            if smiles_converts:
+                # The SMILES itself: a start.txt here may be a stale one.
+                # start.txt is what the run goes on from only where
+                # normalize_input_file keeps it, by its own rule
+                # (pipeline._structure_kept_by_recalc: a recalc whose edit
+                # does not reach the structure, the CPU job after a GPU job's
+                # GOAT); a recalc that builds again (the SMILES changed)
+                # counts the new SMILES. Asked on a copy of the config, as
+                # normalize_input_file asks it again on the run's own.
+                smiles_line = next((line.strip() for line in input_text.split("\n")
+                                    if line.strip() and not line.strip().startswith(("#", "*"))),
+                                   None)
+                kept = bool(_structure_kept_by_recalc(dict(config), input_path.parent,
+                                                      smiles_line))
+                pre_build = calculate_total_electrons_txt(
+                    str(control_file_path), with_source=True, before_build=not kept)
+        except Exception:  # noqa: BLE001 - the run-start check below reports an unreadable input
+            pre_build = None
+        if pre_build is not None and len(pre_build) > 2:
+            from delfin.common.spin_parity import run_start_parity_findings
+            pre_errors, pre_warnings = run_start_parity_findings(
+                config, pre_build[0], pre_build[2], converts_smiles=True)
+            # Logged now, so a build that fails still leaves them in the log.
+            for note in pre_warnings:
+                parity_notes_logged.add(note)
+                logger.warning("CONTROL.txt: %s", note)
+            if pre_errors:
+                for problem in pre_errors:
+                    logger.error("CONTROL.txt: %s", problem)
+                return _finalize(1)
+
         # Validate required files
         normalized_input = _normalize_input_file(config, control_file_path)
         success, error_code, _ = validate_required_files(config, control_file_path)
@@ -2247,7 +2300,7 @@ def main(argv: list[str] | None = None) -> int:
             return _finalize(1)
 
     
-        electron_result = calculate_total_electrons_txt(str(control_file_path))
+        electron_result = calculate_total_electrons_txt(str(control_file_path), with_source=True)
         if electron_result is None:
             logger.error(
                 "Cannot determine electron count or multiplicity: the input geometry "
@@ -2257,7 +2310,10 @@ def main(argv: list[str] | None = None) -> int:
                 "(this commonly bites a recalc whose geometry file was not staged to scratch)."
             )
             return _finalize(1)
-        total_electrons_txt, multiplicity_guess = electron_result
+        total_electrons_txt, multiplicity_guess = electron_result[0], electron_result[1]
+        count_source = electron_result[2] if len(electron_result) > 2 else "coordinates"
+        # classic._manual_redox_multiplicity reads it (ELECTRON_COUNT_SOURCE_KEY).
+        config['_electron_count_source'] = count_source
         try:
             total_electrons_txt = int(total_electrons_txt)
         except (TypeError, ValueError):
@@ -2266,7 +2322,27 @@ def main(argv: list[str] | None = None) -> int:
     
         total_electrons = total_electrons_txt - charge
         is_even = (total_electrons % 2 == 0)
-    
+
+        # A multiplicity the CONTROL sets for a redox state must fit that
+        # state's electron count. Validation without a structure (a CONTROL
+        # text alone) cannot count the electrons; DELFIN does here, so the
+        # run stops before any job, with the message the Submit check gives.
+        # Only for a key this run reads (spin_parity.redox_keys_the_run_reads)
+        # and an exact count (coordinates, start.txt, or a SMILES without a
+        # metal, spin_parity.smiles_count_is_exact); otherwise a warning.
+        from delfin.common.spin_parity import run_start_parity_findings
+        parity_errors, parity_warnings = run_start_parity_findings(
+            config, total_electrons_txt, count_source,
+            converts_smiles=smiles_converts or str(count_source).startswith("smiles"))
+        for note in parity_warnings:
+            if note in parity_notes_logged:
+                continue
+            logger.warning("CONTROL.txt: %s", note)
+        if parity_errors:
+            for problem in parity_errors:
+                logger.error("CONTROL.txt: %s", problem)
+            return _finalize(1)
+
         try:
             cfg_mult_raw = config.get('multiplicity_global_opt') if config is not None else None
             cfg_mult = int(cfg_mult_raw) if cfg_mult_raw not in (None, "") else None
@@ -2297,6 +2373,9 @@ def main(argv: list[str] | None = None) -> int:
         ):
             if config.get(mult_key) in (None, ''):
                 config[mult_key] = multiplicity
+                # method=manually tells these from values the file set
+                # (classic._manual_redox_multiplicity).
+                config.setdefault('_multiplicity_derived_keys', []).append(mult_key)
     
         metals_list = list(metals) if metals else []
     
@@ -2481,8 +2560,15 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
         elif method_token == "classic":
-            electron_result = calculate_total_electrons_txt(str(control_file_path))
-            if electron_result is not None:
+            # The report states the multiplicity classic's DFT steps ran with
+            # (run_classic_phase records it), not a start spin that shaped only
+            # the geometry before DFT.
+            ran_with = pipeline_ctx.extra.get('ground_multiplicity')
+            electron_result = (None if ran_with is not None
+                               else calculate_total_electrons_txt(str(control_file_path)))
+            if ran_with is not None:
+                pipeline_ctx.multiplicity = int(ran_with)
+            elif electron_result is not None:
                 try:
                     total_electrons_txt, mult_guess = electron_result
                     total_electrons_txt = int(total_electrons_txt)

@@ -21,7 +21,8 @@ from . import state_file as _state_file
 from .state_paths import state_root
 from typing import Any
 
-from delfin.common.paths import contained_path, is_within_or_unknown
+from delfin.common.paths import (contained_path, is_within_or_unknown,
+                                 resolved_within)
 
 from . import german as _german
 from . import safe_git
@@ -1944,9 +1945,10 @@ def record_memory_recall(
     except OSError:
         return 0
     for fname in wanted:
-        if contained_path(resolved_memory_dir, fname) is None:
+        p = resolved_within(resolved_memory_dir / fname, resolved_memory_dir,
+                            include_root=False)
+        if p is None:
             continue
-        p = (resolved_memory_dir / fname).resolve()
         if not p.is_file():
             continue
         try:
@@ -2019,9 +2021,10 @@ def record_stale_hits(
     except OSError:
         return 0
     for fname in wanted:
-        if contained_path(resolved_memory_dir, fname) is None:
+        p = resolved_within(resolved_memory_dir / fname, resolved_memory_dir,
+                            include_root=False)
+        if p is None:
             continue
-        p = (resolved_memory_dir / fname).resolve()
         if not p.is_file():
             continue
         try:

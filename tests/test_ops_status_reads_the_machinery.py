@@ -193,7 +193,8 @@ def test_stale_and_orphaned_worktrees_are_flagged(world):
     assert str(world["agent_wt"]) in left["orphaned_agent_worktrees"]
     assert str(world["session_wt"]) not in left["orphaned_agent_worktrees"]
     text = ops_status.format_text(st)
-    assert any(str(world["gone"]) in ln and "git -C" in ln and "worktree prune" in ln
+    assert any(str(world["gone"]) in ln and "git -C" in ln
+               and f"worktree remove {world['gone']}" in ln
                for ln in text.splitlines())
 
 

@@ -511,6 +511,9 @@ def test_a_member_start_points_tmpdir_at_its_folder(rig, monkeypatch):
     monkeypatch.setattr(member_spawn, "spawn", spawn)
     monkeypatch.setattr(wave, "_worktree_back", lambda *a, **k: None)
     monkeypatch.setattr(wave, "_git_config_set", lambda *a, **k: None)
+    # No git registration in this rig: the member's own config write (worktree_config) is stubbed.
+    from delfin.agent.swarm import worktree_config
+    monkeypatch.setattr(worktree_config, "set_member_key", lambda *a, **k: None)
     monkeypatch.setattr(wave, "_scoped", lambda cmd, cfg: cmd)
     monkeypatch.setattr(wave, "member_argv", lambda *a, **k: ["true"])
     monkeypatch.setattr(wave, "refuse_launch", lambda run: None)

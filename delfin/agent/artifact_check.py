@@ -40,6 +40,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Optional
 
+from delfin.common.paths import is_within
+
 CHECKABLE_SUFFIXES = frozenset({
     ".py", ".js", ".mjs", ".cjs", ".html", ".htm", ".json", ".sh", ".bash",
 })
@@ -244,10 +246,9 @@ def _browser_errors(path: Path) -> list[str]:
         if not url.startswith("file:"):
             return False
         try:
-            local = Path(unquote(urlparse(url).path)).resolve()
+            return is_within(unquote(urlparse(url).path), root)
         except Exception:
             return False
-        return local == root or root in local.parents
 
     def _on_request(req) -> None:
         if not _own(req.url):
