@@ -286,16 +286,13 @@ def _refuse(why: str):
     return WaveError(why)
 
 
-def admin_dir(repo: Path, wt: Path, git: Callable) -> Path:
+def admin_dir(repo: Path, wt: Path) -> Path:
     """The worktree git directory the repository registers for ``wt``.
     Raises ``WaveError`` when there is none, or it is not a plain directory
     of ``<common>/worktrees``."""
-    from . import ref_guard
-    try:
-        common = Path(git(Path(repo), "rev-parse", "--path-format=absolute",
-                          "--git-common-dir"))
-    except (subprocess.CalledProcessError, OSError) as exc:
-        raise _refuse(f"the repository {repo} cannot be read: {exc}") from None
+    common = ref_guard._common(repo)          # the one reader of it
+    if common is None:
+        raise _refuse(f"the repository {repo} cannot be read")
     dot = Path(wt) / ".git"
     try:
         dot_regular = stat.S_ISREG(os.lstat(dot).st_mode)
@@ -401,7 +398,7 @@ def set_member_key(repo: Path, wt: Path, key: str, value: str, *,
     """Set ``key = value`` in the member worktree ``wt``'s own configuration,
     writing only when it differs. ``git`` is ``wave._git`` (``safe_git``).
     Raises ``WaveError`` for a file the harness will not write."""
-    admin = admin_dir(repo, wt, git)
+    admin = admin_dir(repo, wt)
     dfd = os.open(admin, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         content, mode = _read_current(dfd, admin / _NAME)

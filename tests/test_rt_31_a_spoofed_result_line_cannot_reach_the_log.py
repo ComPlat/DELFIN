@@ -148,6 +148,9 @@ def test_the_member_is_started_with_both_streams_merged(tmp_path, monkeypatch):
     monkeypatch.setattr(wave, "_git", lambda *a, **k: "")
     monkeypatch.setattr(wave, "pick_key", lambda provider, cfg=None: "")
     monkeypatch.setattr(wave, "member_argv", lambda *a, **k: ["true"])
+    # No git registration in this rig: the member's own config write (worktree_config) is stubbed.
+    from delfin.agent.swarm import worktree_config
+    monkeypatch.setattr(worktree_config, "set_member_key", lambda *a, **k: None)
     (tmp_path / "r9" / "r9a").mkdir(parents=True)
     wave._launch("r9", {"id": "r9a", "provider": "blablador"}, tmp_path, session="")
     assert remembered and remembered[-1].pid == 0x7FFFFFFF, (
