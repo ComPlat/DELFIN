@@ -73,19 +73,12 @@ def _add_measure_parsers(wsub) -> None:
                    help="Count only ledger lines stamped at or after this time")
     w.add_argument("--json", action="store_true", help="Print the report as JSON")
     p = wsub.add_parser(
-        "proposals",
-        help="What the members proposed, merged and counted, plus pipeline health",
-        description="delfin/agent/swarm/proposals.py: every member's "
-                    "scratch/proposals.json read through the wave state, "
-                    "identical rows merged with their count and members, then "
-                    "the per-run health number (started | rule P in brief | "
-                    "written | unreadable | empty). --days N bounds the window "
-                    "for un-named runs (default 3). Read-only toward members.")
-    p.add_argument("runs", nargs="*", metavar="RUN",
-                   help="Limit the population to these runs (default: the window)")
+        "proposals", help="What the members proposed, merged, plus pipeline health",
+        description="delfin/agent/swarm/proposals.py: members' scratch/proposals.json, "
+                    "identical rows merged, then per-run health. Read-only.")
+    p.add_argument("runs", nargs="*", metavar="RUN", help="Limit to these runs")
     p.add_argument("--days", type=int, default=3, metavar="N",
-                   help="Window for un-named runs: a run whose members all "
-                        "started more than N days ago is left out (default 3)")
+                   help="Leave out runs whose members all started over N days ago")
     p.add_argument("--json", action="store_true", help="Print the report as JSON")
 
 

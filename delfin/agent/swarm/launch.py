@@ -447,3 +447,23 @@ def cage_hide_env(task: dict[str, Any], run: str, cfg: dict[str, Any],
     from . import wave as _wave
     return os.pathsep.join(list(dict.fromkeys(
         _wave._hidden(task, run, cfg) + _wave.denied_local_paths(repo, cfg))))
+
+
+def copy_collected_arms(run: str, tid: str, task: dict[str, Any], wt) -> None:
+    """Copy each collected member's scratch/ into ``scratch/arms/<tid>/`` of
+    the integrator's worktree *wt*. A collected member whose worktree is gone
+    leaves no scratch/arms/<tid>/ at all (measured: v5-routing-picks, one
+    arm's report and proposals unreachable). The check comes BEFORE the copy:
+    ``_copy_in`` on a missing source raises, and the event would never be
+    recorded. An event (``arms_scratch_missing``), not a marker file. Kept
+    here so ``wave.py`` stays within its module-size ceiling."""
+    from . import wave as _wave
+    for ref in _wave.collected_refs(run, task, _wave.load_state(run)):
+        orun, _, otid = ref.partition("/")
+        src = _wave.run_dir(orun) / otid
+        if not src.exists():
+            _wave.record(run, "arms_scratch_missing", tid, ref=ref, why="no worktree")
+            continue
+        _wave._copy_in(src, wt, f"scratch/arms/{otid}")
+        if not (src / "scratch").exists():
+            _wave.record(run, "arms_scratch_missing", tid, ref=ref, why="no scratch dir")
