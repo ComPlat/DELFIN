@@ -32,7 +32,6 @@ import cycle -- the same direction rule the catalogue itself keeps.
 from __future__ import annotations
 
 import contextvars
-import re
 from typing import Any, Optional
 
 #: The tool name whose optional argument carries the reason. One constant so
@@ -131,16 +130,19 @@ _CALL_REASON: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
 def _safe(text: Any, limit: int = 300) -> str:
     """A reason as text a person can read on a terminal or in a record.
 
-    Control characters are removed, not escaped: an ESC, a CR/LF pair or an OSC
-    52 sequence in the reason must not forge a line or reprogram the terminal
-    of whoever approves the call (final-tier question 4). Whitespace is
-    collapsed and the result is bounded, like every other reason this repo
-    records (``audit_log`` cuts reasons to 300 characters).
+    Control characters are removed, not escaped: an ESC, a CR/LF pair, a C1
+    CSI, an OSC 52 sequence or a bidi override in the reason must not forge a
+    line, reprogram the terminal or reorder what the approver reads
+    (final-tier question 4). The one-line cleaner the terminal protocol
+    already uses (``service.protocol.clean_line``: whole escape sequences,
+    then every Cc/Cf/Zl/Zp character) does it, so there is one rule for what
+    reaches a person's terminal. The result is bounded like every other
+    reason this repo records (``audit_log`` cuts reasons to 300 characters).
+    Imported lazily: ``protocol`` is stdlib-only, and the lazy import keeps
+    this module's own import free of the service package.
     """
-    raw = str(text or "")
-    raw = re.sub(r"[\x00-\x1f\x7f]", " ", raw)
-    raw = " ".join(raw.split())
-    return raw[:limit]
+    from .service.protocol import clean_line
+    return clean_line(text, limit)
 
 
 def begin_call(name: str, arguments: Any) -> Any:

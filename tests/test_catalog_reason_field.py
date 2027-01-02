@@ -12,10 +12,12 @@ Three properties, each with a test that fails for the reason it names:
   and the caller's dict unmutated, and the reason is captured for the
   approval path instead of reaching a body that never declared it. The
   product wiring that calls ``begin_call`` at the dispatch entry
-  (``_DocToolExecutor.execute``) lives in the protected ``api_client.py`` and
-  ships as ``scratch/api_client.patch`` (named in PR.md); these tests prove
-  the module the wiring calls, so they are green on the branch and red on the
-  base (where ``reason_field`` did not exist).
+  (``_DocToolExecutor.execute``) lives in the protected ``api_client.py``
+  and has NOT landed with this module: until that change lands,
+  ``begin_call``/``end_call``/``approval_line`` have no product caller and
+  the ``reason`` argument reaches the tool body unstripped. These tests
+  prove the module the wiring will call, so they are green on the branch and
+  red on the base (where ``reason_field`` did not exist).
 * APPROVAL / EVENT LOG -- ``approval_line`` renders ``Reason: ...`` for the
   preview (red on the base: the function did not exist) and the dialog record
   carries ``call_reason``. The preview wiring that calls ``approval_line`` in
@@ -86,16 +88,16 @@ def test_the_strip_and_capture_parity_is_exact():
     assert rf.current_reason() is None
 
 
-def test_execute_chokes_on_the_reason_before_any_body_runs():
+def test_begin_call_strips_and_captures_before_dispatch():
     """The strip half of PARITY, on the landed module the dispatch wiring
     calls. ``begin_call`` is the one function the product patch invokes at the
     dispatch entry (``_DocToolExecutor.execute``) before any body runs: it
     returns the arguments with the ``reason`` key gone, leaves the caller's
     dict unmutated, and captures the reason for the approval path. Red on the
     base (``reason_field.begin_call`` did not exist there), green on the
-    branch. The protected ``api_client.py`` that calls it ships as
-    ``scratch/api_client.patch`` (named in PR.md); this test proves the module
-    that wiring drives, so it needs no patch to be green."""
+    branch. The ``api_client.py`` call site is a separate protected-file
+    change that has not landed; this test proves the module that wiring
+    drives."""
     args = {"command": "true", "reason": "prove the strip"}
     stripped = rf.begin_call("bash", args)
     assert stripped == {"command": "true"}, f"parity broken: {stripped}"
@@ -118,9 +120,8 @@ def test_approval_line_renders_the_reason_for_the_preview():
     ``Reason: ...``, and with none it renders ``""`` so an approval without a
     reason looks exactly as before. Red on the base
     (``reason_field.approval_line`` did not exist there), green on the branch.
-    The protected ``api_client.py`` that calls it ships as
-    ``scratch/api_client.patch`` (named in PR.md); this test proves the module
-    that wiring drives, so it needs no patch to be green."""
+    The ``api_client.py`` call site is a separate protected-file change that
+    has not landed; this test proves the module that wiring drives."""
     rf.begin_call("bash", {"command": "true", "reason": "ship the fix"})
     line = rf.approval_line()
     rf.end_call()
@@ -167,8 +168,10 @@ def test_reason_control_characters_cannot_forge_a_line():
     line = rf.approval_line()
     rf.end_call()
     # The control bytes must be gone from the REASON content; the only
-    # newlines are the approval_line's own "\n\n" prefix.
-    assert line == "\n\nReason: x ]52;c;PHNoCR y", repr(line)
+    # newlines are the approval_line's own "\n\n" prefix. The OSC 52 is
+    # never terminated, so the terminal would swallow everything after ESC
+    # ]: the cleaner takes the whole sequence out, payload included.
+    assert line == "\n\nReason: x", repr(line)
     content = line[len("\n\nReason: "):]
     assert "\x1b" not in content and "\x00" not in content
     assert "\r" not in content and "\n" not in content
@@ -192,3 +195,19 @@ def test_no_hand_made_reason_twin_remains():
         req = fn.get("parameters", {}).get("required") or []
         assert rf.REASON_KEY not in req, (
             f"{name} still requires reason: {req}")
+
+def test_a_reason_cannot_reorder_or_hide_text_and_stays_bounded():
+    """A C1 CSI (U+009B), a bidi override (U+202E) or a zero-width space in
+    the reason reaches the person as a space, and the reason is cut at 300
+    characters. Red if ``_safe`` strips only C0 control bytes: the override
+    would reverse what the approver reads, the CSI drive a C1 terminal."""
+    rf.begin_call("bash", {"command": "true",
+                           "reason": "ok\u009b2J\u202eevil\u2066\u200bend"})
+    line = rf.approval_line()
+    rf.end_call()
+    content = line[len("\n\nReason: "):]
+    for ch in ("\u009b", "\u202e", "\u2066", "\u200b"):
+        assert ch not in content, (hex(ord(ch)), repr(line))
+    rf.begin_call("bash", {"command": "true", "reason": "r" * 1000})
+    assert len(rf.current_reason() or "") == 300
+    rf.end_call()
