@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from delfin.agent import credentialed_http
 from delfin.agent import model_capabilities as mc
 from delfin.agent.swarm import land
 
@@ -95,6 +96,11 @@ def endpoints(monkeypatch):
     monkeypatch.setattr(land, "REVIEW_KEY_NAME", "KIT_TOOLBOX_API_KEY")
     monkeypatch.setattr(land, "KIT_BASE_URL", kit.url)
     monkeypatch.setattr(mc, "_BLABLADOR_BASE_URL", bla.url)
+    # Where a held key may go is the held table's answer (RT-47): the fakes
+    # stand in for both endpoints there.
+    for provider, fake in (("kit", kit), ("blablador", bla)):
+        row = credentialed_http.ENDPOINTS[provider]
+        monkeypatch.setitem(credentialed_http.ENDPOINTS, provider, (fake.url, *row[1:]))
     monkeypatch.setattr(mc, "_SERVED_CACHE", {})
     try:
         yield kit, bla

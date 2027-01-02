@@ -204,4 +204,6 @@ def test_a_provider_probe_is_not_routed(monkeypatch):
     from delfin.agent import model_capabilities as mc
 
     src = inspect.getsource(mc._http_get_json)
-    assert "urlopen" in src and "source_apis" not in src
+    # Through the credentialed send (RT-47), whose transport is the
+    # configured-endpoint owner http_json -- never the guarded public stack.
+    assert "credentialed_http" in src and "source_apis" not in src

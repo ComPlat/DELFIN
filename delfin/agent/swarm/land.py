@@ -113,7 +113,8 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/member_files.py",
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
-    "delfin/agent/swarm/wave.py",
+    "delfin/agent/swarm/wave.py",  # below: where and how a held provider key is sent
+    "delfin/agent/credentialed_http.py", "delfin/agent/swarm/roster.py",
     # The gate's own secret SEARCH. ``credential_refusal`` calls
     # ``secret_in``/``redact_secret`` from here, so a branch that changed it
     # changed what the search means and was judged by its own version of it.
@@ -2543,8 +2544,8 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
 #: The KIT reviewer's endpoint (OpenAI-compatible). Other ids go where their
 #: provider serves them, never to a per-token one (``land_routes.review_route``).
 def _kit_base_url() -> str:
-    from delfin.agent.model_capabilities import _KIT_BASE_URL
-    return _KIT_BASE_URL
+    from delfin.agent.credentialed_http import endpoint
+    return endpoint("kit")
 
 
 KIT_BASE_URL = str(_S.get("review_base_url") or _kit_base_url())
@@ -2847,19 +2848,17 @@ def kit_key(name: str = "") -> str:
 
 
 def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> str:
-    """One chat completion where ``model`` is served (``review_route``); raises otherwise."""
-    import urllib.request
+    """One chat completion where ``model`` is served (``review_route``); raises otherwise.
+    Sent through the one credentialed send, which holds the key to its endpoint."""
+    from delfin.agent import credentialed_http
     base_url, key_name = review_route(model)
     key = kit_key(key_name)
     if not key:
         raise RuntimeError(f"no {key_name} available")
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0,
-                       "max_tokens": REVIEW_MAX_TOKENS}).encode()
-    req = urllib.request.Request(
-        base_url + "/chat/completions", data=body,
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout or REVIEW_TIMEOUT_S) as r:
-        data = json.loads(r.read())
+    data = credentialed_http.send(
+        base_url + "/chat/completions", method="POST", api_key=key,
+        timeout_s=timeout or REVIEW_TIMEOUT_S, body={
+            "model": model, "messages": messages, "temperature": 0, "max_tokens": REVIEW_MAX_TOKENS})
     choice = data["choices"][0]
     text = (choice["message"].get("content") or "").strip()
     if not text:

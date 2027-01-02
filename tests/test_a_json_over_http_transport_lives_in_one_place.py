@@ -72,25 +72,18 @@ ALLOW: dict[str, str] = {
     "delfin/agent/mcp_client.py::_send_http":
         "JSON-RPC to the configured MCP server (KEEP list op09-7; named "
         "_RPC_TIMEOUT_S).",
-    "delfin/agent/model_capabilities.py::_http_get_json":
-        "provider probe, default http://localhost:11434 — the deny-list "
-        "would refuse it (package KEEP site).",
     "delfin/agent/model_capabilities.py::_http_post_json":
         "provider probe (package KEEP site).",
-    "delfin/doctor.py::_ask":
-        "provider probes on the configured endpoint with a Bearer key "
-        "(package KEEP site; two functions share the name).",
-    "delfin/doctor.py::_key_live":
-        "provider key probe (package KEEP site).",
-    "delfin/doctor.py::check_model_answers_live":
-        "provider liveness probe (package KEEP site).",
+    "delfin/agent/credentialed_http.py::send":
+        "THE send with a provider key (RT-47): checks where a held key goes "
+        "before it opens; model_capabilities._http_get_json, the doctor's "
+        "probes, the agent tab's model lists and land.kit_chat send through "
+        "it and hold no opener of their own.",
     "delfin/dashboard/tab_agent.py::_fetch_models":
         "model-endpoint probe; tab_agent is being split (PR #1475), out "
         "of this package's scope.",
     "delfin/dashboard/tab_agent.py::create_tab":
         "0.6 s liveness probe; same split (PR #1475), out of scope.",
-    "delfin/agent/swarm/land.py::kit_chat":
-        "provider LLM call on the configured review endpoint.",
 }
 
 
@@ -214,9 +207,9 @@ def test_the_detector_finds_the_copies_the_package_named():
     test here proved nothing."""
     flagged = _copies()
     assert flagged, "the walker found nothing at all — it cannot be trusted"
-    for key in ("delfin/agent/model_capabilities.py::_http_get_json",
+    for key in ("delfin/agent/model_capabilities.py::_http_post_json",
                 "delfin/agent/mcp_client.py::_send_http",
-                "delfin/doctor.py::_key_live"):
+                "delfin/agent/credentialed_http.py::send"):
         assert key in flagged, (f"the walker lost a known transport copy: "
                                 f"{key} — the detector went blind")
 

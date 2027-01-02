@@ -24,7 +24,8 @@ What counts as loosening, per :data:`RULES` row:
 * ``closed``   -- an entry the base did not have was added;
 * ``floor``    -- the number went down;  ``ceiling`` -- the number went up;
 * ``fraction`` -- a floor that must also stay within (0, 1];
-* ``same``     -- the value changed at all;
+* ``same``     -- the value changed at all (a value that is no literal, such
+  as a table of records, is compared by its syntax tree, comments aside);
 * ``rule``     -- the function's code changed (its docstring aside).
 
 "Cannot tell" never reads as "not loosened". The head of a rule file is
@@ -98,6 +99,39 @@ RULES: tuple[tuple[str, str, str], ...] = (
     ("delfin/agent/swarm/land.py", "REVIEW_ATTEMPTS", "ceiling"),
     ("delfin/agent/swarm/land.py", "MAX_REVIEW_DIFF", "ceiling"),
     ("delfin/agent/model_families.py", "MODEL_FAMILY", "kept"),
+    # Where a held provider key may go, and the one send that checks it
+    # (RT-47): the harness runs main, so a landed endpoint IS the host a key
+    # is handed to. The two gateway URLs the member client reads in
+    # model_capabilities are the table's, through one pinned reader.
+    ("delfin/agent/credentialed_http.py", "ENDPOINTS", "same"),
+    ("delfin/agent/credentialed_http.py", "send", "rule"),
+    ("delfin/agent/credentialed_http.py", "refusal", "rule"),
+    ("delfin/agent/credentialed_http.py", "owners", "rule"),
+    ("delfin/agent/credentialed_http.py", "person_routes", "rule"),
+    ("delfin/agent/credentialed_http.py", "held_values", "rule"),
+    ("delfin/agent/credentialed_http.py", "_guarded_opener", "rule"),
+    ("delfin/agent/credentialed_http.py", "_HANDLERS", "same"),
+    ("delfin/agent/credentialed_http.py", "MIN_HELD", "ceiling"),
+    ("delfin/agent/credentialed_http.py", "_TLS", "same"),
+    ("delfin/agent/credentialed_http.py", "_PROXIES", "same"),
+    ("delfin/agent/credentialed_http.py", "_DIRECTOR", "same"),
+    ("delfin/agent/credentialed_http.py", "_PROXY", "same"),
+    ("delfin/agent/credentialed_http.py", "_HTTPS", "same"),
+    ("delfin/agent/credentialed_http.py", "_REQUEST", "same"),
+    ("delfin/agent/credentialed_http.py", "Refused", "rule"),
+    ("delfin/agent/credentialed_http.py", "held_names", "rule"),
+    # Where the member chat client's key goes: api_client reads base_url('kit').
+    ("delfin/agent/provider_table.py", "record", "rule"),
+    ("delfin/agent/provider_table.py", "base_url", "rule"),
+    ("delfin/agent/provider_table.py", "canonical", "rule"),
+    ("delfin/agent/provider_table.py", "_HELD_IDS", "same"),
+    ("delfin/agent/credentialed_http.py", "_under", "rule"),
+    ("delfin/agent/credentialed_http.py", "endpoint", "rule"),
+    ("delfin/agent/credentialed_http.py", "key_name", "rule"),
+    ("delfin/agent/credentialed_http.py", "header", "rule"),
+    ("delfin/agent/model_capabilities.py", "_KIT_BASE_URL", "same"),
+    ("delfin/agent/model_capabilities.py", "_BLABLADOR_BASE_URL", "same"),
+    ("delfin/agent/model_capabilities.py", "_held_endpoint", "rule"),
     # The signer identity a landed branch's commits must carry, when the
     # person's settings name none (``land.identity_email``), and the git call
     # it reads ``git config`` through.
@@ -225,9 +259,23 @@ def _in_place(tree, names) -> list[str]:
         mutated = (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                    and node.func.attr in _MUTATORS)
         base = _root(node.func.value if mutated else node) if (stored or mutated) else None
-        if isinstance(base, ast.Name) and base.id in names:
+        first = _root(node.args[0]) if mutated and _unbound(node) else None
+        if any(isinstance(b, ast.Name) and b.id in names for b in (base, first)):
             out.append(ast.unparse(node)[:60])
     return out
+
+
+#: Types whose methods, called unbound, change their first argument in place
+#: (``dict.__setitem__(X, k, v)``, ``object.__setattr__(X, a, v)``).
+_TYPES = frozenset({"dict", "list", "set", "object", "type", "bytearray"})
+
+
+def _unbound(call) -> bool:
+    """Whether *call* is a mutating method called with the changed object as its
+    first argument: a dunder (``X.__class__.__setitem__``) or a type's method."""
+    func = call.func
+    return bool(call.args) and isinstance(func, ast.Attribute) and func.attr in _MUTATORS and (
+        func.attr.startswith("__") or getattr(_root(func.value), "id", None) in _TYPES)
 
 
 def _resolve(path: str, level: int, module) -> str:
@@ -291,8 +339,9 @@ def _value(source: str, name: str, kind: str, tree=None):
         raise ValueError(f"bound {len(found)} times")
     node = found[0]
     if kind == "rule":
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node not in tree.body:
-            raise ValueError("not a module-level function")
+        if (not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                or node not in tree.body):
+            raise ValueError("not a module-level function or class")
         node = copy.deepcopy(node)
         if (node.body and isinstance(node.body[0], ast.Expr)
                 and isinstance(node.body[0].value, ast.Constant)
@@ -312,7 +361,25 @@ def _value(source: str, name: str, kind: str, tree=None):
     try:
         return ast.literal_eval(value)
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as exc:
+        if kind == "same":      # a table of records: its code is the value
+            return _Tree(_digest(ast.dump(value)))
         raise ValueError("not a literal") from exc
+
+
+class _Tree(str):
+    """The syntax-tree digest a non-literal ``same`` value is compared by. Its
+    own type, so no literal (a string spelling the digest) ever equals it."""
+
+    def __eq__(self, other) -> bool:
+        return type(other) is _Tree and str.__eq__(self, other)
+
+    def __ne__(self, other) -> bool:
+        return not self.__eq__(other)
+
+    __hash__ = str.__hash__
+
+    def __repr__(self) -> str:
+        return f"_Tree({str.__repr__(self)})"
 
 
 def _number(v) -> bool:
@@ -518,6 +585,7 @@ def reaches_into(tree, path: str, gates) -> list[str]:
                             and resolve(args[0]) and _const(args[1]) else None)))
                        or (called in _MUTATORS and isinstance(node.func, ast.Attribute)
                            and touches(resolve(node.func.value)))
+                       or (_unbound(node) and touches(resolve(node.args[0])))
                        or ((called in _MODULE_GETTERS or called == "get") and touches(resolve(node)))
                        or (called in ("exec", "eval", "compile")
                            and (isinstance(node.func, ast.Name)
@@ -869,6 +937,100 @@ def file_findings(show, show_bytes, changed, read=None) -> list[str]:
     return out
 
 
+#: The one module that may spell a credential header anew: the send that
+#: checks where a held key goes (``credentialed_http.send``, RT-47).
+SENDER_PATHS = ("delfin/agent/credentialed_http.py",)
+
+
+def _spends(source) -> int:
+    """How many string constants in *source* name a credential header or its
+    scheme (``Authorization``, ``x-api-key``, ``Bearer ...``), f-string parts
+    included: a module that gains one builds a keyed request of its own,
+    around the send that checks the URL."""
+    try:
+        tree = ast.parse(source or "")
+    except SyntaxError:
+        return 0                    # not importable: it sends nothing
+    words = [(_const(n) or "").strip().lower() for n in ast.walk(tree)
+             if isinstance(n, ast.Constant)]
+    return sum(w in ("authorization", "x-api-key") or w.startswith("bearer") for w in words)
+
+
+#: The process-wide transport modules: an attribute bound on one of them
+#: (``socket.create_connection = ...``, ``ssl.create_default_context = ...``)
+#: reaches every request of the process, the checked send's included.
+TRANSPORT_MODULES = frozenset({"socket", "ssl", "http.client", "urllib.request"})
+
+
+def _patches(source) -> int:
+    """How many attributes or items of a transport module *source* binds by
+    name: any store or delete (``=``, ``+=``, a tuple target, ``for``/``with
+    ... as``, ``del``) and any ``setattr``/``delattr``/``__setattr__``/
+    ``__delattr__`` call (``builtins.setattr``, ``object.__setattr__``) whose
+    object resolves statically to one of :data:`TRANSPORT_MODULES` -- through
+    the module's imports, ``m = ssl``, ``getattr`` with a constant,
+    ``vars(m)``/``m.__dict__``, ``sys.modules[...]``,
+    ``importlib.import_module(...)`` or ``__import__(...)``. A module that gains
+    one patches what every send stands on. Code built at run time (``exec``,
+    ``compile``, ``ctypes``) is not read here."""
+    try:
+        tree = ast.parse(source or "")
+    except SyntaxError:
+        return 0                    # not importable: it patches nothing
+    names = {"__import__": "__import__", "vars": "vars", "getattr": "getattr"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                names[a.asname or a.name] = f"{node.module}.{a.name}"
+
+    def dotted(expr) -> str:
+        """The module path *expr* names statically, or "": a name bound by
+        an import or by ``m = <module>``, an attribute of one, ``getattr``
+        with a constant, ``vars``/``__dict__``, ``sys.modules[<const>]``,
+        ``importlib.import_module(<const>)`` and ``__import__(<const>)``."""
+        if isinstance(expr, ast.Name):
+            return names.get(expr.id, "")
+        if isinstance(expr, ast.Attribute):
+            head = dotted(expr.value)
+            return "" if not head else head if expr.attr == "__dict__" else f"{head}.{expr.attr}"
+        if isinstance(expr, ast.Subscript):
+            head, key = dotted(expr.value), _const(expr.slice)
+            return (key if head == "sys.modules" else f"{head}.{key}") if head and key else ""
+        if isinstance(expr, ast.Call) and expr.args:
+            fn, first = dotted(expr.func) or getattr(expr.func, "id", ""), expr.args[0]
+            if fn in ("__import__", "importlib.import_module"):
+                return _const(first) or ""
+            if fn == "vars":
+                return dotted(first)
+            if fn == "getattr" and len(expr.args) > 1 and _const(expr.args[1]):
+                return f"{dotted(first)}.{_const(expr.args[1])}" if dotted(first) else ""
+        return ""
+
+    def module_of(expr) -> bool:
+        path = dotted(expr)
+        return any(path == m or path.startswith(m + ".") for m in TRANSPORT_MODULES)
+
+    for node in ast.walk(tree):     # ``m = ssl``: an alias like an import's
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and module_of(node.value)):
+            names[node.targets[0].id] = dotted(node.value)
+    count = 0
+    for node in ast.walk(tree):
+        # Every bound or deleted attribute or item: ``=``, ``+=``, tuple
+        # targets, ``for``/``with ... as``, ``del``.
+        if (isinstance(node, (ast.Attribute, ast.Subscript))
+                and isinstance(node.ctx, (ast.Store, ast.Del))):
+            count += module_of(node.value)
+        elif isinstance(node, ast.Call) and node.args:
+            fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if fn in ("setattr", "delattr", "__setattr__", "__delattr__"):
+                count += module_of(node.args[0])
+    return count
+
+
 def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
     """Why the branch at ``HEAD`` of *wt* may not land, or ``""``.
 
@@ -915,6 +1077,10 @@ def branch_refusal(git, wt, fork: str, gate_paths=()) -> str:
                 found.append(f"{SETTINGS_PATH}:DEFAULT_SETTINGS:+agent.swarm{_at(head)}")
         for path in product:
             found += [f + _at(show("head", path)) for f in _new_reaches(show, path, gates)]
+            if path not in SENDER_PATHS and _spends(show("head", path)) > _spends(show("base", path)):
+                found.append(f"{path}:+credential header{_at(show('head', path))}")
+            if _patches(show("head", path)) > _patches(show("base", path)):
+                found.append(f"{path}:+transport patch{_at(show('head', path))}")
         show_bytes = lambda side, path: show(side, path, text=False)  # noqa: E731
         found += (file_findings(show, show_bytes, changed,
                                 lambda side, path: show(side, path, whole=True))

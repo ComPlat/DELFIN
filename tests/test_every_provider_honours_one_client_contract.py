@@ -164,8 +164,8 @@ def test_a_dead_trust_store_pointer_does_not_stop_the_suite(monkeypatch,
 def endpoint(monkeypatch):
     """One scripted endpoint for the case, wired into every client.
 
-    The clients take their endpoint from four different places -- two
-    module constants and two SDK environment variables -- and all four are
+    The clients take their endpoint from the held endpoint table (and the two
+    module constants read from it) and two SDK environment variables, and all are
     pointed here, so the same fake answers each provider and no case can
     reach a real one.
     """
@@ -173,6 +173,10 @@ def endpoint(monkeypatch):
     base = f"http://127.0.0.1:{port}/v1"
     monkeypatch.setattr(MC, "_KIT_BASE_URL", base)
     monkeypatch.setattr(MC, "_BLABLADOR_BASE_URL", base)
+    from delfin.agent import credentialed_http   # the table the gateway URLs are read from
+    for held in ("kit", "blablador"):
+        monkeypatch.setitem(credentialed_http.ENDPOINTS, held,
+                            (base,) + credentialed_http.ENDPOINTS[held][1:])
     monkeypatch.setenv("OPENAI_BASE_URL", base)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", base)
     try:

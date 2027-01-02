@@ -103,6 +103,7 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+from delfin.agent import credentialed_http as _held
 from delfin.agent import provider_table as _provider_table
 
 from . import wave
@@ -110,13 +111,10 @@ from . import wave
 MAX_PROBES = 3
 _NAME = re.compile(r"^[a-z0-9-]{1,40}$")
 #: The key each provider's client reads (``api_client.create_client``,
-#: pinned by tests/test_a_wave_is_run_through_delfin.py).
-PROVIDER_KEYS = {"kit": "KIT_TOOLBOX_API_KEY", "blablador": "BLABLADOR_API_KEY",
-                 "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
-#: The endpoints of the providers whose clients read a fixed URL
-#: (``api_client.create_client``); the two hosted ones are the client's.
-_FIXED_ENDPOINTS = {"openai": "https://api.openai.com/v1",
-                    "anthropic": "https://api.anthropic.com/v1"}
+#: pinned by tests/test_a_wave_is_run_through_delfin.py), the endpoint a run
+#: reaches and the header the forwarder spends the key with: all read from
+#: the one held table (``credentialed_http.ENDPOINTS``), never a copy.
+PROVIDER_KEYS = {p: row[1] for p, row in _held.ENDPOINTS.items()}
 
 
 #: What a caged run holds where a credential would be: the variable is set,
@@ -124,10 +122,7 @@ _FIXED_ENDPOINTS = {"openai": "https://api.openai.com/v1",
 PLACEHOLDER = "delfin-realrun-placeholder-not-a-credential"
 
 #: How the forwarder spends each provider's key: the header and its form.
-_PROVIDER_HEADER = {"kit": ("Authorization", "Bearer {}"),
-                    "blablador": ("Authorization", "Bearer {}"),
-                    "openai": ("Authorization", "Bearer {}"),
-                    "anthropic": ("x-api-key", "{}")}
+_PROVIDER_HEADER = {p: row[2] for p, row in _held.ENDPOINTS.items()}
 #: The API calls a run makes, below the endpoint's own path: the
 #: OpenAI-compatible client (``api_client.OpenAIClient``: chat completions;
 #: ``model_capabilities._models_url``: the model list) and the Anthropic one.
@@ -364,18 +359,9 @@ def resolve_grants(run_name: str, requested, *, member: str = "",
 def provider_endpoint(provider: str) -> str:
     """The URL a run with ``provider`` must reach, or "" for a provider
     whose endpoint is not known here: the cage then has nowhere to forward
-    to and the run is not started. KIT and Blablador come from
-    ``model_capabilities``, the same constants the client uses."""
-    p = str(provider or "").strip().lower()
-    try:
-        from delfin.agent import model_capabilities as _mc
-        if p == "kit":
-            return str(_mc._KIT_BASE_URL)
-        if p == "blablador":
-            return str(_mc._BLABLADOR_BASE_URL)
-    except Exception:  # fail-closed: '' is 'endpoint unknown': the cage then has nowhere to forward to and the run is not started
-        return ""
-    return _FIXED_ENDPOINTS.get(p, "")
+    to and the run is not started. Read from the held table
+    (``credentialed_http.ENDPOINTS``), the one a key is checked against."""
+    return _held.endpoint(provider)
 
 
 def read_request(worktree: Path) -> dict:

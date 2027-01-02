@@ -20,7 +20,8 @@ covers it, whether its endpoint caches, whether it bills USD, which model is
 its strong/cheap tier.  Putting those in any of the four would make that
 module the dependency of the other three; ``model_capabilities`` is the import
 graph's leaf (it imports only ``delfin.user_settings``, lazily) and already
-owns the endpoint constants, so the table sits beside it and imports nothing.
+owns the endpoint constants, so the table sits beside it and imports only
+the held endpoint table (``credentialed_http``).
 
 **What is deliberately NOT here.**  Per-model facts -- context window, vision,
 reasoning effort, ranked fallback rosters -- stay in ``model_capabilities``
@@ -38,8 +39,10 @@ key, and the credential report lists providers in table order.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Tuple
+
+from delfin.agent import credentialed_http as _held
 
 __all__ = [
     "ProviderRecord",
@@ -138,7 +141,7 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         id="kit",
         label="KIT Toolbox",
         report_label="KIT",
-        key_env="KIT_TOOLBOX_API_KEY",
+        key_env=_held.key_name("kit"),
         order=0,
         gated=True,
         litellm=True,
@@ -151,7 +154,7 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         # a DeepSeek parent keeps its model and a GLM parent's subagents skip
         # the queue.
         tiers={"strong": "kit.glm-5.3-flash", "cheap": "kit.deepseek-v4-flash"},
-        header=("Authorization", "Bearer {}"),
+        header=_held.header("kit"),
         routes="openai",
         live_check=True,
         roster=True,
@@ -162,13 +165,13 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         label="OpenAI",
         report_label="OpenAI",
         aliases=("codex",),
-        endpoint="https://api.openai.com/v1",
-        key_env="OPENAI_API_KEY",
+        endpoint=_held.endpoint("openai"),
+        key_env=_held.key_name("openai"),
         cli_program="codex",
         order=1,
         gated=True,
         tiers={"strong": "gpt-5.4", "cheap": "gpt-5.4-mini"},
-        header=("Authorization", "Bearer {}"),
+        header=_held.header("openai"),
         routes="openai",
     ),
     "claude": ProviderRecord(
@@ -182,12 +185,12 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         # that passed "anthropic" -- which the client, the engine and the
         # distiller all do -- was told no key was needed.
         aliases=("anthropic", "api"),
-        endpoint="https://api.anthropic.com/v1",
-        key_env="ANTHROPIC_API_KEY",
+        endpoint=_held.endpoint("anthropic"),
+        key_env=_held.key_name("anthropic"),
         cli_program="claude",
         order=2,
         tiers={"strong": "sonnet", "cheap": "haiku"},
-        header=("x-api-key", "{}"),
+        header=_held.header("anthropic"),
         routes="anthropic",
         role_models=True,
     ),
@@ -195,10 +198,10 @@ PROVIDERS: Dict[str, ProviderRecord] = {
         id="blablador",
         label="Blablador",
         report_label="Blablador",
-        key_env="BLABLADOR_API_KEY",
+        key_env=_held.key_name("blablador"),
         litellm=True,
         free=True,
-        header=("Authorization", "Bearer {}"),
+        header=_held.header("blablador"),
         routes="openai",
         live_check=True,
         roster=True,
@@ -241,9 +244,23 @@ def canonical(name: str) -> str:
     return key
 
 
+#: The held table's name for a provider this table spells otherwise.
+_HELD_IDS = {"claude": "anthropic"}
+
+
 def record(name: str) -> ProviderRecord | None:
-    """The record for a spelling, or None when the table does not know it."""
-    return PROVIDERS.get(canonical(name))
+    """The record for a spelling, or None when the table does not know it.
+
+    For a provider the held table names (``credentialed_http.ENDPOINTS``) its
+    endpoint, key name and header are the held table's, whatever the record or
+    the dataclass default says: those three decide where a key goes."""
+    key = canonical(name)
+    rec = PROVIDERS.get(key)
+    held = _HELD_IDS.get(key, key) if rec else ""
+    if not (held and _held.endpoint(held)):
+        return rec
+    return replace(rec, endpoint=_held.endpoint(held), key_env=_held.key_name(held),
+                   header=_held.header(held))
 
 
 def top_level_ids() -> Tuple[str, ...]:
@@ -393,18 +410,10 @@ def endpoints() -> Dict[str, str]:
 def base_url(provider: str) -> str:
     """The URL a provider answers on, "" when it is the machine itself.
 
-    Reaches the two URLs ``model_capabilities`` owns instead of repeating
-    them, so the string has one home and the table still answers for it.
+    A provider the held table names answers with the held URL (:func:`record`).
     """
     name = record(provider)
-    if name is None:
-        return ""
-    if name.endpoint:
-        return name.endpoint
-    from . import model_capabilities as _mc
-    owned = {"kit": "_KIT_BASE_URL", "blablador": "_BLABLADOR_BASE_URL"}
-    attribute = owned.get(name.id, "")
-    return str(getattr(_mc, attribute, "")) if attribute else ""
+    return name.endpoint if name is not None else ""
 
 
 def live_checks() -> Dict[str, Tuple[str, str]]:
@@ -414,7 +423,8 @@ def live_checks() -> Dict[str, Tuple[str, str]]:
     checked at one address and used at another.
     """
     names: Dict[str, Tuple[str, str]] = {}
-    for key, name in PROVIDERS.items():
+    for key in PROVIDERS:
+        name = record(key)
         if not (name.live_check and name.key_env):
             continue
         url = base_url(key)

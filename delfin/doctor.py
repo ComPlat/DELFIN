@@ -28,9 +28,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from delfin.agent import credentialed_http
 from delfin.agent import provider_table as _provider_table
 
 __all__ = [
@@ -326,10 +328,6 @@ def _key_live(check: str, models_url: str, key_name: str,
     question had a yes while every Blablador model was refusing work.
     ``check_model_answers_live`` asks the second question.
     """
-    import json as _json
-    import urllib.error
-    import urllib.request
-
     key = _stored_key(key_name)
     if not key:
         return CheckResult(
@@ -337,10 +335,9 @@ def _key_live(check: str, models_url: str, key_name: str,
             f"delfin-agent credentials set {key_name}")
 
     def _ask(k: str):
-        request = urllib.request.Request(
-            models_url, headers={"Authorization": f"Bearer {k}"})
-        with urllib.request.urlopen(request, timeout=timeout_s) as answer:
-            return _json.loads(answer.read() or b"{}")
+        # The one credentialed send: a held key goes only below its own
+        # endpoint, whatever URL reached this function.
+        return credentialed_http.send(models_url, timeout_s=timeout_s, api_key=k) or {}
 
     try:
         data = _ask(key)
@@ -438,10 +435,6 @@ def check_model_answers_live(provider: str, model: str,
     Unlike the key checks this SENDS something: "Reply with exactly: OK",
     at most 64 tokens back. It is never part of a fast doctor run.
     """
-    import json as _json
-    import urllib.error
-    import urllib.request
-
     check = f"model_answers_live:{provider}"
     if provider not in _LIVE_PROVIDERS:
         return CheckResult(
@@ -453,17 +446,13 @@ def check_model_answers_live(provider: str, model: str,
     if not key:
         return CheckResult(check, MISSING, f"no {key_name} to check",
                            f"delfin-agent credentials set {key_name}")
-    body = _json.dumps({
-        "model": model,
-        "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
-        "max_tokens": 64, "stream": False}).encode()
+    body = {"model": model,
+            "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+            "max_tokens": 64, "stream": False}
+
     def _ask(k: str):
-        request = urllib.request.Request(
-            base + "/chat/completions", data=body,
-            headers={"Authorization": f"Bearer {k}",
-                     "Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=timeout_s) as answer:
-            return _json.loads(answer.read() or b"{}")
+        return credentialed_http.send(base + "/chat/completions", method="POST",
+                                      body=body, timeout_s=timeout_s, api_key=k) or {}
 
     try:
         data = _ask(key)
@@ -553,6 +542,21 @@ def check_kit_toolbox_key() -> CheckResult:
         "store it with `delfin-agent credentials set KIT_TOOLBOX_API_KEY` "
         "or export KIT_TOOLBOX_API_KEY",
     )
+
+
+def check_review_route() -> CheckResult:
+    """Whether the review gate's own ``review_base_url`` is one the keyed
+    send accepts: a URL below no provider endpoint counts only when the
+    person's allow record names it (RT-47). Names the exact entry to add;
+    the settings file is read, never written."""
+    from delfin.agent import credentialed_http
+    hint = credentialed_http.route_hint()
+    if hint:
+        return CheckResult("review_route", MISSING,
+                           "agent.swarm.review_base_url is not in the allow record: "
+                           "the review gate's requests to it are refused", hint)
+    return CheckResult("review_route", OK,
+                       "the review gate's endpoint is one the keyed send accepts")
 
 
 def check_command_isolation() -> CheckResult:
@@ -811,6 +815,7 @@ def run_all(scratch_dir: str | os.PathLike | None = None, *,
         lambda: check_scratch_dir(scratch_dir),
         check_slurm,
         check_kit_toolbox_key,
+        check_review_route,
         check_command_isolation,
         check_no_exported_key,
         check_docs_index,

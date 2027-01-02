@@ -202,13 +202,14 @@ def test_every_kit_endpoint_module_resolves_the_same_url():
 
 def test_no_unprotected_module_spells_the_kit_endpoint_literal():
     """The endpoint literal ('.../api/v1' or '.../api/v1/models') may live only
-    in model_capabilities, which owns it. Protected core files are rewritten by
-    the handover script and are asserted on the integration tree."""
+    in the held endpoint table (``credentialed_http``, RT-47), which owns it;
+    model_capabilities reads it from there. Protected core files are rewritten
+    by the handover script and are asserted on the integration tree."""
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent / "delfin"
-    # model_capabilities owns the constant (it spells the literal by design).
-    owner = root / "agent" / "model_capabilities.py"
+    # The held table owns the constant (it spells the literal by design).
+    owner = root / "agent" / "credentialed_http.py"
     # Protected files the handover script (not this test tree) rewrites.
     protected = {
         root / "agent" / "api_client.py",
