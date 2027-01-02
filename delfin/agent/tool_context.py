@@ -127,10 +127,15 @@ class ToolContext:
         the moment the session list was non-empty, so undo_changes(scope=
         'turn') reverted the tool write and left the document in place
         (finding F3, x2-51). Order keeps first-seen, duplicates are dropped.
+        A flat seq another session's list holds is that session's write and
+        never joins this one's window; only writes no session owns (the
+        document captures) are shared.
         """
         per = self._turn_seqs_by_session or {}
-        seqs = list(per.get(session_id or "", []) or [])
+        sid = session_id or ""
+        seqs = list(per.get(sid, []) or [])
         seen = set(seqs)
+        seen.update(s for k, v in per.items() if k != sid for s in (v or []))
         for seq in self._turn_change_seqs or []:
             if seq not in seen:
                 seqs.append(seq)

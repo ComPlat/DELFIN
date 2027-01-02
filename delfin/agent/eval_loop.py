@@ -397,9 +397,14 @@ def maybe_run_scheduled(
     report path when a pass ran, else None."""
     try:
         cfg = eval_settings(settings)
-    except Exception:
+    except Exception as exc:
         # A settings store that cannot be read is no pass, never a crash
-        # (the docstring's "Never raises"; finding F5, x2-11).
+        # (the docstring's "Never raises"; finding F5, x2-11) -- and the
+        # skipped pass is logged, so a disabled loop is visible.
+        import logging
+        logging.getLogger(__name__).warning(
+            "scheduled eval skipped: settings unreadable (%s: %s)",
+            type(exc).__name__, exc)
         return None
     if not cfg["enabled"]:
         return None

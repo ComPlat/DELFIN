@@ -14,6 +14,10 @@ engine returns ``section_id`` and ``snippet``; this module derives the
 human-checkable page/section from the section's text and metadata.
 
 Model-agnostic, read-only, never raises.
+
+STATUS: no product module imports this one yet. ``check_answer_citations``
+runs when an agent calls the audit as the cite-sources skill describes; no
+answer path calls it on its own (tests/fixtures/unmounted_capabilities.txt).
 """
 
 from __future__ import annotations

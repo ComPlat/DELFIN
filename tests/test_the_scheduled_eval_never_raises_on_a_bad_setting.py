@@ -32,11 +32,15 @@ def _outcome():
             "task": "optimize the complex"}
 
 
-def test_maybe_run_scheduled_never_raises_on_a_bad_setting(tmp_path):
-    path = ev.maybe_run_scheduled(
-        {"agent": {"eval_loop": {"enabled": True, "window": "soon"}}},
-        reports_dir=tmp_path)
-    assert path is None or path.exists()
+def test_maybe_run_scheduled_never_raises_on_a_bad_setting(tmp_path, caplog):
+    with caplog.at_level("WARNING", logger=ev.__name__):
+        path = ev.maybe_run_scheduled(
+            {"agent": {"eval_loop": {"enabled": True, "window": "soon"}}},
+            reports_dir=tmp_path)
+    assert path is None
+    # The skipped pass says so: a disabled loop is not silent.
+    assert any("scheduled eval skipped" in r.getMessage()
+               and "ValueError" in r.getMessage() for r in caplog.records)
 
 
 def test_a_bad_setting_does_not_skip_a_valid_pass(tmp_path, monkeypatch):

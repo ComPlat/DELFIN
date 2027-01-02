@@ -78,3 +78,16 @@ def test_fenced_orca_input_is_still_judged():
     assert "foobarbaz" in fired
     text = "Das Input:\n```orca\n! B3LYP def2-SVP\n%geom\n  foobarbaz = 5\nend\n```\n"
     assert "foobarbaz" in [k for k, r in _fired(text) if r == "unknown"]
+
+
+def test_the_fence_scrub_keeps_orca_input_and_blanks_the_rest():
+    # Namespace-free control of the boundary the test above needs a
+    # loaded ORCA namespace for: a fence holding ORCA input is kept whole,
+    # one holding only code is blanked.
+    from delfin.agent import verify_guard_keywords as kw
+    orca = "```\n%scf\n  foobarbaz = 5\nend\n```"
+    code = "```python\nn_samples = 800\nprint(n_samples)\n```"
+    scrubbed = kw._scrub_non_orca_fences("A:\n" + orca + "\nB:\n" + code)
+    assert orca in scrubbed
+    assert "n_samples" not in scrubbed
+    assert scrubbed.startswith("A:\n") and "\nB:\n" in scrubbed

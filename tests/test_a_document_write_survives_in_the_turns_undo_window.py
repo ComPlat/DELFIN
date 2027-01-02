@@ -84,3 +84,17 @@ def test_a_tool_writes_only_turn_still_undoes_its_files(tmp_path):
     json.loads(ex.execute("undo_changes", {"scope": "turn"}, perms))
     assert a.read_text(encoding="utf-8") == "user\n"
     assert b.read_text(encoding="utf-8") == "user\n"
+
+
+def test_a_turn_undo_never_takes_another_sessions_tool_write():
+    # The merge shares only the writes no session owns (document
+    # captures); a tool write of session B stays out of A's window.
+    from types import SimpleNamespace
+
+    from delfin.agent.tool_context import ToolContext
+    ctx = ToolContext()
+    ctx.note_change_seq({"seq": 1}, SimpleNamespace(task_session_id="A"))
+    ctx.note_change_seq({"seq": 2}, SimpleNamespace(task_session_id="B"))
+    ctx._turn_change_seqs.append(3)  # a document capture: flat list only
+    assert ctx.turn_seqs_for("A") == [1, 3]
+    assert ctx.turn_seqs_for("B") == [2, 3]
