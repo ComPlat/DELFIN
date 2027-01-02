@@ -1278,18 +1278,16 @@ def _worktree_back(repo: Path, wt: Path, branch: str, base: str) -> None:
     ``CalledProcessError`` straight out of ``advance`` and out of
     ``guard.tick``, so every later run of that pass got no stage at all.
 
-    So: drop a stale registration (``worktree prune``, the same call
-    ``landcheck.drop_worktree`` makes for exactly this leftover), then attach
-    the member's existing branch when it has one -- its commits are its work
-    and are not thrown away by starting the branch afresh -- else create it.
-    A LOCKED registration survives ``prune`` even with its directory missing,
-    so the harness lock is lifted first -- see ``wtlock``.
+    So: drop the member's own stale registration (``worktree.drop_entry``,
+    never a repository-wide ``prune``, which takes other runs' entries too),
+    then attach the member's existing branch when it has one -- its commits
+    are its work and are not thrown away by starting the branch afresh -- else
+    create it. A LOCKED registration survives the removal, so the harness lock
+    is lifted first -- see ``wtlock``.
     """
+    from delfin.agent.worktree import drop_entry
     unlock_member_worktree(repo, wt, _git)
-    try:
-        _git(repo, "worktree", "prune")
-    except (subprocess.CalledProcessError, OSError):
-        pass
+    drop_entry(repo, wt)
     if _branch_exists(repo, branch):
         _git(repo, "worktree", "add", "-q", str(wt), branch)
     else:

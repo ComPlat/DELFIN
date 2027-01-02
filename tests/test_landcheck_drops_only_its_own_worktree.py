@@ -1,19 +1,21 @@
-"""The land gate's cleanup removes its own worktree and no other one.
+"""Worktree cleanup removes its own entry and no other one.
 
-``landcheck.drop_worktree`` ran ``git worktree prune`` after removing its own
-temporary tree. prune deletes the administrative entry
+Three callers ran ``git worktree prune``: the land gate's
+``landcheck.drop_worktree``, ``wave._worktree_back`` before it re-adds a
+member, and ``agent_sessions.reclaim_orphaned_worktrees`` after releasing
+session trees. prune deletes the administrative entry
 (``.git/worktrees/<name>``) of EVERY worktree whose directory is missing at
 that moment: in a shared repository that is another run's or another
 session's tree that was moved, sits on an unmounted drive, or is being
 recreated. Its directory comes back to a ``.git`` file pointing at nothing.
 
-``git worktree remove --force <dest>`` already drops the entry of the tree
-the gate made, whether its directory is still there or already gone, so the
-repository-wide call is not needed for the gate's own leftover.
+All three now call ``worktree.drop_entry``: ``git worktree remove --force``
+of the one path, which drops that entry whether its directory is still
+there or already gone.
 
 Failing input (base): a foreign worktree with its directory moved away loses
-its entry when the gate cleans up. After: the entry is still there and the
-gate's own entry is gone.
+its entry when any of the three cleans up. After: the entry is still there
+and the caller's own entry is gone.
 """
 from __future__ import annotations
 
@@ -85,3 +87,51 @@ def test_the_cleanup_drops_its_own_entry_when_its_directory_is_gone(tmp_path):
 
     assert _entries(repo) == {"foreign"}, (
         "the gate left its own entry behind, or took the foreign one")
+
+
+def test_a_wave_member_put_back_leaves_a_foreign_entry_alone(tmp_path):
+    """``wave._worktree_back`` drops the member's own stale registration and
+    re-adds the member on its branch; the foreign entry stays."""
+    from delfin.agent.swarm import wave
+    repo = _repo(tmp_path)
+    _foreign_moved_away(repo, tmp_path)
+    wt = tmp_path / "waves" / "r1" / "a"
+    _git(repo, "worktree", "add", "-q", "-b", "wave/r1/a", str(wt))
+    shutil.rmtree(wt)                      # the registration and branch stay
+
+    wave._worktree_back(repo, wt, "wave/r1/a", "HEAD")
+
+    assert "foreign" in _entries(repo), (
+        "putting a member back deleted another worktree's registration")
+    assert _git(wt, "rev-parse", "--abbrev-ref", "HEAD").strip() == "wave/r1/a"
+
+
+def test_reclaiming_session_worktrees_leaves_a_foreign_entry_alone(tmp_path, monkeypatch):
+    """``agent_sessions.reclaim_orphaned_worktrees`` removes the entry of the
+    tree it released -- also when git refused and only the directory went --
+    and no other one."""
+    from delfin.agent import session_presence
+    from delfin.dashboard import agent_sessions as S
+    repo = _repo(tmp_path)
+    _foreign_moved_away(repo, tmp_path)
+    (repo / ".delfin" / "worktrees").mkdir(parents=True)
+    tree = tmp_path / "session-tree"
+    _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+
+    def released(path):                  # git refused; the directory went
+        shutil.rmtree(path)
+        return {"released": True, "kept": ""}
+
+    monkeypatch.setattr(session_presence, "repository_of",
+                        lambda ws: {"root": str(repo)})
+    monkeypatch.setattr(S, "_saved_session_workspaces", lambda: [])
+    monkeypatch.setattr(S, "_sweep_candidates", lambda d: [{"path": str(tree)}])
+    monkeypatch.setattr(S, "_worktree_is_orphaned", lambda side, **kw: "")
+    monkeypatch.setattr(S, "release_session_worktree", released)
+
+    report = S.reclaim_orphaned_worktrees(str(repo))
+
+    assert report["released"] == [str(tree)], report
+    assert _entries(repo) == {"foreign"}, (
+        "reclaiming session worktrees took another worktree's registration, "
+        "or left the released tree's own")

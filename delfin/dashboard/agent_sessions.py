@@ -731,13 +731,11 @@ def reclaim_orphaned_worktrees(workspace, *, limit: int = _SWEEP_LIMIT) -> dict:
                 report["released"].append(tree)
             else:
                 report["kept"][tree] = out.get("kept") or "git kept it"
-        # Administrative entries for trees whose directories are gone.
-        if report["released"]:
-            try:
-                from delfin.agent import worktree as _wt
-                _wt._run_git(Path(root), "worktree", "prune")
-            except Exception:
-                pass
+        # The entry of a released tree git refused to remove (exit_worktree
+        # then deleted only its directory). These entries only, no prune.
+        from delfin.agent.worktree import drop_entry
+        for tree in report["released"]:
+            drop_entry(Path(root), tree)
     except Exception:
         return report
     return report

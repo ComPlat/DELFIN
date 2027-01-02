@@ -920,16 +920,11 @@ def drop_worktree(repo, dest) -> None:
     """Remove a worktree ``worktree_of_ref``/``worktree_of_tree`` made.
 
     Never raises: a cleanup that failed would turn a finished measurement into
-    an exception at the end of it. This one entry only (as
-    ``branch_cleanup._prunable_entry``); it also drops the entry of a ``dest``
-    already gone. Never ``worktree prune``: that deletes the entry of EVERY
-    tree of the shared repository whose directory is missing at the moment.
+    an exception at the end of it. This one entry only, never a repository-wide
+    prune: see :func:`delfin.agent.worktree.drop_entry`.
     """
-    from delfin.agent import safe_git
-    try:
-        safe_git.run(["worktree", "remove", "--force", str(dest)], repo, timeout=120)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    from delfin.agent.worktree import drop_entry
+    drop_entry(repo, dest)
 
 
 # -- the mutation gate -------------------------------------------------------
