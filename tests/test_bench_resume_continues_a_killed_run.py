@@ -364,6 +364,32 @@ def test_nightly_cli_carries_the_resume_flag(tmp_path):
     assert cfg_seen["resume"] == "/tmp/does-not-matter.jsonl"
 
 
+def test_nightly_a_crash_is_not_hidden_as_a_resume_refusal():
+    """A crash inside run() must propagate, not be swallowed.
+
+    ``main`` catches ``bench_resume.ResumeRefused`` around ``run(cfg)``
+    and turns it into exit code 5 -- the refusal the operator is told
+    about. That handler must not widen into every ``Exception``: a
+    ``ValueError`` (or any other crash) raised by run() is a nightly
+    failure and has to surface, not come out as "error: ..." with rc 5
+    the way a refusal does. Red on the base: the handler there is
+    ``except Exception``, so the ValueError is caught and main returns
+    5 instead of letting the exception reach the caller.
+    """
+    from delfin.agent import bench_nightly as bn
+
+    def crashing_run(config, *, clock=None):
+        raise ValueError("the round's own bug, not a resume refusal")
+
+    _orig = bn.run
+    bn.run = crashing_run
+    try:
+        with pytest.raises(ValueError):
+            bn.main(["--model", "m1", "--practice"])
+    finally:
+        bn.run = _orig
+
+
 # ---------------------------------------------------------------------------
 # The reader's refusal branches, one test per branch: every refusal the
 # journal can raise must be reachable and must say WHY (fail closed with

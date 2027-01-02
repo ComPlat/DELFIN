@@ -565,12 +565,15 @@ def main(argv: Optional[list] = None) -> int:
     )
     cfg["daily_budget_core_hours"] = args.budget
     cfg["resume"] = args.resume or ""
+    from . import bench_resume as _bmr
     try:
         record = run(cfg)
-    except Exception as exc:
+    except _bmr.ResumeRefused as exc:
         # A refusal names its axis and stops the round: nothing ran.
         # Fail closed -- a resumed round that cannot be verified is not
-        # silently downgraded to a fresh one.
+        # silently downgraded to a fresh one. Narrowed to ResumeRefused
+        # on purpose: any OTHER exception out of run() is a nightly
+        # crash and must propagate, not be reported as a refusal.
         print("error: %s" % exc, file=sys.stderr)
         return 5
     if record.history_error:
