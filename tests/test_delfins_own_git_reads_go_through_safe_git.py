@@ -40,7 +40,7 @@ ALLOWED = {
         "cage binds read-only -- with the person's credential helper, which "
         "safe_git switches off; every read of a member's worktree goes "
         "through safe_git",
-    "delfin/agent/git_config_watch.py:_program_entries":
+    "delfin/agent/git_config_watch.py:_entries":
         "'git config --file <temporary copy> --list' parses bytes; no "
         "repository configuration is read and no program runs",
     "delfin/agent/api_client.py:_github_push_plan":

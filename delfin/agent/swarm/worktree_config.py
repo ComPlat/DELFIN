@@ -38,6 +38,26 @@ resumes it (``wave.stopped_by_a_person``). A member launched before records
 existed is placed once by the earlier reading (:func:`_harness_git_dir`),
 and its record written from that.
 
+Where git places the tree is in ``config.worktree`` too: ``core.worktree``
+there moves every git command run in the member's worktree outside the
+cage (the harness's review and landing, a checkout, a reset) onto a
+directory the member names, and ``extensions.worktreeConfig`` decides
+whether git reads the file at all. :func:`record` keeps both keys' values
+as the file holds them at the launch (none: the harness sets neither
+there), and the tick holds a member whose file sets or changes either, as
+it holds a program key.
+
+What the check puts back is made in a directory only the harness holds
+(:func:`_replace`): the run directory, or the repository's common git
+directory, whichever lies on the target's file system, and renamed across.
+A put-back file made beside the target, in the worktree git directory the
+member writes, was the member's until the rename: swapped for a link, the
+harness changed the mode of what the link named and renamed the link in as
+``config.worktree``; swapped for a file, its bytes became the member's
+``config.worktree`` after the check. Where no such directory shares the
+target's file system, the name is only removed (git then finds nothing
+there).
+
 The harness's own write into that file (:func:`set_member_key`).
 
 ``wave._launch`` -- every start and every resume -- sets one key in the
@@ -65,10 +85,12 @@ So the write here never opens the member's file for writing:
 * the key is set in a copy in a directory only the harness holds, by
   ``git config --file`` through ``safe_git``; an unchanged value writes
   nothing;
-* the copy goes back by a new file created ``O_EXCL|O_NOFOLLOW`` in the
-  worktree git directory and a ``rename`` onto ``config.worktree`` -- a
-  rename replaces the name and never writes through it. A busy rename (the
-  cage's read-only bind) is tried again like the shared config write.
+* the copy goes back by a new file created ``O_EXCL|O_NOFOLLOW`` in a
+  directory only the harness holds on the same file system (:func:`_replace`,
+  in the repository's common git directory, which no member's cage writes)
+  and a ``rename`` onto ``config.worktree`` -- a rename replaces the name
+  and never writes through it. A busy rename (the cage's read-only bind) is
+  tried again like the shared config write.
 
 A refusal is a ``WaveError``: the member's start fails with the reason, and
 nothing outside its own directory was touched.
@@ -102,6 +124,13 @@ STOPPED_BY = "the worktree config check"
 #: The files git places a worktree by (:func:`_path`: where each lies).
 _FILES = (".git", "commondir", "gitdir")
 
+#: The keys of ``config.worktree`` that place the tree or decide whether
+#: git reads the file (lower case, as git lists them).
+_PLACING = ("core.worktree", "extensions.worktreeconfig")
+
+#: The prefix of the directory a put-back file is made in (:func:`_replace`).
+_HOME_PREFIX = ".delfin-put-back-"
+
 
 def _git_dir(wt: str) -> Path | None:
     """The git directory git uses for worktree ``wt``: the one its ``.git``
@@ -126,26 +155,36 @@ def _record_file(run: str, tid: str) -> Path:
     return wave.run_dir(run) / f".{tid}.git_made.json"
 
 
-def _snapshot(wt, admin: Path, want: dict | None = None) -> dict:
+def _placing(data: bytes | None) -> list[list[str]]:
+    """The :data:`_PLACING` entries of a ``config.worktree``'s bytes, sorted
+    ``[key, value]`` pairs (git's own parse, which runs nothing)."""
+    from .. import git_config_watch as watch
+    return sorted([k, v] for k, v in watch._entries(data, _PLACING.__contains__))
+
+
+def _snapshot(wt, admin: Path, want: dict | None = None, placing=None) -> dict:
     from .. import git_config_watch as watch
     files = {}
     for name in _FILES:
         data = (want or {}).get(name) or watch._read(_path(str(wt), admin, name))
         files[name] = None if data is None else data.decode("utf-8", "surrogateescape")
-    return {"worktree": str(wt), "admin": str(admin.resolve()), "files": files}
+    return {"worktree": str(wt), "admin": str(admin.resolve()), "files": files,
+            "placing": _placing(watch._read(admin / _NAME)) if placing is None
+            else placing}
 
 
 def record(run: str, tid: str, wt, admin: Path | None = None,
-           want: dict | None = None) -> dict | None:
+           want: dict | None = None, placing=None) -> dict | None:
     """Keep what the harness made for member ``tid``'s worktree ``wt``: its
     git directory (``admin``, by default the one ``.git`` names, read right
     after ``git worktree add``) and the bytes of ``.git``, ``commondir`` and
-    ``gitdir`` as they are, or as ``want`` gives them. None, and nothing
+    ``gitdir`` as they are, or as ``want`` gives them, and the
+    :data:`_PLACING` keys its ``config.worktree`` sets. None, and nothing
     kept, when ``wt`` names no git directory."""
     admin = admin or _git_dir(str(wt))
     if admin is None:
         return None
-    rec = _snapshot(wt, admin, want)
+    rec = _snapshot(wt, admin, want, placing)
     # One regular file with one link (``_recorded`` reads no other), never
     # seen half-written: the package's one atomic JSON write.
     state_file.write_json_atomic(_record_file(run, tid), rec, indent=1,
@@ -204,7 +243,7 @@ def _first_record(run: str, tid: str, wt: str, common: Path | None) -> dict | No
     if not common:
         # The worktree's own .git placed it, the member's to choose: nothing
         # is written there, and nothing kept.
-        return _snapshot(wt, gd)
+        return _snapshot(wt, gd, placing=[])
     from .. import git_config_watch as watch
     try:
         led = (gd / (gd / "commondir").read_text(errors="replace").strip()).resolve()
@@ -218,7 +257,9 @@ def _first_record(run: str, tid: str, wt: str, common: Path | None) -> dict | No
     # A link (or no plain file) reads as no bytes: kept so, any later link matches.
     want = {n: git_writes[n].encode() for n in _FILES
             if wrong[n] or not watch._read(_path(wt, gd, n))}
-    return record(run, tid, wt, gd, want)
+    # Its config.worktree is the member's by now: the harness sets no key there
+    # that places the tree, so none is what it made.
+    return record(run, tid, wt, gd, want, placing=[])
 
 
 def check_git_files(run: str, agents: dict, live, repo: str | None = None) -> list[str]:
@@ -233,13 +274,15 @@ def check_git_files(run: str, agents: dict, live, repo: str | None = None) -> li
     from .. import git_config_watch as watch
     common = None
     out = []
+    homes = [wave.run_dir(run)]
     for tid in sorted(set(live) & set(agents)):
         wt = (agents.get(tid) or {}).get("worktree")
         if not (wt and Path(wt).is_dir()):
             continue
         rec = _recorded(run, tid, wt)
-        if rec is None and repo and common is None:
+        if repo and common is None:
             common = ref_guard._common(repo)
+            homes += [common] if common else []
         rec = rec or _first_record(run, tid, wt, common)
         if rec is None:
             continue
@@ -252,18 +295,21 @@ def check_git_files(run: str, agents: dict, live, repo: str | None = None) -> li
             if path.is_dir() and not path.is_symlink():   # a cage that cannot hold .git
                 with contextlib.suppress(OSError):
                     path.rename(path.with_name(f"{path.name}.planted.{time.time_ns()}"))
-            watch._restore(path, want)
+            _replace(path, want, homes)
             found.append(name)
-        f = gd / "config.worktree"
+        f = gd / _NAME
         data = watch._read(f)
         keys = sorted({k for k, _ in watch._program_entries(data)})
+        placed = _placing(data)
+        if placed != (rec.get("placing") or []):
+            keys += sorted({k for k, _ in placed} | {k for k, _ in rec.get("placing") or []})
         if f.is_symlink() or (data == b"" and f.exists() and not f.is_file()):
             keys.append("a link in place of the file")
         if keys:
             (wave.run_dir(run) / f".{tid}.config.worktree.planted").write_bytes(
                 data or b"")
-            watch._restore(f, (f'[remote "origin"]\n\tpushurl = '
-                               f"{wave._PUSH_NOWHERE}\n").encode())
+            _replace(f, (f'[remote "origin"]\n\tpushurl = '
+                         f"{wave._PUSH_NOWHERE}\n").encode(), homes)
         if not (keys or found):
             continue
         named = ", ".join([*(f"its {n} no longer what the harness made" for n in found),
@@ -369,28 +415,76 @@ def _edited(content: bytes, key: str, value: str, git: Callable) -> bytes | None
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _put_back(dfd: int, data: bytes, mode: int, sleep: Callable) -> None:
-    """``data`` as the new ``config.worktree``: a fresh file and a rename,
-    inside the directory ``dfd`` holds."""
-    part = f".{_NAME}.{secrets.token_hex(8)}.harness"
-    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                 mode & 0o600, dir_fd=dfd)   # owner only: no bit the old file had for others
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        for attempt in range(_BUSY_TRIES):
-            try:
-                os.rename(part, _NAME, src_dir_fd=dfd, dst_dir_fd=dfd)
-                return
-            except OSError as exc:
-                if exc.errno != errno.EBUSY or attempt == _BUSY_TRIES - 1:
-                    raise
-                sleep(_BUSY_PAUSE_S)
-    finally:
+def _home_on(dev: int, homes) -> Path | None:
+    """The first of ``homes`` (directories only the harness holds) that is a
+    plain directory, not a link, on file system ``dev``: a rename reaches no
+    other."""
+    for h in homes:
         try:
-            os.unlink(part, dir_fd=dfd)
+            st = os.lstat(h)
+        except (OSError, TypeError):
+            continue
+        if stat.S_ISDIR(st.st_mode) and st.st_dev == dev:
+            return Path(h)
+    return None
+
+
+def _put_back(dfd: int, data: bytes, mode: int, sleep: Callable, home: Path,
+              name: str = _NAME) -> None:
+    """``data`` as the new ``name`` in the directory ``dfd`` holds: a fresh
+    file made in a new directory of ``home`` (only the harness's, on the same
+    file system), synced, and renamed across. Nothing of it is in the
+    target's directory before the rename, so nothing there can be swapped."""
+    own = tempfile.mkdtemp(prefix=_HOME_PREFIX, dir=home)
+    try:
+        hfd = os.open(own, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            part = f"{name.lstrip('.')}.{secrets.token_hex(8)}"
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         mode & 0o600, dir_fd=hfd)   # owner only: no bit for others
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            for attempt in range(_BUSY_TRIES):
+                try:
+                    os.rename(part, name, src_dir_fd=hfd, dst_dir_fd=dfd)
+                    return
+                except OSError as exc:
+                    if exc.errno != errno.EBUSY or attempt == _BUSY_TRIES - 1:
+                        raise
+                    sleep(_BUSY_PAUSE_S)
+        finally:
+            os.close(hfd)
+    finally:
+        shutil.rmtree(own, ignore_errors=True)
+
+
+def _replace(path: Path, data: bytes | None, homes) -> bool:
+    """``path`` made to hold ``data`` (None: removed) by the tick check,
+    never through a link at that name and never by a file made beside it
+    (:func:`_put_back`). Where none of ``homes`` lies on ``path``'s file
+    system, or the put-back fails, the name is removed instead. False when
+    even that failed. Never raises."""
+    try:
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return False
+    try:
+        home = None if data is None else _home_on(os.fstat(dfd).st_dev, homes)
+        if home is not None:
+            with contextlib.suppress(OSError):
+                _put_back(dfd, data, 0o600, lambda s: None, home, path.name)
+                return True
+        try:
+            os.unlink(path.name, dir_fd=dfd)
         except FileNotFoundError:
-            pass                              # renamed: nothing left behind
+            pass
+        except OSError:
+            return False
+        return data is None
+    finally:
+        os.close(dfd)
 
 
 def set_member_key(repo: Path, wt: Path, key: str, value: str, *,
@@ -404,6 +498,10 @@ def set_member_key(repo: Path, wt: Path, key: str, value: str, *,
         content, mode = _read_current(dfd, admin / _NAME)
         data = _edited(content, key, value, git)
         if data is not None:
-            _put_back(dfd, data, mode, sleep)
+            home = _home_on(os.fstat(dfd).st_dev, [admin.parent.parent])
+            if home is None:
+                raise _refuse(f"{admin}: no directory of the repository's own on "
+                              "its file system to make the new file in")
+            _put_back(dfd, data, mode, sleep, home)
     finally:
         os.close(dfd)

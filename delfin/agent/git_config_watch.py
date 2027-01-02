@@ -79,6 +79,13 @@ def take(workspace) -> Snapshot:
 
 def _program_entries(data: Optional[bytes]) -> set[tuple[str, str]]:
     """(key, value) pairs that name a program, parsed by git from *data*."""
+    return _entries(data, lambda key: bool(PROGRAM_KEY_RE.fullmatch(key)))
+
+
+def _entries(data: Optional[bytes], wanted) -> set[tuple[str, str]]:
+    """(key, value) pairs of *data*, parsed by git, whose lower-case key
+    ``wanted(key)`` accepts; ``{("<unreadable>", "")}`` when git could not
+    be run."""
     if not data:
         return set()
     try:
@@ -105,7 +112,7 @@ def _program_entries(data: Optional[bytes]) -> set[tuple[str, str]]:
         text = entry.decode("utf-8", "replace")
         key, _, value = text.partition("\n")
         key = key.strip()
-        if key and PROGRAM_KEY_RE.fullmatch(key.lower()):
+        if key and wanted(key.lower()):
             out.add((key.lower(), value))
     return out
 
