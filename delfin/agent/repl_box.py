@@ -367,8 +367,13 @@ def viewport(view: BoxView, height: int) -> BoxView:
     # Content is what sits BETWEEN the borders. Taking rows[1:] when
     # there is no hint row swept the bottom border in as content, and
     # the same border was appended again below — two "╰────╯" rows.
-    content = (view.rows[1:view.hint_row - 1] if view.hint_row is not None
-               else view.rows[1:-1])
+    # The closing rule is the last row equal to the opening one: a status
+    # row sits between it and the hint, so a fixed offset from hint_row
+    # picked the status row as the "border" and dropped the rule.
+    bottom = next((i for i in range(len(view.rows) - 1, 0, -1)
+                   if view.rows[i] == view.rows[0]), len(view.rows) - 1)
+    content = view.rows[1:bottom]
+    tail = view.rows[bottom:]
     if len(content) <= height:
         return view
     cur_row = min(view.cursor[0], len(content) - 1)
@@ -381,11 +386,7 @@ def viewport(view: BoxView, height: int) -> BoxView:
     rows.extend(shown)
     if top + height < len(content):
         rows.append("…")
-    if view.hint_row is not None:
-        rows.append(view.rows[view.hint_row - 1])   # bottom border
-        rows.append(view.rows[view.hint_row])
-    else:
-        rows.append(view.rows[-1])
+    rows.extend(tail)
     # A marker row above `shown` is a row of the picture, so every
     # content row below it moves down by one. Without this the cursor
     # sat one row high the moment the window scrolled — on a full line

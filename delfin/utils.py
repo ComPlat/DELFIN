@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict, Any
 
+from delfin.common import relativity_table
 from delfin.common.logging import get_logger
 from delfin.common.paths import resolve_path
 
@@ -173,6 +174,33 @@ def search_transition_metals(inputfile: str) -> List[str]:
     return found
 
 
+def elements_of_geometry_file(inputfile: str) -> List[str]:
+    """Every element of a geometry file (XYZ or a coordinate block), in order.
+
+    A line counts when it starts with an element symbol followed by three
+    numbers, so the atom count and the comment line of an XYZ file are not
+    read as atoms. [] when the file is missing.
+    """
+    try:
+        with open(inputfile, 'r', errors="ignore") as f:
+            lines = f.readlines()
+    except (FileNotFoundError, TypeError):
+        return []
+    found: List[str] = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            [float(v) for v in parts[1:4]]
+        except ValueError:
+            continue
+        sym = element_of_coordinate_line(line)
+        if sym in _ATOM_ELECTRONS and sym not in found:
+            found.append(sym)
+    return found
+
+
 def classify_tm_presence(found_metals: List[str]) -> str:
     """Classify transition metal composition for computational policy.
 
@@ -209,19 +237,14 @@ def classify_tm_presence(found_metals: List[str]) -> str:
 # d3 metals → non-rel; any 4d/5d (or mixed) → relativistic
 # ------------------------------------------------------------------------------------
 def _rel_method_token(config: Dict[str, Any]) -> str:
-    """Convert relativity setting to ORCA method keyword.
+    """The Hamiltonian keyword the relativity setting writes on the "!" line.
 
-    Maps configuration relativity option to appropriate ORCA token
-    for the method line (!-line).
-
-    Args:
-        config: Configuration dictionary with 'relativity' key
-
-    Returns:
-        ORCA relativity token ('ZORA', 'X2C', 'DKH', or '')
+    ZORA, IORA, DKH (also for DKH2), DKH1, X2C or DLU-X2C, from the one
+    table (delfin.common.relativity_table); '' for none and for a value the
+    table does not know (the validator refuses those before a run).
     """
-    rel = str(config.get("relativity", "none")).strip().lower()
-    return {"zora": "ZORA", "x2c": "X2C", "dkh": "DKH", "dkh2": "DKH"}.get(rel, "")
+    hamiltonian = relativity_table.hamiltonian_of(config)
+    return hamiltonian.keyword if hamiltonian else ""
 
 
 def _should_use_rel(found_metals: List[str]) -> bool:
@@ -363,8 +386,10 @@ def def2_ecp_tag_for_keywords(symbol: str, basis: Optional[str], keywords: str) 
 # (probed: SARC-ZORA-TZVP on Fe, Cu, Zn, Ga, Kr; SARC-ZORA-SVP on Ru).
 _SARC_COVERAGE_Z = {
     "SARC-ZORA-TZVP": (37, 103), "SARC-DKH-TZVP": (37, 103),   # Rb-Lr
+    "SARC-ZORA-TZVPP": (37, 103), "SARC-DKH-TZVPP": (37, 103),
     "SARC-ZORA-SVP": (72, 80), "SARC-DKH-SVP": (72, 80),       # Hf-Hg
-    "SARC2-ZORA-QZV": (57, 71),                                # La-Lu
+    "SARC2-ZORA-QZV": (57, 71), "SARC2-ZORA-QZVP": (57, 71),   # La-Lu
+    "SARC2-DKH-QZV": (57, 71), "SARC2-DKH-QZVP": (57, 71),
 }
 _SARC_OTHER_COVERAGE_Z = (37, 103)   # a SARC name not in the table
 _SARC_FIRST_Z = 37                   # below Rb no SARC set exists
@@ -375,6 +400,11 @@ _RECONTRACTED_DEF2_PREFIX = {"ZORA": "ZORA-", "DKH": "DKH-"}
 _RECONTRACTED_DEF2_LEVELS = ("def2-SVP", "def2-TZVP", "def2-TZVP(-f)", "def2-TZVPP",
                              "def2-QZVPP")
 _X2C_METAL_BASIS = "x2c-TZVPall"
+# metal_basisset's def2 level -> the x2c set of that level (x2c-TZVPall for
+# a level without one)
+_X2C_LEVELS = {"def2-svp": "x2c-SVPall", "def2-tzvp": "x2c-TZVPall",
+               "def2-tzvp(-f)": "x2c-TZVPall", "def2-tzvpp": "x2c-TZVPPall",
+               "def2-qzvpp": "x2c-QZVPPall"}
 _METAL_BASIS_WARNED: set = set()
 
 
@@ -422,19 +452,24 @@ def metal_basis_for_element(symbol: str, basis: str, found_metals: List[str],
                                f"{name} does not exist for {element} in ORCA; "
                                f"{element} gets {heavy}.")
         return heavy
-    token = select_rel_and_aux(list(found_metals or []), config)[0]
-    if token == "X2C":
-        return _X2C_METAL_BASIS
+    # the family of the job's Hamiltonian (IORA -> ZORA, DKH1 -> DKH,
+    # DLU-X2C -> X2C); none without one
+    family = ""
+    if select_rel_and_aux(list(found_metals or []), config)[0]:
+        hamiltonian = relativity_table.hamiltonian_of(config)
+        family = hamiltonian.family if hamiltonian else ""
     wanted = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
     level = next((lv for lv in _RECONTRACTED_DEF2_LEVELS if lv.lower() == wanted.lower()), "")
+    if family == "X2C":
+        return _X2C_LEVELS.get(level.lower(), _X2C_METAL_BASIS)
     if not level:
         level = _DEF2_ECP_METAL_DEFAULT
-        _warn_metal_basis_once(("level", wanted, token),
+        _warn_metal_basis_once(("level", wanted, family),
                                f"metal_basisset {wanted} has no relativistic "
-                               f"{token or 'def2'} counterpart in ORCA for a metal "
+                               f"{family or 'def2'} counterpart in ORCA for a metal "
                                f"lighter than Rb; {element} gets "
-                               f"{_RECONTRACTED_DEF2_PREFIX.get(token, '')}{level}.")
-    return _RECONTRACTED_DEF2_PREFIX.get(token, "") + level
+                               f"{_RECONTRACTED_DEF2_PREFIX.get(family, '')}{level}.")
+    return _RECONTRACTED_DEF2_PREFIX.get(family, "") + level
 
 
 def metal_basis_tag(symbol: str, basis: str, found_metals: List[str],
@@ -488,15 +523,16 @@ def relativity_basis_note(found_metals: List[str], config: Dict[str, Any]) -> Op
                     f"give its ECP explicitly if it needs one")
         return (f"relativity=none with a heavy metal ({heavy}): DELFIN writes {main}, "
                 f"{metal} with the def2-ECP on {heavy} and {aux}, {tail}")
-    missing = ", ".join(m for m in _heavy_metals(found_metals) if not _has_def2_ecp(m))
-    return (f"relativity=none with {missing}: ORCA has no def2-ECP for it, so DELFIN keeps "
-            f"the relativistic bases and the run is NOT relativistic (set relativity=ZORA, "
-            f"X2C or DKH)")
+    # an actinide: the same words as the validator's and the start check's warning
+    return relativity_table.none_without_def2_note(found_metals, config)
 
 
 def _log_relativity_note(found_metals: List[str], config: Dict[str, Any]) -> None:
     """Log the relativity note once per process and system."""
-    note = relativity_basis_note(found_metals, config)
+    _log_note_once(relativity_basis_note(found_metals, config))
+
+
+def _log_note_once(note: Optional[str]) -> None:
     if not note:
         return
     with _RELATIVITY_NOTES_LOCK:
@@ -535,7 +571,10 @@ def select_rel_and_aux(found_metals: List[str], config: Dict[str, Any]) -> Tuple
         if relativity_none_uses_def2_ecp(found_metals, config):
             aux = _def2_or_default(config.get("aux_jk", ""), _DEF2_ECP_AUX_DEFAULT)
             return "", aux, True
-        return _rel_method_token(config), str(config.get("aux_jk_rel", "")).strip(), True
+        # the Hamiltonian keyword (Rel1C/RelFull after it when
+        # relativity_one_center asks) and the aux set of its family
+        return (relativity_table.rel_line_keywords(config),
+                relativity_table.rel_bases(config)["aux_jk_rel"], True)
     return "", str(config.get("aux_jk", "")).strip(), False
 
 
@@ -580,8 +619,13 @@ def set_main_basisset(found_metals: List[str], config: Dict[str, Any], *,
         main = _def2_or_default(config.get("main_basisset", ""), _DEF2_ECP_MAIN_DEFAULT)
         metal = _def2_or_default(config.get("metal_basisset", ""), _DEF2_ECP_METAL_DEFAULT)
     elif use_rel:
-        main  = str(config.get("main_basisset_rel", "")).strip() or "ZORA-def2-SVP"
-        metal = str(config.get("metal_basisset_rel", "")).strip() or None
+        # main_basisset_rel / metal_basisset_rel; under DKH or X2C a value
+        # left at the template follows the Hamiltonian (relativity_table.rel_bases)
+        rel = relativity_table.rel_bases(config)
+        main = rel["main_basisset_rel"]
+        metal = rel["metal_basisset_rel"] or None
+        if log_note:
+            _log_note_once(relativity_table.matched_bases_note(config))
     else:
         main  = str(config.get("main_basisset", "")).strip() or "def2-SVP"
         metal = str(config.get("metal_basisset", "")).strip() or None
@@ -620,7 +664,7 @@ def resolve_level_of_theory(
     return main, metal, rel_token, aux_jk
 
 
-_REL_HAMILTONIAN_TOKENS = frozenset({"ZORA", "X2C", "DKH", "DKH1", "DKH2", "IORA"})
+_REL_HAMILTONIAN_TOKENS = relativity_table.HAMILTONIAN_KEYWORDS
 _NEWGTO_ON_LINE = re.compile(r'NewGTO\s+"([^"]+)"', re.IGNORECASE)
 _NEWGTO_IN_BLOCK = re.compile(r'NewGTO\s+([A-Za-z]{1,2})\s+"([^"]+)"', re.IGNORECASE)
 
@@ -673,8 +717,9 @@ def level_of_theory_from_inp(text: str, found_metals: List[str]) -> Optional[Dic
     return {"rel_token": rel, "main": main, "aux": aux, "metal": metal}
 
 
-_HAMILTONIAN_RELATIVITY = {"ZORA": "zora", "IORA": "zora", "X2C": "x2c",
-                           "DKH": "dkh", "DKH1": "dkh", "DKH2": "dkh2"}
+# a "!"-line Hamiltonian keyword -> the relativity value that writes it
+_HAMILTONIAN_RELATIVITY = {kw: value.lower()
+                           for kw, value in relativity_table.KEYWORD_TO_VALUE.items()}
 _ECP_ON_ATOM_LINE = re.compile(r'NewGTO\s+"[^"]+"\s+end\s+NewECP\s+"def2-ECP"\s+end', re.IGNORECASE)
 _ECP_IN_BLOCK = re.compile(r'NewGTO\s+([A-Za-z]{1,2})\s+"[^"]+"\s+end[ \t]*\n[ \t]*'
                            r'NewECP\s+\1\s+"def2-ECP"\s+end', re.IGNORECASE)
@@ -849,27 +894,87 @@ def _looks_like_xyz(lines: List[str]) -> bool:
 
 
 def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
-    """Return the neutral electron count implied by a SMILES atom list.
+    """Return the neutral electron count implied by a SMILES, hydrogens included.
 
-    The count is simply the sum of atomic numbers of all parsed atoms and is
-    therefore independent of any formal charge annotations. This avoids
-    expensive 3D conversion when a single-line SMILES is used as DELFIN input.
+    The count is the sum of the atomic numbers of all parsed atoms plus one
+    per hydrogen, written ([CH3]) or implicit (CCO), and is therefore
+    independent of any formal charge annotations. This avoids expensive 3D
+    conversion when a single-line SMILES is used as DELFIN input. The
+    hydrogens are RDKit's: sanitised as calc_policy counts the Submit
+    structure (MolFromSmiles + AddHs), else from the valence model of the
+    unsanitised molecule. Without RDKit, or for a text RDKit cannot parse,
+    the character scan counts the heavy atoms only.
+    """
+    return _smiles_electrons_with_source(smiles)[0]
+
+
+def _smiles_the_build_reads(content: str) -> Optional[str]:
+    """The SMILES DELFIN builds its structure from, given the input text; None for coordinates.
+
+    The one detector of the parity checks, the detector the build itself
+    uses (pipeline.normalize_input_file: is_smiles_string, which accepts a
+    SMILES with up to two more lines, e.g. a name line, and turns away a
+    line of an element and three numbers). The build hands the first line
+    that is no comment to the converter; RDKit reads its first token as the
+    SMILES and the rest as a name ("CCO ethanol"), so that token is
+    returned. A one-line, one-token text counts as a SMILES as well, as it
+    did before (main's rule; [H][H] has no C, N, O ... for is_smiles_string).
+    """
+    text = str(content or "")
+    lines = [line for line in text.splitlines() if line.strip()]
+    # One line of one token was read as a SMILES before (main's rule, e.g.
+    # [H][H], which is_smiles_string turns away for want of C/N/O...); it stays one.
+    is_smiles = len(lines) == 1 and len(lines[0].split()) == 1
+    if not is_smiles:
+        try:
+            from delfin.manta.mol_prep import is_smiles_string
+            is_smiles = bool(is_smiles_string(text))
+        except Exception:  # noqa: BLE001 - without the SMILES module: the plain rule
+            is_smiles = False
+    if not is_smiles:
+        return None
+    for line in text.split("\n"):
+        line = line.strip()
+        if line and not line.startswith("#") and not line.startswith("*"):
+            return line.split()[0]
+    return None
+
+
+def _smiles_electrons_with_source(smiles: str) -> Tuple[Optional[int], str]:
+    """(count, source) of _sum_atomic_numbers_from_smiles.
+
+    ``source`` is "smiles" when RDKit read and sanitised the SMILES (its
+    hydrogens are counted by a checked valence model), "smiles_unsanitised"
+    when RDKit read it only unsanitised (CN(C)(C)C, c1cccc1: hydrogens from
+    an unchecked valence, so the count is not exact) and
+    "smiles_heavy_atoms" when only the character scan could, which counts
+    no implicit hydrogens.
     """
     text = str(smiles or "").strip()
     if not text:
-        return None
+        return None, "smiles"
 
     try:
         from rdkit import Chem
 
-        params = Chem.SmilesParserParams()
-        params.sanitize = False
-        params.removeHs = False
-        params.strictParsing = False
-        mol = Chem.MolFromSmiles(text, params)
+        mol = Chem.MolFromSmiles(text)
+        source = "smiles"
+        if mol is None:
+            source = "smiles_unsanitised"
+            params = Chem.SmilesParserParams()
+            params.sanitize = False
+            params.removeHs = False
+            try:
+                params.strictParsing = False
+            except AttributeError:  # RDKit 2025.03 no longer offers it
+                pass
+            mol = Chem.MolFromSmiles(text, params)
+            if mol is not None:
+                mol.UpdatePropertyCache(strict=False)
         if mol is not None:
-            total = sum(int(atom.GetAtomicNum()) for atom in mol.GetAtoms())
-            return total if total > 0 else None
+            total = sum(int(atom.GetAtomicNum()) + int(atom.GetTotalNumHs())
+                        for atom in mol.GetAtoms())
+            return (total if total > 0 else None), source
     except Exception:
         pass
 
@@ -919,13 +1024,12 @@ def _sum_atomic_numbers_from_smiles(smiles: str) -> Optional[int]:
             total += _ATOM_ELECTRONS.get(organic_subset[ch], 0)
         i += 1
 
-    if total > 0:
-        return total
-
-    return None
+    return (total if total > 0 else None), "smiles_heavy_atoms"
 
 
-def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int, int]]:
+def calculate_total_electrons_txt(control_file_path: str, *,
+                                  with_source: bool = False,
+                                  before_build: bool = False) -> Optional[Tuple[int, ...]]:
     """Calculate total electron count and suggest spin multiplicity.
 
     Reads molecular geometry from CONTROL-referenced file and sums
@@ -934,13 +1038,40 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
     Suggests initial spin multiplicity based on even/odd electron number
     AFTER charge correction.
 
+    Whether the input is a SMILES is decided by the build's own detector
+    (_smiles_the_build_reads). For a SMILES the built structure in start.txt
+    is counted; without one, or ``before_build``, the SMILES itself (its
+    first token). A line DELFIN cannot read as an atom of a coordinate input
+    ("ammonia" under a lone "N") makes the count inexact; it is never
+    counted as if it were coordinates of a SMILES.
+
     Args:
         control_file_path: Path to CONTROL.txt file
+        with_source: also return where the count came from (see Returns)
+        before_build: count the SMILES, not an existing start.txt (the run
+            start before the build, when start.txt may be a stale one)
 
     Returns:
         Tuple of (total_electrons_neutral, suggested_multiplicity) or None on error
         Note: total_electrons_neutral is the electron count BEFORE charge correction
+        With ``with_source`` a third entry: "coordinates" (a geometry or
+        start.txt), "smiles" (a SMILES without a metal, RDKit's hydrogens:
+        exact by spin_parity.smiles_count_is_exact), "smiles_with_metal"
+        (RDKit's hydrogens next to a metal, not exact), "smiles_unsanitised"
+        (RDKit read it only unsanitised, not exact), "smiles_heavy_atoms"
+        (RDKit could not read it, no hydrogens) or
+        "coordinates_with_unknown_symbols" (a symbol DELFIN cannot count was
+        left out, not exact). spin_parity.EXACT_COUNT_SOURCES lists the exact ones.
     """
+    result = _total_electrons_with_source(control_file_path, before_build=before_build)
+    if result is None or with_source:
+        return result
+    return result[0], result[1]
+
+
+def _total_electrons_with_source(control_file_path: str, *,
+                                 before_build: bool = False) -> Optional[Tuple[int, int, str]]:
+    """calculate_total_electrons_txt with its source, always."""
     # Read charge from CONTROL.txt
     control_path = resolve_path(control_file_path)
     charge = 0
@@ -992,22 +1123,31 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
         logger.error(f"Error reading the file '{input_file_path}': {e}")
         return None
 
-    # Check if input is SMILES (simple heuristic: single line = SMILES)
-    non_empty_lines = [l for l in lines if l.strip()]
-    if len(non_empty_lines) == 1:
-        logger.info(f"Single line detected in {input_file_path.name}, treating as SMILES")
+    # A SMILES by the build's own detector (pipeline.normalize_input_file).
+    source = "coordinates"
+    smiles_text = _smiles_the_build_reads(file_content)
+    if smiles_text is not None:
+        logger.info(f"SMILES detected in {input_file_path.name}")
 
-        # Fast path for DELFIN workflows that already normalized SMILES to start.txt.
+        # Fast path for DELFIN workflows that already normalized SMILES to
+        # start.txt; before the build it may be a stale one, so the SMILES counts.
         start_path = input_file_path.parent / "start.txt"
-        if start_path.exists():
+        start_lines = None
+        if start_path.exists() and not before_build:
             try:
-                lines = start_path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
+                start_lines = start_path.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
                 logger.debug("Using existing start.txt for electron counting")
             except Exception as e:
                 logger.warning(f"Could not read start.txt for electron counting: {e}")
+        if start_lines is not None:
+            lines = start_lines
         else:
-            smiles_electrons = _sum_atomic_numbers_from_smiles(file_content.strip())
+            smiles_electrons, source = _smiles_electrons_with_source(smiles_text)
             if smiles_electrons is not None:
+                if source == "smiles":
+                    from delfin.common.spin_parity import smiles_count_is_exact
+                    if not smiles_count_is_exact(smiles_text):
+                        source = "smiles_with_metal"
                 total_electrons_actual = smiles_electrons - charge
                 multiplicity_guess = 1 if (total_electrons_actual % 2 == 0) else 2
                 logger.debug(
@@ -1017,7 +1157,8 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
                     total_electrons_actual,
                     multiplicity_guess,
                 )
-                return smiles_electrons, multiplicity_guess
+                return smiles_electrons, multiplicity_guess, source
+            source = "smiles_heavy_atoms"
             logger.warning(
                 "Could not derive electron count directly from SMILES; falling back to line-based parsing."
             )
@@ -1035,6 +1176,11 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
             continue
         m = _ELEM_FROM_TOKEN.match(parts[0])
         if not m:
+            if ls[0].isalpha() and source == "coordinates":
+                # A word, not an atom ("ammonia" under a lone "N"): the text
+                # is no coordinate block DELFIN can count, so not exact.
+                logger.warning(f"Not an atom line: {ls}")
+                source = "coordinates_with_unknown_symbols"
             continue
         sym = m.group(1)
         sym = sym[0].upper() + (sym[1].lower() if len(sym) > 1 else "")
@@ -1042,6 +1188,9 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
             total_electrons_txt += _ATOM_ELECTRONS[sym]
         else:
             logger.warning(f"Unknown element '{sym}' in line: {line.strip()}")
+            if source == "coordinates":
+                # The count leaves this atom out (D, Xx): not exact.
+                source = "coordinates_with_unknown_symbols"
 
     # Calculate actual electron count after charge correction
     total_electrons_actual = total_electrons_txt - charge
@@ -1052,4 +1201,4 @@ def calculate_total_electrons_txt(control_file_path: str) -> Optional[Tuple[int,
     logger.debug(f"Electron count: neutral={total_electrons_txt}, charge={charge}, "
                  f"actual={total_electrons_actual}, multiplicity={multiplicity_guess}")
 
-    return total_electrons_txt, multiplicity_guess
+    return total_electrons_txt, multiplicity_guess, source

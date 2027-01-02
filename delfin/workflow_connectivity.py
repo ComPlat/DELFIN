@@ -162,7 +162,7 @@ CONTROL_MODULES: Tuple[ControlModule, ...] = (
         produces="one *_OCCUPIER folder per step and OCCUPIER.txt, which names "
                  "the preferred configuration every later step and the report use",
         module_path="delfin/workflows/engine/occupier.py",
-        keys=("OCCUPIER_method", "OCCUPIER_compare", "occupier_selection",
+        keys=("OCCUPIER_candidates", "OCCUPIER_method", "OCCUPIER_compare", "occupier_selection",
               "occupier_precision", "occupier_epsilon", "pass_wavefunction",
               "OWN_TREE_PURE_WINDOW", "OWN_progressive_from", "fob_equal_weights"),
     ),

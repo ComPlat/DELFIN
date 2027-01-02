@@ -75,7 +75,9 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "metal_basisset": "an ORCA basis-set name (e.g. def2-TZVP), or empty",
     "metal_basisset_rel": "an ORCA basis-set name, or empty",
     "initial_guess": "an SCF initial-guess keyword (e.g. PModel, Hcore), or a reader",
-    "relativity": "one of: none, ZORA, X2C, DKH (empty = none)",
+    "relativity": ("one of: none, ZORA (template), IORA, DKH (=DKH2), DKH1, X2C, DLU-X2C "
+                   "(empty = none); X2C is ORCA's recommended Hamiltonian; bases you do "
+                   "not set follow it"),
     "geom_opt": "an ORCA optimisation keyword (e.g. OPT, OPTTS, LOPT) with optional extra ORCA flags",
     "geom_opt_OCCUPIER": "an ORCA optimisation keyword, same form as geom_opt",
     "freq_type": "an ORCA frequency keyword, e.g. FREQ or FREQ(Hess=Restart)",
@@ -85,10 +87,10 @@ ALLOWED_BY_KEY: dict[str, str] = {
     "IMAG_max_rounds": "a positive integer",
     "allow_imaginary_freq": "a negative number in cm-1, e.g. -50 (0 is read as -50)",
     "deltaSCF_SOSCFHESSUP": "one of: LSR1, LBFGS, LPOWELL, LBOFILL (empty = LSR1)",
-    "OCCUPIER_method": "one of: auto, manually (empty = auto)",
+    "OCCUPIER_method": "one of: auto, manually (empty = auto; older name of OCCUPIER_candidates, manually = custom)",
     "OWN_progressive_from": "yes or no (true/1/on also read as yes; empty = no)",
     "OWN_TREE_PURE_WINDOW": "an integer (energy window), or empty",
-    "approximate_spin_projection_APMethod": "one of: 1 (Noodlemann), 2 (Yamaguchi/Ruiz-style); default 2",
+    "approximate_spin_projection_APMethod": "one of: 1 (Noodleman), 2 (Ruiz), 3 (Yamaguchi), or none (no projection, ORCA APMethod 0); default 2",
     # --- Block 4: CO2 placement + TDDFT + ESD lists + hyperpol/TADF + stability
     "co2_coordination": "on or off (yes/true/1/enable also read as on)",
     "co2_species_delta": "an integer charge delta (0 = initial adduct, +1, -1, ...)",

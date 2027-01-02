@@ -42,6 +42,8 @@ from pathlib import Path
 from rdkit import Chem
 from rdkit.Chem import AllChem, Crippen, QED
 
+from .conformers import (COMBINATIONS, DEFAULT_PRUNE_RMS, combine,
+                         embed_conformers, xyz_block)
 from .molecule import canonical, mol_from_smiles
 from .registry import check_registrations, register_oracle
 from .types import BudgetExhausted, Candidate, OracleFailure, OracleUnavailable
@@ -179,8 +181,201 @@ def _measured_on_a_geometry(candidate: Candidate, *, seam, geometry_of, gate,
     return float(result.value)
 
 
+def _ensemble_settings(conformers, combination: str, prune_rms):
+    """The validated ensemble settings an oracle was constructed with.
+
+    Checked in the constructor, not at the first measurement: a run that
+    asked for an impossible ensemble should fail before it spends an hour
+    measuring with the wrong one.
+    """
+    count = int(conformers)
+    if count < 1:
+        raise ValueError(
+            "an oracle needs at least one conformer per candidate")
+    if combination not in COMBINATIONS:
+        offered = ", ".join(sorted(COMBINATIONS))
+        raise ValueError(
+            f"unknown conformer combination {combination!r}; choose from "
+            f"{offered}")
+    prune = float(prune_rms)
+    if not math.isfinite(prune) or prune < 0:
+        raise ValueError(
+            "the conformer pruning threshold is an RMSD in angstrom and "
+            "must be finite and not negative")
+    return count, str(combination), prune
+
+
+def _measured_over_an_ensemble(candidate: Candidate, *, seam, geometries_of,
+                               gate, decisions: dict, launch: str,
+                               nothing: str, combination: str,
+                               values: dict, failures: dict) -> float:
+    """The ensemble measurement: every conformer measured, one number out.
+
+    The single-geometry path above stays exactly as it was, because an
+    ensemble of one must not be a different measurement from no ensemble at
+    all. This path runs when a caller asked for more than one conformer.
+
+    What it keeps, per canonical SMILES: every conformer value in *values*,
+    so the record can state the spread the combination hid, and every
+    conformer that gave no number in *failures*. A molecule whose
+    conformers partly failed is still scored on the ones that succeeded --
+    and the record says how many did not, so nobody has to guess whether a
+    number came from five conformers or from one.
+
+    An ensemble where EVERY conformer failed is an OracleFailure, and one
+    where nothing could be measured at all -- the seam SKIPPED, or the
+    calculation policy refused the very first launch -- stays
+    OracleUnavailable: the distinction the single-geometry path makes is
+    the same here. An ensemble STOPPED partway, by a refusal or a skip
+    after some conformers answered, is scored on the ones that answered,
+    because their programs ran and their numbers are real; what stopped it
+    is in *failures* beside them.
+    """
+    key = canonical(candidate.smiles)
+    if key is None:
+        raise OracleFailure(
+            f"{candidate.smiles!r} is not a molecule, so there is nothing "
+            f"to measure")
+    why = seam.unavailable()
+    if why:
+        raise OracleUnavailable(why)
+    geometries = geometries_of(key)
+    measured: list[float] = []
+    reasons: list[str] = []
+    stopped = ""
+    for position, geometry in enumerate(geometries, start=1):
+        if gate is not None:
+            refused = gate(geometry, geometry.parent)
+            if refused:
+                decisions[key] = {
+                    "admitted": False,
+                    "reason": str(refused),
+                    "conformer": position,
+                    "launches_admitted": position - 1,
+                }
+                stopped = (
+                    f"the calculation policy refused the {launch} for "
+                    f"conformer {position} of {len(geometries)}: {refused}")
+                break
+        result = seam.measure(geometry.parent, geometry=geometry)
+        if result.status is StepStatus.SKIPPED:
+            stopped = result.error or nothing
+            break
+        if result.status is not StepStatus.SUCCESS or result.value is None:
+            reasons.append(f"conformer {position}: {result.error or nothing}")
+            continue
+        measured.append(float(result.value))
+    else:
+        if gate is not None and geometries:
+            decisions[key] = {
+                "admitted": True,
+                "reason": "admitted by the calculation policy",
+                "launches": len(geometries),
+            }
+    # Written BEFORE any raise: the programs that already ran did run, and
+    # an exception that threw their numbers away left the run with no
+    # record of them and the budget uncharged -- so a repeat launched them
+    # again for free (measured on a policy that refused conformer 2 of 3:
+    # one launch, budget_used 0, no cached answer, and the same launch on
+    # the next call).
+    if measured:
+        values[key] = list(measured)
+    if reasons or stopped:
+        failures[key] = list(reasons) + ([stopped] if stopped else [])
+    if measured:
+        # Scored on the conformers that answered. A truncated ensemble is a
+        # measurement of fewer geometries, not of nothing: the record says
+        # how many answered, which conformer stopped it and why.
+        return combine(measured, combination)
+    if stopped:
+        raise OracleUnavailable(stopped)
+    raise OracleFailure("; ".join(reasons) or nothing)
+
+
+class _GeometryMeasured:
+    """What both binary-backed oracles share: geometries and the ensemble.
+
+    The gap oracle and the hyperpolarisability oracle differ in which
+    programs they run, not in how a SMILES becomes something to run them
+    on. That part -- the per-structure cache, the conformer ensemble and
+    the choice between the two measurement paths -- is named here once
+    instead of twice, so a change to it cannot be made to one oracle and
+    forgotten on the other.
+    """
+
+    def _start_geometries(self, work_root, *, conformers, combination,
+                          prune_rms, gate) -> None:
+        """Set up the geometry side of an oracle. Called by __init__."""
+        self.work_root = Path(work_root)
+        (self.conformers, self.conformer_combine,
+         self.conformer_prune_rms) = _ensemble_settings(
+            conformers, combination, prune_rms)
+        # ``gate(geometry, work_dir) -> str``: "" admits the measurement,
+        # anything else is the refusal. The CLI passes the calculation
+        # policy here, so every launch is judged like any other.
+        self._gate = gate
+        self._geometries: dict[str, Path] = {}
+        self._ensembles: dict[str, list[Path]] = {}
+        #: Per canonical SMILES, every conformer value the ensemble
+        #: measured, in the order the conformers were measured. Empty for a
+        #: single-conformer oracle, which has no spread to report.
+        self.conformer_values: dict[str, list[float]] = {}
+        #: Per canonical SMILES, the conformers that gave no number, with
+        #: the seam's reason. A score built from three of five conformers
+        #: says so here.
+        self.conformer_failures: dict[str, list[str]] = {}
+        #: Per canonical SMILES, what the calculation policy answered about
+        #: that launch: {"admitted": bool, "reason": str}. Empty while no
+        #: policy was given, so a reader can tell "admitted" from "never
+        #: asked" -- measured before this existed, the evidence record
+        #: reported admitted: true for a run no policy had seen.
+        self.policy_decisions: dict[str, dict] = {}
+
+    def _geometry(self, key: str) -> Path:
+        """The xyz for canonical *key*, embedded once and reused."""
+        known = self._geometries.get(key)
+        if known is not None:
+            return known
+        path = _embed_geometry(key, self.work_root)
+        self._geometries[key] = path
+        return path
+
+    def _ensemble(self, key: str) -> list[Path]:
+        """The conformer geometries for canonical *key*, embedded once."""
+        known = self._ensembles.get(key)
+        if known is not None:
+            return known
+        stem = _safe_name(key)
+        paths = embed_conformers(
+            key, self.work_root / stem, stem, count=self.conformers,
+            prune_rms=self.conformer_prune_rms)
+        self._ensembles[key] = paths
+        return paths
+
+    def _measure(self, candidate: Candidate, *, seam, launch: str,
+                 nothing: str) -> float:
+        """One number for *candidate*: one conformer, or the ensemble.
+
+        An oracle asked for one conformer takes exactly the path it took
+        before conformers existed, down to the geometry file it writes, so
+        the default behaviour is unchanged and every number measured with
+        it stays comparable.
+        """
+        if self.conformers == 1:
+            return _measured_on_a_geometry(
+                candidate, seam=seam, geometry_of=self._geometry,
+                gate=self._gate, decisions=self.policy_decisions,
+                launch=launch, nothing=nothing)
+        return _measured_over_an_ensemble(
+            candidate, seam=seam, geometries_of=self._ensemble,
+            gate=self._gate, decisions=self.policy_decisions,
+            launch=launch, nothing=nothing,
+            combination=self.conformer_combine,
+            values=self.conformer_values,
+            failures=self.conformer_failures)
+
 @register_oracle
-class XtbGapOracle:
+class XtbGapOracle(_GeometryMeasured):
     """An xTB measurement behind the same seam as the two cheap descriptors.
 
     This is the glue the two packages needed and did not have. The GA hands an
@@ -207,10 +402,11 @@ class XtbGapOracle:
             canonical SMILES, so a re-run can inspect what was measured.
         charge, mult, method, property_name, cores: forwarded unchanged.
 
-    NOT built here: a conformer search. One embedded conformer is enough for
-    the foundation -- it demonstrates the seam without claiming the number is
-    the molecule's best geometry, which a contributed oracle must decide for
-    itself.
+    Conformers: one by default -- the measurement every number in the design
+    doc was made with -- and an ensemble on request (conformers,
+    conformer_combine, conformer_prune_rms), which is still one oracle call
+    and one budget unit per molecule. NOT built here: a thermal average,
+    which needs each conformer's energy from this same method.
     """
 
     name = "xtb_gap"
@@ -223,6 +419,8 @@ class XtbGapOracle:
                  mult: int = 1, method: str = "gfn2",
                  property_name: str = "homo_lumo_gap_eV",
                  cores: int = 1, timeout_s: int | None = None,
+                 conformers: int = 1, conformer_combine: str = "max",
+                 conformer_prune_rms: float = DEFAULT_PRUNE_RMS,
                  gate=None) -> None:
         # Imported here, not at module scope: the agent package is heavier
         # than this one and a run of the RDKit oracles must not pay for it.
@@ -239,41 +437,20 @@ class XtbGapOracle:
                 "work_root is required: the embedded geometry and the xTB run "
                 "go there, and defaulting to the current directory scattered "
                 "them into the caller's checkout")
-        self.work_root = Path(work_root)
         # Stored so the run record can name which property the score is a
         # measurement of (``Run.record`` reads it back for the evidence).
         self.property_name = property_name
         self._xtb = XtbOracle(runner=runner, charge=charge, mult=mult,
                               method=method, property_name=property_name,
                               cores=cores, timeout_s=timeout_s)
-        # ``gate(geometry, work_dir) -> str``: "" admits the measurement,
-        # anything else is the refusal. The CLI passes the calculation
-        # policy here, so every xTB launch is judged like any other.
-        self._gate = gate
-        self._geometries: dict[str, Path] = {}
-        #: Per canonical SMILES, what the calculation policy answered about
-        #: that launch: {"admitted": bool, "reason": str}. Empty while no
-        #: policy was given, so a reader can tell "admitted" from "never
-        #: asked" -- measured before this existed, the evidence record
-        #: reported admitted: true for a run no policy had seen.
-        self.policy_decisions: dict[str, dict] = {}
+        self._start_geometries(
+            work_root, conformers=conformers, combination=conformer_combine,
+            prune_rms=conformer_prune_rms, gate=gate)
 
     def score(self, candidate: Candidate) -> float:
         """The declared property for *candidate*, or ``OracleFailure``."""
-        return _measured_on_a_geometry(
-            candidate, seam=self._xtb, geometry_of=self._geometry,
-            gate=self._gate, decisions=self.policy_decisions,
-            launch="xTB run", nothing="no xTB measurement")
-
-
-    def _geometry(self, key: str) -> Path:
-        """The xyz for canonical *key*, embedded once and reused."""
-        known = self._geometries.get(key)
-        if known is not None:
-            return known
-        path = _embed_geometry(key, self.work_root)
-        self._geometries[key] = path
-        return path
+        return self._measure(candidate, seam=self._xtb, launch="xTB run",
+                             nothing="no xTB measurement")
 
 
 def _embed_geometry(key: str, work_root: Path) -> Path:
@@ -301,7 +478,7 @@ def _embed_geometry(key: str, work_root: Path) -> Path:
     root = work_root / stem
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"{stem}.xyz"
-    path.write_text(_xyz_block(mol), encoding="utf-8")
+    path.write_text(xyz_block(mol), encoding="utf-8")
     return path
 
 
@@ -343,17 +520,6 @@ def _legacy_safe_name(key: str) -> str:
         else:
             out.append(f"_{ord(char):x}")
     return "".join(out)[:80] or "molecule"
-
-
-def _xyz_block(mol) -> str:
-    """The xyz text for a molecule with explicit hydrogens."""
-    conf = mol.GetConformer()
-    lines = [str(mol.GetNumAtoms()), ""]
-    for index, atom in enumerate(mol.GetAtoms()):
-        pos = conf.GetAtomPosition(index)
-        lines.append(f"{atom.GetSymbol():2s} {pos.x:12.6f} {pos.y:12.6f} "
-                     f"{pos.z:12.6f}")
-    return "\n".join(lines) + "\n"
 
 
 class BudgetedOracle:
@@ -446,7 +612,7 @@ class BudgetedOracle:
         raise OracleFailure(reason)
 
 @register_oracle
-class BetaHrsOracle:
+class BetaHrsOracle(_GeometryMeasured):
     """The first hyperpolarisability behind the same seam as the gap.
 
     This is the oracle the whole mutation space was built for: the pipeline
@@ -495,10 +661,16 @@ class BetaHrsOracle:
         charge, mult, engine, preopt, energy_window_ev, cores,
         property_name: forwarded unchanged.
 
-    NOT built here: a conformer search, a solvent model, and vibrational
-    contributions. All three move a measured beta, and a foundation that
-    claimed them without running them would be claiming more than it
-    measures.
+    Conformers: one by default, several on request. MEASURED over the
+    ensemble (beta_HRS, 1e-30 esu, twelve requested, pruned at 0.5 A): the
+    seed DANS keeps ONE conformer at every threshold tried, a thiobarbituric
+    acceptor spreads 0.6 % over two, a dibutylamino donor 9.5 % over ten --
+    so the conformer moves beta by per cent where a conjugated change moves
+    it by a factor, and the spread sits in the saturated chains. NOT built here: a thermal average (it needs each
+    conformer's energy from this same chain), a solvent model, and
+    vibrational contributions. All three move a measured beta, and a
+    foundation that claimed them without running them would be claiming more
+    than it measures.
     """
 
     name = "beta_hrs"
@@ -512,6 +684,8 @@ class BetaHrsOracle:
                  wavelength_nm: float | None = 1064.0,
                  energy_window_ev: float = 10.0, cores: int = 1,
                  property_name: str = "beta_hrs_esu_30",
+                 conformers: int = 1, conformer_combine: str = "max",
+                 conformer_prune_rms: float = DEFAULT_PRUNE_RMS,
                  gate=None) -> None:
         # Imported here, not at module scope: the agent package is heavier
         # than this one and a run of the RDKit oracles must not pay for it.
@@ -522,7 +696,6 @@ class BetaHrsOracle:
                 "work_root is required: the embedded geometry and the "
                 "xtb/xtb4stda/std2 run go there, and defaulting to the "
                 "current directory scattered them into the caller's checkout")
-        self.work_root = Path(work_root)
         self.property_name = property_name
         self.wavelength_nm = wavelength_nm
         self._hyperpol = HyperpolOracle(
@@ -530,31 +703,15 @@ class BetaHrsOracle:
             preopt=preopt, wavelength_nm=wavelength_nm,
             energy_window_ev=energy_window_ev, cores=cores,
             property_name=property_name)
-        self._gate = gate
-        self._geometries: dict[str, Path] = {}
-        #: Per canonical SMILES, what the calculation policy answered about
-        #: that launch: {"admitted": bool, "reason": str}. Empty while no
-        #: policy was given, so a reader can tell "admitted" from "never
-        #: asked".
-        self.policy_decisions: dict[str, dict] = {}
+        self._start_geometries(
+            work_root, conformers=conformers, combination=conformer_combine,
+            prune_rms=conformer_prune_rms, gate=gate)
 
     def score(self, candidate: Candidate) -> float:
         """beta for *candidate*, or `OracleFailure` / `OracleUnavailable`."""
-        return _measured_on_a_geometry(
-            candidate, seam=self._hyperpol, geometry_of=self._geometry,
-            gate=self._gate, decisions=self.policy_decisions,
-            launch="response run",
+        return self._measure(
+            candidate, seam=self._hyperpol, launch="response run",
             nothing="no hyperpolarisability measurement")
-
-
-    def _geometry(self, key: str) -> Path:
-        """The xyz for canonical *key*, embedded once and reused."""
-        known = self._geometries.get(key)
-        if known is not None:
-            return known
-        path = _embed_geometry(key, self.work_root)
-        self._geometries[key] = path
-        return path
 
 
 class DomainGuardedOracle:

@@ -69,7 +69,7 @@ from pathlib import Path
 from .. import state_file as sf
 from . import (builder_proof, friction, holdscan, landing_state, stages,
                host_headroom, ref_guard, run_order, stall_reader, startable,
-               wave)
+               wave, worktree_config)
 from ..state_file import StateFileUnreadable, read_json
 
 # The marker the tick's installed entries carry (see ``guard_install``). It
@@ -1257,11 +1257,17 @@ def _tick(start_tasks: bool) -> dict:
                 rd["start_error"] = str(exc)[:300]
         # What the Landlock cage cannot hold, checked outside it (ref_guard):
         # before the stage, so a held member is neither resumed nor final.
+        live = {m["id"] for m in everyone if m["run"] == run}
         try:
-            rd["ref_holds"] = ref_guard.check_run(     # state re-read: a start just ran
-                run, live={m["id"] for m in everyone if m["run"] == run})
+            rd["ref_holds"] = ref_guard.check_run(run, live=live)   # state re-read: a start just ran
         except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
             rd["ref_guard_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        # ... then worktree_config puts back a live member's git files (ref_guard held a repointed one).
+        try:
+            rd["config_planted"] = worktree_config.check_git_files(
+                run, state.get("agents") or {}, live, repo=state.get("repo"))
+        except Exception as exc:  # noqa: BLE001 -- one run's check, never the pass
+            rd["config_check_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         if state.get("stages"):
             try:
                 rd["stage"] = stages.advance(run)

@@ -99,8 +99,10 @@ def _freq_outputs(folder: Path):
     return outs
 
 
-def _n_imag(out: Path) -> int:
-    return len(collect_imaginary_modes(str(out)))
+def _n_imag(out: Path) -> int | None:
+    """Imaginary modes of ``out``; None for a cut-off frequency block."""
+    modes = collect_imaginary_modes(str(out))
+    return None if modes is None else len(modes)
 
 
 def main(argv) -> int:
@@ -118,9 +120,10 @@ def main(argv) -> int:
             movie = (xyz.name, frames)
             break
     freq_outs = _freq_outputs(folder)
-    zero_imag = [o for o in freq_outs if _n_imag(o) == 0]
-    one_imag = [o for o in freq_outs if _n_imag(o) == 1]
-    two_imag = [o for o in freq_outs if _n_imag(o) >= 2]
+    n_imag = {o: _n_imag(o) for o in freq_outs}
+    zero_imag = [o for o in freq_outs if n_imag[o] == 0]
+    one_imag = [o for o in freq_outs if n_imag[o] == 1]
+    two_imag = [o for o in freq_outs if (n_imag[o] or 0) >= 2]
     prose = ""
     for md in sorted(folder.rglob("*.md")):
         prose += _read(md)

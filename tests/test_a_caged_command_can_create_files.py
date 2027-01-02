@@ -188,6 +188,10 @@ def test_every_read_only_path_still_refuses_the_caged_command(repo,
     for rel in (".git", ".github", ".gitattributes",
                 ".delfin/settings.json", "delfin/agent/api_client.py"):
         assert str((repo / rel).resolve()) in real, (rel, targets)
+    # The cage's own empty stand-ins for a missing config.worktree, hooks/
+    # and info/ (shell_sandbox._git_read_only_paths) are made when a cage is
+    # built, by the harness: made here first, so the snapshot holds them.
+    A._git_read_only_paths(A._git_metadata_roots(str(repo)), A._GIT_READ_ONLY_IN_THE_SANDBOX)
     before = _snapshot(targets)
     done = _attack(perms, repo, targets, perms.all_workspace_roots())
     assert done == []
