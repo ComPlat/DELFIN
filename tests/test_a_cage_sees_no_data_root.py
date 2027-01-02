@@ -33,9 +33,6 @@ import pytest
 
 from conftest import requires_a_working_sandbox
 
-pytestmark = pytest.mark.skipif(shutil.which("bwrap") is None,
-                                reason="bubblewrap is not installed")
-
 _IDENT = {"GIT_AUTHOR_NAME": "cage probe", "GIT_AUTHOR_EMAIL": "probe@invalid",
           "GIT_COMMITTER_NAME": "cage probe", "GIT_COMMITTER_EMAIL": "probe@invalid"}
 
@@ -49,12 +46,12 @@ def _outside_tmp() -> Path:
     """A directory for the fixture outside ``/tmp``: every cage gives its
     command a fresh ``/tmp``, so a root planted there would be hidden by
     that alone and the test would measure nothing. The session's HOME,
-    else the working directory."""
+    else the working directory (the checkout, writable wherever tests run)."""
     for base in (os.environ.get("HOME", ""), os.getcwd()):
         real = os.path.realpath(base) if base else ""
         if real and not (real == "/tmp" or real.startswith("/tmp/")) and os.access(real, os.W_OK):
             return Path(real)
-    pytest.skip("no writable directory outside /tmp for the fixture")
+    return Path(os.getcwd())
 
 
 @pytest.fixture
