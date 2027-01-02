@@ -23,7 +23,8 @@ from typing import Any, Dict, Optional
 
 from delfin.common.logging import get_logger
 from delfin.common.units import HARTREE_TO_EV, HARTREE_TO_KCAL_MOL
-from delfin.orca_read import _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS
+from delfin.orca_read import (
+    _GEOMETRY_DONE_PATTERNS, _GEOMETRY_FAILED_PATTERNS, coord_header_text)
 from delfin.common.orca_input import job_requests_broken_symmetry, split_jobs
 from delfin.smart_recalc import _OPT_GAVE_UP_MARKER, echoed_input
 from delfin.uv_vis_spectrum import parse_absorption_spectrum
@@ -50,7 +51,6 @@ _ORCA_JOB_MARKER_RE = re.compile(
 )
 _ORCA_NEW_JOB_RE = re.compile(r"^\s*\$new_job\s*$", flags=re.IGNORECASE | re.MULTILINE)
 _ORCA_BASE_RE = re.compile(r'^\s*%base\s+"?([^"\n]+)"?\s*$', flags=re.IGNORECASE | re.MULTILINE)
-_ORCA_COORD_RE = re.compile(r"\*\s+xyz(?:file)?\s+(-?\d+)\s+(\d+)", flags=re.IGNORECASE)
 
 # The optimiser's verdicts.  The vocabulary and its True/False classification
 # are NOT re-invented here: they are ``delfin.orca_read``'s own done/failed
@@ -607,10 +607,10 @@ def parse_initial_inp(project_dir: Path) -> Dict[str, Any]:
             metadata['solvent'] = solvent_match.group(2)
 
         # Extract charge and multiplicity from coordinate block
-        coord_match = re.search(r'\*\s+xyz\s+(-?\d+)\s+(\d+)', content)
-        if coord_match:
-            metadata['charge'] = int(coord_match.group(1))
-            metadata['multiplicity'] = int(coord_match.group(2))
+        header = coord_header_text(content)
+        if header:
+            metadata['charge'] = header[0]
+            metadata['multiplicity'] = header[1]
 
     except Exception as e:
         logger.error(f"Error parsing initial.inp: {e}")
@@ -670,11 +670,11 @@ def parse_charge_multiplicity(
         if content is None:
             return None
 
-        coord_match = _ORCA_COORD_RE.search(content)
+        coord_match = coord_header_text(content)
         if coord_match:
             return {
-                "charge": int(coord_match.group(1)),
-                "multiplicity": int(coord_match.group(2))
+                "charge": coord_match[0],
+                "multiplicity": coord_match[1]
             }
     except Exception as e:
         logger.error(f"Error parsing charge/multiplicity from {inp_file}: {e}")

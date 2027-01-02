@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 # Re-use existing covalent-radii infrastructure
-from delfin.xyz_io import _load_covalent_radii, _COVALENT_RADII_FALLBACK
+from delfin.xyz_io import _covalent_radii_table
 
 
 # ----------------------------------------------------------------------
@@ -106,8 +106,7 @@ class TopologyGateResult:
 # ----------------------------------------------------------------------
 
 def _radii_table() -> Dict[str, float]:
-    radii = _load_covalent_radii("pyykko2009") or _COVALENT_RADII_FALLBACK
-    return radii
+    return _covalent_radii_table("pyykko2009")
 
 
 def _parse_xyz(xyz: str) -> List[Tuple[str, float, float, float]]:

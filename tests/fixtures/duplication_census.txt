@@ -76,7 +76,6 @@ clone-size	125	delfin/tadf_xtb.py::_run_crest|delfin/tadf_xtb.py::_run_xtb_opt
 clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_line_col_from_file_offset|delfin/dashboard/tab_remote_archive.py::create_tab._line_col_from_local_file_offset
 clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_controls|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_controls
 clone-size	117	delfin/dashboard/tab_settings.py::create_tab._pip_install_tool|delfin/dashboard/tab_settings.py::create_tab._pip_update_tool
-clone-size	116	delfin/occupier.py::load_covalent_radii|delfin/occupier.py::run_OCCUPIER.load_covalent_radii|delfin/xyz_io.py::_load_covalent_radii
 clone-size	115	delfin/reporting/delfin_collector.py::parse_fluor_data|delfin/reporting/delfin_collector.py::parse_ic_data
 clone-size	115	delfin/reporting/delfin_docx_report.py::_create_dipole_moment_plot._autocrop_white|delfin/reporting/esp_report.py::_autocrop_white_pil
 clone-size	105	delfin/agent/credentials.py::_quarantine_store|delfin/agent/scheduler.py::Scheduler._quarantine_unreadable|delfin/agent/state_file.py::quarantine
