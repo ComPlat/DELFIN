@@ -8,6 +8,8 @@ the extract/validate/retry loop:
 
   - ``validate_json_schema``: dependency-free JSON-Schema subset validator
   - ``extract_json_object``: first JSON object embedded in prose/fences
+  - ``parse_verdict``: the last object carrying a "verdict" key (a reviewer's
+    reply that restates the schema first holds two objects)
   - ``schema_instruction``: the system-prompt clause enforcing the contract
   - ``request_structured``: one-shot "give me a dict matching this schema"
     call against any client exposing ``stream_message``
@@ -113,6 +115,38 @@ def extract_json_object(text: str) -> dict | None:
             return obj
         i = text.find("{", i + 1)
     return None
+
+
+def _json_objects(text: str):
+    """Every brace-balanced slice of ``text``, outermost first, in order."""
+    depth = 0
+    start = -1
+    for i, ch in enumerate(text):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                yield text[start:i + 1]
+
+
+def parse_verdict(text: str):
+    """The verdict object in a reply, or None when there is none.
+
+    A model that restates the schema before answering leaves two objects; the
+    LAST one carrying a "verdict" key is the answer.
+    """
+    found = None
+    for chunk in _json_objects(text or ""):
+        try:
+            obj = json.loads(chunk)
+        except Exception:
+            continue
+        if isinstance(obj, dict) and "verdict" in obj:
+            found = obj
+    return found
 
 
 def schema_instruction(schema: dict) -> str:

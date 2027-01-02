@@ -142,8 +142,9 @@ def helper_available(wt, base: str, changed: list[str]) -> bool:
     is not assumed to be the intact one.
     """
     from delfin.agent.quality import rev_blobs
-    try:
-        got = rev_blobs(wt, base, lambda p: p == RENDER_HELPER)
+    from .worktree_config import operator_repo_of
+    try:      # the base's content: read in the run's own repository
+        got = rev_blobs(operator_repo_of(wt) or wt, base, lambda p: p == RENDER_HELPER)
     except ValueError:
         return False
     if got:

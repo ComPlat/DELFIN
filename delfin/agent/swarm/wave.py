@@ -963,15 +963,9 @@ def _git(repo: Path, *args: str, cwd: Path | None = None,
     the member's cage, with the person's rights. *env* adds to safe_git's
     cleaned environment (``LC_ALL=C`` for a message that is matched)."""
     from delfin.agent import safe_git
-    if env is None:
-        return safe_git.check_output(list(args), str(cwd or repo)).strip()
-    r = safe_git.run(list(args), str(cwd or repo), env=env)
-    if r.returncode == safe_git.MISSING:
-        raise FileNotFoundError(r.stderr)
-    if r.returncode != 0:
-        raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout,
-                                            r.stderr)
-    return r.stdout.strip()
+    from .worktree_config import git_env       # never the git directory a member names
+    env = {**(git_env(cwd or repo) or {}), **(env or {})} or None
+    return safe_git.check_output(list(args), str(cwd or repo), env=env).strip()
 
 
 #: How often, and how far apart, a git configuration write that met a busy
@@ -1300,13 +1294,14 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     refuse_launch(run)                # a held staged rework wave launches nothing
     _reap_children()                             # a member of OURS that ended
     cfg = settings()
-    tid = task["id"]
-    d = run_dir(run)
+    tid, d = task["id"], run_dir(run)
     wt = d / tid
     branch = member_refs.branch_for(run, tid, repo)   # wave/<run>/<tid>/head on a new run
     base = str(task.get("base") or "origin/main")
+    from . import member_files, member_spawn, member_tools, worktree_config
     if not wt.exists():
         _worktree_back(repo, wt, branch, base)
+        worktree_config.record(run, tid, wt)    # what git made, before the member runs
     # Lock the worktree the harness made, so no git command can delete its
     # registration while a member works in it, and check the run's refs and
     # locks (``ref_guard``: what Landlock cannot hold). The cage
@@ -1316,7 +1311,6 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     # either): the orchestrator reviews the branch and pushes it.
     _git_config_set(repo, "extensions.worktreeConfig", "true")
     _git_config_set(repo, "remote.origin.pushurl", _PUSH_NOWHERE, cwd=wt, worktree=True)
-    from . import member_files, member_spawn, member_tools
     for src in task.get("attach") or []:
         p = Path(src).expanduser()
         if p.is_file():

@@ -218,7 +218,9 @@ def _head_of(worktree: str) -> str:
         return ""
     try:
         from delfin.agent import safe_git
-        return safe_git.check_output(["rev-parse", "HEAD"], worktree).strip()
+        from .worktree_config import git_env
+        return safe_git.check_output(["rev-parse", "HEAD"], worktree,
+                                     env=git_env(worktree)).strip()
     except Exception:
         return ""
 

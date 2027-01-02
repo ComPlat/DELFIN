@@ -299,11 +299,12 @@ def run(args: Sequence[str], cwd, *, timeout: float = _DEFAULT_TIMEOUT_S,
 
 
 def check_output(args: Sequence[str], cwd, *,
-                 timeout: float = _DEFAULT_TIMEOUT_S, text: bool = True):
+                 timeout: float = _DEFAULT_TIMEOUT_S, text: bool = True,
+                 env: Optional[dict] = None):
     """stdout of ``run``; raises like ``subprocess.check_output``:
     ``FileNotFoundError`` when git is missing, ``CalledProcessError`` for
     any other non-zero code (a timeout included)."""
-    r = run(args, cwd, timeout=timeout, text=text)
+    r = run(args, cwd, timeout=timeout, text=text, env=env)
     if r.returncode == MISSING:
         raise FileNotFoundError(r.stderr)
     if r.returncode != 0:
@@ -312,9 +313,10 @@ def check_output(args: Sequence[str], cwd, *,
     return r.stdout
 
 
-def out(cwd, *args: str, timeout: float = _DEFAULT_TIMEOUT_S) -> str:
+def out(cwd, *args: str, timeout: float = _DEFAULT_TIMEOUT_S,
+        env: Optional[dict] = None) -> str:
     """stdout of a successful run, "" otherwise."""
-    r = run(args, cwd, timeout=timeout)
+    r = run(args, cwd, timeout=timeout, env=env)
     return r.stdout if r.returncode == 0 else ""
 
 

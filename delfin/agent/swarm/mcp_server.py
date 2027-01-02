@@ -304,7 +304,8 @@ def h_review(run: str, member: str) -> str:
 
         def git(*args):
             from delfin.agent import safe_git
-            return safe_git.out(wt, *args, timeout=60).strip()
+            from .worktree_config import git_env
+            return safe_git.out(wt, *args, timeout=60, env=git_env(wt)).strip()
 
         def text(rel: str, limit: int = 20000) -> str:
             # Through member_files: a linked PR.md handed a file of the

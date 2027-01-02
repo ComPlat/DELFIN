@@ -326,14 +326,14 @@ def _sources_at(wt, rev: str, paths=None) -> dict[str, str]:
     """``{path: source}`` of the product ``.py`` files under ``delfin/`` at ``rev``.
 
     Read through :func:`delfin.agent.quality.rev_blobs`, the one reader of a
-    revision's files. ``paths`` narrows the set; a path that does not exist at
-    ``rev`` is simply absent.
+    revision's files. ``paths`` narrows the set; a path not at ``rev`` is absent.
     """
     from delfin.agent.quality import rev_blobs
+    from .worktree_config import git_env
     want = None if paths is None else set(paths)
     keep = lambda p: (p.startswith("delfin/") and p.endswith(".py")
                       and "/tests/" not in p and (want is None or p in want))
-    return {p: data.decode("utf-8", "replace") for p, data in rev_blobs(wt, rev, keep)}
+    return {p: d.decode("utf-8", "replace") for p, d in rev_blobs(wt, rev, keep, env=git_env(wt))}
 
 
 def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
@@ -343,7 +343,7 @@ def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
     pull request (``delfin.agent.ci_prior_art``): a split is not prior art
     for its own cut (#1651), and a removed definition moved or was renamed.
     """
-    from . import prior_art as pa
+    from . import prior_art as pa, worktree_config
     changed = [p for p in product_files(wt, base, rev) if p.startswith("delfin/")]
     if not changed:
         return []
@@ -352,8 +352,8 @@ def prior_art(wt, base: str, rev: str = "HEAD") -> list[dict]:
         return {f"{path}::{q}": d for path, src in sources.items()
                 for q, d in pa.definitions(path, src).items()}
 
-    return pa.change_candidates(changed, records(_sources_at(wt, base)),
-                                records(_sources_at(wt, rev, changed)))
+    return pa.change_candidates(changed, records(_sources_at(worktree_config.operator_repo_of(wt) or wt, base)),
+                                records(_sources_at(wt, rev, changed)))   # base: main's own
 
 
 def added_or_changed_tests(wt, base: str, rev: str = "HEAD") -> list[str]:

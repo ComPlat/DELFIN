@@ -209,3 +209,37 @@ def test_a_refused_branch_writes_no_attachment(swarm, fake_gh, monkeypatch):
     pr_bot.main([RUN, "--push"])
     assert fake_gh["gh"] is None
     assert not (swarm["wt"] / "scratch" / "QUALITY_DIFF.md").exists()
+
+
+def test_the_quality_diff_of_a_member_worktree_is_read_in_the_run_repository(
+        swarm, fake_gh, monkeypatch):
+    """A member's worktree names its common directory in a file the member
+    can write: read there, the base side of the diff is whatever base the
+    member planted. The diff is taken in the run's repository, of the
+    commit the worktree stands at."""
+    from delfin.agent import quality
+    repo = swarm["wt"]
+    _git("branch", f"wave/{RUN}/{TID}", cwd=repo)
+    _git("checkout", "-q", "--detach", "origin/main", cwd=repo)
+    wt = swarm["root"] / RUN / TID
+    _git("worktree", "add", "-q", str(wt), f"wave/{RUN}/{TID}", cwd=repo)
+    (swarm["root"] / RUN / "state.json").write_text(json.dumps({
+        "repo": str(repo), "agents": {TID: {
+            "worktree": str(wt), "branch": f"wave/{RUN}/{TID}",
+            "task": {"id": TID, "base": "origin/main", "model": "alias-code"}}}}))
+    (wt / "scratch").mkdir(exist_ok=True)
+    (wt / "scratch" / ".gitignore").write_text("*\n")
+    swarm = {**swarm, "wt": wt}
+    seen = []
+    real = quality.diff_revs_text
+
+    def spy(where, base_rev, head_rev, **kw):
+        seen.append((str(where), head_rev))
+        return real(where, base_rev, head_rev, **kw)
+
+    monkeypatch.setattr(quality, "diff_revs_text", spy)
+    _write_ready_pr(swarm)
+    pr_bot.main([RUN, "--push"])
+    head = _git("rev-parse", "HEAD", cwd=wt).strip()
+    assert seen == [(str(repo), head)]
+    assert "improved (unreached -> reached):" in fake_gh["body"]
