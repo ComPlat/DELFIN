@@ -49,6 +49,36 @@ AGENT_OTHER_NUMBER = "999999+delfin-agent@users.noreply.github.com"
 
 RUN, TID = "w54t", "g1a1"
 
+
+def _cage_buildable() -> bool:
+    """Whether the branch cage can be built on this host.
+
+    The product's own probe (``branch_cage.available``) is the answer --
+    the same one the gate consults -- so the fixture follows the product
+    rather than the host: where the cage builds, nothing is stood in.
+    """
+    from delfin.agent.swarm import branch_cage
+    ok, _why = branch_cage.available()
+    return ok
+
+
+def _uncaged_run_branch_code(cmd, tree, *, env=None, timeout=1800,
+                             write=(), read=(), setenv=None):
+    """The cage runner stood in, with the SAME argv uncaged.
+
+    ``land.run_branch_code`` cements one contract: the command runs inside
+    ``tree`` with ``env``/``setenv`` applied and a ``CompletedProcess``
+    back. This stand-in keeps that contract and drops only the namespace
+    (the part this host cannot build); the gate still writes its own
+    JUnit args, reads its own report and makes every decision itself.
+    ``write``/``read`` are bounds of the cage, not of the claim being
+    measured, so the runner needs no re-implementation of them.
+    """
+    import subprocess as _sp
+    merged = {**os.environ, **(env or {}), **(setenv or {})}
+    return _sp.run(list(cmd), cwd=str(tree), env=merged,
+                  capture_output=True, text=True, timeout=timeout)
+
 #: A test that passes wherever it exists: the base's own, so "green on the
 #: base" is a fact and not an accident of a missing file.
 _OLD_TEST = "def test_already_passing():\n    assert True\n"
@@ -100,6 +130,20 @@ def swarm(tmp_path, monkeypatch):
     monkeypatch.setattr(pr_bot, "ROOT", tmp_path)
     monkeypatch.setattr(pr_bot, "identity_email", lambda: PERSON)
     monkeypatch.setattr(pr_bot, "PYCI", sys.executable)
+    # The nested cage is incidental to these tests' claims: the gate's
+    # decisions about proof, signers and the squash message are what each
+    # test measures, and the cage only carries the branch's test run.
+    # On a host whose user namespaces are refused (bwrap cannot build a
+    # network namespace) the cage refuses before any code runs, and the
+    # gate's answer is the cage's refusal rather than the test's claim --
+    # so the runner is stood in here with the SAME argv uncaged, and every
+    # gate decision (the proof run on both trees, the real-run check, the
+    # signer comparison) stays exactly the product's own. The documented
+    # outcome is asserted either way: where the cage builds, the gate runs
+    # it caged; where it cannot, the runner runs the same command uncaged.
+    if not _cage_buildable():
+        monkeypatch.setattr(pr_bot, "run_branch_code",
+                            _uncaged_run_branch_code)
     if hasattr(pr_bot, "coauthor_email"):       # absent on the base
         monkeypatch.setattr(pr_bot, "coauthor_email", lambda: AGENT)
     monkeypatch.setattr(pr_bot, "review_gate",

@@ -70,10 +70,18 @@ def _seq(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 #                `- -3 : [6]
 
 
+def advertised_run_root() -> Optional[str]:
+    """The OCCUPIER run root the managed pipeline advertises (DELFIN_OCC_ROOT), or None.
+
+    Read here for the modules that need it besides occupier_sequences;
+    callers add their own fallbacks (this folder, the one above)."""
+    return os.environ.get("DELFIN_OCC_ROOT") or None
+
+
 def _resolve_root(base_dir: Optional[Path] = None) -> Path:
     if base_dir is not None:
         return Path(base_dir)
-    env_root = os.environ.get("DELFIN_OCC_ROOT")
+    env_root = advertised_run_root()
     if env_root:
         return Path(env_root)
     cwd = Path.cwd()
@@ -697,6 +705,7 @@ def generate_sequence_from_winner_rules(
     pure_window: Optional[int] = None,
     progressive_from: bool = False,
     include_bs: bool = True,
+    max_m: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Generate next sequence based on winner using rules (no tree needed).
 
@@ -705,9 +714,14 @@ def generate_sequence_from_winner_rules(
     - BS candidates (if include_bs=True):
       - If BS won: evolve BS (M±1,N), (M,N±1)
       - If pure won: initiate BS with BS(m-1,1)
+
+    ``max_m`` (OCCUPIER_candidates=dcount only) replaces the top pure m of the
+    baseline ladder that caps BS(M+1,N) and BS(M,N+1); auto never passes it.
     """
     builder = _CustomTreeBuilder(even_seq, odd_seq, pure_window=pure_window,
                                  progressive_from=progressive_from)
+    if max_m is not None:
+        builder.max_m[target_parity] = int(max_m)
 
     # Generate pure states
     seq = builder._pure_window_sequence(target_parity, prev_m)
@@ -752,6 +766,74 @@ def generate_sequence_from_winner_rules(
 # Own mode now uses rule-based generation instead of pre-built trees
 
 
+def _own_mode_settings(config: Optional[Dict[str, Any]]) -> Tuple[Optional[int], bool, bool]:
+    """(OWN_TREE_PURE_WINDOW or None, OWN_progressive_from, OWN_BS_IN_OXIDATION) of a config."""
+    pure_window = None
+    progressive_from = False
+    bs_in_oxidation = False
+    if config:
+        raw_window = config.get("OWN_TREE_PURE_WINDOW")
+        if raw_window not in (None, ""):
+            try:
+                pure_window = int(str(raw_window).strip())
+            except Exception:
+                pass
+        raw_progressive = str(config.get("OWN_progressive_from", "no")).strip().lower()
+        progressive_from = raw_progressive in ("yes", "true", "1", "on")
+        raw_bs_ox = str(config.get("OWN_BS_IN_OXIDATION", "no")).strip().lower()
+        bs_in_oxidation = raw_bs_ox in ("yes", "true", "1", "on")
+    return pure_window, progressive_from, bs_in_oxidation
+
+
+def winner_rule_neighbourhood(
+    delta: int,
+    custom_dataset: Dict[int, Dict[str, Any]],
+    target_parity: str,
+    *,
+    root: Optional[Path] = None,
+    config: Optional[Dict[str, Any]] = None,
+    max_m: Optional[int] = None,
+) -> Optional[Tuple[List[Dict[str, Any]], Dict[str, Any]]]:
+    """(the configurations the auto rules derive for ``delta``, the preceding winner), or None.
+
+    The same rules :func:`_resolve_own_mode_sequences` applies -- the pure
+    window around each populated configuration of the preceding step, the
+    broken-symmetry rules, OWN_BS_IN_OXIDATION -- for one target parity, used
+    by OCCUPIER_candidates=dcount to keep the d-count candidates near the
+    preceding winner.  None when no winner of the preceding step is recorded
+    (first step, failed step, recalc without a record) or ``delta`` is 0.
+    ``max_m``: the top m that caps the broken-symmetry rules (dcount passes the
+    d-count list's own top m, so the CONTROL ladder does not shape it).
+    """
+    if not delta:
+        return None
+    baseline = (custom_dataset or {}).get(0, {}).get("baseline", {})
+    even_baseline = baseline.get("even", [])
+    odd_baseline = baseline.get("odd", [])
+    if not even_baseline and not odd_baseline:
+        return None
+    pure_window, progressive_from, bs_in_oxidation = _own_mode_settings(config)
+    state = _load_state(_resolve_root(root))
+    prev_delta = delta - (1 if delta > 0 else -1)
+    winner_info = None
+    for parity in ("even", "odd"):
+        info = _get_winner_info_from_state(state, prev_delta, parity)
+        if info and info.get("m") is not None:
+            winner_info = info
+            break
+    if winner_info is None:
+        return None
+    include_bs = bs_in_oxidation if delta > 0 else True
+    sequences = [
+        generate_sequence_from_winner_rules(
+            even_baseline, odd_baseline, parent["m"], parent.get("BS", "") or "", target_parity,
+            pure_window=pure_window, progressive_from=progressive_from, include_bs=include_bs,
+            max_m=max_m)
+        for parent in populated_parents(winner_info)
+    ]
+    return merge_sequences([s for s in sequences if s]), winner_info
+
+
 def _resolve_own_mode_sequences(
     delta: int,
     custom_dataset: Dict[int, Dict[str, Any]],
@@ -786,21 +868,7 @@ def _resolve_own_mode_sequences(
     if not even_baseline and not odd_baseline:
         return {}
 
-    # Extract config parameters
-    pure_window = None
-    progressive_from = False
-    bs_in_oxidation = False
-    if config:
-        raw_window = config.get("OWN_TREE_PURE_WINDOW")
-        if raw_window not in (None, ""):
-            try:
-                pure_window = int(str(raw_window).strip())
-            except Exception:
-                pass
-        raw_progressive = str(config.get("OWN_progressive_from", "no")).strip().lower()
-        progressive_from = raw_progressive in ("yes", "true", "1", "on")
-        raw_bs_ox = str(config.get("OWN_BS_IN_OXIDATION", "no")).strip().lower()
-        bs_in_oxidation = raw_bs_ox in ("yes", "true", "1", "on")
+    pure_window, progressive_from, bs_in_oxidation = _own_mode_settings(config)
 
     # Delta 0: Return baseline
     if delta == 0:

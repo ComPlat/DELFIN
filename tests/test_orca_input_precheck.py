@@ -227,10 +227,16 @@ def test_the_size_limit_keeps_the_check_inside_its_time_limit(tmp_path):
     assert len(text.encode()) <= pre.MAX_INPUT_BYTES
     inp = tmp_path / "big.inp"
     inp.write_text(text, encoding="utf-8")
-    started = time.perf_counter()
-    found = pre.check_before_start(inp, base_dir=tmp_path)
+    # The cost is CPU time: a loaded CI runner stretches wall time (three
+    # false reds on 2027-01-01, one at 9.6 s wall for 0.4 s of work), so the
+    # budget is measured with process_time and the verdict is asked for with
+    # room on the wall clock.
+    started = time.process_time()
+    found = pre.check_before_start(inp, base_dir=tmp_path,
+                                   time_limit=30 * pre.TIME_LIMIT_SECONDS)
+    spent = time.process_time() - started
     assert found, "no verdict: the check ran out of time"
-    assert time.perf_counter() - started < pre.TIME_LIMIT_SECONDS / 2
+    assert spent < pre.TIME_LIMIT_SECONDS / 2, f"{spent:.1f} s of CPU"
 
 
 # ------------------------------------------------------------------ checks

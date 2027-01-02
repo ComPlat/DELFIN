@@ -116,17 +116,22 @@ def test_slow_tool_cut_at_5s(tmp_path, monkeypatch):
     exe.write_text(
         "#!/usr/bin/python3\n"
         "import time\n"
-        "time.sleep(30)\n"
+        "time.sleep(120)\n"
         "print('[]')\n",
         encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
     p = _make_file(tmp_path, "def go():\n    beta()\n")
     start = time.monotonic()
-    found = diag.check(p, tmp_path)
+    res = diag.check_detailed(p, tmp_path)
     elapsed = time.monotonic() - start
-    assert found == []
-    assert elapsed < 10.0, f"slow tool not cut: {elapsed:.1f}s"
+    assert res.diagnostics == []
+    # The cut is the tool's own timeout, named in the note. The wall-clock
+    # bound only proves the 120 s tool did not run to its end: a shared CI
+    # runner stalled this test 11 s past a 5 s cut (16.2 s against a 10 s
+    # bound, 2027-01-01), which is load, not a missing cut.
+    assert "timed out after 5s" in res.note, res.note
+    assert elapsed < 60.0, f"slow tool not cut: {elapsed:.1f}s"
 
 
 def test_ansi_and_huge_output_bounded_and_sanitised(tmp_path, monkeypatch):

@@ -104,10 +104,12 @@ def test_unknown_converter_is_custom():
 
 
 def test_legal_converter_value_reads_as_its_builder():
-    # F2: smiles_converter=NORMAL is a legal CONTROL value (CONVERT's
-    # converter); read as the builder it stands for.
+    # F2: a legal CONTROL value reads as the builder it stands for; NORMAL,
+    # whose step-② method Convert is a preview only since 31.12.2026, has none
+    text = set_control_value(TEMPLATE, "smiles_converter", "QUICK")
+    assert submit_plan.read_toggles(text)["build"] == "QUICK"
     text = set_control_value(TEMPLATE, 'smiles_converter', 'NORMAL')
-    assert submit_plan.read_toggles(text)["build"] == 'CONVERT'
+    assert submit_plan.read_toggles(text)["build"] == "custom"
 
 
 # --- the sentence ------------------------------------------------------------
@@ -165,15 +167,16 @@ def test_the_sentence_per_route():
 def test_control_builder_is_what_the_job_builds_with():
     # smiles_converter set -> that one; unset with a PRESET -> the preset's
     # fill (control_validator.preset_fills, AUTO); unset without -> NORMAL,
-    # the pipeline's default (pipeline._resolve_smiles_converter) = CONVERT.
+    # the pipeline's default (pipeline._resolve_smiles_converter), named as
+    # itself (its step-② method Convert is a preview only).
     bare = _without(_without(TEMPLATE, 'PRESET'), 'SELECTION')
-    assert submit_plan.control_builder(bare) == 'CONVERT'
+    assert submit_plan.control_builder(bare) == "NORMAL"
     assert submit_plan.control_builder(
         set_control_value(bare, 'PRESET', 'STANDARD')) == 'AUTO'
     assert submit_plan.control_builder(
         set_control_value(bare, 'smiles_converter', 'MANTA')) == 'MANTA'
     assert submit_plan.control_builder(
-        set_control_value(bare, 'smiles_converter', 'NORMAL')) == 'CONVERT'
+        set_control_value(bare, "smiles_converter", "NORMAL")) == "NORMAL"
     assert submit_plan.control_builder(
         set_control_value(bare, 'smiles_converter', 'GUPPY')) == 'MANTA'
 
@@ -187,15 +190,23 @@ def test_run_builder_is_the_controls_line():
     open_line = _without(_without(TEMPLATE, 'PRESET'), 'SELECTION')
     assert submit_plan.value_of(open_line, 'smiles_converter') == ''
     assert submit_plan.run_builder(submit_plan.BUILDS, 'MANTA', open_line) == 'MANTA'
-    # UFF writes no line: the CONTROL's own rule (PRESET fill, else NORMAL).
-    assert submit_plan.run_builder(submit_plan.BUILDS, 'UFF', open_line) == 'CONVERT'
+    # A preview (UFF, CONVERT) writes no line: the CONTROL's own rule (PRESET
+    # fill, else NORMAL).
+    assert submit_plan.run_builder(submit_plan.BUILDS, "UFF", open_line) == "NORMAL"
+    assert submit_plan.run_builder(submit_plan.BUILDS, "CONVERT", open_line) == "NORMAL"
 
 
 def test_builder_into_fills_only_an_open_line():
     open_line = set_control_value(TEMPLATE, 'smiles_converter', '[AUTO|BEST|MANTA]')
     filled = submit_plan.builder_into(open_line, 'MANTA')
     assert submit_plan.value_of(filled, 'smiles_converter') == 'MANTA'
-    assert submit_plan.builder_into(open_line, 'UFF') == open_line
+    # a preview puts the PRESET's builder in (AUTO under STANDARD), nothing
+    # without a PRESET
+    for preview in ("UFF", "CONVERT"):
+        assert submit_plan.value_of(submit_plan.builder_into(open_line, preview),
+                                    "smiles_converter") == "AUTO"
+        bare = _without(_without(open_line, "PRESET"), "SELECTION")
+        assert submit_plan.builder_into(bare, preview) == bare
     set_line = set_control_value(TEMPLATE, 'smiles_converter', 'RXEMBED')
     assert submit_plan.builder_into(set_line, 'MANTA') == set_line
 

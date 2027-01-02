@@ -66,6 +66,22 @@ def _login_node_words(built):
     return ", ".join(words)
 
 
+#: The structure editor's AUTO button tooltip: what the job builds (the
+#: funnel's route, auto_builder.route_constructors) against what the
+#: dashboard preview draws.
+AUTO_BUTTON_TOOLTIP = (
+    'AUTO (CONTROL smiles_converter=AUTO, WEDDELL picks): the job '
+    'builds a metal complex with MANTA2 + Molassembler, a '
+    'metal-free SMILES with ETKDG first and MANTA2 (Molassembler '
+    'only when the SMILES sets no R/S or E/Z; '
+    'AUTO_ORGANIC_ROUTE=no in the CONTROL builds it as a metal '
+    'complex). The preview here draws the best MANTA only -- the '
+    'funnel does not run in the dashboard, so for a metal-free '
+    'SMILES the job usually passes on another frame (ETKDG '
+    'previews that ensemble). Press BUILD for a best-MANTA '
+    'manifold preview.')
+
+
 _FORMS = {"dative": "dative form", "charge-separated": "charge-separated form",
           "as drawn": "as typed"}
 
