@@ -229,11 +229,49 @@ PACK_MANIFEST_SCHEMA = {
     },
 }
 
+#: A station file (``delfin/agent/pack/stations/<id>.yaml``, format v1):
+#: a LINEAR list of 1..7 stations. The shape pins types, required fields
+#: and the ``result``/``harness`` enums; the rules the subset validator
+#: cannot express -- unknown keys, the 1..7 list bound, exactly one of
+#: ``preset``/``harness``, unique station names, a named preset that is
+#: registered and (rule A2) delegates to nobody unless it is the
+#: department's own manager -- live in ``stations.spec.check_station_document``
+#: (the ONE place, reached through ``_check_station`` below). NO numeric
+#: default appears anywhere in this schema: a check parameter the file
+#: does not give is not supplied, never a built-in number.
+STATION_SCHEMA = {
+    "type": "object",
+    "required": ["id", "version", "description", "stations"],
+    "properties": {
+        "id": {"type": "string"},
+        "version": {"type": "integer"},
+        "description": {"type": "string"},
+        "stations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "preset": {"type": "string"},
+                    "harness": {"type": "string",
+                                "enum": ["run", "read"]},
+                    "checks": {"type": "array",
+                               "items": {"type": "string"}},
+                    "result": {"type": "string",
+                               "enum": ["scientific", "text"]},
+                    "params": {"type": "object"},
+                },
+            },
+        },
+    },
+}
+
 #: The pinned contract. Kind name -> schema; ``hooks.json`` ->
 #: "hooks", ``skills/*.md`` frontmatter -> "skill_frontmatter",
 #: ``commands/*.md`` -> "slash_command_frontmatter", ``roles/*.md`` ->
 #: "role_spec_frontmatter", ``mcp_servers.json`` -> "mcp_servers",
-#: ``manifest.yaml`` -> "pack_manifest".
+#: ``manifest.yaml`` -> "pack_manifest", ``stations/*.yaml`` -> "station".
 SCHEMAS = {
     "hooks": HOOKS_SCHEMA,
     "skill_frontmatter": SKILL_FRONTMATTER_SCHEMA,
@@ -241,6 +279,7 @@ SCHEMAS = {
     "role_spec_frontmatter": ROLE_SPEC_FRONTMATTER_SCHEMA,
     "mcp_servers": MCP_SERVERS_SCHEMA,
     "pack_manifest": PACK_MANIFEST_SCHEMA,
+    "station": STATION_SCHEMA,
 }
 
 _TRUE_WORDS = frozenset(_TRUE)
@@ -319,11 +358,25 @@ def _check_words(scheme: str, words_true=_TRUE_WORDS,
     return check
 
 
+def _check_station(data: dict) -> list[str]:
+    """The station rules the JSON-Schema subset cannot express.
+
+    Delegates to ``delfin.agent.stations.spec.check_station_document``,
+    which is the ONE place those rules live (``load_station_file`` calls
+    it too), so ``plugins validate`` and the parser cannot disagree. The
+    import is lazy: ``stations.spec`` imports ROLE_ID_PATTERN from this
+    module at load time, so a module-level import would be a cycle.
+    """
+    from .stations.spec import check_station_document
+    return check_station_document(data)
+
+
 _EXTRA_CHECKS = {
     "hooks": _check_hooks,
     "mcp_servers": _check_mcp,
     "pack_manifest": _check_manifest,
     "role_spec_frontmatter": _check_words("scope_lock"),
+    "station": _check_station,
 }
 
 
