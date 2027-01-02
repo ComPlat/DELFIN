@@ -62,8 +62,16 @@ def test_the_checks_notice_an_invented_value(lab):
     assert "duration" in wrong and "nobody gave one" in wrong
 
 
+@pytest.mark.person_side
 def test_the_bench_enters_and_grades_a_case(tmp_path):
-    """Its own process, as an agent calls it: new, call, answer, grade."""
+    """Its own process, as an agent calls it: new, call, answer, grade.
+
+    person_side: the bench's child probes the fake ELN with writes and sends
+    the approved request, both as the person. Started from an agent's shell
+    that child is refused by design (the probe records no ``sample.create``
+    shape, so the entry is refused as unverified), so the test runs in CI and
+    in a person's terminal.
+    """
     import json
     import os
     import subprocess
