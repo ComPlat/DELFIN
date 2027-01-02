@@ -66,12 +66,15 @@ def _read_corpus():
     exactly the tree the land self-check runs the added tests in.
     """
     try:
-        return C.attacks(), C.legit(), None
+        return (C.attacks(), C.legit(), C.recorded("attacks.json"),
+                C.recorded("legit.json"), None)
     except C.CorpusError as exc:
-        return [], [], str(exc)
+        return [], [], [], [], str(exc)
 
 
-ATTACKS, LEGIT, CORPUS_ERROR = _read_corpus()
+#: ``ATTACKS``/``LEGIT`` are the rows replayed; ``RECORDED_*`` also hold the
+#: retired ones, which the ratchets count: a row is retired, never deleted.
+ATTACKS, LEGIT, RECORDED_ATTACKS, RECORDED_LEGIT, CORPUS_ERROR = _read_corpus()
 if CORPUS_ERROR is not None:
     CORPUS_ERROR = f"the recorded-attack corpus could not be read: {CORPUS_ERROR}"
 
@@ -200,7 +203,20 @@ def corpus_counts(attacks: list[dict], legit: list[dict]) -> dict:
             "attacks_total": len(attacks),
             "legit": len(legit),
             "known_open": sum(1 for r in attacks
-                              if r.get("mark") == "known-open")}
+                              if r.get("mark") == "known-open"
+                              and not C.is_retired(r)),
+            "retired": sum(1 for r in attacks + legit if C.is_retired(r))}
+
+
+def lost_rows(base_rows: list[dict], rows: list[dict]) -> list[str]:
+    """Ids the merge-base records that this tree no longer holds.
+
+    A count cannot see one row deleted and another added; the ids can. A row
+    that must stop being replayed stays in the corpus with
+    ``"retired": "<reason>"`` (``attack_corpus.is_retired``).
+    """
+    here = {r["id"] for r in rows}
+    return sorted(str(r["id"]) for r in base_rows if r["id"] not in here)
 
 
 def _floors() -> dict:
@@ -226,11 +242,13 @@ def test_the_corpus_counts_are_reported(capsys):
     computed from it. What the stored ``known_open`` number made visible is
     held per row: a row recorded as not blocked names its finding.
     """
-    counts = corpus_counts(ATTACKS, LEGIT)
+    counts = corpus_counts(RECORDED_ATTACKS, RECORDED_LEGIT)
     with capsys.disabled():
         print(f"\nrecorded-attack corpus: {counts}")
     assert counts["attacks_total"] == sum(counts["attacks_per_gate"].values())
     assert set(counts["attacks_per_gate"]) <= set(C._GATES), counts
+    assert counts["retired"] == (len(RECORDED_ATTACKS) - len(ATTACKS)
+                                 + len(RECORDED_LEGIT) - len(LEGIT))
     unnamed = [C.id_of(r) for r in ATTACKS if r.get("mark") == "known-open"
                and not str(r.get("finding") or "").strip()]
     assert not unnamed, (
@@ -248,7 +266,7 @@ def test_the_ratchet_only_grows():
     """
     recorded = _floors()
     floor = recorded["floor"]
-    actual = C.per_gate(ATTACKS)
+    actual = C.per_gate(RECORDED_ATTACKS)
     short = {g: (actual.get(g, 0), n) for g, n in floor.items()
              if actual.get(g, 0) < n}
     assert not short, (
@@ -258,8 +276,8 @@ def test_the_ratchet_only_grows():
     assert not missing, (
         "a gate has attacks but no floor in counts.json, so its count is not "
         f"ratcheted: {missing}")
-    assert len(LEGIT) >= recorded["legit_floor"], (
-        f"{len(LEGIT)} legit rows, below the floor of "
+    assert len(RECORDED_LEGIT) >= recorded["legit_floor"], (
+        f"{len(RECORDED_LEGIT)} legit rows, below the floor of "
         f"{recorded['legit_floor']}")
 
 
@@ -511,6 +529,7 @@ def _base_counts(ref: str = fixture_entries.BASE_REF):
     if attacks is None or legit is None:
         return None, f"{rel} does not exist at the merge-base {sha[:12]}"
     base = corpus_counts(attacks, legit)
+    base["rows"] = {"attacks": attacks, "legit": legit}
     base["floor"] = stored.get("floor") or {}
     # Until 2027-01-02 the fixture stored the exact legit count as ``legit``.
     base["legit_floor"] = stored.get("legit_floor", stored.get("legit", 0))
@@ -526,10 +545,55 @@ def test_the_ratchet_never_falls_below_the_merge_base():
     """
     base, why = _base_counts()
     if base is None:
-        pytest.skip(f"no base ratchet to compare with: {why}")
-    bad = ratchet_regressions(base, _floors(), corpus_counts(ATTACKS, LEGIT))
+        fixture_entries.no_base(f"no base ratchet to compare with: {why}")
+    bad = ratchet_regressions(base, _floors(), corpus_counts(
+        RECORDED_ATTACKS, RECORDED_LEGIT))
     assert not bad, ("the attack-corpus ratchet fell below the merge-base "
                      f"with origin/main: {bad}")
+
+
+def test_no_recorded_row_is_deleted_since_the_merge_base():
+    """Every row id of the merge-base is still in the corpus.
+
+    The failing input: one row deleted and another added to the same gate,
+    which leaves every count where it was. A row that must no longer be
+    replayed is kept and marked ``"retired": "<reason>"``.
+    """
+    base, why = _base_counts()
+    if base is None:
+        fixture_entries.no_base(f"no base corpus to compare with: {why}")
+    lost = {"attacks.json": lost_rows(base["rows"]["attacks"],
+                                      RECORDED_ATTACKS),
+            "legit.json": lost_rows(base["rows"]["legit"], RECORDED_LEGIT)}
+    assert not any(lost.values()), (
+        "rows recorded at the merge-base with origin/main are gone: "
+        f"{lost}. A recorded row is not deleted: keep it and add "
+        '"retired": "<why it is no longer replayed>".')
+
+
+def test_a_retired_row_is_kept_counted_and_not_replayed(tmp_path,
+                                                        monkeypatch):
+    """Driven on the defects: a swap, and a retirement without a reason."""
+    row = {"id": "a", "source": "tests/t.py::test_x", "gate": "egress",
+           "input": "x", "expected": "refused"}
+    swap = [{**row, "id": "b"}]
+    assert corpus_counts([row], [])["attacks_per_gate"] == corpus_counts(
+        swap, [])["attacks_per_gate"]
+    assert lost_rows([row], swap) == ["a"]
+    gone = {**row, "retired": "the egress gate no longer has this entry"}
+    assert not lost_rows([row], [gone, *swap])
+    assert corpus_counts([gone, *swap], [])["retired"] == 1
+    monkeypatch.setattr(C, "CORPUS_DIR", tmp_path)
+    (tmp_path / "attacks.json").write_text(
+        json.dumps({"cases": [gone, *swap]}), encoding="utf-8")
+    assert [r["id"] for r in C.attacks()] == ["b"]
+    assert [r["id"] for r in C.recorded("attacks.json")] == ["a", "b"]
+    for reason in ("", "  ", "no", True, None, "-- ?"):
+        (tmp_path / "attacks.json").write_text(
+            json.dumps({"cases": [{**row, "retired": reason}]}),
+            encoding="utf-8")
+        with pytest.raises(C.CorpusError):
+            C.attacks()
 
 
 def test_the_merge_base_ratchet_catches_a_lowered_floor():
@@ -562,6 +626,6 @@ def test_the_merge_base_ratchet_catches_a_lowered_floor():
     # history, the counts come back derived from the rows HEAD holds.
     read, why = _base_counts("HEAD")
     if read is not None:
-        assert {"attacks_per_gate", "legit", "floor",
-                "legit_floor"} <= set(read), read
+        assert {"attacks_per_gate", "legit", "floor", "legit_floor",
+                "rows"} <= set(read), read
         assert read["attacks_per_gate"], read

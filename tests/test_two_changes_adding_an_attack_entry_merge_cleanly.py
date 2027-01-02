@@ -153,6 +153,64 @@ def test_an_entry_file_per_change_merges_cleanly(repo):
     assert F.entries_at(work, sha, "fixtures/absent.json", "entries") is None
 
 
+def test_the_base_reads_an_entry_file_whose_name_is_not_ascii(repo):
+    """The failing input: ``\u00fc.json``, which git lists quoted without -z.
+
+    Quoted, the name ends in ``"`` and was left out of the base, so the base
+    held fewer entries than the commit and a ratchet compared against less.
+    """
+    work, git = repo
+    _write(work / FIXTURE, {"entries": [_entry("a")]})
+    added = F.entry_dir(work / FIXTURE)
+    _write(added / "\u00fc.json", {"entries": [_entry("umlaut")]})
+    _write(added / "plain.json", {"entries": [_entry("plain")]})
+    _commit(work, git, "base")
+    sha = git("rev-parse", "HEAD").stdout.strip()
+    quoted = git("ls-tree", "--name-only", sha, "fixtures/index.d/").stdout
+    assert "\u00fc.json" not in quoted, (
+        "git no longer quotes this name; the replay shows nothing")
+    ids = [e["id"] for e in F.entries_at(work, sha, FIXTURE, "entries")]
+    assert sorted(ids) == ["a", "plain", "umlaut"], ids
+    assert sorted(ids) == sorted(
+        e["id"] for e in F.read_entries(work / FIXTURE, "entries"))
+
+
+def test_a_base_listing_that_fails_is_an_error_not_an_empty_directory(
+        repo, monkeypatch):
+    """A failed ``ls-tree`` must not read as "no entry files at the base"."""
+    work, git = repo
+    _write(work / FIXTURE, {"entries": [_entry("a")]})
+    _commit(work, git, "base")
+    sha = git("rev-parse", "HEAD").stdout.strip()
+    real = F._git
+
+    def failing(root, *args):
+        if args[0] == "ls-tree":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: broken")
+        return real(root, *args)
+
+    monkeypatch.setattr(F, "_git", failing)
+    with pytest.raises(F.EntryError, match="cannot be listed"):
+        F.entries_at(work, sha, FIXTURE, "entries")
+
+
+@pytest.mark.parametrize("environ, promised", [
+    ({}, False), ({"CI": ""}, False), ({"CI": "false"}, False),
+    ({"CI": "true"}, True), ({"GITHUB_ACTIONS": "true"}, True),
+    ({"CI": "1", "GITHUB_ACTIONS": "true"}, True)])
+def test_a_missing_merge_base_fails_in_ci_and_skips_elsewhere(
+        environ, promised, monkeypatch):
+    """In CI a ratchet without a base is a failure, not a green skip."""
+    for name in ("CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    assert F.history_is_promised() is promised
+    outcome = pytest.fail.Exception if promised else pytest.skip.Exception
+    with pytest.raises(outcome, match="no merge-base here"):
+        F.no_base("no merge-base here")
+
+
 def test_no_shipped_fixture_stores_a_retired_total():
     """A total every change must edit does not come back.
 

@@ -420,16 +420,27 @@ def _below_their_floor(entries: list[dict]) -> list[tuple]:
 
 def _dropped_since(base_entries: list[dict], entries: list[dict],
                    exists=lambda path: path.is_file()) -> list[str]:
-    """Ids the merge-base registers, this tree does not, whose file is here.
+    """Ids the merge-base registers, this tree does not, whose file is here,
+    and each entry whose ``covers`` fell below the merge-base.
 
     An entry leaves the index with its file; one that vanishes while the
     suite still ships was lost (a merge, a truncated edit), which is what the
     stored ``suite_count`` made visible.
     """
-    here = {_source_file(e).name for e in entries}
-    return sorted(str(e.get("id")) for e in base_entries
-                  if _source_file(e).name not in here
-                  and exists(_source_file(e)))
+    here = {_source_file(e).name: e for e in entries}
+    out = sorted(str(e.get("id")) for e in base_entries
+                 if _source_file(e).name not in here
+                 and exists(_source_file(e)))
+    # ``covers`` is a floor, so it is held to the merge-base like one: an
+    # entry lowered together with its truncated suite passes in the tree.
+    for was in base_entries:
+        now = here.get(_source_file(was).name)
+        if now is None or not isinstance(was.get("covers"), int):
+            continue
+        if not isinstance(now.get("covers"), int) or now["covers"] < was["covers"]:
+            out.append(f"{was.get('id')}: covers {now.get('covers')!r} < "
+                       f"{was['covers']} at the merge-base")
+    return out
 
 
 def test_the_index_reports_its_own_counts(capsys):
@@ -482,18 +493,19 @@ def test_no_entry_is_lost_since_the_merge_base():
     """
     sha, why = fixture_entries.merge_base(ROOT)
     if sha is None:
-        pytest.skip(f"no base index to compare with: {why}")
+        fixture_entries.no_base(f"no base index to compare with: {why}")
     try:
         base = fixture_entries.entries_at(
             ROOT, sha, INDEX.relative_to(ROOT).as_posix(), "suites")
     except fixture_entries.EntryError as exc:
         pytest.fail(f"the index at the merge-base cannot be read: {exc}")
     if base is None:
-        pytest.skip(f"the merge-base {sha[:12]} holds no index yet")
+        fixture_entries.no_base(f"the merge-base {sha[:12]} holds no index yet")
     dropped = _dropped_since(base, _index()["suites"])
     assert not dropped, (
         "entries registered at the merge-base with origin/main are gone "
-        f"while their suites still ship: {dropped}")
+        "while their suites still ship, or their 'covers' was lowered: "
+        f"{dropped}")
 
 
 def test_the_registry_checks_catch_what_they_name(tmp_path):
@@ -538,3 +550,9 @@ def test_the_registry_checks_catch_what_they_name(tmp_path):
     assert _dropped_since([held, entry], [entry]) == ["held"]
     assert not _dropped_since([held, entry], [held, entry])
     assert not _dropped_since([held], [], exists=lambda path: False)
+    assert _dropped_since([held, entry], [{**held, "covers": 1}, entry]) == [
+        "held: covers 1 < 2 at the merge-base"]
+    assert not _dropped_since([held], [{**held, "covers": 3}])
+    lost = {k: v for k, v in held.items() if k != "covers"}
+    assert _dropped_since([held], [lost]) == [
+        "held: covers None < 2 at the merge-base"]

@@ -363,14 +363,14 @@ def test_the_pin_never_rises_above_the_merge_base():
     """
     sha, why = fixture_entries.merge_base(ROOT)
     if sha is None:
-        pytest.skip(f"no base pin to compare with: {why}")
+        fixture_entries.no_base(f"no base pin to compare with: {why}")
     try:
         base = fixture_entries.json_at(
             ROOT, sha, PIN.relative_to(ROOT).as_posix())
     except fixture_entries.EntryError as exc:
         pytest.fail(f"the pin at the merge-base cannot be read: {exc}")
     if base is None:
-        pytest.skip(f"the merge-base {sha[:12]} holds no pin yet")
+        fixture_entries.no_base(f"the merge-base {sha[:12]} holds no pin yet")
     grown = pin_growth(base.get("modules") or {}, _pin()["modules"])
     assert not grown, (
         grown + ". tests/fixtures/fail_open_census.json may only go down: "

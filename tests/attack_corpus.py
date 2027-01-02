@@ -134,15 +134,39 @@ def _load(name: str) -> list[dict]:
         if row["id"] in seen:
             raise CorpusError(f"{path} repeats the id {row['id']!r}")
         seen.add(row["id"])
+        if "retired" in row and not is_retired(row):
+            raise CorpusError(f"{path} case {row['id']}: 'retired' must be "
+                              "the reason the row is no longer replayed")
     return cases
 
 
+def is_retired(row: dict) -> bool:
+    """Whether the row is kept as a record and no longer replayed.
+
+    A recorded row never leaves the corpus: its id is held against the
+    merge-base, so deleting one and adding another is not a way around the
+    ratchet. A row whose attack no longer exists (its gate or entry point was
+    removed) stays, with ``"retired": "<why>"`` -- a reason a reviewer reads,
+    at least one word of three letters.
+    """
+    reason = row.get("retired")
+    return isinstance(reason, str) and any(
+        len(word) >= 3 and word.isalpha() for word in reason.split())
+
+
+def recorded(name: str) -> list[dict]:
+    """Every row of ``attacks.json`` or ``legit.json``, retired ones too."""
+    return _load(name)
+
+
 def attacks() -> list[dict]:
-    return _load("attacks.json")
+    """The attack rows that are replayed (not the retired ones)."""
+    return [r for r in _load("attacks.json") if not is_retired(r)]
 
 
 def legit() -> list[dict]:
-    return _load("legit.json")
+    """The legit rows that are replayed (not the retired ones)."""
+    return [r for r in _load("legit.json") if not is_retired(r)]
 
 
 def id_of(row: dict) -> str:

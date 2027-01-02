@@ -21,11 +21,13 @@ The layout this module reads has no such line:
 Fail closed: an unreadable file, a file that is not JSON and a file whose list
 is missing or empty raise :class:`EntryError`. No entries is the one answer a
 broken reader must not give. A tree without history is not an error: the git
-readers answer ``None`` with the reason, and the caller decides.
+readers answer ``None`` with the reason, and the caller ends its test with
+:func:`no_base`, which skips on a developer's tree and fails in CI.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -125,6 +127,28 @@ def merge_base(root: Path, ref: str = BASE_REF) -> tuple[str | None, str]:
     return base.stdout.strip(), ""
 
 
+def history_is_promised(environ=None) -> bool:
+    """Whether this run is a CI run, where the merge-base must be readable.
+
+    CI checks the whole history out, so a ratchet that finds no merge-base
+    there is broken, not excused. A skip would leave the required check green
+    with the ratchet not run.
+    """
+    environ = os.environ if environ is None else environ
+    return any(str(environ.get(name) or "").strip().lower()
+               not in ("", "0", "false") for name in ("GITHUB_ACTIONS", "CI"))
+
+
+def no_base(why: str) -> None:
+    """End a merge-base test that has no base: a failure in CI, else a skip."""
+    import pytest
+    if history_is_promised():
+        pytest.fail(f"{why}; this is a CI run, where the merge-base with "
+                    "origin/main must be readable, so the ratchet did not "
+                    "run", pytrace=False)
+    pytest.skip(why)
+
+
 def text_at(root: Path, sha: str, rel: str) -> str | None:
     """The file ``rel`` as commit ``sha`` holds it, ``None`` when it does not."""
     shown = _git(root, "show", f"{sha}:{rel}")
@@ -153,8 +177,14 @@ def entries_at(root: Path, sha: str, base_rel: str, key: str) -> list | None:
         return None
     out = _entries_of(text, key, f"{base_rel} at {sha[:12]}")
     added = Path(base_rel).with_suffix(".d").as_posix()
-    listed = _git(root, "ls-tree", "--name-only", sha, added + "/")
-    names = listed.stdout.split("\n") if listed.returncode == 0 else []
+    # ``-z``: without it git quotes a name that is not ASCII, the quoted name
+    # ends in ``"`` and not in ``.json``, and the file's entries would be left
+    # out of the base without a word. A listing that fails is not "no files".
+    listed = _git(root, "ls-tree", "-z", "--name-only", sha, added + "/")
+    if listed.returncode != 0:
+        raise EntryError(f"{added}/ at {sha[:12]} cannot be listed: "
+                         f"{listed.stderr.strip()[:200] or 'no output'}")
+    names = listed.stdout.split("\0")
     for rel in sorted(n for n in names if n.endswith(".json")):
         out += _entries_of(text_at(root, sha, rel) or "", key,
                            f"{rel} at {sha[:12]}")
