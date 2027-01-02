@@ -944,7 +944,8 @@ def generate_summary_report_OCCUPIER(duration, fspe_values, is_even, charge, sol
         for idx, _f in valid_all:
             path = Path(file_for_index(idx))
             if path.exists():
-                modes = [freq for _mode, freq in collect_imaginary_modes(str(path))]
+                # None (cut-off block) gives no hint: unknown, not a minimum
+                modes = [freq for _mode, freq in collect_imaginary_modes(str(path)) or ()]
                 if modes:
                     imag_by_idx[idx] = modes
     imag_hints: list[str] = []

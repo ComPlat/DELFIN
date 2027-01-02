@@ -44,6 +44,8 @@ def one_imaginary_mode(folder: Path):
     best = None
     for out in outs:
         modes = collect_imaginary_modes(str(out))
+        if modes is None:      # frequency block cut off: no count to read
+            continue
         if len(modes) == 1:
             return True, f"{out.name}: 1 imaginary mode at {modes[0][1]:.1f} cm-1"
         if best is None or (modes and len(modes) < best[0]):
