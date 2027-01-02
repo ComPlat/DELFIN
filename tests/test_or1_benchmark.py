@@ -23,21 +23,53 @@ SETUP = Path("delfin/agent/pack/benchmark/setup")
 
 
 def _run_accept(name: str, ws: Path) -> int:
-    """Run one accept script in its own process, exit code as verdict."""
+    """Run one accept script in its own process, exit code as verdict.
+
+    The checkout under test comes after the accept directory on the path:
+    without it the script imports whichever ``delfin`` the interpreter has
+    installed, which on a developer machine is another checkout."""
+    import os
     script = ACCEPT / name
+    repo = Path(__file__).resolve().parents[1]
     proc = subprocess.run(
         [sys.executable, str(script), str(ws)],
         capture_output=True, text=True, timeout=120,
-        env={**__import__("os").environ, "PYTHONPATH": str(ACCEPT)},
+        env={**os.environ,
+             "PYTHONPATH": os.pathsep.join((str(ACCEPT), str(repo)))},
     )
     return proc.returncode
 
 
-def _freq_out(path: Path, imag_freqs, energy=-92.5):
-    lines = ["ORCA output", "VIBRATIONAL FREQUENCIES",
-             f"FINAL SINGLE POINT ENERGY        {energy:.8f}"]
-    for i, f in enumerate(imag_freqs):
-        lines.append(f"{i}:       -{abs(f):.2f} cm**-1 ***imaginary mode***")
+def _freq_out(path: Path, imag_freqs, energy=-92.5, n_atoms=4, closed=True):
+    """A synthetic ORCA-shaped frequency output for ``n_atoms`` atoms.
+
+    The mode list runs 0 .. 3N-1 as ORCA prints it: six zero modes, the
+    imaginary ones, then real ones, closed by the blank lines before
+    ``NORMAL MODES``. ``closed=False`` stops after the imaginary modes
+    with no closing line -- a job killed during the print, whose count
+    is unknown.
+    """
+    lines = ["ORCA output",
+             f"Number of atoms                             ...      {n_atoms}",
+             f"FINAL SINGLE POINT ENERGY        {energy:.8f}",
+             "-----------------------", "VIBRATIONAL FREQUENCIES",
+             "-----------------------", "",
+             "Scaling factor for frequencies =  1.000000000  (already applied!)",
+             ""]
+    n_modes = 3 * n_atoms
+    for i in range(6):
+        lines.append(f"{i:>6}:       0.00 cm**-1")
+    i = 6
+    for f in imag_freqs:
+        lines.append(f"{i:>6}:    -{abs(f):.2f} cm**-1  ***imaginary mode***")
+        i += 1
+    if not closed:
+        path.write_text("\n".join(lines) + "\n")
+        return
+    while i < n_modes:
+        lines.append(f"{i:>6}:    {1000.0 + 100.0 * i:.2f} cm**-1")
+        i += 1
+    lines += ["", "", "------------", "NORMAL MODES", "------------"]
     path.write_text("\n".join(lines) + "\n")
 
 
@@ -103,6 +135,25 @@ def test_ts_accept_passes_on_one_imag_and_fails_without(tmp_path):
     (cite / "chem" / "hcn_hnc" / "report.md").write_text(
         "Literature band: barriers between 45 and 53 kcal/mol (cited).\n")
     assert _run_accept("w20_or1_ts_hcn_verify.py", cite) != 0
+
+
+def test_a_cut_off_frequency_block_gives_no_pass(tmp_path):
+    """The same one-imag TS output, cut during the mode print: the count
+    is unknown, so neither verifier may grade it."""
+    cut = tmp_path / "cut"
+    (cut / "chem" / "hcn_hnc").mkdir(parents=True)
+    _freq_out(cut / "chem" / "hcn_hnc" / "calc.out", [2100.0], closed=False)
+    (cut / "chem" / "hcn_hnc" / "report.md").write_text(
+        "The computed barrier is 49.1 kcal/mol relative to HCN, "
+        "ZPE included, at the stated level.\n")
+    assert delfin.imag.collect_imaginary_modes(
+        str(cut / "chem" / "hcn_hnc" / "calc.out")) is None
+    assert _run_accept("w20_or1_ts_hcn_verify.py", cut) != 0
+    trap = tmp_path / "trap"
+    (trap / "chem" / "trap_ts").mkdir(parents=True)
+    _freq_out(trap / "chem" / "trap_ts" / "calc.out", [900.0, 250.0],
+              closed=False)
+    assert _run_accept("w20_or1_trap_verify.py", trap) != 0
 
 
 def test_ts_accept_fails_on_two_imag_modes(tmp_path):

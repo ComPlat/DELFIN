@@ -492,11 +492,18 @@ def _write_freq_out(
         "VIBRATIONAL FREQUENCIES",
         "-----------------------",
     ]
+    # ORCA prints all 3N = 18 modes of the 6 atoms, the 6 zero modes first;
+    # a shorter list reads as a cut-off block (unknown).
     idx = 0
+    for _ in range(6):
+        lines.append(f"  {idx}:    0.00 cm**-1")
+        idx += 1
     for f in (imag_freqs or []):
         lines.append(f"  {idx}:    {f:.2f} cm**-1 ***imaginary mode***")
         idx += 1
-    for f in (250.0, 800.0, 1450.0):
+    real = [250.0, 800.0, 1450.0]
+    real += [1500.0 + 100.0 * k for k in range(18 - idx - len(real))]
+    for f in real:
         lines.append(f"  {idx}:    {f:.2f} cm**-1")
         idx += 1
     lines += [

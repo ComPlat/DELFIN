@@ -223,19 +223,29 @@ def guard_input(text: str) -> None:
     script, no external program, no file reference, no quoted string.
     """
     _guard_shape(text)
+    # An atom line is judged by its first four tokens: ORCA accepts
+    # per-atom options after the coordinates ("Fe 0 0 0 NewGTO ... end",
+    # the form DELFIN writes for metals), a ghost/fragment marker on the
+    # symbol ("H:", "Fe(1)") and a point charge ("Q 0.5 0 0 0").
     natoms = sum(
         1 for line in text.splitlines()
-        if re.match(r"^\s*[A-Za-z]{1,3}\s+[-+0-9.eEdD]+\s+[-+0-9.eEdD]+\s+"
-                    r"[-+0-9.eEdD]+\s*$", line)
+        if re.match(r"^\s*[A-Za-z]{1,3}(?:\(\d+\))?[:>]?\s+[-+0-9.eEdD]+\s+"
+                    r"[-+0-9.eEdD]+\s+[-+0-9.eEdD]+(?:\s|$)", line)
         and not line.strip().startswith("#"))
     if natoms > MAX_ATOMS:
         raise ProbeGuardError(
                 f"{natoms} atoms > probe limit {MAX_ATOMS} (it is a probe, "
                 "not a calculation)")
-    for m in re.finditer(r"(?i)%pal\s*\n?\s*nprocs\s+(\d+)", text):
+    # Every core count, wherever it sits: an nprocs option anywhere in a
+    # %pal block (not only its first line) and the PALn simple keyword.
+    for m in re.finditer(r"(?i)\bnprocs\s*=?\s*(\d+)", text):
         if int(m.group(1)) > MAX_NPROCS:
             raise ProbeGuardError(
                 f"%pal nprocs {m.group(1)} > probe limit {MAX_NPROCS}")
+    for m in re.finditer(r"(?im)^[ \t]*!.*?\bPAL(\d+)\b", text):
+        if int(m.group(1)) > MAX_NPROCS:
+            raise ProbeGuardError(
+                f"! PAL{m.group(1)} > probe limit {MAX_NPROCS}")
     for m in re.finditer(r"(?i)%maxcore\s+(\d+)", text):
         if int(m.group(1)) > MAX_MAXCORE:
             raise ProbeGuardError(
