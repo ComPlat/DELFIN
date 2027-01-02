@@ -28,6 +28,7 @@ filesystem.)
 from __future__ import annotations
 
 import glob as _glob
+import itertools
 import os
 import re
 import shlex
@@ -320,12 +321,7 @@ def _git_alias_views(rest: list[str], seg: str,
     The expansion is ``reversibility._without_alias``, the one every git
     rule reads; the environment is read as the shell passes it
     (``GIT_CONFIG_KEY_0=$'alias.s'``)."""
-    from .reversibility import (
-        _ENV_ALIAS_RE,
-        _global_config,
-        _runs_later,
-        _without_alias,
-    )
+    from .reversibility import _ENV_ALIAS_RE, _global_config, _without_alias
     if _ENV_ALIAS_RE.search(" ".join(_passed(seg)[0])):
         yield UNRESOLVED_GIT_ALIAS
         return
@@ -345,21 +341,22 @@ def _git_alias_views(rest: list[str], seg: str,
             yield body
     if sub == "config":
         from .api_client import _GIT_CONFIG_READ_WORDS
-        if _GIT_CONFIG_READ_WORDS & set(args):
+        # A read is an option before the key or the subcommand word; a word
+        # after the value is a value-pattern (``alias.s stash list`` writes).
+        lead = list(itertools.takewhile(lambda a: a.startswith("-"), args))
+        if _GIT_CONFIG_READ_WORDS & set(lead + args[:1]):
             return
-        # Each key's value is the first word after it that is not an
-        # option; read from the end, one pass however many keys there are.
-        after = None
-        for a in reversed(args):
-            value, after = after, (after if a.startswith("-") else a)
-            if value is None or not a.lower().startswith("alias."):
-                continue
-            bang = value.lstrip().startswith("!")
-            if not bang and _runs_later(value):
-                yield UNRESOLVED_GIT_ALIAS
-                continue
-            line = value.lstrip()[1:] if bang else "git " + value
-            yield from inner(line) if inner is not None else (line,)
+        # git takes the word right after the key as its value, a leading
+        # option included (``-c x.y=z stash``). The value is read as the
+        # same alias given on the line (``git -c alias.<x>=<value> <x>``),
+        # so it is expanded as every other alias is. A value that is itself
+        # a key is a file name before the key (``--file alias.cfg alias.s``).
+        for key, value in zip(args, args[1:]):
+            name = key[len("alias."):]
+            if (key.lower().startswith("alias.") and name
+                    and not value.lower().startswith("alias.")):
+                yield from _git_alias_views(
+                    ["-c", f"alias.{name}={value}", name], "", inner)
 
 
 def deny_views(head: str, seg: str = "", *,
