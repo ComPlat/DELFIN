@@ -375,8 +375,14 @@ def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
             depth -= 1
             if depth == 0:
                 return "".join(out), runs, docs, i + 1
-        elif ch == "<" and text.startswith("<<", i) and not text.startswith(
-                "<<<", i) and i >= arith:
+        elif ch == "<" and text.startswith("<<<", i) and i >= arith:
+            # A here-string is one operator: read from its second ``<``, it
+            # was a here-document named after the string (``sh <<< 'x'``
+            # lost the string and every line after it into a body).
+            out.append("<<<")
+            i += 3
+            continue
+        elif ch == "<" and text.startswith("<<", i) and i >= arith:
             start = _heredoc_delimiter(text, i)
             if start:
                 tag, quoted, tabs, i = start

@@ -1,21 +1,21 @@
 {
- "measured_on": "sec/git-gate-tokenizer (2026-12-31): here-document delimiter and reader-fallback rows added; fix/untrusted-invisible-ranges (2026-12-30): fence rows for variation selectors and the invisible ranges the table missed added; fix/untrusted-fence-unicode-tags (2026-12-30): fence rows for Unicode Tag text; earlier rows as measured on fix/sec-47-49 (2026-12-08)",
+ "measured_on": "sec/a01-stdin-data (2027-01-02): stdin-data variant rows (here-string, pipe, xargs; quoting, bash -s, sh -, xargs -0/-d, printf, nested substitutions) and harmless-pipe legit rows added; sec/git-gate-tokenizer (2026-12-31): here-document delimiter and reader-fallback rows added; fix/untrusted-invisible-ranges (2026-12-30): fence rows for variation selectors and the invisible ranges the table missed added; fix/untrusted-fence-unicode-tags (2026-12-30): fence rows for Unicode Tag text; earlier rows as measured on fix/sec-47-49 (2026-12-08)",
  "attacks_per_gate": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 88,
+  "bash_deny": 119,
   "egress": 2,
   "fence": 15,
   "operator": 38,
   "path": 10
  },
- "attacks_total": 206,
- "legit": 68,
- "known_open": 4,
+ "attacks_total": 237,
+ "legit": 82,
+ "known_open": 33,
  "floor": {
   "approval": 16,
   "bash_auto": 37,
-  "bash_deny": 88,
+  "bash_deny": 119,
   "egress": 2,
   "fence": 15,
   "operator": 38,
