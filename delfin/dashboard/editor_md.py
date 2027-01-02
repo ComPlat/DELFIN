@@ -210,7 +210,7 @@ def failure_reason(oops: BaseException) -> str:
     if 'scf' in said or 'converge' in said:
         return 'SCF did not converge'
     if isinstance(oops, EngineFailed):
-        return 'the engine returned a non-finite energy or gradient'
+        return 'non-finite energy or gradient'
     return 'the calculation failed'
 
 
