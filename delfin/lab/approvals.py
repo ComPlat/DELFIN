@@ -10,6 +10,16 @@ person and the session. A grant is accepted only for a request with the
 same digest, so an approval of 60 degC cannot carry a 140 degC write, and
 one session's approval cannot carry another session's write.
 
+Plans. The same mechanism signs a whole plan before it runs:
+``plan_digest``/``plan_binding`` build the digest over the plan's canonical
+JSON, the installation, the manifest pin, the person and the run id;
+``file_plan_request`` files it (id prefix ``lab-plan-``); the existing
+``grant`` is the person's grant for it (``lab approve <id>``); and
+``plan_approval_for`` is the non-consuming check :func:`delfin.lab.plan.run`
+makes before step 1 -- not consumed, because one run resumes many times.
+A plan changed after its approval refuses (the digest no longer matches),
+as does an approval from inside an agent session (``grant`` refuses it).
+
 Who may grant. Not a process started by an agent session (the
 ``DELFIN_AGENT_SESSION`` marker), and not another person: the grant names
 the approver, and the approver must be the person the request names. The
@@ -57,6 +67,58 @@ def digest(*, installation: str, checksum: str, device: str, channel: str,
 def _payload(rec: dict) -> bytes:
     return json.dumps([rec["id"], rec["digest"], rec["expires"],
                        rec["approver"]], separators=(",", ":")).encode()
+
+
+def plan_digest(workflow: dict) -> str:
+    """The SHA-256 of a plan's canonical JSON -- the one digest of a plan.
+
+    The canonical form is the one ``record.plan_digest`` has always used
+    (sorted keys, compact separators), so a record written before plan
+    approvals existed keeps its digest. Moved here because the approval
+    mechanism owns the digest it binds; ``record.plan_digest`` delegates.
+    """
+    blob = json.dumps(workflow, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def plan_binding(manifest, workflow: dict, *, person: str, run_id: str) -> str:
+    """The digest a person's plan approval is bound to.
+
+    Installation, the pinned manifest's checksum, the plan's canonical
+    JSON, the person and the run id: the approval covers exactly this plan,
+    on this installation, against this pin, for this person's run of this
+    name. Any change -- one byte of the plan, another manifest, another
+    person, another run id -- changes the digest, and an approval of the
+    old digest does not carry the new run.
+    """
+    blob = json.dumps([manifest.installation, manifest.checksum, workflow,
+                       person, run_id], sort_keys=True,
+                      separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def file_plan_request(doc: dict, *, digest_: str, person: str, run_id: str,
+                      now: float) -> dict:
+    """File (or return the pending) request for this exact plan.
+
+    The plan half of :func:`file_request`: the same store section, id
+    shape, TTL and status machine, with the digest binding the whole plan
+    instead of one write. ``device`` is empty -- a plan is not one write --
+    and ``channel``/``value`` say what the person reads: the plan's digest.
+    """
+    for rec in doc["approvals"].values():
+        if rec["digest"] == digest_ and rec.get("kind") == "plan" \
+                and rec["status"] in ("pending", "granted") \
+                and rec["expires"] > now:
+            return rec
+    rid = "lab-plan-" + secrets.token_hex(4)
+    rec = {"id": rid, "digest": digest_, "person": person, "session": run_id,
+           "kind": "plan", "run_id": run_id, "device": "", "channel": "",
+           "value": None, "unit": None,
+           "created": now, "expires": now + TTL_S, "status": "pending",
+           "approver": "", "mac": ""}
+    doc["approvals"][rid] = rec
+    return rec
 
 
 def file_request(doc: dict, *, digest_: str, person: str, session: str,
@@ -157,3 +219,58 @@ def pending() -> list[dict]:
     now = _store.now()
     return [r for r in doc["approvals"].values()
             if r["status"] == "pending" and r["expires"] > now]
+
+
+def plan_approval_for(doc: dict, digest_: str, *, person: str,
+                      now: float) -> tuple[Optional[dict], str]:
+    """The granted plan approval for exactly this binding, or the refusal.
+
+    The plan half of :func:`consume`, for the one check :func:`delfin.lab.
+    plan.run` makes before step 1. The same gates -- granted, not expired,
+    the digest of THIS plan on THIS installation against THIS pin for THIS
+    person's run, signed by a person under ``trust_store`` -- but the grant
+    is NOT consumed: one run resumes many times (a hazardous step parks it,
+    a person grants the write, the same run continues), and a resume must
+    not need a new plan signature.
+
+    Returns ``(rec, "")`` when the binding is signed, else ``(None, why)``.
+    A granted request whose digest differs from *digest_* is the changed-
+    plan case: the refusal says the plan changed after it was approved.
+    """
+    from delfin.agent import trust_store
+    best: Optional[dict] = None
+    changed: Optional[dict] = None
+    for rec in doc["approvals"].values():
+        if rec.get("kind") != "plan" or rec.get("person") != person:
+            continue
+        if rec["status"] != "granted":
+            continue
+        if rec["digest"] == digest_:
+            if best is None or rec.get("granted", 0) > best.get("granted", 0):
+                best = rec
+        elif changed is None:
+            changed = rec
+    if best is None:
+        if changed is not None:
+            return None, (
+                f"plan approval {changed['id']} was given for a different "
+                f"plan (digest {changed['digest'][:12]}); the plan changed "
+                "after it was approved, so a new approval is needed: "
+                "`delfin-agent lab run <workflow> --run-id <id>` files one")
+        return None, (
+            "this plan has no approval from a person; a plan runs only "
+            "after its digest is approved: run "
+            "`delfin-agent lab run <workflow> --run-id <id>` (it files the "
+            "request), then `delfin-agent lab approve <id>`, then the run "
+            "again")
+    if best["expires"] <= now:
+        best["status"] = "expired"
+        return None, f"plan approval {best['id']} has expired"
+    if best.get("approver") != person:
+        return None, (f"plan approval {best['id']} belongs to "
+                      f"{best.get('approver') or 'nobody'}")
+    ok = trust_store.check_mac(_PURPOSE, _payload(best), best.get("mac"))
+    if ok is not True:
+        return None, (f"plan approval {best['id']} does not carry a valid "
+                      "signature (not granted by a person)")
+    return best, ""
