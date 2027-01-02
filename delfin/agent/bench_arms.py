@@ -561,7 +561,7 @@ def install_arms_verb(bench_sub: Any) -> None:
     q = bench_sub.add_parser(
         "arms-split",
         help=("Report a solo-vs-split arm pair: per arm the score with "
-              "its 95% interval, tokens, wall time and tool-call errors "
+              "its 95%% interval, tokens, wall time and tool-call errors "
               "per task, and a Newcombe interval on the rate difference"),
         description=(
             "Two run files of the same task set, one per arm (produced by "
