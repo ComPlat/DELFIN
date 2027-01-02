@@ -147,6 +147,46 @@ _KEPT_ENV = frozenset({
 })
 
 
+#: What ``swarm.wave._launch`` names for a swarm member (``swarm.member_objects``):
+#: its private object store, the shared one, and its worktree.
+MEMBER_OBJECTS_ENV = "DELFIN_MEMBER_OBJECTS"
+MEMBER_SHARED_ENV = "DELFIN_MEMBER_SHARED_OBJECTS"
+MEMBER_WORKTREE_ENV = "DELFIN_MEMBER_WORKTREE"
+#: The mount point of the read-only shared store inside a member's store.
+MEMBER_SHARED_MOUNT = ".shared"
+
+
+def member_object_env(cwd) -> dict:
+    """Inside a swarm member's process, for git on the member's own worktree:
+    ``GIT_OBJECT_DIRECTORY`` (its private store) and the shared store as
+    ``GIT_ALTERNATE_OBJECT_DIRECTORIES``, so DELFIN's own git calls there see
+    the member's commits and write where the member's cage writes. {} for any
+    other directory and outside a member (the harness never reads a
+    member's store this way: ``member_objects.import_run`` rehashes)."""
+    priv = os.environ.get(MEMBER_OBJECTS_ENV) or ""
+    shared = os.environ.get(MEMBER_SHARED_ENV) or ""
+    wt = os.environ.get(MEMBER_WORKTREE_ENV) or ""
+    if not (priv and shared and wt):
+        return {}
+    # Imported here: only a member's process names a store, and the prior-art
+    # step imports this module with ``delfin`` as a bare namespace package.
+    from delfin.agent.bypass_scope import _swarm_member   # the one reader of the run flag
+    if not _swarm_member():
+        return {}
+    try:
+        from delfin.common.paths import is_within
+        if not is_within(str(cwd), wt):
+            return {}
+        # The store's own alternates name only the in-cage mount point; one
+        # the member rewrote would have this uncaged process read elsewhere.
+        with open(os.path.join(priv, "info", "alternates"), encoding="utf-8") as fh:
+            if fh.read(64) != f"{MEMBER_SHARED_MOUNT}\n":
+                return {}
+    except (OSError, ValueError):
+        return {}
+    return {"GIT_OBJECT_DIRECTORY": priv, "GIT_ALTERNATE_OBJECT_DIRECTORIES": shared}
+
+
 #: Set on every command, after the caller's own variables: git reads every
 #: object as itself. ``refs/replace/<id>`` makes git read one object as
 #: another; the refs are the repository's, writable by whatever runs in it,
@@ -285,6 +325,9 @@ def run(args: Sequence[str], cwd, *, timeout: float = _DEFAULT_TIMEOUT_S,
                if merge_stderr else {"capture_output": True})
     if input is None:
         streams["stdin"] = subprocess.DEVNULL
+    # Inside a swarm member's process, on its own worktree: the member's
+    # private object store first, the shared one as alternate (member_objects).
+    env = {**member_object_env(cwd), **(env or {})} or None
     try:
         return subprocess.run(argv, text=text, input=input, timeout=timeout,
                               env=_env(env), check=False, **streams)

@@ -24,7 +24,7 @@ import pytest
 from delfin.agent import api_client as A
 from delfin.agent import shell_sandbox
 from test_a_member_cage_cannot_unregister_another_worktree import (
-    BYPASSES, _state)
+    BYPASSES, _imported, _state)
 # The fixture is re-declared under its canonical name, not merely imported.
 from test_a_member_cage_cannot_unregister_another_worktree import (  # noqa: F401
     world as _world)
@@ -95,6 +95,9 @@ def test_the_member_still_commits_under_landlock(world, landlock):
     run = _caged(world, "echo y > g && git add g && git commit -qm mine "
                         "&& git status --short && git worktree list")
     assert run.returncode == 0, run.stderr
+    # The commit's objects are in the member's private store until the tick
+    # imports them (member_objects), as under bubblewrap.
+    _imported(world["repo"], world["priv"], "wave/w999/t1")
     assert "mine" in world["g"]("log", "--oneline", "-1", "wave/w999/t1",
                                 cwd=world["repo"])
 
@@ -123,7 +126,9 @@ def test_the_seatbelt_profile_grants_a_member_only_its_own_part(
     deny = [ln for ln in lines if ln.startswith("(deny file-write* (subpath")]
     common = (world["repo"] / ".git").resolve()
     assert f'(subpath "{common}")' not in allow, allow
-    assert f'(subpath "{common / "objects"}")' in allow
+    # Objects go to the member's private store, never the shared one.
+    assert f'(subpath "{common / "objects"}")' not in allow, allow
+    assert f'(subpath "{world["priv"].resolve()}")' in allow, allow
     assert f'(subpath "{common / "worktrees" / "own"}")' in allow
     sibling = common / "refs" / "heads" / "wave" / "w999" / "t2"
     assert any(str(sibling) in d for d in deny), deny

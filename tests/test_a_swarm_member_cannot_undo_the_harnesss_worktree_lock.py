@@ -270,11 +270,29 @@ def cage(tmp_path, monkeypatch):
     g("worktree", "lock", "--reason", "swarm member w999/t1", str(own),
       cwd=repo)
     monkeypatch.setenv("DELFIN_SWARM_RUN", "w999")
+    # The member's own object store, as wave._launch makes it (member_objects).
+    from delfin.agent.swarm import member_objects
+    launch: dict = {}
+    member_objects.launch_env(tmp_path, own.name, repo, own, launch)
+    for k, v in launch.items():
+        monkeypatch.setenv(k, v)
     monkeypatch.setenv("DELFIN_AGENT_LABEL", "w999/t1")
     monkeypatch.setenv("HOME", str(home))
     A._GIT_ROOTS_CACHE.clear()
     return {"repo": repo, "own": own, "env": env, "g": g,
-            "marker": repo / ".git" / "worktrees" / "own" / "locked"}
+            "marker": repo / ".git" / "worktrees" / "own" / "locked",
+            "priv": Path(launch[member_objects.ENV])}
+
+
+def _imported(repo, priv, branch):
+    """The member's commits taken into the shared store, as the tick does
+    (``member_objects.import_run``) before the harness reads a member branch."""
+    from delfin.agent.swarm import member_objects
+    tip = subprocess.run(["git", "rev-parse", f"refs/heads/{branch}"], cwd=repo,
+                         capture_output=True, text=True).stdout.strip()
+    got = member_objects.import_tips(repo, Path(repo) / ".git", priv, [tip],
+                                     Path(priv).with_name(".import"))
+    assert not got["refused"], got
 
 
 def _caged(cage, cmd: str):
@@ -318,6 +336,7 @@ def test_the_member_still_commits_under_the_held_lock(cage):
     run = _caged(cage, "echo y > g && git add g && git commit -qm mine "
                        "&& git worktree list")
     assert run.returncode == 0, run.stderr
+    _imported(cage["repo"], cage["priv"], "wave/w999/t1")
     assert "mine" in cage["g"]("log", "--oneline", "-1", "wave/w999/t1",
                                cwd=cage["repo"])
 

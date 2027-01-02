@@ -121,7 +121,14 @@ def test_the_launch_environment_does_not_hand_it_over(monkeypatch):
             # or it is not a stand-in for that object.
             return 0
 
+    real_popen = wave.subprocess.Popen
+
     def fake_popen(argv, **kwargs):
+        # The patch is global (wave.subprocess IS subprocess): the harness's
+        # own git reads during the launch (member_objects.launch_env) pass
+        # through; only the member's spawn (member_spawn: pass_fds) is held.
+        if "pass_fds" not in kwargs:
+            return real_popen(argv, **kwargs)
         seen.update(kwargs.get("env") or {})
         # The detached launcher (member_spawn) reports the member's pid.
         os.write(kwargs["pass_fds"][0], b"2147483647")

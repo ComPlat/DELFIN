@@ -31065,14 +31065,12 @@ def _overlay_covers(perms):
 
 
 def _member_git_binds(workspace, git_roots) -> list[str]:
-    """Binds narrowing the shared git directory for a SWARM MEMBER: `git
-    worktree prune` in any spelling unregistered the hidden worktrees
-    (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
-    its own ref's directory (``member_refs``) + reflogs (git renames a lock
-    beside the ref). Held read-only over itself: each sibling ref and reflog
-    there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
-    first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own
-    branch: the harness's label, not HEAD. Fails closed (common dir ro)."""
+    """Binds narrowing the shared git directory for a SWARM MEMBER (`git
+    worktree prune` unregistered the hidden worktrees, 2026-12-05): read-only;
+    writable on top its worktree dir, its ref's directory (``member_refs``) +
+    reflogs, its own object store over ``objects/`` (``member_objects``: git
+    trusts an object's id). Held: sibling refs and reflogs (RT-36), its
+    ``locked`` (``wtlock``). Own branch: the harness's label. Fails closed."""
     if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
@@ -31080,7 +31078,8 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
         return []
     args = ["--ro-bind", common, common]
     try:
-        writable, held = [str(Path(common) / "objects"), git_dir], [f"{git_dir}/locked"]
+        from .swarm import member_objects as _mo
+        writable, held = [git_dir, *_mo.cage_writable(common)], [f"{git_dir}/locked"]
         from .reversibility import _this_members_branch
         ref = _this_members_branch()
         if not ref:
@@ -31113,7 +31112,7 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
             args += ["--ro-bind-try", h, h]
     except Exception:
         return ["--ro-bind", common, common]
-    return args
+    return args + _mo.bwrap_overmount(common)
 
 
 def _member_git_reach(perms):
@@ -31261,9 +31260,10 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
         _scratch = _shell_sandbox._session_scratch_dir()
     except Exception:
         _scratch = ""
+    from .swarm import member_objects as _mo   # a member's own object store
     env_prefix = ["/usr/bin/env", f"TMPDIR={_scratch or tmp}",
                   f"TMP={_scratch or tmp}", f"TEMP={_scratch or tmp}"] + [
-        f"{k}={tmp}/{sub}" for k, sub in _package_cache_dirs()]
+        f"{k}={tmp}/{sub}" for k, sub in _package_cache_dirs()] + _mo.cage_env_words(git_roots, reach)
     port = 0
     if mode == "proxy":
         try:
