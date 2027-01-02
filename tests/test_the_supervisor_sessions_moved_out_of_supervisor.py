@@ -416,6 +416,19 @@ def test_create_read_apply_end_through_the_socket_is_identical():
         base = _export_main(Path(tmp) / "base")
         left = _run_probe(base, Path(tmp) / "a")
         right = _run_probe(_repo(), Path(tmp) / "b")
+    # ``service.hello`` carries the deployed build and the install root (optional
+    # protocol additions, tests/fixtures/protocol_releases.json). The root names
+    # the tree each probe imported, so it differs between the two trees by
+    # construction; both fields are held on this tree and set aside for the
+    # byte comparison of everything else.
+    _tree_fields = ("build", "installRoot")
+    hello = next(e["payload"] for e in right if e["kind"] == "hello")
+    assert all(k in hello for k in _tree_fields), hello
+    for seq in (left, right):
+        for entry in seq:
+            if entry["kind"] == "hello":
+                for k in _tree_fields:
+                    entry["payload"].pop(k, None)
     assert left == right, (json.dumps(left, sort_keys=True),
                            json.dumps(right, sort_keys=True))
     # Not an empty sequence: each stage left a message.
