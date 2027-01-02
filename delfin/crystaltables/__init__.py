@@ -458,7 +458,8 @@ COD_COORD_SLOT = "cod_coord_q.tsv.gz"
 #: The names a folder may hold, first hit wins: the text table, then a licence holder's npz.
 COD_COORD_NAMES = (COD_COORD_SLOT, "cod_coord_q.npz")  # license-guard: allow -- a user folder's file name, never shipped
 COD_COORD_SWITCH = "WEDDELL2_COD_LIKELIHOOD"
-#: The table and the line the likelihood reads.  Switch off, the table is never read and never recorded
+#: The table and the line the likelihood reads (the table also with the fine order F, cod_coord_slot_read).
+#: Switch off, the table is never read and never recorded
 #: (a file of yours in the folder included); the line, an embedded constant, only when overridden.
 COD_COORD_RELS = ("weddell/" + COD_COORD_SLOT, "embedded/cod_coord_likelihood.P999.tsv")
 
@@ -467,6 +468,20 @@ def cod_coord_switch_on(environ: Optional[MutableMapping[str, str]] = None) -> b
     """Whether the environment turns the COD coordinate likelihood on."""
     env = os.environ if environ is None else environ
     return (env.get(COD_COORD_SWITCH) or "0").strip() == "1"
+
+
+#: The fine order F of WEDDELL (delfin/weddell/detectors/cod_fine.py) reads the same table, not the line.
+FINE_SWITCH = "WEDDELL2_FINE_ORDER"
+
+
+def cod_coord_slot_read(rel: str, environ: Optional[MutableMapping[str, str]] = None) -> bool:
+    """Whether a judge with the environment *environ* reads the COD coordinate slot *rel*: the
+    likelihood (WEDDELL2_COD_LIKELIHOOD=1) reads the table and its line, the fine order F
+    (WEDDELL2_FINE_ORDER=1) the table alone."""
+    env = os.environ if environ is None else environ
+    if cod_coord_switch_on(env):
+        return True
+    return rel == COD_COORD_RELS[0] and (env.get(FINE_SWITCH) or "0").strip() == "1"
 
 
 def resolve_cod_coord(environ: Optional[MutableMapping[str, str]] = None) -> Dict[str, Optional[str]]:
@@ -645,7 +660,7 @@ def tables_status(environ: Optional[MutableMapping[str, str]] = None,
     for slot in all_slots():
         r = resolve_table(slot, env)
         first = _env_first(slot.rel) if slot.area == "embedded" else None
-        if slot.rel in COD_COORD_RELS and not cod_coord_switch_on(env) and (
+        if slot.rel in COD_COORD_RELS and not cod_coord_slot_read(slot.rel, env) and (
                 slot.area != "embedded" or (r["source"] in ("shipped", "none") and not (first and first in env))):
             continue                     # off: the table is never read; the line has an entry only when overridden
         rec: Dict[str, object] = dict(r, env=slot.env, what=slot.what)

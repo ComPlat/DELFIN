@@ -174,7 +174,7 @@ def test_a_bs_candidate_counts_its_low_spin_multiplicity(tmp_path, monkeypatch):
 def _freq_out(*freqs: float) -> str:
     rows = "\n".join(f"   {6 + n}:     {f:8.2f} cm**-1 ***imaginary mode***"
                      for n, f in enumerate(freqs))
-    return f"VIBRATIONAL FREQUENCIES\n-----------------------\n{rows}\n   9:   120.00 cm**-1\n"
+    return f"VIBRATIONAL FREQUENCIES\n-----------------------\n{rows}\n   9:   120.00 cm**-1\n\n"
 
 
 def test_g_mode_marks_a_state_with_an_imaginary_mode_and_hints_when_it_is_close(tmp_path, monkeypatch):

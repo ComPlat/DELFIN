@@ -428,9 +428,16 @@ def create_tab(ctx):
         state['job_dir'] = job_dir
         job_dir.mkdir(parents=True, exist_ok=True)
 
-        (job_dir / 'delfin_import.json').write_text(
-            json.dumps({'define_commands': [], 'settings': {}}, indent=2)
-        )
+        # An existing job's delfin_import.json holds its recorded Define
+        # commands (the only record of what was typed) and settings; a
+        # restart of Define must not discard them. Only a fresh job dir
+        # gets the empty shape. A damaged file is left for the reader
+        # (_read_import_json), which quarantines it on the next write.
+        import_file = job_dir / 'delfin_import.json'
+        if not import_file.exists():
+            import_file.write_text(
+                json.dumps({'define_commands': [], 'settings': {}}, indent=2)
+            )
 
         coord_text, coord_note = _xyz_to_coord(
             tm_coords.value.strip(), state['smiles_cache'],

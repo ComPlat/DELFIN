@@ -76,7 +76,7 @@ def test_existing_methods_keep_their_converters():
     # The never-worse half: what the tab already wrote stays written.
     assert sf.converter_for("MANTA") == "MANTA"
     assert sf.converter_for("QUICK") == "QUICK"
-    assert sf.converter_for("CONVERT") == "NORMAL"
+    assert sf.converter_for("CONVERT") is None       # a preview only since 31.12.2026
     assert sf.converter_for("ARCHITECTOR") == "ARCHITECTOR"
     assert sf.converter_for("MOLSIMPLIFY") == "MOLSIMPLIFY"
 

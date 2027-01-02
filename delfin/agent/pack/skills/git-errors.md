@@ -52,6 +52,12 @@ Text: `CONFLICT (content): Merge conflict in <file>`, `Automatic merge failed`, 
 Fix: the `git-merge-conflicts` skill: `git diff --name-only --diff-filter=U`, read both sides, edit, `git diff --check`, `git add <file>`, continue; back out with `git merge --abort` or `git rebase --abort`.
 Never: commit markers; take one side whole without saying so. Ask when a side's intent is unclear.
 
+## A held file stops git
+Text: `unable to unlink old '<path>': Device or resource busy`, `unable to write file '<path>' ... Device or resource busy`.
+Cause: in bypassPermissions the protected files (the agent's own permission and sandbox code, `.github`, workspace configuration) are read-only in this worktree; git cannot replace one and stops half-way. A checkout or switch then shows the old file as modified, a rebase or fast-forward leaves other files of the target written.
+Fix: if HEAD moved (a checkout or switch), `git reset -q HEAD@{1}` (moves it back, writes no file), then `git switch <your branch>`. Then `git status`, and put back each listed path except the held file: `git checkout HEAD -- <path>`. Leave the branch where it was (in a swarm wave, current main is merged into a copy of the branch at landing); a change the work needs in a protected file is written as a patch (`scratch/<file>.patch`) for the user to apply.
+Never: `git commit -a` after this error (it commits the half-written tree, reverting the target's change); retry the command another way.
+
 ## Not a git repository
 Text: `fatal: not a git repository (or any of the parent directories)`, `fatal: not a git repository: <path>/.git/worktrees/<name>`.
 Cause: the wrong directory, or a worktree whose `.git` FILE points at a gitdir that was moved or pruned.

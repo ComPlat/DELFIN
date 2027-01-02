@@ -31,13 +31,13 @@ import errno
 import json
 import os
 import socket
-import stat
 import struct
 import sys
 import time
 from pathlib import Path
 
 from ... import build_marker
+from .. import state_paths
 from .eventlog import service_dir
 
 RUNTIME_DIR_ENV = "DELFIN_RUNTIME_DIR"
@@ -71,22 +71,14 @@ def run_file(host: str | None = None) -> Path:
 def ensure_runtime_dir() -> Path:
     """Create the directory, or accept it only if it is safely ours.
 
-    tmux's rule: a symlink, another owner or a non-directory is refused
-    outright. Loose permissions on our own directory are tightened.
+    tmux's rule (:func:`state_paths.ensure_private_dir`): a symlink,
+    another owner or a non-directory is refused outright. Loose
+    permissions on our own directory are tightened.
     """
-    path = runtime_dir()
     try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
-    st = os.lstat(path)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise UnsafeRuntimeDir(f"{path} is not a plain directory")
-    if st.st_uid != os.getuid():
-        raise UnsafeRuntimeDir(f"{path} belongs to uid {st.st_uid}, not to you")
-    if stat.S_IMODE(st.st_mode) & 0o077:
-        os.chmod(path, 0o700)
-    return path
+        return state_paths.ensure_private_dir(runtime_dir())
+    except state_paths.UnsafeDirectory as exc:
+        raise UnsafeRuntimeDir(str(exc)) from None
 
 
 class ServiceLock:
