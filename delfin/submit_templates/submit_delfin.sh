@@ -157,6 +157,18 @@ if [ -n "${DELFIN_APPROVED_SHA256:-}" ] && [ "${SLURM_RESTART_COUNT:-0}" = "0" ]
         echo "ERROR: the job's inputs are not the approved ones; the job does not run." >&2
         exit 3
     fi
+    # No file beside the approved ones: sha256sum -c reads only the files
+    # the sums name. Allowed besides: this job's own Slurm log files.
+    _extra="$(cd "${SLURM_SUBMIT_DIR:-$PWD}" \
+        && find . ! -type d ! -path ./.delfin-approved.sha256 \
+               ! -path "./delfin_${SLURM_JOB_ID:-}.out" ! -path "./delfin_${SLURM_JOB_ID:-}.err" \
+               ! -path "./slurm-${SLURM_JOB_ID:-}.out" -printf '%P\n' | LC_ALL=C sort \
+        | { grep -vxF -f <(sed 's/^[0-9a-f]\{64\}  //' .delfin-approved.sha256) || true; } \
+        | head -5 | tr -c '[:print:]\n' '?' | tr '\n' ' ')" || _extra="(the folder could not be listed)"
+    if [ -n "$_extra" ]; then
+        echo "ERROR: the job's folder holds files that were not approved (${_extra% }); the job does not run." >&2
+        exit 3
+    fi
 fi
 
 # ======================================================================

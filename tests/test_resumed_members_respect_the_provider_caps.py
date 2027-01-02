@@ -258,7 +258,11 @@ def test_the_verb_launches_over_the_caps_only_when_a_person_says_so(waves, capsy
     assert out["resumed"] is False and out.get("queued"), out
     assert _live("r") == ["b", "c"], "no launch without the override"
 
-    rc = cli_swarm.main(["wave", "resume", "r", "a", "--ignore-caps"])
+    # The note carries sleep:60 like the other resumes here: without it the
+    # stand-in exits after its 20 ms brief, and on a loaded runner _live()
+    # no longer sees it (CI red on batch #1816, green on the same tree here).
+    rc = cli_swarm.main(["wave", "resume", "r", "a", "--ignore-caps",
+                         "--note", "sleep:60 go on"])
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
     assert out["resumed"] is True, out

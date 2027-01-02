@@ -1,0 +1,63 @@
+!pbe0
+!rks
+!x2c
+!x2c-svpall
+!d4
+!rijcosx
+!x2c/j
+!opt
+!freq
+%maxcore 1000
+%pal
+    nprocs 4
+end
+
+%basis
+    newgto Fe "x2c-tzvpall" end
+end
+
+%basis
+    newgto Ru "x2c-tzvpall" end
+end
+
+* xyz 0 1
+Fe             0.0000000000000000             0.0000000000000000             0.0000000000000000  NewGTO "x2c-TZVPall" end
+Ru             2.7999999999999998             0.0000000000000000             0.0000000000000000  NewGTO "x2c-TZVPall" end
+Cl             1.3999999999999999             1.6000000000000001             0.0000000000000000
+Cl             1.3999999999999999            -1.6000000000000001             0.0000000000000000
+Cl            -2.2000000000000002             0.0000000000000000             0.0000000000000000
+Cl             5.0499999999999998             0.0000000000000000             0.0000000000000000
+*
+
+$new_job
+
+!pbe0
+!rks
+!x2c
+!x2c-svpall
+!d4
+!rijcosx
+!x2c/j
+%maxcore 1000
+%pal
+    nprocs 4
+end
+
+%tddft
+    dosoc false
+    nroots 15
+    maxdim 10
+    maxiter 500
+    tda True
+    triplets True
+end
+
+%basis
+    newgto Fe "x2c-tzvpall" end
+end
+
+%basis
+    newgto Ru "x2c-tzvpall" end
+end
+
+* xyzfile 0 1 S0.xyz

@@ -1295,10 +1295,33 @@ def _path_is_within(candidate: Path, root: Path) -> bool:
     cannot be resolved is treated as "outside", which keeps the caller on its
     previous, more conservative behaviour.
     """
+    # One containment check for the package; it also answers False on a
+    # symlink loop, where Path.resolve raises RuntimeError on Python <= 3.12.
+    from delfin.common.paths import is_within
+    return is_within(candidate, root)
+
+
+def _isolation_base(parent_dir: Path, scratch_env: Optional[str]) -> Path:
+    """Where the isolated ORCA directory goes: the scratch, or the job folder.
+
+    The scratch from DELFIN_SCRATCH / ORCA_SCRDIR is used unless the job
+    folder already lies on it.  A scratch that cannot be created or used (a
+    symlink loop, no permission, a file in the way) does not crash the run:
+    the isolated directory then stays in the job folder, the same place as
+    without a scratch, and a warning names the scratch path.
+    """
+    if not scratch_env or _path_is_within(parent_dir, Path(scratch_env)):
+        return parent_dir
+    base = Path(scratch_env)
     try:
-        return root.resolve() in (candidate.resolve(), *candidate.resolve().parents)
-    except OSError:
-        return False
+        base.mkdir(parents=True, exist_ok=True)
+        if not base.is_dir():
+            raise NotADirectoryError(str(base))
+    except (OSError, RuntimeError) as exc:
+        logger.warning("ORCA scratch %s cannot be used (%s); the isolated run "
+                       "stays in %s", base, exc, parent_dir)
+        return parent_dir
+    return base
 
 
 def _run_orca_isolated(
@@ -1366,11 +1389,7 @@ def _run_orca_isolated(
     # parent_dir also gives the wrapper the correct destination for free,
     # because it restores each rescued file to dirname(iso_dir).
     scratch_env = os.environ.get("DELFIN_SCRATCH") or os.environ.get("ORCA_SCRDIR")
-    if scratch_env and not _path_is_within(parent_dir, Path(scratch_env)):
-        iso_base = Path(scratch_env)
-        iso_base.mkdir(parents=True, exist_ok=True)
-    else:
-        iso_base = parent_dir
+    iso_base = _isolation_base(parent_dir, scratch_env)
 
     # Ensure uniqueness even when multiple jobs run in parallel threads.
     run_token = uuid.uuid4().hex[:8]

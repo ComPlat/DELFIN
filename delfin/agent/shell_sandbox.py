@@ -40,6 +40,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from ..common.paths import is_within
 from . import bypass_scope as _bypass_scope
 from . import safe_git
 from . import trash_paths as _trash_paths
@@ -223,9 +224,8 @@ def _landlock_hide_paths(write_roots) -> list[str]:
             continue
 
     def _inside(path: str) -> bool:
-        real = os.path.realpath(path)
-        return any(real == r or real.startswith(r.rstrip("/") + "/")
-                   for r in roots)
+        # Granting (the hide is dropped): unplaceable reads outside.
+        return any(is_within(path, r) for r in roots)
 
     return [h for h in hides if not (h in soft and _inside(h))]
 
@@ -438,8 +438,6 @@ def _tmp_binds_for_the_helper(helper_file, write_binds) -> list[str]:
     at ``import delfin.common`` (measured in a real run, whose code copy
     lives under ``/tmp``). The package is code, bound read-only, and
     nothing beside it in the checkout comes with it."""
-    from ..common.paths import is_within
-
     roots = []
     for r in write_binds:
         try:

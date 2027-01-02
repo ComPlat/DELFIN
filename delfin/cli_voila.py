@@ -17,13 +17,14 @@ import re
 import socket
 import shutil
 import stat
-import shlex
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+
+from delfin.agent import state_paths
 
 
 def _get_voila_static_root() -> str | None:
@@ -275,29 +276,16 @@ def _wait_for_port(host: str, port: int, timeout: float = 10.0) -> bool:
 
 
 def _open_browser_url(url: str, env: dict[str, str]) -> None:
-    """Best-effort browser open for VS Code remote sessions."""
-    browser = str(env.get("BROWSER") or "").strip()
-    if browser:
-        try:
-            subprocess.Popen(
-                [*shlex.split(browser), url],
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            return
-        except Exception:
-            pass
+    """Best-effort browser open. The URL carries the token, so it goes to
+    the browser through ``browser_open`` and never as an argument
+    (/proc/<pid>/cmdline is readable by every user)."""
+    from delfin import browser_open
 
     try:
-        subprocess.Popen(
-            [sys.executable, "-m", "webbrowser", "-t", url],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        pass
+        page = _secure_cache_dir("tokens") / "dashboard-open.html"
+    except RuntimeError:
+        return
+    browser_open.open_url(url, page, env)
 
 
 def _select_port(requested_port: int) -> int:
@@ -408,29 +396,39 @@ def _is_loopback_bind(ip: str) -> bool:
 
 
 def _secure_cache_dir(name: str) -> Path:
-    """Create a private per-user DELFIN cache directory."""
-    import tempfile
+    """Return a private per-user DELFIN cache directory (fail-closed).
 
+    Candidates: the XDG cache, then ``<tmp>/delfin-<uid>``. Each level is
+    checked by :func:`state_paths.ensure_private_dir`. The user's own
+    cache may be tightened; in the shared tmp directory, a name any local
+    user can create first, a directory that is not already private is
+    refused, not repaired. The last resort is a fresh
+    ``tempfile.mkdtemp`` directory, never a shared one.
+    """
     cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
-    bases = [
-        Path(cache_home).expanduser() / "delfin" if cache_home else Path.home() / ".cache" / "delfin",
-        Path(tempfile.gettempdir()) / f"delfin-{os.getuid()}",
+    cache_base = (Path(cache_home).expanduser() if cache_home
+                  else Path.home() / ".cache")
+    candidates = [
+        (cache_base, cache_base / "delfin", True),
+        (None, Path(tempfile.gettempdir()) / f"delfin-{os.getuid()}", False),
     ]
     last_error: OSError | None = None
-    for base in bases:
-        path = base / name
+    for parent, base, tighten in candidates:
         try:
-            path.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(base, 0o700)
-                os.chmod(path, 0o700)
-            except OSError:
-                pass
-            return path
+            if parent is not None:
+                parent.mkdir(parents=True, exist_ok=True)
+            state_paths.ensure_private_dir(base, tighten=tighten)
+            return state_paths.ensure_private_dir(base / name,
+                                                  tighten=tighten)
         except OSError as exc:
             last_error = exc
             continue
-    raise RuntimeError(f"could not create private cache directory: {last_error}")
+    try:
+        return Path(tempfile.mkdtemp(prefix=f"delfin-{os.getuid()}-{name}-"))
+    except OSError as exc:
+        raise RuntimeError(
+            f"could not create private cache directory: {last_error}; {exc}"
+        ) from exc
 
 
 def _create_token_file(token: str) -> Path:
@@ -446,11 +444,7 @@ def _create_token_file(token: str) -> Path:
     last_error: OSError | None = None
     for directory in candidates:
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(directory, 0o700)
-            except OSError:
-                pass
+            state_paths.ensure_private_dir(directory)
             fd, path_str = tempfile.mkstemp(
                 prefix=f"voila-token-{os.getpid()}-", dir=str(directory)
             )
@@ -586,16 +580,10 @@ def _kernel_transport_args() -> list:
     return ["--KernelManager.transport=ipc"]
 
 
-def _is_private_dir(path: str) -> bool:
-    """A directory, not a symlink, owned by this user, no group or other
-    permissions: where connection files (the kernels' keys) and sockets
-    may live."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    return (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
-            and not st.st_mode & 0o077)
+#: A directory, not a symlink, owned by this user, no group or other
+#: permissions: where connection files (the kernels' keys) and sockets may
+#: live. One rule for every caller (a name here so tests can replace it).
+_is_private_dir = state_paths.is_private_dir
 
 
 #: Where the fixed and the one-off runtime directories are made: short on
@@ -1148,7 +1136,6 @@ def _launch_token(args) -> str:
 def _start_detached(args, argv) -> int:
     """Start the launcher again in a session of its own; return once its
     server answers (0) or it gave up (its exit code, and its log)."""
-    from delfin.agent import state_paths
     from delfin.dashboard import server_record as _sr
 
     if args.no_token:
