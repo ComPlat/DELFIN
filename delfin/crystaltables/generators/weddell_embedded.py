@@ -73,6 +73,7 @@ from multiprocessing import Pool
 
 import numpy as np
 
+from delfin.common.paths import is_within_or_unknown
 from delfin.weddell import cod_recal_switch as _CR
 
 TABLE_NAME = "_embedded_bands.json"
@@ -988,10 +989,9 @@ def _in_git_work_tree(path):
             break
         q = up
     wt = os.environ.get("GIT_WORK_TREE")
-    if wt:
-        w = os.path.realpath(wt)
-        if p == w or p.startswith(w.rstrip(os.sep) + os.sep):
-            return True
+    # inside refuses: a path whose place cannot be told may lie in the tree
+    if wt and is_within_or_unknown(os.path.abspath(path), wt):
+        return True
     return _git_says_work_tree(d)
 
 

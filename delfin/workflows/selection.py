@@ -62,7 +62,7 @@ __all__ = [
     "weddell_isomer_key", "register_crystal_table_loader", "load_crystal_table",
     "judge_candidates", "read_arrangements", "rank_candidates", "hard_gate", "apply_scope",
     "run_selection", "BROKEN_GATE", "codlik_scored", "codlik_floor", "codlik_floor_size",
-    "CODLIK_FLOOR_SHARE",
+    "CODLIK_FLOOR_SHARE", "cod_fine_scored",
 ]
 
 SELECTION_MODES: Tuple[str, ...] = ("NONE", "WEDDELL")
@@ -431,6 +431,8 @@ def judge_candidates(candidates: List[Candidate], smiles: str, *, config_name: s
         }
         if "cod_coord_score" in reading:     # only with WEDDELL2_COD_LIKELIHOOD=1 (full_verdict)
             cand.judge["cod_coord_score"] = reading["cod_coord_score"]
+        if "cod_fine" in reading:            # only with WEDDELL2_FINE_ORDER=1 (full_verdict)
+            cand.judge["cod_fine"] = reading["cod_fine"]
     if record.get("error"):
         error = str(record["error"])
         notes.append("WEDDELL judge: " + (error if error.startswith("no frame was judged")
@@ -460,8 +462,15 @@ def codlik_scored(candidates: List[Candidate]) -> bool:
     return any(cand.has_reading and "cod_coord_score" in cand.judge for cand in candidates)
 
 
+def cod_fine_scored(candidates: List[Candidate]) -> bool:
+    """Whether the judge read the frames with ``WEDDELL2_FINE_ORDER=1``: a reading carries
+    ``cod_fine`` (:func:`delfin.weddell.detectors.cod_fine.fine_scored`)."""
+    from delfin.weddell.detectors.cod_fine import fine_scored
+    return fine_scored(cand.judge for cand in candidates if cand.has_reading)
+
+
 def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable],
-                    pattern: Optional[str], codlik: bool = True,
+                    pattern: Optional[str], codlik: bool = True, fine: bool = True,
                     energy: Any = None) -> List[Candidate]:
     """WEDDELL's order (:func:`delfin.crystaltables.ranking.order_key`): every
     judged frame before every frame the judge gave no reading for, then no hard
@@ -474,8 +483,12 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
     surprise beyond the calibrated p99.9 line; none read counts as 0) comes
     after clean and before the tool preference: a sort position, never a hard
     finding.  The order follows the readings, not this process's environment,
-    so it is the order of the configuration the judge ran with.  ``codlik=False``
-    gives the order without the likelihood (the floor of :func:`codlik_floor`).
+    so it is the order of the configuration the judge ran with.  When the judge
+    had ``WEDDELL2_FINE_ORDER=1`` (readings carry ``judge["cod_fine"]``), the fine
+    key (:func:`delfin.weddell.detectors.cod_fine.fine_key`: scored before not
+    scored, then the lower F, F at the metal, the worst coordinate) follows the
+    likelihood and comes before the tool preference.  ``codlik=False, fine=False``
+    gives the order without either (the floor of :func:`codlik_floor`).
 
     A frame without a reading is unchecked: it is kept (the hard gate never
     drops it), but it never goes before a frame WEDDELL has read -- otherwise
@@ -493,7 +506,7 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
     order, the order above breaking ties; the unjudged and hard frames go
     behind every clean one (in the order above, so a judged hard frame still
     goes before every unjudged one).  ``None`` or method none: the order above."""
-    ordered = _weddell_order(candidates, table=table, pattern=pattern, codlik=codlik)
+    ordered = _weddell_order(candidates, table=table, pattern=pattern, codlik=codlik, fine=fine)
     if energy is None or not energy.on:
         return ordered
     from delfin.workflows.selection_energy import reorder_by_energy
@@ -501,7 +514,8 @@ def rank_candidates(candidates: List[Candidate], *, table: Optional[CrystalTable
 
 
 def _weddell_order(candidates: List[Candidate], *, table: Optional[CrystalTable],
-                   pattern: Optional[str], codlik: bool = True) -> List[Candidate]:
+                   pattern: Optional[str], codlik: bool = True,
+                   fine: bool = True) -> List[Candidate]:
     """:func:`rank_candidates` without the energy."""
     from delfin.crystaltables.ranking import RankingTable, order_key
 
@@ -518,6 +532,9 @@ def _weddell_order(candidates: List[Candidate], *, table: Optional[CrystalTable]
     value = None
     if codlik and codlik_scored(candidates):
         from delfin.weddell.detectors.cod_coord_likelihood import order_value as value
+    fine_key = None
+    if fine and cod_fine_scored(candidates):
+        from delfin.weddell.detectors.cod_fine import UNSCORED_KEY, fine_key
     keys = {}
     for cand in candidates:
         arrangement = None if cand.broken else cand.arrangement
@@ -526,6 +543,9 @@ def _weddell_order(candidates: List[Candidate], *, table: Optional[CrystalTable]
         if value is not None:
             score = value(cand.judge.get("cod_coord_score")) if cand.has_reading else 0.0
             key = key[:3] + (score,) + key[3:]
+        if fine_key is not None:
+            cut = 3 if value is None else 4         # after clean and the likelihood, before the tool
+            key = key[:cut] + (fine_key(cand.judge) if cand.has_reading else UNSCORED_KEY) + key[cut:]
         keys[cand.index] = key
         cand.crystal_frequency = float(-keys[cand.index][1])
     return sorted(candidates, key=lambda c: (0 if c.has_reading else 1, keys[c.index]))
@@ -771,13 +791,21 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
     ordered = rank_candidates(candidates, table=table, pattern=pattern)
     kept, drops, gate_note = hard_gate(ordered, settings.keep_hard)
     report_notes.append(gate_note)
-    if codlik_scored(candidates) and settings.scope == "ISOMERS_CONFORMERS":
-        # the likelihood may reorder isomers, but never displaces the floor of today's order
+    fine_on = cod_fine_scored(candidates)
+    if (codlik_scored(candidates) or fine_on) and settings.scope == "ISOMERS_CONFORMERS":
+        # the likelihood and F may reorder isomers, but never displace the floor of today's
+        # order: the order without the likelihood AND without F (user decision 27.12.: the
+        # floor stays as shipped, a floor frame leads its isomer)
         plain_kept, _, _ = hard_gate(rank_candidates(candidates, table=table, pattern=pattern,
-                                                     codlik=False), settings.keep_hard)
+                                                     codlik=False, fine=False), settings.keep_hard)
         kept, floor = codlik_floor(kept, plain_kept, settings)
-        report_notes.append(f"COD coordinate likelihood: the first {len(floor)} frame(s) of the "
-                            "order without it stay in the shortlist (floor), it orders the rest")
+        if fine_on:
+            report_notes.append(f"COD coordinate likelihood and fine order F: the first {len(floor)} "
+                                "frame(s) of the order without them stay in the shortlist (floor), "
+                                "they order the rest")
+        else:
+            report_notes.append(f"COD coordinate likelihood: the first {len(floor)} frame(s) of the "
+                                "order without it stay in the shortlist (floor), it orders the rest")
     if energy is not None and energy.on:
         from delfin.workflows.selection_energy import reorder_by_energy
         kept = reorder_by_energy(kept, energy)
@@ -833,6 +861,13 @@ def run_selection(candidates: List[Candidate], *, smiles: str, settings: Selecti
         report["deadline_cuts"] = [dict(c) for c in deadline_cuts]
     if energy is not None:
         report["selection_energy"] = energy.record
+    if fine_on:
+        # Only a run whose readings carry cod_fine (WEDDELL2_FINE_ORDER=1) has this key; the
+        # dead zone of the sort number acts in SORT FRAMES only (the funnel has no sort number).
+        from delfin.weddell.detectors.cod_fine import FINE_DEAD_ZONE
+        report["fine"] = {"n_scored": sum(1 for c in candidates if c.has_reading
+                                          and "cod_fine" in c.judge),
+                          "dead_zone": FINE_DEAD_ZONE}
     report_path = workdir / "selection_report.json"
     report_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     with (workdir / "selected.xyz").open("w", encoding="utf-8") as handle:

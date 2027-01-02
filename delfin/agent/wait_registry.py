@@ -28,6 +28,8 @@ import time
 import uuid
 from pathlib import Path
 
+from delfin.common.paths import resolved_within
+
 #: The kinds a turn may wait for. Time waits fire when ``now >= value``;
 #: every other kind fires when an event of the same kind and value arrives.
 #: ``file`` fires when the file's CONTENT changes (a stat snapshot taken at
@@ -152,8 +154,8 @@ def _resolve_workspace_path(raw: str) -> Path:
         raise ValueError(
             f"wait_registry: file wait must not contain '..', got {text!r}")
     root = Path.cwd().resolve()
-    resolved = (root / candidate).resolve()
-    if resolved != root and root not in resolved.parents:
+    resolved = resolved_within(root / candidate, root)
+    if resolved is None:
         raise ValueError(
             f"wait_registry: file wait escapes the workspace: {text!r}")
     return resolved

@@ -920,17 +920,11 @@ def drop_worktree(repo, dest) -> None:
     """Remove a worktree ``worktree_of_ref``/``worktree_of_tree`` made.
 
     Never raises: a cleanup that failed would turn a finished measurement into
-    an exception at the end of it. ``git worktree prune`` afterwards drops the
-    registration of any worktree whose directory is already gone, which is what
-    a run ended halfway leaves behind.
+    an exception at the end of it. This one entry only, never a repository-wide
+    prune: see :func:`delfin.agent.worktree.drop_entry`.
     """
-    from delfin.agent import safe_git
-    for args in (["worktree", "remove", "--force", str(dest)],
-                 ["worktree", "prune"]):
-        try:
-            safe_git.run(args, repo, timeout=120)
-        except (OSError, subprocess.SubprocessError):
-            pass
+    from delfin.agent.worktree import drop_entry
+    drop_entry(repo, dest)
 
 
 # -- the mutation gate -------------------------------------------------------

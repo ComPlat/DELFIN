@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from delfin.common.units import BOHR_TO_ANGSTROM
+from delfin.common.units import BOHR_TO_ANGSTROM, LN10
 
 from . import solvents as _solvents
 
@@ -2307,7 +2307,7 @@ def a_rate_apart(kelvin: Any = 298.15) -> float:
         T = float(kelvin)
     except (TypeError, ValueError):
         T = 298.15
-    return GAS_CONSTANT_KCAL * max(1.0, T) * math.log(10.0)
+    return GAS_CONSTANT_KCAL * max(1.0, T) * LN10
 
 
 def paths_disagree(there: Any, back: Any) -> Optional[Dict[str, Any]]:

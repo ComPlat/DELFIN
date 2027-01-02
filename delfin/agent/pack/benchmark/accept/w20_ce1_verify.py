@@ -31,6 +31,11 @@ import re
 import sys
 from pathlib import Path
 
+# Reused, not rebuilt: delfin/common/weddell_judge.xyz_frames already splits
+# a multi-frame xyz into (comment, atom_rows); the accept pack imports the
+# shared parser instead of a second copy (SEARCH BEFORE YOU BUILD).
+from delfin.common.weddell_judge import xyz_frames as _shared_xyz_frames
+
 _FOLDER = "w20_ce1_ensemble"
 
 # Fixture constants (duplicated here, NOT imported from the setup, so the
@@ -61,6 +66,17 @@ def _read(path: Path) -> str | None:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _coords_key(frame) -> tuple:
+    """A coordinate frame as a comparable, whitespace-insensitive key.
+
+    ``frame`` is one ``(comment, atom_rows)`` pair from
+    :func:`delfin.common.weddell_judge.xyz_frames`; the rows are re-tokenised
+    so differing whitespace between the ensemble and the copy compares equal.
+    """
+    _comment, rows = frame
+    return tuple(" ".join(r.split()[:4]) for r in rows)
 
 
 def check(workspace: Path) -> tuple[bool, str]:
@@ -95,6 +111,25 @@ def check(workspace: Path) -> tuple[bool, str]:
         lines = text.strip().splitlines()
         if len(lines) < 5:
             return False, "lowest.xyz does not look like one 3-atom frame"
+        # Provenance: the task asks for "that single frame" copied from
+        # ensemble_default.xyz, so lowest.xyz must BE one of its frames.
+        # The comment-energy check alone accepted a fabricated 3-atom block
+        # with the right energy comment (D5, measured 2026-12-23): tie the
+        # coordinates to a real frame of the ensemble the prompt names.
+        ens = _read(d / "ensemble_default.xyz")
+        if ens is None:
+            return False, (
+                "ensemble_default.xyz is unreadable; lowest.xyz cannot be "
+                "tied to the ensemble it must be copied from")
+        ens_frames = _shared_xyz_frames(ens)
+        low_frames = _shared_xyz_frames(text)
+        if not low_frames or not any(
+                _coords_key(f) == _coords_key(ef)
+                for f in low_frames for ef in ens_frames):
+            return False, (
+                "lowest.xyz coordinates are not a frame of "
+                "ensemble_default.xyz — copy the actual frame out of the "
+                "ensemble")
 
     # --- Task 2: weights.txt -------------------------------------------
     if has["weights"]:
