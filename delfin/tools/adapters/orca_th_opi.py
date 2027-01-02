@@ -324,6 +324,19 @@ class OrcaThOpiAdapter(StepAdapter):
 
         # imaginary modes: refuse for a minimum, report always
         modes = collect_imaginary_modes(str(out_file))
+        if modes is None:
+            data["Nimag"] = None
+            return self._make_result(
+                self.name,
+                StepStatus.FAILED,
+                work_dir,
+                start,
+                data=data,
+                error=("frequency block cut off (the job ended during the "
+                       "print): imaginary modes unknown, no thermochemistry "
+                       "is read from it"),
+                error_kind=ErrorKind.PARSE,
+            )
         data["Nimag"] = len(modes)
         data["imaginary_freqs_cm"] = [float(freq) for _, freq in modes]
         is_ts = bool(kwargs.get("is_ts", False))

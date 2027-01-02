@@ -20938,19 +20938,15 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
     manta_button.style.button_color = '#1FA9C0'
     manta_button.style.font_weight = 'bold'
 
-    # AUTO: the funnel's measured builder pair (MANTA2 + Molassembler, WEDDELL
-    # picks) -- the Submit tab's default.  BEST: the best MANTA the resolver
+    # AUTO: the funnel's route (constructor_preview.AUTO_BUTTON_TOOLTIP) --
+    # the Submit tab's default.  BEST: the best MANTA the resolver
     # names (cli_manta.best_construction, the same build the MANTA button
     # presses).  Same input (the SMILES in the box), same destination (every
     # frame lands through the same result path as MANTA's manifold).
     auto_button = widgets.Button(
         description='AUTO', button_style='success',
         layout=widgets.Layout(width='150px'),
-        tooltip='AUTO: the job builds the measured builder pair (MANTA2 + '
-                'Molassembler; WEDDELL picks, CONTROL smiles_converter=AUTO). '
-                'The preview here draws the best MANTA of that pair -- the '
-                'full funnel does not run in the dashboard. Press BUILD for '
-                'a best-MANTA manifold preview.',
+        tooltip=_constructor_preview.AUTO_BUTTON_TOOLTIP,
     )
     best_button = widgets.Button(
         description='BEST', button_style='success',
@@ -21921,7 +21917,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
         _start_smiles_conversion(**_manta_button_kwargs())
 
     def handle_auto(button):
-        # AUTO: the measured builder pair, MANTA2 first -- the same ensemble
+        # AUTO: the preview is the best MANTA (the job runs the funnel; for a
+        # metal-free SMILES it builds ETKDG first) -- the same ensemble
         # path the MANTA build runs, without the settings row (AUTO's settings
         # are the resolver's, not the chemist's).
         _start_smiles_conversion(**_manta_button_kwargs())

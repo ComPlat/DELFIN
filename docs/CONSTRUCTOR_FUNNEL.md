@@ -41,8 +41,25 @@ WEDDELL cannot tell two frames apart. With `AUTO_THOROUGH=yes`, rxembed (when
 installed) builds as well for a metal with coordination number 7 or more or a
 hapto ligand. AUTO is not rxembed by default.
 
+A metal-free SMILES takes the organic route (`AUTO_ORGANIC_ROUTE`, on by
+default since 31.12.2026): ETKDG builds first, MANTA2 and Molassembler stay as
+comparison arms, and Molassembler is left out when the SMILES sets R/S or E/Z
+(it enumerates every stereoisomer and does not keep the declared one; left
+out, it is no substitute either). Measured on 200 COD organics against the
+route off: first frame within 0.5 A of the crystal 5.5 -> 13.5 % (21 molecules
+better, 5 worse), within 1.0 A 20.0 -> 27.0 % (29 better, 15 worse,
+borderline), hard picks 4 -> 0 and 5 -> 0 of 200 (too rare to be significant),
+stereo of the pick 100 % in both; build and selection per molecule on one core
+median 27 -> 106 s, p90 73 -> 658 s (4 of 200 ETKDG builds ran into the 1800 s
+limit). `AUTO_ORGANIC_ROUTE=no` in the CONTROL
+gives the route from before, tool for tool. The switch is a CONTROL key: the
+funnel passes the CONTROL's keys to the route, so `AUTO_ORGANIC_ROUTE` in the
+process environment does not switch it in a job -- the freeze leg is the
+CONTROL line. A metal complex builds the same either way.
+
 When a tool fails on a molecule, AUTO substitutes the next installed tool in
-the order Molassembler -> MANTA2 -> rxembed, and when nothing built a frame,
+the order ETKDG -> Molassembler -> MANTA2 -> rxembed, and when nothing built a
+frame,
 NORMAL is the last resort. Every substitution is in the log and in
 `SELECT/selection_report.json`. A constructor named directly
 (`smiles_converter=RXEMBED`, ...) is never substituted.
@@ -58,9 +75,10 @@ Absent, every key below means what the run did before it existed.
 
 | Key | Default | Values | What it does |
 |-----|---------|--------|--------------|
-| `smiles_converter` | -- | the ten constructors, `AUTO`, `BEST` | `AUTO`: MANTA2 + Molassembler, WEDDELL picks. `BEST`: the resolver's constructor. |
+| `smiles_converter` | -- | the ten constructors, `AUTO`, `BEST` | `AUTO`: MANTA2 + Molassembler for a metal complex, ETKDG first for a metal-free SMILES (`AUTO_ORGANIC_ROUTE`); WEDDELL picks. `BEST`: the resolver's constructor. |
 | `PRESET` | (none) | `FAST`, `STANDARD`, `THOROUGH` | Fills every key below that the file leaves unset (absent, empty or a `[placeholder]`). A key the file sets keeps its value. |
 | `AUTO_THOROUGH` | `no` | `yes`, `no` | AUTO only: rxembed builds too for CN >= 7 or hapto. |
+| `AUTO_ORGANIC_ROUTE` | `yes` | `yes`, `no` (empty = `yes`) | AUTO only, metal-free SMILES: ETKDG first, Molassembler left out when the SMILES sets R/S or E/Z. `no` gives the route from before. Read from the CONTROL, not from the process environment. |
 | `SELECTION` | `NONE` (`WEDDELL` under AUTO/BEST) | `NONE`, `WEDDELL` | WEDDELL judges every frame, orders them, drops frames with a hard finding and keeps what `SELECTION_SCOPE` asks for. |
 | `SELECTION_RANKING` | `CRYSTAL` | `CRYSTAL`, `CLEAN` | `CRYSTAL` (R2): frames without a hard finding first, then the crystal frequency of each frame's arrangement under the system's coordination pattern, then clean first, then builder order. The table is the crystal-tables folder's, else the shipped COD table (docs/crystal_tables.md); a pattern without a row keeps the `CLEAN` order, and only without any table does the run use `CLEAN` (the report says so). `CLEAN` (R1): clean frames first, then builder order. |
 | `SELECTION_SCOPE` | `ISOMERS_CONFORMERS` | `ONE`, `BEST_ISOMER`, `ALL_ISOMERS`, `ISOMERS_CONFORMERS`, `ALL` | Which ranked frames go on to the screen. |
