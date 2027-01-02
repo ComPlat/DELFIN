@@ -333,8 +333,12 @@ def test_the_share_waits_its_turn(swarm, monkeypatch):
     did = _tick_repo(swarm)
     assert not any(r.get("started") for r in did["start_share"]), did
     assert wave.load_state("new")["agents"] == {}
-    # The place went where it went before: the drain's head, old/a.
-    assert [(r["run"], r["id"]) for r in did["resumes"] if r.get("resumed")] == [("old", "a")]
+    # The place went where it went before: the drain's head, old/a. Its
+    # stand-in lives 20 ms, so it may end within the same pass and the place
+    # it frees goes to the next resume in the queue (busy/x, queued by its
+    # stage meanwhile): first is old/a either way.
+    resumed = [(r["run"], r["id"]) for r in did["resumes"] if r.get("resumed")]
+    assert resumed[:1] == [("old", "a")] and set(resumed) <= {("old", "a"), ("busy", "x")}, did
 
 
 def test_a_tick_that_may_not_start_tasks_gives_no_share(swarm, monkeypatch):
