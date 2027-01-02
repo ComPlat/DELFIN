@@ -399,8 +399,30 @@ def test_the_uncalled_list_holds_no_symbol_that_is_called_again(uncalled_row):
 
 def test_the_uncalled_count_only_goes_down(uncalled_row):
     """79 on 2027-01-02: 24 functions, 2 classes, 21 methods, 23 modules and
-    9 exports of the terminal client. Paid down, not raised."""
-    assert uncalled_row["ceiling"] <= 79
-    assert uncalled_row["uncalled"] <= uncalled_row["ceiling"], (
-        f"{uncalled_row['uncalled']} symbols nothing calls, against a "
-        f"ceiling of {uncalled_row['ceiling']}")
+    9 exports of the terminal client. The ledger's row count is the ceiling
+    and the count must EQUAL it; this number is how many rows the ledger may
+    hold. Paid down, not raised: lower it with every row that leaves."""
+    assert uncalled_row["ceiling"] <= 79, (
+        f"the uncalled ledger holds {uncalled_row['ceiling']} rows, against 79")
+    assert uncalled_row["uncalled"] == uncalled_row["ceiling"], (
+        f"{uncalled_row['uncalled']} symbols nothing calls, and "
+        f"{uncalled_row['ceiling']} ledger rows: they must be the same")
+
+
+def test_every_uncalled_row_carries_its_reason(tmp_path):
+    """A row without a '#' reason line directly above it is refused by the
+    reader, and so is one reason line over two rows."""
+    from delfin.agent import commit_metrics
+
+    good = tmp_path / "good.txt"
+    good.write_text("# header\n\n# only tests call it\nfunction\ta.py::f\n")
+    assert commit_metrics.read_uncalled_ledger(good) == {"a.py::f": "function"}
+    for text in ("function\ta.py::f\n",
+                 "# header\n\nfunction\ta.py::f\n",
+                 "#\nfunction\ta.py::f\n",
+                 "# why\nfunction\ta.py::f\nfunction\ta.py::g\n",
+                 "# why\nfunction a.py::f\n"):
+        bad = tmp_path / "bad.txt"
+        bad.write_text(text)
+        with pytest.raises(ValueError):
+            commit_metrics.read_uncalled_ledger(bad)

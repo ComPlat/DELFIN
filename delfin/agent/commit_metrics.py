@@ -361,11 +361,12 @@ def reachability(tree_root: Path, *, detail: Optional[dict] = None
 # word patterns and the ledger of ``reachability`` are reused, and a name
 # that ledger already holds is not reported twice.
 
-#: The names this census has accepted, by kind and ``file::name``. Same
-#: semantics as the unmounted ledger: it only shrinks.
+#: The names this census has accepted, by kind and ``file::name``, each
+#: with its reason. Same semantics as the unmounted ledger: it only shrinks.
+#: Its row count IS the ceiling -- the count of uncalled symbols must equal
+#: it (nothing new, nothing stale) -- and the ratchet test pins how many
+#: rows it may hold.
 _UNCALLED_LEDGER = "tests/fixtures/uncalled_symbols.txt"
-#: The census on 2027-01-02. Paid down, never raised.
-_UNCALLED_CEILING = 79
 #: Directories whose modules are loaded by walking the directory, so no
 #: text names them: ``tools/_registry.py`` globs the adapters.
 _DISCOVERED_DIRS = ("delfin/tools/adapters",)
@@ -385,9 +386,12 @@ _LOADED_STEMS = frozenset({"__init__", "__main__", "conftest"})
 
 
 def _is_test_file(rel: str) -> bool:
-    parts = rel.split("/")
-    return (bool({"tests", "test"} & set(parts[:-1])) or ".test." in parts[-1]
-            or parts[-1].startswith("test_") or parts[-1] == "conftest.py")
+    """``ci_proof_of_effect.is_test_path``: the one predicate, kept in a gate
+    file. Imported here, at the call, because that module's imports are the
+    land gate's and this one is otherwise standard library only."""
+    from .ci_proof_of_effect import is_test_path
+
+    return is_test_path(rel)
 
 
 def _registered(node: ast.AST) -> bool:
@@ -539,13 +543,29 @@ def unreferenced_exports(tree_root: Path) -> dict[str, int]:
 
 
 def read_uncalled_ledger(path: Path) -> dict[str, str]:
-    """``{"file::name": kind}`` from the uncalled ledger (TAB-separated
-    ``kind``, ``file::name``; ``#`` lines are the reasons)."""
+    """``{"file::name": kind}`` from the uncalled ledger.
+
+    Rows are TAB-separated ``kind``, ``file::name``. Every row needs its
+    reason: the line directly above it must be a ``#`` comment with text
+    (one reason may not cover two rows). A row without one, a malformed row
+    and a repeated key raise ``ValueError`` -- an exception without a reason
+    is not an accepted one.
+    """
     rows: dict[str, str] = {}
-    for line in Path(path).read_text().splitlines():
-        parts = line.strip().split("\t")
-        if len(parts) >= 2 and not line.startswith("#"):
+    previous = ""
+    for number, raw in enumerate(Path(path).read_text().splitlines(), 1):
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            parts = line.split("\t")
+            if len(parts) != 2 or "::" not in parts[1]:
+                raise ValueError(f"{path}:{number}: a row is 'kind<TAB>file::name'")
+            if not previous.startswith("#") or not previous.lstrip("# ").strip():
+                raise ValueError(f"{path}:{number}: {parts[1]} has no '#' reason "
+                                 "line directly above it")
+            if parts[1] in rows:
+                raise ValueError(f"{path}:{number}: {parts[1]} is listed twice")
             rows[parts[1]] = parts[0]
+        previous = line
     return rows
 
 
@@ -567,7 +587,7 @@ def uncalled(tree_root: Path) -> dict[str, Any]:
                   + f"; exports under {_TS_ROOT}")
     if len(symbols) < _MIN_DEFINITIONS:
         return {"population": population, "symbols_defined": len(symbols),
-                "uncalled": None, "uncalled_names": {}, "ceiling": _UNCALLED_CEILING,
+                "uncalled": None, "uncalled_names": {}, "ceiling": None,
                 "within_ceiling": None, "newly_uncalled": [], "stale_in_ledger": [],
                 "error": (f"the scan found {len(symbols)} definitions under "
                           f"{tree_root} (< {_MIN_DEFINITIONS}), so this root "
@@ -580,11 +600,19 @@ def uncalled(tree_root: Path) -> dict[str, Any]:
                                         and symbols[key][1] in unmounted)}
     names.update({key: "export" for key in unreferenced_exports(tree_root)})
     ledger_path = tree_root / _UNCALLED_LEDGER
-    ledger = read_uncalled_ledger(ledger_path) if ledger_path.is_file() else {}
+    try:
+        ledger = read_uncalled_ledger(ledger_path) if ledger_path.is_file() else {}
+    except ValueError as exc:
+        return {"population": population, "symbols_defined": len(symbols),
+                "uncalled": None, "uncalled_names": {}, "ceiling": None,
+                "within_ceiling": None, "newly_uncalled": [], "stale_in_ledger": [],
+                "error": f"the uncalled ledger is not readable: {exc}"}
     return {"population": population, "symbols_defined": len(symbols),
             "uncalled": len(names), "uncalled_names": names,
-            "ceiling": _UNCALLED_CEILING,
-            "within_ceiling": len(names) <= _UNCALLED_CEILING,
+            # The ledger's row count is the ceiling, and the count must EQUAL
+            # it: one more is a new dead symbol, one fewer a row to remove.
+            "ceiling": len(ledger),
+            "within_ceiling": set(names) == set(ledger),
             "newly_uncalled": sorted(k for k in names if k not in ledger),
             "stale_in_ledger": sorted(k for k in ledger if k not in names)}
 

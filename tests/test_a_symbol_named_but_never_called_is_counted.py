@@ -242,15 +242,40 @@ def test_the_check_fails_a_planted_unwired_function_and_passes_it_wired(tmp_path
 def test_a_listed_symbol_passes_and_a_stale_row_fails(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
-    row = "function\tdelfin/agent/feature.py::render_preview\n"
+    row = ("# reached through a name built at run time\n"
+           "function\tdelfin/agent/feature.py::render_preview\n")
     listed = _population(tmp_path / "a", PLANTED)
     (listed / "tests/fixtures/uncalled_symbols.txt").write_text(row)
-    # the fixture's ceiling is the product's; one listed symbol is within it
     assert _script(listed).returncode == 0
     stale = _population(tmp_path / "b", PLANTED, wired=True)
     (stale / "tests/fixtures/uncalled_symbols.txt").write_text(row)
     out = _script(stale)
     assert out.returncode == 1 and "called again or gone" in out.stdout
+
+
+def test_a_row_without_its_reason_is_refused_not_accepted(tmp_path):
+    tree = _population(tmp_path, PLANTED)
+    (tree / "tests/fixtures/uncalled_symbols.txt").write_text(
+        "function\tdelfin/agent/feature.py::render_preview\n")
+    out = _script(tree)
+    assert out.returncode == 2 and "no '#' reason line" in out.stdout
+
+
+def test_a_test_named_module_outside_a_test_directory_is_product_code(tmp_path):
+    """``delfin/agent/test_runner.py`` is a product module: the census asks
+    it, and a caller in it counts."""
+    tree = _tree(tmp_path, {
+        "delfin/agent/test_runner.py":
+            "from delfin.agent import feature\n\n"
+            "def run_all():\n    return feature.used_by_the_runner()\n\n"
+            "def orphan_in_the_runner():\n    return 0\n",
+        "delfin/agent/feature.py": "def used_by_the_runner():\n    return 1\n",
+        "delfin/agent/cli.py":
+            "from delfin.agent import test_runner\ntest_runner.run_all()\n",
+    })
+    dead = _uncalled(tree)
+    assert "delfin/agent/test_runner.py::orphan_in_the_runner" in dead
+    assert "delfin/agent/feature.py::used_by_the_runner" not in dead
 
 
 def test_a_tree_that_is_no_population_is_refused_not_passed(tmp_path):

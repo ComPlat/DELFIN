@@ -6,8 +6,8 @@ a ``## Proof of effect`` section of its description (``scratch/PR.md`` for a
 swarm lander) -- and checks what can be checked without running anything:
 
     ## Proof of effect
-    - Entry path: `delfin-dev dead-symbols` (delfin/dev_cli.py)
-    - Real run: `python -m delfin.dev_cli dead-symbols delfin`
+    - Entry path: `delfin-agent metrics report` (delfin/agent/cli_metrics.py)
+    - Real run: `python -m delfin.agent.cli metrics report --root .`
     - Evidence: tests/test_x.py::test_y red on the base, green here; 12 s -> 3 s
     - Artifact: scratch/realrun/summary.md
 
@@ -23,8 +23,12 @@ swarm lander) -- and checks what can be checked without running anything:
 A pull request that changes only documentation and tests (fixtures
 included) is exempt by its file list (:func:`is_exempt_path`); so is an
 empty range. A merge-train batch (``Batch: #a #b``) is not asked for a
-section of its own: each member was checked on its own pull request and by
-the train's local gate before the batch was built.
+section of its own. KNOWN GAP: what stands behind that is only each
+member's own CI run, on the description it had then -- the train does not
+call this check before it builds a batch, and it copies no member section
+into the batch description. Until it does, a description edited after its
+CI run, or a member numbered below :data:`ENFORCED_FROM_PR`, reaches main
+unchecked by this rule.
 
 No model call, no test run: one git diff and a few ``git show``. The
 section reader is ``ci_prior_art.heading_sections`` (the ``## Prior art``
@@ -37,7 +41,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from . import commit_metrics, safe_git
+from . import safe_git
 from .ci_prior_art import CheckError, batch_members, heading_sections
 from .swarm import landcheck
 
@@ -63,13 +67,27 @@ _DOC_SUFFIXES = (".md", ".rst")
 _STEM_MIN = 4
 
 
+def is_test_path(path: str) -> bool:
+    """True for a test file: anything under a ``tests``/``test`` directory,
+    a ``conftest.py``, a ``*.test.ts(x)``. A ``test_*.py`` outside such a
+    directory is product code (``delfin/agent/test_runner.py``).
+
+    The one predicate for "is this a test": the exemption below and the
+    uncalled census (``commit_metrics``) both decide by it, and it lives
+    here because this module is a gate file a member branch cannot change.
+    """
+    parts = path.split("/")
+    return (bool({"tests", "test"} & set(parts[:-1])) or parts[-1] == "conftest.py"
+            or parts[-1].endswith((".test.ts", ".test.tsx")))
+
+
 def is_exempt_path(path: str) -> bool:
-    """True for a file whose change needs no proof of effect: documentation
-    (``docs/``, ``*.md``, ``*.rst``) and tests with their fixtures (a
-    ``tests``/``test`` directory, ``test_*.py``, ``conftest.py``,
-    ``*.test.ts``)."""
-    return (path.endswith(_DOC_SUFFIXES) or path.startswith("docs/")
-            or commit_metrics._is_test_file(path))
+    """True for a file whose change needs no proof of effect: a test or a
+    fixture (:func:`is_test_path`) and documentation -- ``docs/``, and
+    ``*.md``/``*.rst`` outside ``delfin/``. Markdown under ``delfin/`` is a
+    skill or a prompt: product behaviour, not documentation."""
+    return (is_test_path(path) or path.startswith("docs/")
+            or (path.endswith(_DOC_SUFFIXES) and not path.startswith("delfin/")))
 
 
 def section_text(body: str) -> str | None:
@@ -107,7 +125,7 @@ def named_tests(section: str) -> list[tuple[str, list[str]]]:
     out: list[tuple[str, list[str]]] = []
     for m in _TEST_ID.finditer(section):
         path = m.group(1)
-        if not commit_metrics._is_test_file(path):
+        if not (is_test_path(path) or path.rsplit("/", 1)[-1].startswith("test_")):
             continue
         names = [n.split("[", 1)[0] for n in m.group(2).split("::") if n]
         if (path, names) not in out:
@@ -153,7 +171,8 @@ def findings(root: Path, base: str, head: str, body: str) -> tuple[list[str], li
                "was red and is green, or an attack that was blocked), "
                "'Artifact:' (where the log or output lies)")
     if section is None:
-        return [f"the description has no {example}"], []
+        return [f"the description has no {example}. Edit the description "
+                "and push again: the check reads it when CI runs"], []
     have = fields(section)
     failures = [f"the Proof of effect section has no '{key.capitalize()}:' line "
                 "with content" for key, _ in FIELDS if key not in have]
@@ -207,8 +226,8 @@ def check(root: Path, rev_range: str, pr_body: str, pr_title: str = "",
     if members:
         return 0, ["proof-of-effect check: batch of "
                    + " ".join(f"#{n}" for n in members)
-                   + "; each member carries its own section and was checked "
-                   "on its own pull request"]
+                   + "; a batch is not asked for a section: its members' "
+                   "own CI runs checked theirs, the train does not yet"]
     try:
         failures, lines = findings(root, base, head, pr_body)
     except CheckError as exc:
@@ -240,5 +259,5 @@ def run(root: Path, rev_range: str, pr_body: str,
 
 
 __all__ = ["ENFORCED_FROM_PR", "FIELDS", "check", "fields",
-           "findings", "is_exempt_path", "named_tests", "refusal", "run",
+           "findings", "is_exempt_path", "is_test_path", "named_tests", "refusal", "run",
            "section_text"]

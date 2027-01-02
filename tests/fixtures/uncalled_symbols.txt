@@ -16,87 +16,172 @@
 # A symbol not in here fails the check: wire it into the entry path that is
 # to use it and show the run, or delete it. A symbol reached in a way the
 # scan cannot read (a name built at run time, a file run by path) gets a row
-# with a '#' line above it saying how it is reached -- a deliberate act, in
-# the pull request that adds the symbol. A row whose symbol is called again
-# or gone must be removed: the list only shrinks.
+# saying how it is reached -- a deliberate act, in the pull request that adds
+# the symbol, together with the number in commit_metrics._UNCALLED_CEILING. A
+# row whose symbol is called again or gone must be removed, and the number
+# lowered: the count must equal it.
 #
-# Measured 2027-01-02 on main: every row below was already uncalled then.
+# EVERY row has its reason in the '#' line directly above it; the reader
+# refuses a row without one. The reasons below were measured 2027-01-02 on
+# main, when every one of these was already uncalled: where the name stands
+# (nowhere, its own file, other files' docstrings and comments) and whether a
+# test names it.
+
+# no call and no mention outside its own definition; no test names it
 class	delfin/agent/service/bridge.py::PeerRefused
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 class	delfin/agent/swarm/lead.py::LeadEventFeed
+# exported, and no other file of tui/src uses it; a test names it
 export	tui/src/composer/complete.ts::commonPrefix
+# exported, and no other file of tui/src uses it; a test names it
 export	tui/src/protocol/generated.ts::DURABLE_EVENTS
+# exported, and no other file of tui/src uses it; a test names it
 export	tui/src/scrollback/rows.tsx::shownText
+# exported, and no other file of tui/src uses it; no test names it
 export	tui/src/scrollback/tools.ts::filetypeOf
+# exported, and no other file of tui/src uses it; a test names it
 export	tui/src/scrollback/writers.ts::diffBlock
+# exported, and no other file of tui/src uses it; a test names it
 export	tui/src/scrollback/writers.ts::isDrawableDiff
+# exported, and no other file of tui/src uses it; no test names it
 export	tui/src/swarm/watch.ts::ageText
+# exported, and no other file of tui/src uses it; no test names it
 export	tui/src/theme/logo.ts::logoCells
+# exported, and no other file of tui/src uses it; no test names it
 export	tui/src/theme/theme.ts::diffColors
+# no call; named only in docstrings and comments of delfin/; a test names it
 function	delfin/agent/attribution.py::set_attribution
+# no call; named only in its own file's docstrings, comments or its own body; no test names it
 function	delfin/agent/bench_history.py::unreadable_count
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/bench_holdout.py::real_seed
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/cli_resume.py::resume_target
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/commit_policy.py::has_agent_trailer
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/edit_engine.py::apply_multi_edit
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/egress_proxy.py::sent_by_host
+# no call; named only in docstrings and comments of delfin/; a test names it
 function	delfin/agent/memory_store.py::delete_memory
+# no call; named only in docstrings and comments of delfin/; a test names it
 function	delfin/agent/memory_store.py::format_memory_context
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/model_setup.py::connected_providers
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/refusal_memory.py::same_change
+# no call; named only in docstrings and comments of delfin/; a test names it
 function	delfin/agent/session_store.py::cleanup_old_sessions
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/show_molecule_guard.py::raw_viewer_hint
+# no call; named only in docstrings and comments of delfin/; a test names it
 function	delfin/agent/skill_pointers.py::unfindable
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/skill_registry.py::install_skill_text
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/state_commands.py::apply_incoming
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/state_commands.py::clear_wait
+# no call; named only in docstrings and comments of delfin/; a test names it
 function	delfin/agent/swarm/lead.py::request_swarm_start
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/swarm/review_record.py::record_review_verdict
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/agent/swarm/wtlock.py::_registration_exists
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/tools/adapters/orca_dlpno_opi.py::suggested_default
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/tools/adapters/orca_solv_free_opi.py::e0_ox
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 function	delfin/tools/adapters/orca_solv_free_opi.py::e0_red
+# no call; named only in its own file's docstrings, comments or its own body; no test names it
 function	delfin/tools/geometry_edit.py::measured_length
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 method	delfin/agent/action_grounding.py::FailureBudget.failure_signature
+# no call; nothing in delfin/ names the method; no test names it
 method	delfin/agent/campaign_failures.py::FailureLedger.consumed_seconds
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/chemdarwin/arms.py::QDArchive.best_fitness
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/context_tracker.py::ContextUsageTracker.get_hit_rates
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/critic_bench/scoring.py::Score.class_recall
+# no call; nothing in delfin/ names the method; no test names it
 method	delfin/agent/dup_census.py::Census.cluster_keys
+# no call; nothing in delfin/ names the method; no test names it
 method	delfin/agent/dup_census.py::Census.fork_counts
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/durable.py::RecoveryPlan.decision_for_open_step
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 method	delfin/agent/durable.py::RecoveryPlan.would_block_rerun
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 method	delfin/agent/experiment.py::InstrumentStamp.stamp_id
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/gate_coverage.py::CoverageReport.stale_exemptions
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/kit_confirm.py::KitConfirmBroker.resolve_all
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/mcp_client.py::MCPRegistry.discover_everything
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/mcp_client.py::MCPRegistry.discovery_notice
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/prompt_loader.py::PromptLoader.stable_prefix
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/scheduler.py::Scheduler.set_fire_callback
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/skills.py::Skill.to_summary
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/agent/task_state.py::TaskState.set_waiting_for
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 method	delfin/agent/user_model.py::UserModel.bounded_load
+# no call; nothing in delfin/ names the method; a test names it
 method	delfin/tools/_application.py::Application.required_inputs
+# no call; named only in its own file's docstrings, comments or its own body; a test names it
 method	delfin/tools/pipeline.py::PipelineResult.collect_all
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/autonomy_metric.py::<module>
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/bench_office_rate.py::<module>
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/bench_report.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/cited_retrieval.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/harness_loop.py::<module>
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/longhorizon/handoff_replay.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/orca_keyword_extractor.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/pack/benchmark/accept/_selftest_fail.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/pack/benchmark/accept/_selftest_ok.py::<module>
+# nothing in delfin/ imports or names it; no test names it
 module	delfin/agent/pack/benchmark/accept/chem_minimum_au_cyanide.py::<module>
+# nothing in delfin/ imports or names it; no test names it
 module	delfin/agent/pack/benchmark/accept/chem_minimum_cr_carbonyl.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/pack/benchmark/accept/o1_office_reference.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/prompt_surface.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/report_flakes.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/report_junk.py::<module>
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/report_tools.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/report_traceio.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/scope_route.py::<module>
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/state_commands.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/agent/swarm/review_record.py::<module>
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/unattended_policy.py::<module>
+# nothing imports it; other files name it only in docstrings and comments; a test names it
 module	delfin/agent/workspace_selfservice.py::<module>
+# nothing in delfin/ imports or names it; a test names it
 module	delfin/tools/manta_checks.py::<module>

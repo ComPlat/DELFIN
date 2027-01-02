@@ -170,6 +170,21 @@ def test_documentation_and_test_only_changes_are_exempt(repo, files):
     assert failures == [] and info and info[0].startswith("exempt")
 
 
+@pytest.mark.parametrize("files", [
+    {"delfin/agent/test_runner.py": "def run_all():\n    return 1\n"},
+    {"delfin/agent/pack/skills/pr.md": "Run the helper, then open the PR.\n"},
+    {"delfin/agent/prompts/system.rst": "You are careful.\n"},
+])
+def test_product_code_that_looks_like_a_test_or_a_document_is_charged(repo, files):
+    """A ``test_*.py`` outside a test directory is a product module, and
+    Markdown under ``delfin/`` is a skill or a prompt."""
+    root, _base, head = repo
+    new = _commit(root, files, "product")
+    failures, _info = poe.findings(root, head, new, "no section at all")
+    assert failures and "has no '## Proof of effect'" in failures[0]
+    assert "push again" in failures[0]
+
+
 def test_one_product_file_among_the_documents_is_charged(repo):
     root, _base, head = repo
     new = _commit(root, {"docs/manual.md": "text\n",

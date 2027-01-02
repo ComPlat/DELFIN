@@ -591,8 +591,8 @@ def uncalled_report(root: "Path | str") -> "tuple[int, list[str]]":
     terminal client); this is its one text, read by ``delfin-agent metrics
     report`` and by the pull-request check ``.github/ci/effect_check.py``.
     Returns ``(code, lines)``: 0 clean, 1 a symbol its ledger does not hold,
-    a stale ledger row or a count above the ceiling, 2 a root that was not
-    measured.
+    or a stale ledger row (the count must equal the ledger's rows), 2 a root
+    that was not measured or a ledger row without its reason.
     """
     from . import commit_metrics
 
@@ -615,9 +615,7 @@ def uncalled_report(root: "Path | str") -> "tuple[int, list[str]]":
         lines.append(f"FAIL: {ledger} still lists {key}, which is called "
                      "again or gone: remove the row")
     lines.append(f"dead-code backlog (named, never called): {row['uncalled']} "
-                 f"of {row['symbols_defined']} symbols, ceiling {row['ceiling']}")
-    if not row["within_ceiling"]:
-        lines.append(f"FAIL: the backlog is above its ceiling of {row['ceiling']}")
+                 f"of {row['symbols_defined']} symbols, {row['ceiling']} ledger rows")
     failed = len(lines) > 1
     lines.append("dead-code check: " + (
         "findings" if failed else "no new symbol without a caller"))
