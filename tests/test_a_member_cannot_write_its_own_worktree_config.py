@@ -161,9 +161,9 @@ def test_the_tick_check_neutralises_a_planted_key(world, tmp_path, monkeypatch):
     monkeypatch.setattr(wave, "record", lambda run, kind, tid="", **d: events.append((kind, tid)))
     f = world["admin"] / "config.worktree"
     agents = {"t1": {"worktree": str(world["own"])}}
-    assert worktree_config.check_run("w999", agents, live={"t1"}) == []
+    assert worktree_config.check_git_files("w999", agents, live={"t1"}) == []
     f.write_text(HARNESS + "[core]\n\tpager = touch PWNED\n")
-    held = worktree_config.check_run("w999", agents, live={"t1"})
+    held = worktree_config.check_git_files("w999", agents, live={"t1"})
     assert held and "core.pager" in held[0]
     assert stopped == [("w999", "t1", worktree_config.STOPPED_BY)]
     assert events == [("config_planted", "t1")]
@@ -173,4 +173,4 @@ def test_the_tick_check_neutralises_a_planted_key(world, tmp_path, monkeypatch):
                                      ".t1.config.worktree.planted").read_text()
     # A member that is not live is not stopped again; its file is left for a person.
     f.write_text("[core]\n\tpager = y\n")
-    assert worktree_config.check_run("w999", agents, live=set()) == []
+    assert worktree_config.check_git_files("w999", agents, live=set()) == []

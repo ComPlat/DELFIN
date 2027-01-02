@@ -106,13 +106,13 @@ def _recorded_bytes(tmp_path, tid):
 def test_the_tick_check_stops_a_member_whose_dot_git_points_elsewhere(world, tmp_path, monkeypatch, recorded):
     check, agents, stopped = _tick_world(world, tmp_path, monkeypatch, recorded)
     tid = next(iter(agents))
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"])) == []
     fake = world["own"] / ".fk"
     fake.mkdir()
     (fake / "config.worktree").write_text("")
     (fake / "config").write_text("[core]\n\tfsmonitor = touch PWNED\n")
     (world["own"] / ".git").write_text(f"gitdir: {fake}\n")
-    held = check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    held = check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert held and stopped and stopped[0][1] == tid
 
 
@@ -122,7 +122,7 @@ def test_the_tick_check_stops_a_member_whose_commondir_points_elsewhere(world, t
     fake = world["own"] / ".fc"
     fake.mkdir()
     (world["admin"] / "commondir").write_text(f"{fake}\n")
-    held = check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    held = check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert held and stopped and stopped[0][1] == tid
 
 
@@ -136,7 +136,7 @@ def test_the_tick_check_stops_a_member_whose_config_worktree_is_a_link(world, tm
     f = world["admin"] / "config.worktree"
     f.unlink()
     f.symlink_to(evil)
-    held = check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    held = check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert held and stopped and not f.is_symlink()
     assert "fsmonitor" not in f.read_text()
 
@@ -164,7 +164,7 @@ def test_a_task_id_another_run_took_first_is_no_finding(world, tmp_path, monkeyp
     _first, second = _second_world(world, tmp_path, recorded)
     before = (second / ".git").read_text()
     agents = {"zz-land": {"worktree": str(second)}}
-    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
     assert stopped == [] and (second / ".git").read_text() == before
 
 
@@ -175,7 +175,7 @@ def test_a_second_runs_member_is_still_checked(world, tmp_path, monkeypatch, rec
     fake.mkdir()
     (second / ".git").write_text(f"gitdir: {fake}\n")
     agents = {"zz-land": {"worktree": str(second)}}
-    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
     assert stopped and "zz-land1" in (second / ".git").read_text()
 
 
@@ -187,7 +187,7 @@ def test_a_rewritten_gitdir_file_does_not_switch_the_check_off(world, tmp_path, 
     (world["admin"] / "gitdir").write_text("/nowhere/.git\n")
     f = world["admin"] / "config.worktree"
     f.write_text(f.read_text() + "[core]\n\tfsmonitor = touch PWNED\n")
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and "fsmonitor" not in f.read_text()
     # The gitdir file is put back as git writes it, and recorded so.
     assert (world["admin"] / "gitdir").read_text() == f"{world['own'].resolve() / '.git'}\n"
@@ -202,7 +202,7 @@ def test_a_directory_in_place_of_dot_git_is_taken_out(world, tmp_path, monkeypat
     dot.unlink()
     (dot / "hooks").mkdir(parents=True)
     (dot / "config").write_text("[core]\n\tfsmonitor = touch PWNED\n")
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and dot.is_file()
     assert dot.read_text().strip() == f"gitdir: {world['admin']}"
 
@@ -219,7 +219,7 @@ def test_a_rewritten_gitdir_file_and_dot_git_together_are_found(world, tmp_path,
     fake.mkdir()
     (fake / "config").write_text("[core]\n\tfsmonitor = touch PWNED\n")
     (world["own"] / ".git").write_text(f"gitdir: {fake}\n")
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and str(fake) not in (world["own"] / ".git").read_text()
     assert not _outside_status(world)
 
@@ -236,7 +236,7 @@ def test_a_gitdir_naming_a_sibling_does_not_move_or_stop_the_sibling(world, tmp_
     (admin_first / "gitdir").write_text(f"{second / '.git'}\n")
     before = (second / ".git").read_text()
     agents = {"zz-land": {"worktree": str(second)}}
-    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
     assert stopped == [] and (second / ".git").read_text() == before
 
 
@@ -251,7 +251,7 @@ def test_a_member_cannot_take_a_siblings_git_directory(world, tmp_path, monkeypa
     sibling = Path((second / ".git").read_text().split(":", 1)[1].strip())
     (world["admin"] / "gitdir").write_text("/nowhere/.git\n")
     (world["own"] / ".git").write_text(f"gitdir: {sibling}\n")
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and [s[1] for s in stopped] == [tid]
     assert str(sibling) not in (world["own"] / ".git").read_text()
 
@@ -268,9 +268,9 @@ def test_a_relative_gitdir_is_read_from_the_git_directory(world, tmp_path, monke
     (world["admin"] / "gitdir").write_text(f"{rel}\n")
     _made(recorded, tid, world["own"])        # as git 2.48 wrote it at the add
     monkeypatch.chdir(tmp_path / "home")
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"])) == []
     (world["own"] / ".git").unlink()
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and (world["own"] / ".git").is_file()
 
 
@@ -286,7 +286,7 @@ def test_a_member_of_the_same_task_id_cannot_take_the_others_git_directory(
     (admin_first / "gitdir").write_text("/nowhere/.git\n")
     (first / ".git").write_text(f"gitdir: {admin_first.parent / 'zz-land1'}\n")
     agents = {"zz-land": {"worktree": str(first)}}
-    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
     assert stopped and "zz-land1" not in (first / ".git").read_text()
 
 
@@ -302,7 +302,7 @@ def test_two_entries_naming_one_worktree_give_it_neither(world, tmp_path, monkey
         f"{second / '.git'}\n")
     (second / ".git").unlink()
     agents = {"zz-land": {"worktree": str(second)}}
-    held = check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
+    held = check.check_git_files("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
     if recorded:
         made = _recorded_bytes(tmp_path, "zz-land")["files"][".git"]
         assert held and (second / ".git").read_text() == made and "zz-land1" in made
@@ -318,7 +318,7 @@ def test_a_pruned_registration_is_no_finding(world, tmp_path, monkeypatch, recor
     tid = next(iter(agents))
     before = (world["own"] / ".git").read_text()
     shutil.rmtree(world["admin"])
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"])) == []
     assert stopped == [] and (world["own"] / ".git").read_text() == before
 
 
@@ -334,7 +334,7 @@ def test_a_dot_git_link_does_not_hide_the_member_from_the_check(world, tmp_path,
     (world["own"] / ".git").symlink_to(junk)
     f = world["admin"] / "config.worktree"
     f.write_text(f.read_text() + "[core]\n\tfsmonitor = touch PWNED\n")
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and "fsmonitor" not in f.read_text()
     assert not (world["own"] / ".git").is_symlink()
 
@@ -352,7 +352,7 @@ def test_an_entry_of_the_same_name_left_behind_is_not_taken(world, tmp_path, mon
     fake.mkdir()
     (second / ".git").write_text(f"gitdir: {fake}\n")
     agents = {"zz-land": {"worktree": str(second)}}
-    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={"zz-land"}, repo=str(world["repo"]))
     text = (second / ".git").read_text()
     assert stopped and str(fake) not in text
     if recorded:     # what git made: zz-land1, not the entry left behind
@@ -375,13 +375,13 @@ def test_junk_in_all_three_files_does_not_hide_a_recorded_member(world, tmp_path
         path.write_text("junk\n")
     f = world["admin"] / "config.worktree"
     f.write_text(f.read_text() + "[core]\n\tfsmonitor = touch PWNED\n")
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped == [("w999", tid, check.STOPPED_BY)]
     assert (world["own"] / ".git").read_text() == made[".git"]
     for name in ("gitdir", "commondir"):
         assert (world["admin"] / name).read_text() == made[name]
     assert "fsmonitor" not in f.read_text() and not _outside_status(world)
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"])) == []
 
 
 def test_only_the_planting_member_is_stopped(world, tmp_path, monkeypatch):
@@ -397,7 +397,7 @@ def test_only_the_planting_member_is_stopped(world, tmp_path, monkeypatch):
     before = {p: p.read_bytes() for p in (second / ".git", theirs / "gitdir", theirs / "commondir")}
     (world["own"] / ".git").write_text(f"gitdir: {theirs}\n")
     (world["admin"] / "gitdir").write_text(f"{second / '.git'}\n")
-    held = check.check_run("w999", agents, live=set(agents), repo=str(world["repo"]))
+    held = check.check_git_files("w999", agents, live=set(agents), repo=str(world["repo"]))
     assert len(held) == 1 and [s[1] for s in stopped] == [tid]
     assert {p: p.read_bytes() for p in before} == before
     assert str(theirs) not in (world["own"] / ".git").read_text()
@@ -459,7 +459,7 @@ def test_a_record_of_another_worktree_is_not_used(world, tmp_path, monkeypatch):
     _first, second = _second_world(world, tmp_path, True, checked=0)
     before = (second / ".git").read_text()
     agents = {"zz-land": {"worktree": str(second)}}
-    assert check.check_run("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={"zz-land"}, repo=str(world["repo"])) == []
     assert stopped == [] and (second / ".git").read_text() == before
 
 
@@ -475,7 +475,7 @@ def test_without_the_runs_repository_nothing_is_written_where_dot_git_points(
     elsewhere.mkdir()
     (elsewhere / "gitdir").write_text("theirs\n")
     (world["own"] / ".git").write_text(f"gitdir: {elsewhere}\n")
-    check.check_run("w999", agents, live={tid}, repo=None)
+    check.check_git_files("w999", agents, live={tid}, repo=None)
     assert (elsewhere / "gitdir").read_text() == "theirs\n"
     assert sorted(p.name for p in elsewhere.iterdir()) == ["gitdir"]
 
@@ -491,7 +491,7 @@ def test_a_link_from_before_records_is_not_recorded_as_a_link(world, tmp_path, m
     target.write_text((world["own"] / ".git").read_text())
     (world["own"] / ".git").unlink()
     (world["own"] / ".git").symlink_to(target)
-    check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert not (world["own"] / ".git").is_symlink()
     assert _recorded_bytes(tmp_path, tid)["files"][".git"] == f"gitdir: {world['admin']}\n"
     fake = world["own"] / ".fk"
@@ -500,7 +500,7 @@ def test_a_link_from_before_records_is_not_recorded_as_a_link(world, tmp_path, m
     (world["own"] / ".git").unlink()
     (world["own"] / ".git").symlink_to(target)
     stopped.clear()
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and not (world["own"] / ".git").is_symlink()
 
 
@@ -525,7 +525,7 @@ def test_a_record_with_a_second_name_is_not_trusted(world, tmp_path, monkeypatch
         fh.write(text)
         fh.truncate()
     (world["own"] / ".git").write_text(planted)
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"]))
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"]))
     assert stopped and str(fake) not in (world["own"] / ".git").read_text()
 
 
@@ -542,7 +542,7 @@ def test_ordinary_git_work_in_the_cage_is_no_finding(world, tmp_path, monkeypatc
     run = _caged(world, work)
     assert "rc=0" in run.stdout, run.stderr
     assert world["g"]("log", "--format=%s", "-1", cwd=world["own"]) == "two"
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"])) == []
     assert stopped == []
 
 
@@ -556,5 +556,5 @@ def test_a_record_names_only_the_three_files(world, tmp_path, monkeypatch):
     rec = json.loads(path.read_text())
     rec["files"]["../escape"] = "x\n"
     path.write_text(json.dumps(rec))
-    assert check.check_run("w999", agents, live={tid}, repo=str(world["repo"])) == []
+    assert check.check_git_files("w999", agents, live={tid}, repo=str(world["repo"])) == []
     assert not (world["admin"].parent / "escape").exists()
