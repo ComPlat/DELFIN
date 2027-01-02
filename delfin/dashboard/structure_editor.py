@@ -7446,8 +7446,8 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
             old.cancel()
         serial = int(state.get('drive_settle_serial', 0)) + 1
         state['drive_settle_serial'] = serial
-        timer = threading.Timer(_DRIVE_SETTLE_AFTER,
-                                lambda: _drive_settle(serial))
+        timer = threading.Timer(_DRIVE_SETTLE_AFTER, schedule_ui_update,
+                                (_drive_settle, serial))    # on the page loop
         timer.daemon = True
         state['drive_settle_timer'] = timer
         timer.start()
