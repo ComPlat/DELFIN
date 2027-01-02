@@ -52,7 +52,6 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 from delfin.common.paths import is_within
-
 #: The ONE whole-tree guard derivation, imported rather than copied: the
 #: precheck and the lander answer "which tests scan the tree as a whole" from
 #: the same function. Read as a module, not ``from ... import name``, so a
