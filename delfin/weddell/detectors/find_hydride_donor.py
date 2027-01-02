@@ -196,7 +196,7 @@ def hydride_contacts_from_smiles(smi):
         return []
     terminal = _terminal_hydride_on()
     if terminal:
-        from delfin.common.constructor_inputs import mol_keeping_hydride_charge
+        from delfin.manta._oxidation_state import mol_keeping_hydride_charge
         m = mol_keeping_hydride_charge(smi)
     else:
         m = Chem.MolFromSmiles(smi)

@@ -88,7 +88,7 @@ from rdkit import Chem
 
 from delfin.weddell.detectors import metric_coord_shape as MCS
 from delfin.weddell.detectors import _oxidation_state_eye as OX
-from delfin.common.constructor_inputs import mol_keeping_hydride_charge
+from delfin.manta._oxidation_state import mol_keeping_hydride_charge
 
 
 # --- named thresholds (measured on crystal structures, see the module docstring) ---

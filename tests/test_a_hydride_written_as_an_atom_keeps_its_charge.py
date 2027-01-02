@@ -9,7 +9,7 @@ too high (measured 02.01.2027 on main 93d247963): [FeH(NH3)5]+ written
 OCCUPIER candidates instead of Fe(II) d6 with three; Pt(II) read Pt(III),
 Ru(0) read Ru(I); WEDDELL's d8 polyhedron check lost the centre; the scheme
 check put +2 on a +1 species.  One reader
-(:func:`delfin.common.constructor_inputs.mol_keeping_hydride_charge`) folds
+(:func:`delfin.manta._oxidation_state.mol_keeping_hydride_charge`) folds
 such a hydride into the metal with its charge, as the bracket form [FeH+]
 that every reader already read right.  A hydride counts as H- and raises
 the metal's oxidation state by one (IUPAC 2016 oxidation-state rules,
@@ -26,13 +26,13 @@ pytest.importorskip("rdkit")
 
 from rdkit import Chem  # noqa: E402
 
-import delfin.common.constructor_inputs as CI  # noqa: E402
+import delfin.manta._oxidation_state as OXS  # noqa: E402
 # read through the module, so a test fails on its own assertion, not at collection, on a tree without it
-_READER = getattr(CI, "mol_keeping_hydride_charge", None)
+_READER = getattr(OXS, "mol_keeping_hydride_charge", None)
 
 
 def mol_keeping_hydride_charge(smi):
-    assert _READER is not None, "delfin.common.constructor_inputs.mol_keeping_hydride_charge is missing"
+    assert _READER is not None, "delfin.manta._oxidation_state.mol_keeping_hydride_charge is missing"
     return _READER(smi)
 
 
@@ -265,7 +265,7 @@ def _fold_dropping_the_h(smi):
 @pytest.mark.parametrize("mutant", [_fold_dropping_the_charge, _fold_dropping_the_h])
 def test_a_broken_fold_turns_the_checks_red(mutant, monkeypatch, _no_crystal_data):
     from delfin.weddell.detectors import dcount_polyhedron as DCP
-    monkeypatch.setattr(CI, "mol_keeping_hydride_charge", mutant)
+    monkeypatch.setattr(OXS, "mol_keeping_hydride_charge", mutant)
     monkeypatch.setattr(DCP, "mol_keeping_hydride_charge", mutant)
     with pytest.raises(AssertionError):
         test_the_dcount_parent_reads_the_hydride_as_h_minus(FE_DATIVE, 1, 2, 6)

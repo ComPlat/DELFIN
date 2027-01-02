@@ -132,7 +132,7 @@ def _parent_mol(smiles: str):
     read the metal one oxidation state too high.
     """
     from rdkit import Chem, RDLogger
-    from delfin.common.constructor_inputs import mol_keeping_hydride_charge
+    from delfin.manta._oxidation_state import mol_keeping_hydride_charge
     RDLogger.DisableLog("rdApp.*")
     mol = mol_keeping_hydride_charge(smiles)
     if mol is not None:
