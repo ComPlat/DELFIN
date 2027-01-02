@@ -608,6 +608,22 @@ class Coordinator:
             except Exception:
                 pass
 
+    @staticmethod
+    def _grant_for(st: dict, cp: dict, approval):
+        """The grant a writing step (set, measure, transfer) runs with.
+
+        Sequential runs: the checkpoint names the one step that is waiting. A
+        parallel run passes its own grant in explicitly, because there
+        `cp["pending"]` is shared state two workers write to -- and the grant
+        one of them was resumed with must not be replaced by another step's
+        request id.
+        """
+        if approval is None:
+            pend = cp.get("pending") or {}
+            if pend.get("step") == st["id"]:
+                approval = pend.get("approval")
+        return approval
+
     def _step(self, st: dict, actor: dict, cp: dict, approval=None) -> dict:
         op = st.get("op")
         if op == "set":
@@ -615,15 +631,7 @@ class Coordinator:
             if client is None:
                 return {"ok": False, "code": "unknown_device",
                         "reason": f"no edge for device {st.get('device')!r}"}
-            if approval is None:
-                # Sequential runs: the checkpoint names the one step that is
-                # waiting. A parallel run passes its own grant in explicitly,
-                # because here `cp["pending"]` is shared state two workers
-                # write to -- and the grant one of them was resumed with must
-                # not be replaced by another step's request id.
-                pend = cp.get("pending") or {}
-                if pend.get("step") == st["id"]:
-                    approval = pend.get("approval")
+            approval = self._grant_for(st, cp, approval)
             return client.call("set", actor, device=st["device"],
                                channel=st.get("channel"),
                                value=st.get("value"), unit=st.get("unit"),
@@ -702,10 +710,6 @@ class Coordinator:
             if taken:
                 return {"ok": False, "code": "sample", "reason":
                         f"{st['to']}:{st['position']} already holds {taken}"}
-            sample["history"] = sample.get("history", []) + [
-                {"from": sample.get("module"), "position": sample.get(
-                    "position"), "ts": self.clock()}]
-            sample["module"], sample["position"] = st["to"], st["position"]
             # A hand-over is a physical move, not a bookkeeping one. The
             # registry above says where the sample is; the destination's
             # position must then HOLD it, or the next module's measure step
@@ -713,7 +717,11 @@ class Coordinator:
             # carried out correctly. The carrier is the device that declares
             # this position and can hold a container (a rack slot); a module
             # whose positions have no carrier is a registry-only hand-over, and
-            # says so rather than claiming a move it did not make.
+            # says so rather than claiming a move it did not make. The slot
+            # write goes through the same approval path as a `set` step, and
+            # the registry moves only once the slot holds the container: a
+            # write that parks for a person leaves the sample at its source,
+            # so the resume finds it where the step expects it.
             carrier, cdev = self._carrier_for(st["to"], st["position"])
             if carrier is None:
                 moved = {"registry_only": True,
@@ -722,9 +730,11 @@ class Coordinator:
             else:
                 res = carrier.call("set", actor, device=cdev.id,
                                    channel="container",
-                                   value=sample.get("container"))
+                                   value=sample.get("container"),
+                                   approval=self._grant_for(st, cp, approval))
                 if not res.get("ok"):
                     return {"ok": False, "code": res.get("code") or "handover",
+                            "approval_request": res.get("approval_request"),
                             "reason": f"hand-over to {st['to']}:{st['position']}"
                                       f" did not place {sample.get('container')}"
                                       f": {res.get('reason')}"}
@@ -737,6 +747,10 @@ class Coordinator:
                             f"back {held.get('value')!r}, not "
                             f"{sample.get('container')!r}"}
                 moved = {"placed_on": cdev.id}
+            sample["history"] = sample.get("history", []) + [
+                {"from": sample.get("module"), "position": sample.get(
+                    "position"), "ts": self.clock()}]
+            sample["module"], sample["position"] = st["to"], st["position"]
             return {"ok": True, "sample": st["sample"],
                     "at": f"{st['to']}:{st['position']}", **moved}
         if op == "measure":
@@ -777,10 +791,7 @@ class Coordinator:
             # run instead of measuring, and the grant is consumed here exactly
             # where Kernel.set consumes it (safety.py, step 10-11). The grant
             # this step was resumed with, read as the `set` op reads it.
-            if approval is None:
-                pend = cp.get("pending") or {}
-                if pend.get("step") == st["id"]:
-                    approval = pend.get("approval")
+            approval = self._grant_for(st, cp, approval)
             res = client.call("set", actor, device=st["device"],
                               channel="run", value="measure",
                               approval=approval)
@@ -794,9 +805,17 @@ class Coordinator:
             # so a cool-down never waits for a person -- and a grant
             # already consumed by the trigger would be refused here as a
             # replay. The trigger above is the write the approval path
-            # guards; this one only returns the instrument to idle.
-            client.call("set", actor, device=st["device"], channel="run",
-                        value="idle")
+            # guards; this one only returns the instrument to idle. On real
+            # hardware every write needs a grant, so the kernel may refuse
+            # the reset: the measurement stands, and the refusal is written
+            # down as a deviation -- the instrument was left running.
+            reset = client.call("set", actor, device=st["device"],
+                                channel="run", value="idle")
+            if not reset.get("ok"):
+                cp.setdefault("deviations", []).append(
+                    {"step": st["id"], "ts": self.clock(), "reason":
+                     f"{st['device']} was not reset to idle after the "
+                     f"measurement: {reset.get('reason') or reset.get('code')}"})
             m = {"sample": sid, "container": sample.get("container"),
                  "device": st["device"], "quantity": "signal",
                  "value": sig.get("value"), "unit": sig.get("unit"),

@@ -397,3 +397,94 @@ def test_two_parallel_transfers_into_one_module_serialise(lab, tmp_path):
     assert cp["status"] == "completed", cp.get("deviations")
     order = [e["step"] for e in cp["log"] if e["op"] == "transfer"]
     assert order == ["t1", "t2"], order
+
+# ---------------------------------------------------------------------------
+# E: a hand-over onto a carrier that needs a person parks with a grantable
+#    id, and the granted resume places the container
+# ---------------------------------------------------------------------------
+def _hazard_carrier_manifest_text() -> str:
+    """The carrier manifest with the rack's container slot hazardous: the
+    hand-over write then needs a person's grant, like any hazardous write."""
+    import yaml
+    doc = yaml.safe_load(_carrier_manifest_text())
+    for m in doc["modules"]:
+        for d in m["devices"]:
+            if d["id"] == "rack_a1":
+                d["writes"]["container"]["level"] = "hazardous"
+    return yaml.safe_dump(doc, sort_keys=False)
+
+
+WF_MOVE = {"id": "wf-move", "samples": {"S-001": {
+               "container": "vial-7", "module": "synthesis",
+               "position": "S1"}},
+           "steps": [{"id": "mv", "op": "transfer", "sample": "S-001",
+                      "from": "synthesis", "to": "analysis",
+                      "position": "A1"}]}
+
+
+@pytest.mark.parametrize("parallel", [1, 2])
+def test_a_hand_over_that_needs_a_grant_parks_and_the_grant_places_it(
+        lab, tmp_path, parallel):
+    """The run parks at the transfer with the kernel's request id, the
+    registry still has the sample at its source, and the resume with the
+    granted id places the container and completes.
+
+    Red before the fix: the carrier write carried no grant and the refusal
+    dropped the request id, so the run parked on ``approval: None`` (no id a
+    person could grant), and the registry had already moved the sample, so
+    the resume failed at "sample is in analysis, not synthesis"."""
+    from delfin.lab import approvals
+    from delfin.lab.drivers import simulator
+    from delfin.lab.workflow import Coordinator
+    clk = FakeClock(time.time())
+    man = _install(tmp_path, _hazard_carrier_manifest_text())
+    edges, clients = _edges(man, clk)
+    run_id = f"run-move-{parallel}"
+
+    def coord():
+        # The parallel scheduler polls with sleep(0.01) while a worker runs;
+        # on the fake clock every poll would age the request towards its
+        # TTL, so the scheduler sleeps in real time and the clock stands.
+        return Coordinator(man, clients, person="alice", name="c1",
+                           clock=clk, sleep=time.sleep)
+    cp = coord().run(WF_MOVE, run_id, parallel=parallel)
+    assert cp["status"] == "waiting_approval", cp
+    rid = cp["pending"]["approval"]
+    assert rid, cp["pending"]
+    rec = approvals._store.snapshot()["approvals"][rid]
+    assert rec["device"] == "rack_a1" and rec["channel"] == "container", rec
+    assert cp["samples"]["S-001"]["module"] == "synthesis", cp["samples"]
+    approvals.grant(rid, now=clk())
+    cp = coord().run(WF_MOVE, run_id, parallel=parallel)
+    assert cp["status"] == "completed", cp.get("deviations")
+    assert cp["samples"]["S-001"]["module"] == "analysis"
+    assert simulator.raw("rack_a1")["values"]["container"] == "vial-7"
+
+
+def test_a_refused_idle_reset_is_a_deviation_not_a_silent_ok(lab, tmp_path):
+    """The measurement is kept, but a reset to idle the kernel refused is
+    written down as a deviation: the instrument was left running and the
+    record says so. Red before the fix: the reset's answer was dropped and
+    the step returned ok with nothing recorded."""
+    from delfin.lab import approvals
+    from delfin.lab.safety import Kernel
+    clk = FakeClock(time.time())
+    man = _install(tmp_path, _hazard_manifest_text())
+    edges, clients = _edges(man, clk)
+    _place_vial(clients)
+    cp = _coordinator(man, clients, clk).run(WF, "run-reset")
+    approvals.grant(cp["pending"]["approval"], now=clk())
+    real_set = Kernel.set
+
+    def refuse_idle(self, actor, device, channel, value, *a, **kw):
+        if channel == "run" and value == "idle":
+            return {"ok": False, "code": "approval_required",
+                    "reason": "real hardware: a person approves the reset"}
+        return real_set(self, actor, device, channel, value, *a, **kw)
+
+    from unittest import mock
+    with mock.patch.object(Kernel, "set", refuse_idle):
+        cp = _coordinator(man, clients, clk).run(WF, "run-reset")
+    assert cp["measurements"] and cp["measurements"][0]["value"] == 0.42
+    devs = [d for d in cp.get("deviations") or [] if d.get("step") == "uv"]
+    assert devs and "idle" in devs[0]["reason"], cp.get("deviations")
