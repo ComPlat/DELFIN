@@ -4314,17 +4314,21 @@ def _resolve_within_roots(path: str, allowed_roots: list[str]) -> "Path":
     Raises ValueError if it doesn't. Both sides are real-path resolved.
     """
     from pathlib import Path as _P
-    resolved = _P(path).expanduser().resolve()
+    from delfin.common.paths import is_within
+    asked = _P(path).expanduser()
+    try:
+        resolved = asked.resolve()
+    except (OSError, RuntimeError):   # a loop up to 3.12: outside, below
+        resolved = asked
     for root in allowed_roots:
         try:
-            r = _P(root).expanduser().resolve()
+            r = _P(root).expanduser()
         except Exception:
             continue
-        try:
-            resolved.relative_to(r)
+        # Granting (the operation runs): a path that cannot be placed is
+        # outside every root.
+        if is_within(asked, r):
             return resolved
-        except ValueError:
-            continue
     raise ValueError(
         f"path {resolved} is outside allowed roots {allowed_roots}"
     )
