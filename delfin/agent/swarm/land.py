@@ -119,6 +119,7 @@ _GATE_SELF_PATHS = (
     # ``secret_in``/``redact_secret`` from here, so a branch that changed it
     # changed what the search means and was judged by its own version of it.
     "delfin/agent/output_guard.py", "delfin/agent/secret_shapes.py",
+    "delfin/agent/secret_fold.py",
     # The fence every untrusted body reaches the agent in (``untrusted.wrap``):
     # the gate reads branch prose through it.
     "delfin/agent/untrusted.py",
@@ -1540,6 +1541,16 @@ def _shape_kind(text: str) -> str:
     for i, pattern in enumerate(patterns):
         if pattern.search(text):
             return _SHAPE_NAMES[i]
+    # The same shapes with an invisible character, a fullwidth letter or an
+    # encoded ``_``/``-`` inside the key: the fold the redaction uses
+    # (``output_guard._FOLDED_SHAPES``), so the two cannot disagree.
+    # A fold that raised is a pass that did not run: "unscanned", never "".
+    try:
+        folded = og.folded_shape_hit(text, patterns)
+    except Exception:
+        return "unscanned"
+    if folded >= 0:
+        return _SHAPE_NAMES[folded]
     try:
         from .realrun import _MAX_TOKENS, _TOKEN, _decodes
         from delfin.agent.output_guard import _overflowed
@@ -1584,9 +1595,16 @@ def _shape_kind(text: str) -> str:
         # leading word boundary cannot match between ``x`` and ``g``. Every
         # alignment ``_decodes`` walks adds at most a couple of leading
         # characters, which is exactly what the boundary rejects.
-        for i, pattern in enumerate(_decoded_shape_patterns(patterns)):
+        decoded_patterns = _decoded_shape_patterns(patterns)
+        for i, pattern in enumerate(decoded_patterns):
             if pattern.search(joined):
                 return _SHAPE_NAMES[i]
+        try:
+            folded = og.folded_shape_hit(joined, decoded_patterns)
+        except Exception:
+            return "unscanned"
+        if folded >= 0:
+            return _SHAPE_NAMES[folded]
     return "unscanned" if cut else ""
 
 
