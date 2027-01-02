@@ -1,0 +1,60 @@
+{
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "stations": {
+      "items": {
+        "properties": {
+          "checks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "harness": {
+            "enum": [
+              "run",
+              "read"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "scientific",
+              "text"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "description",
+    "stations"
+  ],
+  "type": "object"
+}

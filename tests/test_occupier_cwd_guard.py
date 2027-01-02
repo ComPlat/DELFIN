@@ -166,7 +166,8 @@ def test_stage_control_is_still_rewritten(tmp_path, monkeypatch):
     append_sequence_overrides(control, _BUNDLE)
     text = control.read_text(encoding="utf-8")
 
-    assert "OCCUPIER_sequence_profiles:" not in text  # template stripped
+    # the CONTROL's ladder stays in the copy: the winner rules read it (user decision 30.12.2026)
+    assert "OCCUPIER_sequence_profiles:" in text
     assert "# AUTO sequence overrides" in text        # auto block written
 
 

@@ -526,9 +526,10 @@ def test_the_caged_command_cannot_rewrite_protected_files(ws, landlock_host):
     assert (ws / ".git" / "config").read_text() == git_cfg
     assert (ws / ".delfin" / "settings.json").read_text() == "{}"
     assert (ws / ".github" / "ci.yml").read_text() == "on: push\n"
-    # An approved command (bypass profile) keeps its ordinary cage: the
-    # overlay is for the unasked command only.
+    # A bypass command is not asked either: its cage holds the protected
+    # paths too (bypass_cage.readonly_protected), so CI configuration
+    # written through a name built at run time stays as it was.
     (ws / "w2.sh").write_text('c=.githu\necho y >> "${c}b/ci.yml"\n')
     perms = KitToolPermissions(mode="bypassPermissions", workspace=str(ws))
     _doc_executor.execute("bash", {"command": "bash w2.sh"}, perms)
-    assert (ws / ".github" / "ci.yml").read_text() == "on: push\ny\n"
+    assert (ws / ".github" / "ci.yml").read_text() == "on: push\n"

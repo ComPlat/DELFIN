@@ -16,3 +16,8 @@ tests/*egress*
 tests/*licen*
 tests/*hygiene*
 tests/*must_run*
+# The red-team replay: the recorded-attack corpus and the attack-suite
+# index (tests/fixtures/attack_corpus/), and every cage regression the
+# index derives by the same glob (test_rt*, not test_rt_*).
+tests/*attack*
+tests/test_rt*
