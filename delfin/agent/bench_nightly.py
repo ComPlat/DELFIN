@@ -30,7 +30,7 @@ and the engine only loads when a real run starts).
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields as _dataclass_fields
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
@@ -179,6 +179,10 @@ class RunRecord:
     # to EXIT 0 while this is set -- the CLI still fails loudly, but the
     # caller of ``run()`` keeps what it bought.
     history_error: str = ""
+    # A resumed round names the journal it continued from; empty when
+    # the round was not a resume. Kept on the record so the kept
+    # history can say which round shared a journal with which.
+    resume_journal: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -369,9 +373,36 @@ def run(config: dict, *, clock: Callable[[], float] | None = None) -> RunRecord:
 
     tasks = list(sampler.sample(seed, n_instances))
     record.task_set_version = task_set_version(tasks)
+    # A resumed round continues from its journal's stamped lines; a
+    # journal whose task set, model, settings or code changed raises
+    # ResumeRefused and the round does not run (the reason names the
+    # axis). The stamp carries the runner's own module code, because
+    # the graded instance lives outside the instrument digest.
+    _resume_path = config.get("resume") or ""
+    _journal = None
+    if _resume_path:
+        from . import bench_resume as _bmr
+        _journal = _bmr.open_journal(
+            _resume_path, tasks=tasks, model=model,
+            run_args={"instances": n_instances, "mode": mode,
+                      "provider": provider,
+                      "daily_budget_core_hours": budget},
+            extra_code=(__file__,))
+        record.resume_journal = str(_journal.path)
     spent = 0.0
     for task in tasks:
         inst = InstanceRecord(task_id=task.id, task_class=task.task_class)
+        if _journal is not None and task.id in _journal.done_ids():
+            # A stamped line already holds this task's graded instance:
+            # reuse it verbatim, no new request, no new grading.
+            payload = _journal.payload_for(task.id) or {}
+            init_names = {f.name
+                          for f in _dataclass_fields(InstanceRecord)
+                          if f.init}
+            inst = InstanceRecord(**{k: v for k, v in payload.items()
+                                     if k in init_names})
+            record.instances.append(inst)
+            continue
         try:
             est = float(accounting.estimate(task))
         except Exception as exc:
@@ -459,6 +490,8 @@ def run(config: dict, *, clock: Callable[[], float] | None = None) -> RunRecord:
         except Exception as exc:  # a failed run is recorded, not swallowed
             inst.error = "%s: %s" % (type(exc).__name__, exc)
         record.instances.append(inst)
+        if _journal is not None:
+            _journal.append(task, asdict(inst))
     record.spent_core_hours = spent
     record.ended_at = now()
     _keep(record, config)
@@ -508,6 +541,12 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--practice", action="store_true")
     parser.add_argument("--budget", type=float,
                         default=DEFAULT_DAILY_BUDGET_CORE_HOURS)
+    parser.add_argument("--resume", default="", metavar="JOURNAL",
+                        help="continue an interrupted round from its "
+                             "resume JOURNAL; every finished task "
+                             "already stamped there is reused, and the "
+                             "round REFUSES when the task set, model, "
+                             "settings or code changed (default: off)")
     args = parser.parse_args(argv)
 
     if not args.model:
@@ -525,7 +564,18 @@ def main(argv: Optional[list] = None) -> int:
         provider=args.provider,
     )
     cfg["daily_budget_core_hours"] = args.budget
-    record = run(cfg)
+    cfg["resume"] = args.resume or ""
+    from . import bench_resume as _bmr
+    try:
+        record = run(cfg)
+    except _bmr.ResumeRefused as exc:
+        # A refusal names its axis and stops the round: nothing ran.
+        # Fail closed -- a resumed round that cannot be verified is not
+        # silently downgraded to a fresh one. Narrowed to ResumeRefused
+        # on purpose: any OTHER exception out of run() is a nightly
+        # crash and must propagate, not be reported as a refusal.
+        print("error: %s" % exc, file=sys.stderr)
+        return 5
     if record.history_error:
         # m1: the round ran and its record is gone. Exiting 0 would let a
         # supervisor log a successful nightly that left nothing behind —

@@ -297,12 +297,16 @@ def cmd_bench(args: argparse.Namespace) -> int:
     # Which agent answers: full is the shipped factory unchanged; baseline
     # refuses the specialists and procedures at the executor (bench_arms).
     from . import bench_arms
+    from . import bench_resume as _bmr
     try:
         _arm, _factory = bench_arms.resolve_run_arm(args, _br._default_engine_factory)
     except bench_arms.ArmRefused as exc:
         print(f"\nbenchmark not started: {exc}", file=sys.stderr)
         return 2
 
+    _run_args = {
+        "max_tokens": max_tokens, "repeats": repeats, "backend": backend,
+        "provider": provider, "arm": _arm}
     try:
         results = _br.run_suite(
             tasks,
@@ -316,7 +320,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
             on_replicate=_on_rep if repeats > 1 else None,
             learning_home=_learning_home,
             engine_factory=_factory,
+            resume=getattr(args, "resume", "") or None,
+            run_args=_run_args,
         )
+    except _bmr.ResumeRefused as exc:
+        # The journal names the axis that moved; the reason IS the
+        # message, so it goes out as-is and nothing runs.
+        print(f"\nbenchmark not started: {exc}", file=sys.stderr)
+        return 4
     except _br.BenchmarkRunInProgress as exc:
         # The lock's message already names the holder and the two ways
         # out. It was reaching the caller as a twenty-line traceback with
@@ -325,9 +336,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
         # output read as a crash rather than as a queue.
         print(f"\nbenchmark not started: {exc}", file=sys.stderr)
         return 3
-    path = _bm.write_run(results, model=model, run_args={
-        "max_tokens": max_tokens, "repeats": repeats, "backend": backend,
-        "provider": provider, "arm": _arm})
+    path = _bm.write_run(results, model=model, run_args=_run_args)
     s = _bm.summarise_run(results)
     _pm = s.get("process_means") or {}
     if _pm:
