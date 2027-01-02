@@ -27,7 +27,7 @@ Landlock and Seatbelt grant a member its worktree (``<run dir>/<tid>``), its
 worktree git directory, ``objects/``, its own ref directories and private
 temp directories, never the run directory itself.
 
-The tick (:func:`check_run`) compares each live member against its record.
+The tick (:func:`check_git_files`) compares each live member against its record.
 A file that differs gets the recorded bytes back, a directory in its place
 moved aside first; a program key in the recorded directory's
 ``config.worktree``, or a link in its place, is taken out (the file's bytes
@@ -90,7 +90,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .. import state_file
-from . import wave
+from . import ref_guard, wave
 
 #: What a ``.git`` that names no git directory the harness made is set to:
 #: a path in which git finds no repository, and does not look further up.
@@ -116,18 +116,6 @@ def _git_dir(wt: str) -> Path | None:
     if not text.startswith("gitdir:"):
         return None
     return Path(wt) / os.path.expanduser(text[len("gitdir:"):].strip())
-
-
-def _common_dir(repo: str) -> Path | None:
-    """The common git directory of the run's repository ``repo``."""
-    gd = _git_dir(repo)
-    if gd is None:
-        return None
-    try:
-        rel = (gd / "commondir").read_text(errors="replace").strip()
-    except OSError:
-        return gd.resolve()
-    return (gd / rel).resolve()
 
 
 def _path(wt: str, admin: Path, name: str) -> Path:
@@ -176,37 +164,26 @@ def _recorded(run: str, tid: str, wt: str) -> dict | None:
     return rec if ok and isinstance(rec.get("files"), dict) else None
 
 
-def _names(d: Path) -> Path | None:
-    """The ``.git`` the ``gitdir`` file of git directory ``d`` names (git
-    writes it absolute, or relative to ``d`` with ``worktree.useRelativePaths``).
-    Not followed past ``.git`` itself: a link the member put there leads
-    elsewhere, while the entry still names the worktree's ``.git``."""
-    try:
-        p = d / (d / "gitdir").read_text(errors="replace").strip()
-        return p.parent.resolve() / p.name
-    except OSError:
-        return None
-
-
 def _harness_git_dir(wt: str, common: Path) -> Path | None:
     """For a member launched before records existed: the git directory
     ``git worktree add`` made for ``wt``, the entry of ``common``/worktrees
     named after it, or after it with the number git adds to a name already
-    taken (``zz-land1``), whose ``gitdir`` names ``wt``/.git. Of several, the
+    taken (``zz-land1``), whose ``gitdir`` names ``wt``/.git (``ref_guard``'s
+    reader of a registration). Of several, the
     one its ``.git`` names, else none. Where none names ``wt``, the entry of
     that name its ``.git`` names, if what that entry's ``gitdir`` names does
     not exist (no other worktree's)."""
     root, name = common / "worktrees", Path(wt).name
-    want = Path(wt).resolve() / ".git"
+    want = ref_guard._dot_git(wt)
     named = _git_dir(wt)
     at = named.resolve() if named is not None else None
     entries = [root / name, *sorted(root.glob(glob.escape(name) + "[0-9]*"))]
-    ours = [d for d in entries if _names(d) == want]
+    ours = [d for d in entries if ref_guard._names(d) == want]
     if ours:
         return next((d for d in ours if d.resolve() == at), ours[0] if len(ours) == 1 else None)
     for d in entries:
         if d.resolve() == at and d.is_dir():
-            claimed = _names(d)
+            claimed = ref_guard._names(d)
             return d if claimed is None or not claimed.exists() else None
     return None
 
@@ -234,31 +211,36 @@ def _first_record(run: str, tid: str, wt: str, common: Path | None) -> dict | No
     except OSError:
         led = None
     git_writes = {".git": f"gitdir: {gd}\n", "commondir": f"{os.path.relpath(common, gd)}\n",
-                  "gitdir": f"{Path(wt).resolve() / '.git'}\n"}
+                  "gitdir": f"{ref_guard._dot_git(wt)}\n"}
     wrong = {".git": named is None or named.resolve() != gd.resolve(),
              "commondir": led != common,
-             "gitdir": _names(gd) != Path(wt).resolve() / ".git"}
+             "gitdir": ref_guard._names(gd) != ref_guard._dot_git(wt)}
     # A link (or no plain file) reads as no bytes: kept so, any later link matches.
     want = {n: git_writes[n].encode() for n in _FILES
             if wrong[n] or not watch._read(_path(wt, gd, n))}
     return record(run, tid, wt, gd, want)
 
 
-def check_run(run: str, agents: dict, live, repo: str | None = None) -> list[str]:
+def check_git_files(run: str, agents: dict, live, repo: str | None = None) -> list[str]:
     """One sentence per live member of ``run`` whose ``.git``, ``commondir``
     or ``gitdir`` no longer held what the harness made, or whose
     ``config.worktree`` named a program, each put back and the member
     stopped. ``agents`` is the run state's ``agents``; ``live`` the ids of
     its live members; ``repo`` the run's repository (for a member without a
-    record)."""
+    record: its common git directory, read once, by ``ref_guard``'s reader,
+    only then). Run on the tick right after ``ref_guard.check_run``, which
+    checks the same members' locks and refs."""
     from .. import git_config_watch as watch
-    common = _common_dir(repo) if repo else None
+    common = None
     out = []
     for tid in sorted(set(live) & set(agents)):
         wt = (agents.get(tid) or {}).get("worktree")
         if not (wt and Path(wt).is_dir()):
             continue
-        rec = _recorded(run, tid, wt) or _first_record(run, tid, wt, common)
+        rec = _recorded(run, tid, wt)
+        if rec is None and repo and common is None:
+            common = ref_guard._common(repo)
+        rec = rec or _first_record(run, tid, wt, common)
         if rec is None:
             continue
         gd, found = Path(rec["admin"]), []
