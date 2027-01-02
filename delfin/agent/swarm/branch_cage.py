@@ -1002,11 +1002,10 @@ def remove_tree(path) -> None:
 
 
 def _settings() -> dict:
-    try:
-        from delfin.user_settings import load_settings
-        return ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
-    except Exception:
-        return {}
+    """``agent.swarm`` from the person's own file, no shipped default: what the
+    cage hides and runs is the gate's (``gate_ratchet.person_swarm``)."""
+    from . import gate_ratchet
+    return gate_ratchet.person_swarm()
 
 
 def policy() -> str:

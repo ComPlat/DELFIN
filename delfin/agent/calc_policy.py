@@ -65,7 +65,7 @@ import os
 import re
 import shlex
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -1396,14 +1396,41 @@ def judge_delfin_job(text: str, pal: int, maxcore: int, time_limit: str, *,
     cores, _mc, problem = check_delfin_control(text, base_dir, geometry_text)
     if problem:
         return Verdict(True, False, "", problem)
+    # The chain findings of THIS CONTROL, named in the verdict (gap
+    # c1-chain-findings-visible): a level/solvent/grid change in the
+    # middle of the chain is a warning the person sees here — by default
+    # the job still runs. The DELFIN_CHAIN_STRICT / agent.chain_strict
+    # switch (the person's own) promotes them to a refusal. The gate owns
+    # the whole decoration — findings, the input text resolution and the
+    # strip the finding values pass through — so this call site stays one
+    # line and the module budget test's ceiling is not raised.
+    from delfin.tools.science_gate import chain_verdict_lines
+    chain_lines = chain_verdict_lines(text, base_dir, geometry_text)
+    if chain_lines:
+        try:
+            from delfin.tools.science_gate import chain_strict
+            strict = chain_strict()
+        except Exception:  # noqa: BLE001 - default is warn, never a guess
+            strict = False
+        if strict:
+            return Verdict(True, False, "",
+                           "chain findings refuse this job "
+                           "(chain_strict is on): "
+                           + " | ".join(chain_lines))
     if pal_is_the_request and cores > int(pal):
         return Verdict(True, False, "", (
             f"{name} asks for {cores} cores and the job requests {pal} "
             "(PAL in CONTROL.txt)"))
     if pal_is_the_request:
         cores = int(pal)
-    return _judge_job_resources(name, cores, time_limit, kind, limits_of,
-                                jobs_now)
+    verdict = _judge_job_resources(name, cores, time_limit, kind, limits_of,
+                                   jobs_now)
+    if chain_lines and verdict.admit:
+        verdict = _dc_replace(
+            verdict,
+            summary=verdict.summary + " | " + " | ".join(chain_lines),
+            notes=list(verdict.notes) + list(chain_lines))
+    return verdict
 
 
 def judge_delfin_submission(folder: Path, pal: int, maxcore: int,
