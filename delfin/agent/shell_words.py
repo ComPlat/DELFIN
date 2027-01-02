@@ -101,46 +101,483 @@ _WRAPPER_VALUE_OPTS: dict[str, frozenset] = {
 }
 
 
+#: Every launcher the head walk steps over: the wrappers above, each
+#: command of :data:`_WRAPPER_VALUE_OPTS` (``ionice -c3 gh ...``, ``chrt``,
+#: ``taskset``, as ``patch_targets`` reads them) and ``setsid``, each of which
+#: execs the rest of its words.
+_HEAD_WRAPPERS = _COMMAND_WRAPPERS | frozenset(_WRAPPER_VALUE_OPTS) | {"setsid"}
+
+#: Launchers with a word of their own before the command, after their
+#: options: taskset's mask or CPU list (``taskset 0x3``, ``taskset -c 0-3``).
+_HEAD_POSITIONALS = {"taskset": 1}
+
+
 _GH_OPTS_WITH_VALUE = frozenset({"--hostname", "--repo", "-R"})
 
 
 
-def _command_words(cmd: str) -> list:
-    """Each simple command of *cmd*, and of every shell body it hands on,
-    as words: leading assignments and wrappers dropped, the program as its
-    base name. A part that does not parse is split on white space."""
+#: What a command substitution (``$(...)`` or a backtick pair) leaves in the
+#: word it stood in, once its body is read as a command of its own. The shell
+#: decides that text at run time, so a reader must not take the word for a
+#: literal: :func:`_is_dynamic_word` says so.
+SUBSTITUTED = "`...`"
+
+#: Shell reserved words that come before a command without being its program
+#: (``{ git branch x; }``, ``if git ...; then``, ``! git ...``).
+_RESERVED_HEADS = frozenset({"{", "}", "!", "if", "then", "else", "elif",
+                             "do", "while", "until"})
+
+
+#: Programs that run a here-document's body as shell commands
+#: (``bash <<EOF``, ``cat <<EOF | sh``).
+_SHELL_PROGRAMS = frozenset({"sh", "bash", "rbash", "zsh", "dash", "ksh",
+                             "ksh93", "mksh", "lksh", "ash", "yash", "posh",
+                             "fish", "csh", "tcsh", "ssh", "busybox", "eval",
+                             "source", "."})
+
+
+#: How deep command substitutions may nest in the quote-aware reader. Deeper
+#: text is not read by it (:class:`_Unread`), and the line split alone reads
+#: the line (:func:`_command_words_wrapped`).
+_MAX_NESTING = 64
+
+#: The quote-aware reader's work, in characters scanned per character of the
+#: command line, before it gives the line up to the line split: every body
+#: is read again as text of its own, and nested here-documents that never
+#: end made that quadratic (``cat <<A`` repeated: 105 s at 40 KB).
+_SCAN_BUDGET = 8
+
+
+class _Unread(Exception):
+    """The quote-aware reader gave a line up (nesting, work budget)."""
+
+
+def _ansi_c_text(body: str) -> str:
+    """The text bash makes of the body of a ``$'...'`` word (``E\\x41`` is
+    ``EA``); left as written when it does not decode."""
+    import codecs
+    try:
+        return codecs.decode(body, "unicode_escape")
+    except Exception:  # noqa: BLE001 -- read as written
+        return body
+
+
+def _heredoc_delimiter(text: str, i: int):
+    """``(tag, quoted, tabs, end)`` for the ``<<`` or ``<<-`` at *i*, or
+    None: the delimiter is the shell word after it, read as the shell reads
+    it -- any run of characters up to a blank or an operator, quotes and
+    backslashes removed, quoted when any of them was there (``<<\\EOF``,
+    ``<<'E F'``, ``<<E"OF"``, ``<<$'EOF'``, ``<<E@F``). Inside ``"..."`` a
+    backslash escapes only ``$ ` " \\``; a ``$'...'`` part is decoded
+    (``<<$'E\\x41'`` ends at ``EA``, measured with bash 5.2). A quote that
+    does not close gives None."""
+    n = len(text)
+    j = i + 2
+    tabs = text.startswith("-", j)
+    j += 1 if tabs else 0
+    while j < n and text[j] in " \t":
+        j += 1
+    tag: list[str] = []
+    quoted = False
+    while j < n and text[j] not in " \t\n;&|<>()":
+        ch = text[j]
+        if ch == "\\":
+            tag.append(text[j + 1:j + 2])
+            quoted = True
+            j += 2
+            continue
+        if ch == "$" and text[j + 1:j + 2] == "'":
+            k = j + 2
+            while k < n and text[k] != "'":
+                k += 2 if text[k] == "\\" else 1
+            if k >= n:
+                return None
+            tag.append(_ansi_c_text(text[j + 2:k]))
+            quoted = True
+            j = k + 1
+            continue
+        if ch == "$" and text[j + 1:j + 2] == '"':
+            j += 1
+            continue
+        if ch == "'":
+            close = text.find(ch, j + 1)
+            if close == -1:
+                return None
+            tag.append(text[j + 1:close])
+            quoted = True
+            j = close + 1
+            continue
+        if ch == '"':
+            k = j + 1
+            while k < n and text[k] != '"':
+                if text[k] == "\\" and text[k + 1:k + 2] in ('$', '`', '"',
+                                                              "\\"):
+                    k += 1
+                tag.append(text[k])
+                k += 1
+            if k >= n:
+                return None
+            quoted = True
+            j = k + 1
+            continue
+        tag.append(ch)
+        j += 1
+    word = "".join(tag)
+    if not word:
+        return None
+    return word, quoted, tabs, j
+
+
+def _arithmetic_end(text: str, i: int) -> int:
+    """Just past the ``))`` that closes the ``((`` at *i*, or the ``]`` that
+    closes the ``$[`` there, on the same line; *i* when there is none. bash
+    reads ``((...))`` as arithmetic when its parentheses close as ``))``,
+    and as two subshells when the first closes alone (``((cd x); ...)``)."""
+    opening, closing = ("[", "]") if text.startswith("$[", i) else ("(", ")")
+    depth = 0
+    for j in range(i + 2, len(text)):
+        ch = text[j]
+        if ch == "\n":
+            break
+        if ch == opening:
+            depth += 1
+        elif ch == closing and depth:
+            depth -= 1
+        elif ch == closing:
+            if closing == "]":
+                return j + 1
+            return j + 2 if text.startswith("))", j) else i
+    return i
+
+
+def _heredoc_close(text: str, pos: int, tag: str, quoted: bool,
+                   tabs: bool) -> "tuple[int, int] | None":
+    """``(start, stop)`` of the delimiter line of the here-document whose
+    body starts at *pos* -- where that line starts and just past it -- or
+    None when no line closes the body. Every reader of a body ends it here.
+
+    bash ends the body at a line that IS the delimiter (``<<-``: leading
+    tabs removed), a blank or a CR around it part of the line. In an
+    unquoted body it first joins a line that ends in an unescaped
+    backslash with the next (``EO\\`` newline ``F`` ends ``<<EOF``);
+    in a quoted one it joins nothing (measured with bash 5.2)."""
+    joined, first = "", None
+    for start, line in _lines_from(text, pos):
+        piece = line.lstrip("\t") if tabs else line
+        first = start if first is None else first
+        if not quoted and (len(piece) - len(piece.rstrip("\\"))) % 2:
+            joined += piece[:-1]
+            continue
+        if joined + piece == tag:
+            return first, start + len(line)
+        joined, first = "", None
+    return None
+
+
+def _heredoc_body(text: str, pos: int, tag: str, quoted: bool,
+                  tabs: bool) -> tuple[str, int]:
+    """``(body, stop)`` for the here-document whose body starts at *pos*:
+    its lines as written, and the offset just past its delimiter line (the
+    end of *text* when no line closes it; :func:`_heredoc_close`)."""
+    close = _heredoc_close(text, pos, tag, quoted, tabs)
+    if close is None:
+        return text[pos:].removesuffix("\n"), len(text)
+    return text[pos:max(pos, close[0] - 1)], close[1]
+
+
+def _scan_expansions(text: str, i: int = 0, *, closing: bool = False,
+                     body: bool = False,
+                     nesting: int = 0) -> tuple[str, list, list, int]:
+    """``(outer, runs, docs, end)`` for *text* read from *i*.
+
+    ``outer`` is the text with every command substitution the shell runs
+    (``$(...)``, a backtick pair) replaced by :data:`SUBSTITUTED` and every
+    here-document body taken out; ``runs`` are the substitution bodies, the
+    commands the shell runs to build a word (also those inside an unquoted
+    here-document body); ``docs`` are the here-document bodies as
+    ``(body, quoted)``. ``end`` is where the read stopped: with *closing*,
+    just past the ``)`` that closes a ``$(`` whose body starts at *i*.
+    *body* reads *text* as an unquoted here-document body: no quote opens,
+    a substitution still runs.
+
+    A substitution runs outside quotes and inside ``"..."``, never inside
+    ``'...'``, ``$'...'``, a comment or after a backslash, and its body is
+    read in a context of its own (``"$(cat <<'EOF' ... it's ... EOF)"``).
+    The segment walk (:func:`_scan_segments_ops`) does not model that
+    nesting, so this is the reader of what runs INSIDE a word; the walk
+    then splits the outer text into commands. A ``$(`` that never closes
+    takes the rest of the text as its body (fail closed). Nesting deeper
+    than :data:`_MAX_NESTING` raises :class:`_Unread`."""
+    if nesting > _MAX_NESTING:
+        raise _Unread("command substitutions nest too deep")
+    out: list[str] = []
+    runs: list[str] = []
+    docs: list[tuple[str, bool]] = []
+    pending: list[tuple[str, bool, bool]] = []
+    quote: "str | None" = '"' if body else None
+    depth, n = 1, len(text)
+    # Where an arithmetic ``((...))`` or ``$[...]`` ends: a ``<<`` before
+    # that is a shift, not a here-document (``((x=1<<2))`` took the rest of
+    # the line for a body, read as data).
+    arith = 0
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and quote not in ("'", _ANSI_C):
+            # A backslash-newline is removed before words are split: the
+            # line goes on (``g\\`` newline ``it`` is ``git``).
+            if text[i + 1:i + 2] != "\n":
+                out.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote in ("'", _ANSI_C):
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if text.startswith("$(", i):
+            end = _scan_expansions(text, i + 2, closing=True,
+                                   nesting=nesting + 1)[3]
+            closed = text[end - 1:end] == ")" and end > i + 2
+            runs.append(text[i + 2:end - 1] if closed else text[i + 2:])
+            out.append(SUBSTITUTED)
+            i = end
+            continue
+        if ch == "`":
+            close = i + 1
+            while close < n and text[close] != "`":
+                close += 2 if text[close] == "\\" else 1
+            runs.append(text[i + 1:close])
+            out.append(SUBSTITUTED)
+            i = close + 1
+            continue
+        if quote == '"':
+            if ch == '"' and not body:
+                quote = None
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or text[i - 1] in " \t\n;&|()<>"):
+            nl = text.find("\n", i)
+            nl = n if nl == -1 else nl
+            out.append(text[i:nl])      # a comment: nothing in it runs
+            i = nl
+            continue
+        if text.startswith(_ANSI_C, i):
+            quote = _ANSI_C
+            out.append(_ANSI_C)
+            i += 2
+            continue
+        if i >= arith and (text.startswith("$[", i) or (
+                text.startswith("((", i) and text[i - 1:i] != "$")):
+            arith = _arithmetic_end(text, i)
+        if ch in "'\"":
+            quote = ch
+        elif closing and ch == "(":
+            depth += 1
+        elif closing and ch == ")":
+            depth -= 1
+            if depth == 0:
+                return "".join(out), runs, docs, i + 1
+        elif ch == "<" and text.startswith("<<", i) and not text.startswith(
+                "<<<", i) and i >= arith:
+            start = _heredoc_delimiter(text, i)
+            if start:
+                tag, quoted, tabs, i = start
+                pending.append((tag, quoted, tabs))
+                out.append(" ")
+                continue
+        elif ch == "\n" and pending:
+            # Each pending here-document's body follows this line, in order.
+            out.append(ch)
+            i += 1
+            for tag, quoted, tabs in pending:
+                doc, stop = _heredoc_body(text, i, tag, quoted, tabs)
+                docs.append((doc, quoted))
+                if not quoted:
+                    runs.extend(_scan_expansions(doc, body=True,
+                                                 nesting=nesting)[1])
+                i = stop
+            pending = []
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), runs, docs, n
+
+
+def _is_dynamic_word(word: str, *, glob: bool = False) -> bool:
+    """Does the shell decide *word* at run time -- a parameter (``$x``,
+    ``${x}``), a command substitution (:data:`SUBSTITUTED`) and, with
+    *glob*, a pattern it expands against file names (``gi?``)?"""
+    w = word or ""
+    return ("$" in w or "`" in w
+            or (glob and any(c in w for c in "*?[")))
+
+
+def _simple_command(part: str, data: bool = False):
+    """``(words, wrappers)`` for one simple command's text, or None: see
+    :func:`_past_command_head`. A part that does not parse is split on white
+    space."""
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        words = part.split()
+    return _past_command_head(words, data)
+
+
+def _past_command_head(words: list, data: bool = False):
+    """``(words, wrappers)`` for one simple command's words, or None: leading
+    assignments, reserved words, redirections and wrappers stepped over,
+    the program as its base name. Every reader of a command's program steps
+    over its head here, through :func:`_simple_command`."""
+    wrappers: list[str] = []
+    while words:
+        head = words[0]
+        if os.path.basename(head) in _HEAD_WRAPPERS:
+            # The wrapper's options, each with the SEPARATE value it takes
+            # (``env -u FOO``, ``timeout -s KILL``, ``xargs -I {}``):
+            # dropped one word at a time, the value became the program.
+            name = os.path.basename(head)
+            wrappers.append(name)
+            takes = _WRAPPER_VALUE_OPTS.get(name, frozenset())
+            words = words[1:]
+            while words and words[0].startswith("-") and words[0] != "-":
+                opt = words[0]
+                words = words[1:]
+                if opt == "--":
+                    break
+                if opt in takes and words:
+                    words = words[1:]
+            words = words[_HEAD_POSITIONALS.get(name, 0):]
+            continue
+        redirect = _REDIRECTION.match(head)
+        if redirect:
+            # ``>out git ...``: a redirection may come first, and one with
+            # no target attached takes the next word.
+            words = words[2 if not redirect.group(2) else 1:]
+            continue
+        if (head in _RESERVED_HEADS or head.startswith("-")
+                or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head)
+                or re.match(r"^\d+(?:\.\d+)?[smhd]?$", head)):
+            words = words[1:]
+            continue
+        break
+    if not words:
+        return None
+    if data:
+        wrappers.append("<<")
+    return [os.path.basename(words[0])] + words[1:], tuple(wrappers)
+
+
+def _line_split_commands(cmd: str) -> list:
+    """The commands of *cmd* as the line split reads them: the line and its
+    shell bodies cut at every operator, parenthesis and backtick, quotes or
+    not (:data:`_GH_SEGMENT_SPLIT_RE`). Coarse, but no quote it misreads
+    can join two commands into one."""
     out = []
     for part in _GH_SEGMENT_SPLIT_RE.split(_with_shell_bodies(cmd or "")):
-        try:
-            words = shlex.split(part)
-        except ValueError:
-            words = part.split()
-        while words:
-            head = words[0]
-            if os.path.basename(head) in _COMMAND_WRAPPERS:
-                # The wrapper's options, each with the SEPARATE value it
-                # takes (``env -u FOO``, ``timeout -s KILL``, ``xargs -I {}``):
-                # dropped one word at a time, the value became the program.
-                takes = _WRAPPER_VALUE_OPTS.get(os.path.basename(head),
-                                                frozenset())
-                words = words[1:]
-                while words and words[0].startswith("-") and words[0] != "-":
-                    opt = words[0]
-                    words = words[1:]
-                    if opt == "--":
-                        break
-                    if opt in takes and words:
-                        words = words[1:]
-                continue
-            if (head.startswith("-")
-                    or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", head)
-                    or re.match(r"^\d+(?:\.\d+)?[smhd]?$", head)):
-                words = words[1:]
-                continue
-            break
-        if words:
-            out.append([os.path.basename(words[0])] + words[1:])
+        found = _simple_command(part)
+        if found:
+            out.append(found)
     return out
+
+
+def _quote_aware_parts(cmd: str) -> list:
+    """``(text, data)`` for each simple command of *cmd* as the quote-aware
+    walk reads it (see :func:`_command_words_wrapped`): its text verbatim,
+    and whether it comes from a here-document body no shell on its line
+    runs. Raises :class:`_Unread` past :data:`_MAX_NESTING` or
+    :data:`_SCAN_BUDGET`."""
+    out = []
+    items = [(_with_shell_bodies(cmd or ""), False)]
+    budget = _SCAN_BUDGET * len(items[0][0]) + 4096
+    while items:
+        text, data = items.pop(0)
+        budget -= len(text)
+        if budget < 0:
+            raise _Unread("the line's bodies exceed the reader's budget")
+        outer, runs, docs, _ = _scan_expansions(text)
+        parts = [part for part, _ in _scan_segments_ops(outer, COMMAND_WORDS)]
+        out.extend((part, data) for part in parts)
+        # A here-document body is read as commands either way (a reader of
+        # literal words keeps seeing them); unless a shell on the line runs
+        # it, it is DATA -- prose, a program -- and its commands carry "<<".
+        # A shell anywhere on the line counts, not only as a program: a
+        # launcher that is no wrapper here hands the body on (``| setsid
+        # sh``, ``| flock f bash``).
+        found = [f for f in map(_simple_command, parts) if f]
+        shell = any(_is_dynamic_word(f[0][0], glob=True) for f in found) or any(
+            os.path.basename(w) in _SHELL_PROGRAMS for f in found
+            for w in f[0])
+        items.extend((r, data) for r in runs)
+        items.extend((d, data or not shell) for d, _ in docs)
+    return out
+
+
+#: The bash gate's answer to a line :func:`_reader_gave_up` names.
+READER_GAVE_UP = ("blocked: this command nests command substitutions or "
+                  "here-documents deeper than the gate reads, so what it runs "
+                  "cannot be judged. Split it into simpler commands.")
+
+
+def _reader_gave_up(cmd: str) -> str:
+    """:data:`READER_GAVE_UP` when the quote-aware reader gives *cmd* up
+    (:class:`_Unread`, or any error in it), else "". The line split that
+    then reads the line alone is quote-blind (``y='a;b' gh auth token``
+    behind 70 nested ``$(``), so a gate refuses the line instead."""
+    try:
+        _quote_aware_parts(cmd)
+    except Exception:  # noqa: BLE001 -- any failure to read is a give-up
+        return READER_GAVE_UP
+    return ""
+
+
+def _quote_aware_commands(cmd: str) -> list:
+    """:func:`_quote_aware_parts` as ``(words, wrappers)``."""
+    return [found for part, data in _quote_aware_parts(cmd)
+            if (found := _simple_command(part, data))]
+
+
+def _command_words_wrapped(cmd: str) -> list:
+    """``(words, wrappers)`` for each simple command of *cmd*: the words of
+    :func:`_command_words`, and the base names of the wrappers stepped over
+    to reach the program (``xargs``, ``env``, ...), in order.
+
+    The commands are those of the line, of every shell body it hands on
+    (``sh -c '...'``, ``eval``), of every command substitution in any of
+    them and of every here-document body (:func:`_scan_expansions`), the
+    substitution itself left as :data:`SUBSTITUTED` in the word it stood
+    in. The split is the one quote-aware walk (:func:`_scan_segments_ops`,
+    :data:`COMMAND_WORDS`), so an operator or a parenthesis inside quotes
+    splits nothing. A command read from a here-document body that no shell
+    on its line runs carries the pseudo-wrapper ``"<<"``: its words are
+    data (``cat <<'EOF'`` prose), read for what they say literally.
+
+    Every command of the line split (:func:`_line_split_commands`) is
+    returned too, marked ``"<<"`` when the walk did not read the same
+    words: a quote the walk reads where the shell reads none (an apostrophe
+    in a here-document body whose delimiter it misread) joins the commands
+    after it into one, and a rule reading words must not see less than the
+    line split showed it. A line the walk gives up (:class:`_Unread`, any
+    error) is read by the line split alone, its commands unmarked."""
+    split = _line_split_commands(cmd)
+    try:
+        out = _quote_aware_commands(cmd)
+    except Exception:
+        return split
+    seen = {tuple(words) for words, _ in out}
+    out.extend((words, (*wrappers, "<<")) for words, wrappers in split
+               if tuple(words) not in seen)
+    return out
+
+
+def _command_words(cmd: str) -> list:
+    """Each simple command of *cmd*, and of every shell body and command
+    substitution it runs, as words: leading assignments, reserved words and
+    wrappers dropped, the program as its base name. A part that does not
+    parse is split on white space. :func:`_command_words_wrapped` also
+    names the wrappers."""
+    return [words for words, _ in _command_words_wrapped(cmd)]
 
 
 #: ``alias.<name>=<sub>`` -- the only ``-c`` value that changes which
@@ -291,17 +728,29 @@ def _split_shell_segments(cmd: str) -> list[str]:
     return _scan_segments(cmd, AUTO_ALLOW)
 
 
-_HEREDOC_START_RE = re.compile(r"<<(-?)\s*(?:(['\"])([\w.-]+)\2|([\w.-]+))")
+def _heredoc_at(cmd: str, i: int, regex=None):
+    """``(tag, quoted, tabs, end)`` of the ``<<`` token at *i*, or None: the
+    delimiter as the shell reads it (:func:`_heredoc_delimiter`), or as a
+    caller's own *regex* reads it (the batch gate's)."""
+    if regex is None:
+        return _heredoc_delimiter(cmd, i)
+    m = regex.match(cmd, i)
+    tag = m and (m.group(3) or m.group(4))
+    return (tag, bool(m.group(2)), bool(m.group(1)), m.end()) if tag else None
 
 
-
-def _heredoc_pattern(policy: "ScanPolicy | None", regex=None):
-    """The ``<<`` token's pattern for *policy*, or the caller's *regex*."""
-    if regex is not None:
-        return regex
-    if policy is None or policy.heredoc_start == "word":
-        return _HEREDOC_START_RE
-    return _HEREDOC_START_WIDE_RE
+def _heredoc_unclosed(cmd: str) -> bool:
+    """True when a ``<<`` here-document in *cmd* has no line that closes it:
+    bash then reads the rest of the input as its body (and warns)."""
+    i = cmd.find("<<")
+    while i != -1:
+        m = cmd[i:i + 3] != "<<<" and _heredoc_at(cmd, i)
+        i = cmd.find("<<", i + (3 if cmd[i:i + 3] == "<<<" else 2))
+        if m:
+            nl = cmd.find("\n", m[3])
+            if nl == -1 or _heredoc_close(cmd, nl + 1, *m[:3]) is None:
+                return True
+    return False
 
 
 def _terminated_body(cmd: str, i: int, consumed, policy,
@@ -315,14 +764,10 @@ def _terminated_body(cmd: str, i: int, consumed, policy,
     """
     if consumed is None:
         return None
-    whole, end = consumed
-    m = _heredoc_pattern(policy, regex).match(cmd, i)
+    _, end = consumed
+    start = _heredoc_at(cmd, i, regex)
     nl = cmd.find("\n", i, end)
-    if m is None or nl == -1:
-        return None
-    last = whole.rsplit("\n", 1)[-1]
-    last = last.lstrip("\t") if m.group(1) else last
-    if last.strip() != (m.group(3) or m.group(4)):
+    if start is None or nl == -1 or _heredoc_close(cmd, nl + 1, *start[:3]) is None:
         return None
     return nl + 1, end
 
@@ -339,35 +784,25 @@ def _consume_heredoc(cmd: str, i: int, *, policy: "ScanPolicy | None" = None,
     shell would read, and stopping early would hand the caller a segment
     the shell never sees.
 
-    ``policy`` / ``regex`` choose the ``<<`` token's shape: this module's own
-    readers keep ``[\\w.-]+`` (as they always did), while a gate passes its
-    wider pattern through :func:`_consume_heredoc_with`.
+    The ``<<`` token is read by :func:`_heredoc_at`: the shell's own reading
+    of the delimiter, unless a gate passes its own *regex* through
+    :func:`_consume_heredoc_with`.
     """
     if cmd[i:i + 3] == "<<<":
         return None
-    m = _heredoc_pattern(policy, regex).match(cmd, i)
-    if m is None:
+    start = _heredoc_at(cmd, i, regex)
+    if start is None:
         return None
-    tag = m.group(3) or m.group(4)
-    if not tag:
-        return None
-    strip_tabs = bool(m.group(1))
-    rest = cmd[m.end():]
     # The body starts after the rest of the redirect's own line.
-    nl = rest.find("\n")
+    nl = cmd.find("\n", start[3])
     if nl == -1:
         return cmd[i:], len(cmd)
-    body_start = m.end() + nl + 1
-    for line_start, line in _lines_from(cmd, body_start):
-        candidate = line.lstrip("\t") if strip_tabs else line
-        if candidate.strip() == tag:
-            # The newline AFTER the terminator is left behind on purpose:
-            # it is the separator between this command and the next, and
-            # swallowing it hid `echo done` in `cat <<'X' … X\necho done`
-            # inside the heredoc's own segment.
-            end = line_start + len(line)
-            return cmd[i:end], end
-    return cmd[i:], len(cmd)
+    # The newline AFTER the terminator is left behind on purpose: it is the
+    # separator between this command and the next, and swallowing it hid
+    # `echo done` in `cat <<'X' … X\necho done` inside the heredoc's own
+    # segment.
+    end = _heredoc_body(cmd, nl + 1, *start[:3])[1]
+    return cmd[i:end], end
 
 
 
@@ -411,8 +846,7 @@ def _strip_heredoc_bodies(cmd: str) -> str:
                 i += 1
                 continue
             _, end = consumed
-            m = _HEREDOC_START_RE.match(cmd, i)
-            token_end = m.end() if m is not None else i + 2
+            token_end = _heredoc_at(cmd, i)[3]
             nl = cmd.find("\n", token_end, end)
             out.append(" " * (token_end - i))      # the <<TAG token
             if nl == -1:
@@ -523,11 +957,6 @@ class ScanPolicy:
         ``"..."`` and outside quotes, and keeps the backslash verbatim in
         ``'...'``; reading an escaped quote inside single quotes as a close
         split a grep pattern into a pseudo-command (asked, 2026-09-25).
-    ``heredoc_start``
-        The ``<<`` token's shape. ``word`` is ``[\\w.-]+``; ``delimited`` is
-        any run that is not shell punctuation, which also reads ``<<$TAG`` and
-        ``<<${TAG}``. A gate that keeps its own pattern passes it in, because a
-        NARROWER reader is the fail-open direction there.
     """
 
     separators: str = ";&|\n"
@@ -541,7 +970,6 @@ class ScanPolicy:
     strip: bool = True
     drop_empty: bool = True
     backslash: str = "unquoted+double"
-    heredoc_start: str = "word"
 
     def splits_backslash(self, quote: str) -> bool:
         """Is ``\\`` an escape in *quote* (``""``, ``"'"``, ``'"'``, ``"$'"``)?
@@ -569,7 +997,7 @@ AUTO_ALLOW = ScanPolicy(separators=";|\n")
 #: text, a CRLF ending is one separator, and segments come back verbatim
 #: because the gate re-reads each one.
 GATE = ScanPolicy(lone_ampersand=True, crlf=True, strip=False,
-                  drop_empty=False, heredoc_start="delimited")
+                  drop_empty=False)
 
 #: :func:`_shell_segments` / :func:`_shell_segments_ops` (the read scan and
 #: shell_walk): a lone ``&`` separates, the ``&`` of a redirect does not, no
@@ -577,6 +1005,12 @@ GATE = ScanPolicy(lone_ampersand=True, crlf=True, strip=False,
 #: :func:`_strip_heredoc_bodies`), and segments come back VERBATIM -- emptiness
 #: is judged on the stripped form and the bytes are kept.
 SHELL_ARGV = ScanPolicy(separators=";&|\n", heredoc=False, strip=False)
+
+#: :func:`_command_words`: :data:`SHELL_ARGV`, and a parenthesis outside
+#: quotes ends a command too -- a subshell ``(cd x; git ...)``, a process
+#: substitution ``<(git ...)``. Command substitutions are taken out before
+#: this walk (:func:`_scan_expansions`), so none is left for it to split.
+COMMAND_WORDS = ScanPolicy(separators=";&|\n()", heredoc=False, strip=False)
 
 #: The read-only pipeline's reader: segments come back VERBATIM (that reader
 #: tests emptiness on the stripped form and returns the text it read), a
@@ -586,9 +1020,6 @@ SHELL_ARGV = ScanPolicy(separators=";&|\n", heredoc=False, strip=False)
 READONLY = ScanPolicy(separators="|;\n", heredoc=False,
                       double_separators=("&&", "||", ";;"), strip=False)
 
-
-_HEREDOC_START_WIDE_RE = re.compile(
-    r"<<(-?)\s*(?:(['\"])([^'\"\s]+)\2|([^\s;&|()<>]+))")
 
 def _consume_heredoc_with(cmd: str, i: int, regex) -> tuple[str, int] | None:
     """A here-document under a CALLER's own ``<<`` pattern.

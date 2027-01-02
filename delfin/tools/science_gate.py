@@ -73,13 +73,11 @@ def _is_placeholder(value: Any) -> bool:
 def _neutral_electrons(smiles: Any) -> "tuple[Optional[int], Optional[str]]":
     """Neutral-system electron count of a SMILES, implicit Hs included.
 
-    ``delfin.utils._sum_atomic_numbers_from_smiles`` parses with
-    ``sanitize=False``, so implicit hydrogens are never materialised and
-    "CCO" counts as 20 rather than 26. Spin parity depends on the total
-    electron count, so the gate needs the H-inclusive sum; this is a
-    local correction, not a change to that function's many callers.
-    Formal charges in the SMILES are honoured (they change the electron
-    count): ``[NH4+]`` is 10, not 11.
+    The sum of the atomic numbers and the hydrogens, as
+    ``delfin.utils._sum_atomic_numbers_from_smiles`` counts it: formal
+    charges in the SMILES do not enter, because the adapter subtracts the
+    CONTROL's ``charge`` (counting both took the charge twice: ``[NH4+]``
+    at charge 1 had 9 electrons, not 10).
 
     Returns ``(count, None)`` on success and ``(None, reason)`` when the
     SMILES cannot be read. The reason is NOT swallowed: the adapter
@@ -104,7 +102,7 @@ def _neutral_electrons(smiles: Any) -> "tuple[Optional[int], Optional[str]]":
     if mol is None:
         return None, f"RDKit could not parse SMILES {text!r}"
     total = sum(
-        int(a.GetAtomicNum()) + int(a.GetTotalNumHs()) - int(a.GetFormalCharge())
+        int(a.GetAtomicNum()) + int(a.GetTotalNumHs())
         for a in mol.GetAtoms()
     )
     if total <= 0:
@@ -277,6 +275,18 @@ def control_config_to_spec(config: Mapping[str, Any], *,
         neutral_electrons, reason = _neutral_electrons(smiles)
         if reason:
             adapter_notes.append(f"spin-parity rule not evaluated: {reason}")
+        # The rule of the CONTROL's own parity check (delfin.common.spin_parity):
+        # a SMILES that names a metal gives RDKit's hydrogens, which the built
+        # structure can lack; the run start judges it on the built structure.
+        # multiplicity_0 is judged whether or not the run reads it (the
+        # gate's own rule; the CONTROL check only warns for an unread key).
+        from delfin.common.spin_parity import smiles_count_is_exact
+        if neutral_electrons is not None and not smiles_count_is_exact(smiles):
+            neutral_electrons = None
+            adapter_notes.append(
+                "spin-parity rule not evaluated: the SMILES names a metal, so RDKit's "
+                "hydrogens can differ from the built structure (the CONTROL check warns, "
+                "the run start counts the built structure)")
     else:
         neutral_electrons = None
         if smiles:
