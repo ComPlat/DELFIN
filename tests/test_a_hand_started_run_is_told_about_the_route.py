@@ -164,9 +164,8 @@ def test_the_condition_for_wiring_the_note_holds(tmp_path):
 def test_the_note_is_wired_into_the_bash_gate():
     import inspect
 
-    from delfin.agent import api_client
-    src = inspect.getsource(
-        api_client._DocToolExecutor._run_permission_gate)
+    from delfin.agent.permission_gate import bash_admit
+    src = inspect.getsource(bash_admit.admissions)
     assert "adapter_route_note(" in src
 
 

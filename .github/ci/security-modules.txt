@@ -23,6 +23,16 @@ delfin/agent/local_tools/write_notes.py
 delfin/agent/managed_policy.py
 delfin/agent/mcp_isolation.py
 delfin/agent/output_guard.py
+delfin/agent/permission_gate/__init__.py
+delfin/agent/permission_gate/bash_admit.py
+delfin/agent/permission_gate/bash_ask.py
+delfin/agent/permission_gate/bash_deny.py
+delfin/agent/permission_gate/bash_dialogs.py
+delfin/agent/permission_gate/bash_publish.py
+delfin/agent/permission_gate/call.py
+delfin/agent/permission_gate/entry.py
+delfin/agent/permission_gate/network.py
+delfin/agent/permission_gate/writes.py
 delfin/agent/permission_rules.py
 delfin/agent/process_guard.py
 delfin/agent/sandbox.py

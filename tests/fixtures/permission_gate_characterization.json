@@ -777,6 +777,31 @@
   },
   "verdict": "the user already refused this exact command ('chmod +x z') in this session. It stays refused and is not asked again. Do not retry it, and do not reach the same result another way \u2014 ask the user what to do instead."
  },
+ "bash/denied-again-and-deny-pattern": {
+  "log": [
+   [
+    "event",
+    "deny_pattern",
+    "bash",
+    "git stash pop \u2192 (?:^|[;|&`(])[\\s'\\\"]*(?:sudo\\s+)?(?:/[^\\s;|&`(]*/)?\\\\?git['\\\"]?\\s+(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix)\\s+(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s\\\"'-])(?:\\\"[^\\\"]*\\\"|'[^']*'|[^\\s\\\"'])*|--?\\w[\\w-]*(?:=\\S+)?)\\s+)*stash\\b(?!\\s+(?:list|show)\\b)",
+    false
+   ]
+  ],
+  "state": {
+   "caged": [],
+   "denied": [
+    "bash:git stash pop"
+   ],
+   "network_ok": [],
+   "notes": [],
+   "push_grants": {},
+   "remembered": [],
+   "route_told": false,
+   "seen": [],
+   "unconfined": []
+  },
+  "verdict": "command rejected by deny-pattern '(?:^|[;|&`(])[\\\\s\\'\\\\\"]*(?:sudo\\\\s+)?(?:/[^\\\\s;|&`(]*/)?\\\\\\\\?git[\\'\\\\\"]?\\\\s+(?:(?:(?:-[Cc]|--git-dir|--work-tree|--namespace|--exec-path|--config-env|--super-prefix)\\\\s+(?:\\\\\"[^\\\\\"]*\\\\\"|\\'[^\\']*\\'|[^\\\\s\\\\\"\\'-])(?:\\\\\"[^\\\\\"]*\\\\\"|\\'[^\\']*\\'|[^\\\\s\\\\\"\\'])*|--?\\\\w[\\\\w-]*(?:=\\\\S+)?)\\\\s+)*stash\\\\b(?!\\\\s+(?:list|show)\\\\b)': refusing to run. The stash belongs to the REPOSITORY, not to your worktree: other sessions work in worktrees of this same repository, and a pop takes whatever is on top \u2014 which may be theirs. To set work aside, commit it on your own branch. For a control run against an earlier state, use enter_worktree(base_ref=\"<commit>\") and run the check with cwd set to the path it returns. `git stash list` and `git stash show` are reads and stay available."
+ },
  "bash/deny": {
   "log": [
    [

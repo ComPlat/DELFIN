@@ -378,6 +378,14 @@ def test_the_tick_visits_the_longest_idle_run_first(swarm, monkeypatch):
     _plant(swarm, "old2")
     now = time.time()
     for run, began, idle in (("old1", now - 5 * H, now), ("old2", now - 3 * H, now - 3 * H)):
+        # "b" stays live through the tick: a member that ends at once frees
+        # the one place before the tick reaches old1, which then starts too.
+        tasks_path = wave.run_dir(run) / "tasks.json"
+        tasks = json.loads(tasks_path.read_text())
+        for t in tasks:
+            if t["id"] == "b":
+                t["brief"] = "sleep:3"
+        tasks_path.write_text(json.dumps(tasks))
         st = wave.load_state(run)
         st["agents"]["a"]["started"] = began
         st["agents"]["a"].pop("proc_start", None)

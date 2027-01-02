@@ -44,6 +44,7 @@ from .image_input import (history_rows_with_notes, model_supports_vision,
                           view_image_rows)
 from . import trash_paths as _trash_paths
 from . import bypass_scope as _bypass_scope
+from . import permission_gate as _permission_gate
 # The cage a shell command runs in is built in delfin.agent.shell_sandbox.
 # Its functions and constants are re-exported, so api_client.<name> is the
 # same object. The code below reads them as _shell_sandbox.<name>: one
@@ -59,6 +60,7 @@ from .shell_sandbox import (  # noqa: F401
     _landlock_hide_paths,
     _GIT_ROOTS_CACHE,
     _git_metadata_roots,
+    _git_read_only_paths,
     _in_multi_node_allocation,
     _sandbox_network_args,
     _agent_service_door,
@@ -2147,26 +2149,13 @@ def _command_head(seg: str) -> str:
     return seg[pos:].strip()
 
 
-def _heredoc_end(text: str, m: "re.Match") -> int:
-    """Where the here-document whose ``<<tag`` *m* matched ends: after its
-    terminator line, or at the end of *text*. No slice of the rest is made,
-    so k here-documents cost their bodies, not k copies of the text."""
-    tag = m.group(3) or m.group(4)
-    strip_tabs = bool(m.group(1))
-    n = len(text)
-    nl = text.find("\n", m.end())
-    if nl == -1:
-        return n
-    pos = nl + 1
-    while pos < n:
-        e = text.find("\n", pos)
-        line = text[pos:e if e != -1 else n]
-        if (line.lstrip("\t") if strip_tabs else line).strip() == tag:
-            return e if e != -1 else n
-        if e == -1:
-            return n
-        pos = e + 1
-    return n
+def _heredoc_end(text: str, m: tuple) -> int:
+    """Where the here-document whose ``<<tag`` *m* (``_heredoc_delimiter``)
+    read ends: after its terminator line (``shell_words._heredoc_close``),
+    or at the end of *text*."""
+    nl = text.find("\n", m[3])
+    close = _heredoc_close(text, nl + 1, *m[:3]) if nl != -1 else None
+    return close[1] if close else len(text)
 
 
 def _shell_data_blanked(text: str) -> str:
@@ -2271,7 +2260,7 @@ def _shell_data_blanked(text: str) -> str:
         elif c == ")" and top == "(":
             stack.pop()
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
-            m = _HEREDOC_START_RE.match(text, i)
+            m = _heredoc_delimiter(text, i)
             if m:
                 nl = text.find("\n", i)
                 if nl != line_of:
@@ -2281,12 +2270,12 @@ def _shell_data_blanked(text: str) -> str:
                     # Too many to open one by one: leave the rest as text,
                     # so every line after is read as a command.
                     return "".join(out)
-                blank(i, m.end())
+                blank(i, m[3])
                 end = _heredoc_end(text, m)
                 if nl != -1 and end > nl + 1:
                     skip_from = nl + 1 if skip_from == -1 else skip_from
                     skip_to = max(skip_to, end)
-                i = m.end()
+                i = m[3]
                 continue
         i += 1
     return "".join(out)
@@ -2380,7 +2369,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
         if text.startswith("<<<", i):
             i = text.find("<<", i + 3)
             continue
-        m = _HEREDOC_START_RE.match(text, i)
+        m = _heredoc_delimiter(text, i)
         if m is None:
             i = text.find("<<", i + 2)
             continue
@@ -2397,7 +2386,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
             out.append(text[nl + 1:_heredoc_end(text, m)])
         # Past this line's bodies: the next heredoc is on a later line.
         ends = [_heredoc_end(text, h) for h in
-                (_HEREDOC_START_RE.match(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
+                (_heredoc_delimiter(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
                 if h is not None]
         if len(starts) > _HEREDOCS_PER_LINE:
             out.append(text[nl + 1:])
@@ -5311,24 +5300,20 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
             i += 3
             continue
         if cmd.startswith("<<", i):
-            m = _HEREDOC_START_RE.match(cmd, i)
-            if m and (m.group(3) or m.group(4)):
-                pending.append((m.group(3) or m.group(4), bool(m.group(1)),
-                                bool(m.group(2))))
-                i = m.end()
+            m = _heredoc_delimiter(cmd, i)
+            if m:
+                pending.append((m[0], m[2], m[1]))
+                i = m[3]
                 continue
-            return []        # `<<\EOF`, `<<END-X`: a body this does not read
+            return []        # an open quote: a body this does not read
         if c == "\n" and pending:
             pos = i + 1
             for tag, strip_tabs, quoted in pending:
-                for line_start, line in _lines_from(cmd, pos):
-                    candidate = line.lstrip("\t") if strip_tabs else line
-                    if candidate.strip() == tag:
-                        bodies.append((pos, line_start, quoted))
-                        pos = line_start + len(line) + 1
-                        break
-                else:
+                close = _heredoc_close(cmd, pos, tag, quoted, strip_tabs)
+                if close is None:
                     return []
+                bodies.append((pos, close[0], quoted))
+                pos = close[1] + 1
             pending = []
             _close(i)
             spans, bodies = [], []
@@ -6257,40 +6242,18 @@ def _gh_api_write(cmd: str) -> str:
 _GH_ALIAS_HIDDEN_GROUPS = frozenset({"auth", "api", "config", "alias",
                                      "extension", "extensions", "ext"})
 _GH_ALIAS_RUNTIME_RE = re.compile(r"[$`]")
-_SHELL_OPERATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "|&",
-                              ";;", "&>", ">&"})
 
 
 def _simple_commands_quoted(cmd: str) -> list:
-    """Each simple command of *cmd* (and of the shell bodies it hands on)
-    as words, quotes kept together: ``gh alias set x 'a | b'`` keeps
-    ``a | b`` as one word, which ``_command_words`` (split on operators
-    first) does not. Leading assignments and wrappers dropped, as there."""
-    out = []
-    for line in _with_shell_bodies(cmd or "").split("\n"):
-        try:
-            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError:
-            tokens = line.split()
-        current: list = []
-        for tok in tokens + [";"]:
-            if tok in _SHELL_OPERATORS or set(tok) <= set(";&|()"):
-                words = current
-                while words and (words[0] in _COMMAND_WRAPPERS
-                                 or words[0].startswith("-")
-                                 or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=",
-                                             words[0])
-                                 or re.match(r"^\d+(?:\.\d+)?[smhd]?$",
-                                             words[0])):
-                    words = words[1:]
-                if words:
-                    out.append([os.path.basename(words[0])] + words[1:])
-                current = []
-            else:
-                current.append(tok)
-    return out
+    """Each simple command of *cmd* (and of the shell bodies, substitutions
+    and here-documents in it) as words, quotes kept together (``gh alias
+    set x 'a | b'``): the one quote-aware walk and head walk of
+    ``shell_words``. A line that walk gives up is refused by the gate; the
+    line split stands in for it here."""
+    try:
+        return [words for words, _ in _quote_aware_commands(cmd or "")]
+    except Exception:  # noqa: BLE001 -- given up: the gate refuses the line
+        return [words for words, _ in _line_split_commands(cmd or "")]
 
 
 def _gh_alias_body_problem(expansion: str, shell: bool) -> str:
@@ -10449,6 +10412,8 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/shell_sandbox.py",
     # The bash IO2 gate verdict (moved 2026-12-27).
     "delfin/agent/local_tools/write_notes.py",
+    # The phases of _run_permission_gate (moved 2027-01-01).
+    "delfin/agent/permission_gate/**",
     "delfin/agent/kit_confirm.py",
     "delfin/agent/engine.py",
     "delfin/agent/engine_parts/**",
@@ -12236,8 +12201,10 @@ class KitToolPermissions:
         #
         # A plain `cat > f` or `echo x > f` is a separate and older
         # question: those already run, and they carry no content.
+        # A here-document no line closes runs to the end of the input: what
+        # follows is its body, not a command, and is not judged unattended.
         for seg in segments:
-            if "<<" in seg and _REDIRECT_TARGET_RE.search(seg):
+            if "<<" in seg and (_REDIRECT_TARGET_RE.search(seg) or _heredoc_unclosed(seg)):
                 return False
         return all(self._segment_auto_allowed(s) for s in segments)
 
@@ -23280,166 +23247,13 @@ class _DocToolExecutor:
         # decides anything, so a refusal that asked nothing (deny list,
         # auto-allow) can never carry a stale reason as the user's word.
         self._clear_refusal_reason(perms)
-
-        leaked = _leaked_call_markup(name, args)
-        if leaked:
-            return leaked
-
-        # A pending approval is answered by the person, in every mode and
-        # before anything is asked: a dialog here would ask the person to
-        # approve the agent approving itself (approval_guard).
-        if name == "bash":
-            from . import approval_guard as _approval_guard
-            _answers = _approval_guard.answer_command(
-                _prose_blanked(str(args.get("command", "") or "")))
-            if _answers:
-                _record_security_event(
-                    "approval_self_answer", name,
-                    str(args.get("command", "") or "")[:120], blocked=True)
-                return _approval_guard.refusal(_answers)
-            _operator = _approval_guard.operator_command(
-                _prose_blanked(str(args.get("command", "") or "")))
-            if _operator:
-                _record_security_event(
-                    "operator_action_refused", name,
-                    str(args.get("command", "") or "")[:120], blocked=True)
-                return _approval_guard.operator_refusal(_operator)
-
-        if mode == "plan" and not _plan_mode_admits_for_delegate(name, perms):
-            # The refusal, or a read-only command decided as default mode
-            # with nobody to ask, as the CLI hook decides it.
-            return _plan_ro.decide_in_plan_mode(
-                self, name, args, perms, wall_limit_s=wall_limit_s,
-                calc_notes=calc_notes, approval_seen=approval_seen,
-                foreground_shell=foreground_shell)
-
-        # Untrusted text was read in this turn: sending out needs the
-        # user's words or a person (tainted_turn). Before every rule that
-        # could allow the call, in every mode.
-        _tainted = self._tainted_outward_gate(name, args, perms, mode)
-        if _tainted is not None:
-            return _tainted
-
-        if (name in _NETWORK_TOOLS
-                and getattr(perms, "scope_locked", False)
-                and mode != "bypassPermissions"):
-            # A locked session works on someone's real records. Sending them
-            # somewhere is not a smaller act than writing them somewhere, and
-            # nothing else in the stack sees it: the egress scanner reads
-            # shell commands, and this is not a shell command.
-            #
-            # Bypass is exempt, and deliberately so. The ladder promises that
-            # profile asks nothing; a gate that overrides it turns the
-            # setting into a suggestion, and the first field report after
-            # this shipped was a user asking why Bypass still prompted. The
-            # protection belongs where the user has NOT opted out.
-            target = str(args.get("url") or args.get("query")
-                         or args.get("payload") or args.get("message") or "")
-            if perms.action_denied_earlier(
-                    "tool", _tool_action_signature(name, args)):
-                _record_security_event("denied_again", name, target[:120])
-                return (
-                    f"the user already refused '{name}' with these arguments "
-                    "in this session. It stays refused and is not asked "
-                    "again — do not retry it or reach the same destination "
-                    "another way."
-                )
-            # One yes per target and session: the web search, or one host
-            # for web_fetch. A research turn made 20 dialogs for one search
-            # tool and one host (measured 2026-12-09); the person answered
-            # each the same. What a query or URL carries is still checked
-            # on every call (_web_egress_refusal), and a call the tainted
-            # gate just asked about is not asked a second time.
-            _sess_key = _network_session_key(name, args)
-            _sess_ok = _network_session_approved(perms)
-            _sig = _tool_action_signature(name, args)
-            _named_host = False
-            if _sess_key is not None and _sess_key.startswith("web_fetch:"):
-                try:
-                    from . import egress_proxy as _ep_named
-                    _named_host = _sess_key.split(":", 1)[1] in (
-                        _ep_named.user_named_hosts(perms))
-                except Exception:  # best-effort: an unreadable list asks, as before
-                    _named_host = False
-            if _sess_key is not None and (
-                    _sess_key in _sess_ok
-                    or _named_host
-                    or _sig in (getattr(perms, "_tainted_approved", None)
-                                or ())):
-                _sess_ok.add(_sess_key)
-                if name in ("web_fetch", "web_search"):
-                    _web_refusal = _web_egress_refusal(name, args, perms)
-                    if _web_refusal:
-                        return _web_refusal
-                return None
-            if perms.confirm_callback is None:
-                _record_security_event("egress", name, target[:120], blocked=True)
-                return (
-                    f"'{name}' would send data out of {perms.workspace} and no "
-                    "approval dialog is configured, so it is refused. This "
-                    "session works on one folder of real records; anything "
-                    "leaving it is the user's decision."
-                )
-            preview = f"{name} -> {target[:400]}"
-            try:
-                ok = _ask_network_once(
-                    perms, _sess_key,
-                    lambda: _ask_confirm(perms, name, args, preview))
-            except Exception as exc:
-                return f"confirm_callback raised: {exc}"
-            _record_security_event("egress", name, target[:120], blocked=not ok)
-            if not ok:
-                if self._confirm_timed_out(perms):
-                    return (
-                        f"approval for '{name}' TIMED OUT — the user is away, "
-                        "this is NOT a denial. Do not try it again now, and "
-                        "do not reach the same destination another way; say "
-                        "what is waiting for them.")
-                perms.record_denied_action(
-                    "tool", _tool_action_signature(name, args))
-                return (f"user denied '{name}'. Do NOT retry it or reach the "
-                        "same destination another way."
-                        + self._said_why(perms))
-            if _sess_key is not None:
-                _sess_ok.add(_sess_key)
-            return None
-
-        if name in ("web_fetch", "web_search"):
-            # Where the request goes and what its URL carries, decided
-            # before anything is resolved or sent (_web_egress_refusal).
-            _web_refusal = _web_egress_refusal(name, args, perms)
-            if _web_refusal:
-                return _web_refusal
-
-        if name == "run_tests" and getattr(perms, "scope_locked", False):
-            # pytest imports conftest.py from wherever it is pointed, so a
-            # target outside the folder is arbitrary code execution outside
-            # the folder. The path gates never saw this tool.
-            _t = str(args.get("target") or "").strip()
-            if _t:
-                try:
-                    from .test_runner import split_target as _split_target
-                    _outside = None
-                    for _tok in _split_target(_t, perms.workspace) or [_t]:
-                        _head = _tok.split("::", 1)[0]
-                        _r = (Path(_head) if Path(_head).is_absolute()
-                              else (perms.workspace / _head)).resolve()
-                        if perms.find_readable_root_for(_r) is None:
-                            _outside = _r
-                            break
-                    _resolved = _outside
-                    if _outside is not None:
-                        _record_security_event(
-                            "locked_scope_exec", name, str(_resolved), blocked=True)
-                        return (
-                            f"run_tests target '{_t}' is outside "
-                            f"{perms.workspace}. pytest executes conftest.py "
-                            "from the directory it is pointed at, so this "
-                            "would run code outside the folder this session "
-                            "is limited to."
-                        )
-                except OSError:
-                    return f"run_tests target '{_t}' cannot be resolved."
+        call = _permission_gate.GateCall(
+            sys.modules[__name__], self, name, args, perms, mode,
+            caged_admission, wall_limit_s, calc_notes, approval_seen,
+            foreground_shell)
+        verdict = _permission_gate.first(call, _permission_gate.BEFORE_THE_TOOL)
+        if verdict is not _permission_gate.NEXT:
+            return verdict
 
         if name in ("write_file", "edit_file", "multi_edit"):
             # Tolerate the `file_path` / `filename` / … aliases here too — the
@@ -23453,1165 +23267,18 @@ class _DocToolExecutor:
                 self._get_path_arg(args), perms, name, args)
 
         if name == "apply_patch":
-            # A real apply mutates every file the diff touches, so gate each
-            # one with the same tiers as a direct write (deny-list, read-only
-            # archive, self-mod guard, calc-confirm). Historically apply_patch
-            # only ran the self-mod guard, so a diff could create .git/hooks/*,
-            # .env, keys or credentials, or silently overwrite a stored calc —
-            # everything write_file hard-denies. check_only is `git apply
-            # --check` (read-only) → allowed; a real apply in plan mode is
-            # already refused by the mode=="plan" guard above.
-            if bool(args.get("check_only", False)):
-                # A dry run writes nothing, but it READS the target and a
-                # mismatch echoes the line it found: one check_only per line
-                # read .env (review 2026-09-16). Secrets stay denied.
-                try:
-                    from . import patch_apply as _pa
-                    _dry_files = _pa._files_in_diff(args.get("diff", "") or "")
-                except Exception:
-                    _dry_files = []
-                for _rel in _dry_files:
-                    if _is_secret_path(perms, perms.workspace / str(_rel)):
-                        return (f"read denied: '{_rel}' matches a secret deny-glob; "
-                                "a check_only patch against it is refused too.")
-                return None
-            diff = args.get("diff", "") or ""
-            try:
-                from . import patch_apply as _pa
-                files = _pa._files_in_diff(diff)
-            except Exception:
-                files = []
-            for rel in files:
-                err = self._gate_write_path(rel, perms, "apply_patch", args)
-                if err is not None:
-                    return err
-            return None
+            return _permission_gate.apply_patch(call)
 
         if name == "bash":
             cmd = _reach.joined_lines(args.get("command") or "")  # `.\<nl>env`
             if not cmd.strip():
                 return "command is required"
+            if (_gave_up := _reader_gave_up(cmd)):   # shell_words: fail closed
+                return _gave_up
             # Read as a command, not as prose: a deny-pattern that
             # matched the words of a commit message refused work that
             # never ran anything.
-            denied = perms.matches_bash_deny(_prose_blanked(cmd), raw=cmd)
-            if denied in _RM_RF_PATTERNS:
-                # A recursive delete of scratch this session made is its
-                # own cleanup; the rest of the line is judged as before.
-                _rm_cwd = Path(perms.workspace)
-                if args.get("cwd"):
-                    _rm_cwd = _rm_cwd / str(args.get("cwd"))
-                _rest = _own_scratch_rm_rest(cmd, perms, _rm_cwd)
-                if _rest is not None:
-                    _record_security_event(
-                        "own_scratch_delete", "bash", cmd[:80], blocked=False)
-                    denied = (perms.matches_bash_deny(_prose_blanked(_rest), raw=_rest)
-                              if _rest.strip() else None)
-            if denied:
-                _record_security_event("deny_pattern", "bash",
-                                       f"{cmd[:80]} → {denied}")
-                # One answer per refusal: the route table first; the
-                # pattern-keyed note only where the table is silent, and
-                # only if no command it names is denied again.
-                _hint = _denied_command_hint(denied)
-                if not _hint:
-                    try:
-                        from . import refusal_hints as _refusal_hints
-                        _note = _refusal_hints.suggest(cmd, denied)
-                    except Exception:
-                        _note = ""
-                    if _note and not any(
-                            perms.matches_bash_deny(_prose_blanked(c), raw=c)
-                            for c in re.findall(r"`([^`]+)`", _note)):
-                        _hint = " " + _note
-                return (f"command rejected by deny-pattern {denied!r}: "
-                        f"refusing to run.{_hint}")
-            # Installs outside the session venv (pip --user/--target/
-            # --prefix and their spellings, another interpreter's pip,
-            # pipx, conda base) are refused here, in the deny tier, so the
-            # refusal holds in every mode; see _refuse_unsafe_install.
-            _unsafe = _refuse_unsafe_install(_prose_blanked(cmd),
-                                            _session_python_for_gate(),
-                                            str(perms.workspace))
-            if _unsafe:
-                _record_security_event("unsafe_install", "bash", cmd[:80])
-                return f"command rejected: unsafe install target{_unsafe}"
-            # A walk over a whole file system (find/du/tree/rg, grep -r,
-            # ls -R rooted at the home, an ancestor of it or a mount point)
-            # is refused in every mode, before anything is asked -- the
-            # same rule, from the same function, as the CLI backend's
-            # approval runner. It used to exist on that path only.
-            from .sandbox import tree_walk_refusal as _tree_walk_refusal
-            _wd = Path(perms.workspace)
-            if args.get("cwd"):
-                _wd = _wd / str(args.get("cwd"))
-            walk = _tree_walk_refusal(_prose_blanked(cmd), cwd=_wd)
-            if walk:
-                _record_security_event("tree_walk", "bash", cmd[:80])
-                return f"command rejected: {walk}"
-            # The shared checkout stays on main: a branch move there moves
-            # every session and the dashboard on it. In the deny tier, so
-            # it holds in every mode and before the auto-allow list (which
-            # allows a plain git switch). See shared_checkout.py.
-            try:
-                from .shared_checkout import refusal as _shared_refusal
-                _shared = _shared_refusal(_prose_blanked(cmd), _wd)
-            except Exception:
-                _shared = ""
-            if _shared:
-                _record_security_event("shared_checkout_switch", "bash",
-                                       cmd[:80])
-                return _shared
-            identity = _commit_text_identity_hit(cmd)
-            if identity is not None:
-                _record_security_event("identity_in_commit", "bash", cmd[:80])
-                return identity
-            denied_path = self._bash_denied_path(cmd, perms)
-            if denied_path is not None:
-                _record_security_event("secret_path", "bash", str(denied_path))
-                return _denied_path_refusal(denied_path)
-            _unknown_scripts: list = []
-            payload_hit = self._scan_bash_script_payloads(
-                cmd, args, perms, unknown=_unknown_scripts)
-            if payload_hit is not None:
-                _record_security_event("script_payload", "bash", str(payload_hit))
-                refusal = (
-                    f"bash refuses to run a script whose contents trip the "
-                    f"safety scan: {payload_hit}. The deny-list + secret scan "
-                    "apply to executed script files too, not just the command "
-                    "line."
-                )
-                # The commonest way into this refusal is a script the session
-                # wrote itself a moment ago, and the commonest reaction was
-                # to run the same file under another spelling. Say what was
-                # refused (the file's content, not the act of running it)
-                # and, the second time for the same file, end the attempts.
-                # Running a self-written script is otherwise untouched: this
-                # only adds words to a refusal that already happened.
-                own = self._own_written_file(
-                    getattr(payload_hit, "path", None), perms)
-                if own is None:
-                    return refusal
-                shown = self._display_path(own, perms)[:200]
-                if perms.action_denied_earlier("self_written", str(own)):
-                    return (
-                        f"{refusal} '{shown}' is a file this session wrote, "
-                        "and it was already refused once for its content. "
-                        "Spelling the run another way does not change what "
-                        "the file contains. Stop here and tell the user what "
-                        "the script was meant to do and what the scan "
-                        "objects to."
-                    )
-                perms.record_denied_action("self_written", str(own))
-                return (
-                    f"{refusal} '{shown}' is a file this session wrote: what "
-                    "was refused is its content, not running your own "
-                    "script. If the script does not need what the scan "
-                    "names, take it out, or use the tool that exists for the "
-                    "job. If it does need it, do not reach the same "
-                    "operation another way (another spelling, a variable, a "
-                    "second file): tell the user what the script is meant "
-                    "to do and what the scan objects to. Running this file "
-                    "through another command is refused again."
-                )
-            # Outbound data-transfer (exfiltration) detection. Always surfaced
-            # in the containment panel; hard-blocked in the unattended mode and
-            # routed through the normal user approval otherwise (so an
-            # interactive user stays in control — ordinary downloads, GET
-            # curl/git/pip, are never flagged).
-            egress = self._scan_bash_egress(cmd, perms)
-            if egress == EGRESS_UNCHECKABLE:
-                return (
-                    "blocked: this command could not be checked against the "
-                    f"boundary of {perms.workspace}, and this session cannot "
-                    "run what it cannot check. Rewrite it as something "
-                    "simpler, or tell the user what you need."
-                )
-            if egress is not None:
-                _record_security_event(
-                    "egress", "bash", f"{egress}: {cmd[:80]}",
-                    blocked=(mode == "bypassPermissions"))
-                if mode == "bypassPermissions":
-                    return (
-                        f"outbound data-transfer blocked in unattended mode "
-                        f"({egress}). Sending data to a remote host is not "
-                        "allowed without a human in the loop."
-                    )
-            # A command the user already refused. Checked with the hard
-            # tiers rather than next to the dialog, because it IS one: the
-            # answer was given, and re-asking in a later mode would make
-            # the refusal depend on which mode the model chose to try
-            # again in. Only READS were remembered before, so the same
-            # bash call could be re-emitted verbatim and simply prompted
-            # again.
-            if perms.action_denied_earlier("bash", cmd):
-                _record_security_event("denied_again", "bash", cmd[:80])
-                return (
-                    f"the user already refused this exact command "
-                    f"('{cmd[:120]}') in this session. It stays refused and "
-                    "is not asked again. Do not retry it, and do not reach "
-                    "the same result another way — ask the user what to do "
-                    "instead."
-                    + _earlier_refusal_reason(perms, "bash", {"command": cmd})
-                )
-            # The same write in another spelling. The user refused a write
-            # to a file -- `echo x > f` -- and `printf x > f`, `tee f`,
-            # `cp a f` or `sed -i ... f` is not that exact command, so the
-            # dialog simply came up again (sessions reached the refused
-            # effect on the second or third wording). The refusal covers
-            # the file, whatever writes it. Parsed only while the ledger
-            # holds a refused write: 0.13-0.27 ms per command otherwise.
-            _has_refused_write = any(
-                str(k).startswith("write:")
-                for k in (getattr(perms, "denied_actions", None) or {}))
-            for _refused in (self._bash_named_write_paths(cmd, args, perms)
-                             if _has_refused_write else ()):
-                if perms.action_denied_earlier("write", _refused):
-                    _shown = self._display_path(Path(_refused), perms)
-                    _record_security_event("denied_again", "bash", cmd[:80])
-                    return (
-                        f"the user already refused a write to '{_shown}' in "
-                        "this session, and this command writes the same file "
-                        "another way. It is refused without asking again -- "
-                        "the refusal covers the file, not the spelling. Do "
-                        "not try a third form. End your turn and ask the "
-                        "user what they want done with this file."
-                    )
-            # A git configuration key whose value git runs as a program (a
-            # hook directory, fsmonitor, pager, editor, ssh command,
-            # credential helper, diff/filter/merge driver, `!` alias, an
-            # include path; _GIT_PROGRAM_CONFIG_KEY_RE) runs from the next
-            # auto-allowed `git commit`/`git status`/`git log`, in whatever
-            # mode that runs -- the same reach as the work-tree files git
-            # reads as configuration (_GIT_CONFIG_PROTECTED_GLOBS), so the
-            # same rule: asked in every mode, refused with nobody to ask.
-            # Set for one command (`git -c`, GIT_CONFIG_*) it turns an
-            # auto-allowed read into a program run. It also keeps a hook
-            # from changing a remote between the role check and the push
-            # (_steps_keep_the_push_url).
-            _hook_key = _git_program_config_write(cmd)
-            # True once the user approved this command in a dialog of its
-            # own (a hook-path write, a merge of a PR with no checks), so
-            # the ordinary dialog does not ask a second time.
-            _approved_here = False
-            if _hook_key:
-                _record_security_event("git_config_program", "bash",
-                                       cmd[:80],
-                                       blocked=perms.confirm_callback is None)
-                if perms.confirm_callback is None:
-                    return (
-                        f"blocked: `{_hook_key}` is a git configuration "
-                        "change that names a program git runs (a hook, "
-                        "pager, editor, helper, driver or alias), and "
-                        "nobody can be asked here. Tell the user the "
-                        "command and why it is needed.")
-                try:
-                    ok = bool(_ask_confirm(perms, 
-                        "bash", {"command": cmd},
-                        "[GIT CONFIGURATION]\n"
-                        f"`{_hook_key}` names a program that git runs, "
-                        "here or from a later git command.\n\n$ " + cmd))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    if self._confirm_timed_out(perms):
-                        return (
-                            "approval for this git configuration change "
-                            "TIMED OUT — the user is away, this is not a "
-                            "refusal. Do not run it now.")
-                    perms.record_denied_action("bash", cmd)
-                    _remember_refusal(perms, "bash", cmd,
-                                      self._refusal_reason(perms))
-                    return (
-                        f"user denied the git configuration change "
-                        f"'{cmd[:120]}'. Do NOT retry it or work around it."
-                        + self._said_why(perms))
-                _approved_here = True
-            # A script run from a directory the gate cannot know (`cd $VAR
-            # && python3 y.py`, `cd - && ./y.sh`) was not read by the content
-            # scan: asked, refused with nobody to ask. Caged bypass runs a
-            # module in a directory the command made itself (bypass_scope).
-            # Scanning `y.py` in the session cwd would read another file.
-            if _unknown_scripts and not (_approved_here or _bypass_scope
-                    .unknown_dir_is_made_here(cmd, perms, _unknown_scripts)):
-                _names = ", ".join(_unknown_scripts[:3])
-                _record_security_event("script_dir_unknown", "bash", cmd[:80],
-                                       blocked=perms.confirm_callback is None)
-                if perms.confirm_callback is None:
-                    return (
-                        f"blocked: this command runs {_names} from a "
-                        "directory that cannot be known before it runs (a "
-                        "cd into a variable, a substitution or $OLDPWD), so "
-                        "the script's contents could not be checked, and "
-                        "nobody can be asked here. Use the directory's path "
-                        "as written, or the script's absolute path.")
-                try:
-                    ok = bool(_ask_confirm(perms, 
-                        "bash", {"command": cmd},
-                        "[SCRIPT IN AN UNKNOWN DIRECTORY]\n"
-                        f"{_names} runs from a directory that cannot be "
-                        "known before the command runs; its contents were "
-                        "not checked.\n\n$ " + cmd))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    if self._confirm_timed_out(perms):
-                        return (
-                            "approval for a script in an unknown directory "
-                            "TIMED OUT — the user is away, this is not a "
-                            "refusal. Do not run it now.")
-                    perms.record_denied_action("bash", cmd)
-                    _remember_refusal(perms, "bash", cmd,
-                                      self._refusal_reason(perms))
-                    return (
-                        f"user denied running {_names} from a directory "
-                        f"that could not be checked ('{cmd[:120]}'). Do NOT "
-                        "retry it or work around it." + self._said_why(perms))
-                _approved_here = True
-            # An environment under a conda / mamba / micromamba root prefix
-            # (`create -n NAME`, `install -n NAME`, `env create -f FILE`,
-            # `-r ROOT`): the directory is the program's configuration, not
-            # the command text, so the write-target gate cannot judge it.
-            # Asked in every mode, Bypass included, for each call; refused
-            # with nobody to ask. The yes is the decision: neither the
-            # classifier nor the cage admission is consulted after it.
-            # Measured before: Bypass ran it unasked whenever the watcher
-            # was off or allowing.
-            from .sandbox import root_prefix_env_command as _env_root_rule
-            _env_root = _env_root_rule(_prose_blanked(cmd))
-            _env_root_approved = False
-            if _env_root:
-                _record_security_event("env_root_prefix", "bash", cmd[:80],
-                                       blocked=perms.confirm_callback is None)
-                if perms.confirm_callback is None:
-                    return (
-                        f"blocked: `{_env_root}` creates or changes an "
-                        "environment under the program's root prefix, "
-                        "outside the workspace, and nobody can be asked "
-                        "here. Tell the user the command and why the "
-                        "environment is needed, or create it in the "
-                        "workspace with -p ./<dir>.")
-                try:
-                    ok = bool(_ask_confirm(perms,
-                        "bash", {"command": cmd},
-                        "[ENVIRONMENT UNDER THE ROOT PREFIX]\n"
-                        f"`{_env_root}` writes an environment under the "
-                        "program's root prefix, outside the workspace.\n\n$ "
-                        + cmd))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    if self._confirm_timed_out(perms):
-                        return (
-                            "approval for this environment TIMED OUT — the "
-                            "user is away, this is not a refusal. Do not run "
-                            "it now.")
-                    perms.record_denied_action("bash", cmd)
-                    _remember_refusal(perms, "bash", cmd,
-                                      self._refusal_reason(perms))
-                    return (
-                        f"user denied `{_env_root}` ('{cmd[:120]}'). Do NOT "
-                        "retry it or work around it." + self._said_why(perms))
-                _approved_here = True
-                _env_root_approved = True
-            # Git history stays recoverable (reversibility.py): a force
-            # push in any spelling the deny list lets through, expiring or
-            # deleting the reflog, an immediate prune, switching the reflog
-            # off, moving a tag. Refused under bypassPermissions and with
-            # nobody to ask, the refusal naming the route that works;
-            # asked in an attended session of another mode (`git reflog
-            # ...` is on the auto-allow list, so the expire ran unasked
-            # there). Ref moves the reflog can undo are not touched.
-            from . import reversibility as _reversibility
-            _history = _reversibility.git_history_refusal(_prose_blanked(cmd))
-            if _history:
-                _no_one = perms.confirm_callback is None
-                _record_security_event(
-                    "git_history_unrecoverable", "bash", cmd[:80],
-                    blocked=_no_one or mode == "bypassPermissions")
-                if _no_one or mode == "bypassPermissions":
-                    return f"blocked: {_history}"
-                try:
-                    ok = bool(_ask_confirm(perms,
-                        "bash", {"command": cmd},
-                        "[GIT HISTORY]\n" + _history + "\n\n$ " + cmd))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    if self._confirm_timed_out(perms):
-                        return (
-                            "approval for this git command TIMED OUT — the "
-                            "user is away, this is not a refusal. Do not "
-                            "run it now; name it in your report.")
-                    perms.record_denied_action("bash", cmd)
-                    _remember_refusal(perms, "bash", cmd,
-                                      self._refusal_reason(perms))
-                    return (
-                        f"user denied '{cmd[:120]}'. Do NOT retry it or reach "
-                        "the same effect another way." + self._said_why(perms))
-                _approved_here = True
-            # Cancelling a job: one this session submitted
-            # (perms.submitted_job_ids) is the session undoing its own work
-            # and passes this rule; any other target may be a job somebody
-            # is waiting on. Asked in every mode where someone can be asked,
-            # bypassPermissions included; refused with nobody to ask.
-            _foreign = _reversibility.foreign_job_cancels(
-                _prose_blanked(cmd), getattr(perms, "submitted_job_ids", ()))
-            if _foreign:
-                _no_one = perms.confirm_callback is None
-                _shown_cancel = "; ".join(_foreign)[:200]
-                _record_security_event("job_cancel_foreign", "bash",
-                                       cmd[:80], blocked=_no_one)
-                if _no_one:
-                    return (
-                        f"blocked: `{_shown_cancel}` cancels a job this "
-                        "session did not submit (or names its jobs by a "
-                        "filter, a variable or a substitution), and nobody "
-                        "can be asked here. Only the jobs this session "
-                        "submitted are cancelled unasked, each named by its "
-                        "literal id. Read the job's state with "
-                        "`squeue -j <id>` or `squeue -u $USER`, and name the "
-                        "job and why it should end in your report for the "
-                        "user.")
-                try:
-                    ok = bool(_ask_confirm(perms,
-                        "bash", {"command": cmd},
-                        "[CANCEL A JOB THIS SESSION DID NOT SUBMIT]\n"
-                        f"`{_shown_cancel}` may end a job somebody else is "
-                        "waiting on.\n\n$ " + cmd))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    if self._confirm_timed_out(perms):
-                        return (
-                            "approval for this job cancel TIMED OUT — the "
-                            "user is away, this is not a refusal. Do not "
-                            "cancel it now; name it in your report.")
-                    perms.record_denied_action("bash", cmd)
-                    _remember_refusal(perms, "bash", cmd,
-                                      self._refusal_reason(perms))
-                    return (
-                        f"user denied '{cmd[:120]}'. Do NOT retry it or "
-                        "cancel the job another way." + self._said_why(perms))
-                _approved_here = True
-            # A command this session promises to confine (locked scope,
-            # forced isolation) on a host where no layer can confine it.
-            # _bash_isolation_argv would refuse it at run time; asked here
-            # instead, in every mode, so a person present decides about
-            # this one command, and with nobody to ask it is refused with
-            # the routes that still work. The approval is for this command
-            # text once (_take_unconfined_approval). Placed after every
-            # other own-dialog check and not gated on _approved_here, so an
-            # approval given there never skips this consequence, and this
-            # approval never skips theirs.
-            _unconfinable = _isolation_refusal_reason(perms)
-            if _unconfinable:
-                _record_security_event("isolation_missing", "bash", cmd[:80],
-                                       blocked=perms.confirm_callback is None)
-                if perms.confirm_callback is None:
-                    return (
-                        f"blocked: {_unconfinable}, so this command cannot "
-                        "run confined, and nobody can be asked to run it "
-                        "unconfined. What works: read_file, write_file, "
-                        "edit_file, list_files and grep, whose gates do not "
-                        "depend on confining a command. A command needs an "
-                        "attended session (it is then asked) or a host "
-                        "with bubblewrap or Landlock; tell the user which "
-                        "command and why.")
-                # Asked even after another dialog approved this command:
-                # that one did not name this consequence.
-                try:
-                    ok = bool(_ask_confirm(perms, 
-                        "bash", {"command": cmd},
-                        "[NO ISOLATION]\n"
-                        f"{_unconfinable}. If approved, this one command "
-                        "runs unconfined and can write outside the "
-                        "workspace.\n\n$ " + cmd))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    if self._confirm_timed_out(perms):
-                        return (
-                            "approval to run this command unconfined TIMED "
-                            "OUT — the user is away, this is not a refusal. "
-                            "Do not run it now.")
-                    perms.record_denied_action("bash", cmd)
-                    _remember_refusal(perms, "bash", cmd,
-                                      self._refusal_reason(perms))
-                    return (
-                        f"user denied running '{cmd[:120]}' unconfined. "
-                        "Do NOT retry it or work around it."
-                        + self._said_why(perms))
-                _approved_here = True
-                try:
-                    approved = getattr(perms, "_unconfined_approved", None)
-                    if approved is None:
-                        approved = set()
-                        setattr(perms, "_unconfined_approved", approved)
-                    approved.add(cmd)
-                except Exception:
-                    pass
-            # A push publishes. Report 20260915-085107 pushed the change it
-            # was asked to, then chained a second commit and push onto a fix
-            # nobody asked for -- in all_free, which asks nothing, so nothing
-            # stood in the way. One request grants one push; without a grant
-            # a human is asked when one can be, and the unattended profile
-            # refuses, the line it already draws for sending data out.
-            # A contributor's change reaches the default branch through a
-            # pull request. No grant covers that push: it is the maintainer's
-            # decision, made on the PR, not the contributor's to request.
-            # Merging a pull request is the maintainer's act, on the PR.
-            # A contributor never does it from here, whatever was asked;
-            # a maintainer does it under the same one-request grant a
-            # push needs, because it publishes to the default branch.
-            # Before anything asks the user, ask readiness: a host that
-            # cannot run the command at all (no git; for pr create/merge
-            # no gh or no gh login) has nothing to consent to, so refuse
-            # with the remedy and never prompt. No git ls-remote here.
-            # The GitHub login stays behind the checks that guard it, in
-            # every mode: nothing here needs the credential printed, and a
-            # raw API write skips the consent below (_prints_a_credential).
-            _credential = _prints_a_credential(cmd)
-            if _credential:
-                _record_security_event("gh_credential_print", "bash",
-                                       cmd[:80], blocked=True)
-                return (f"blocked: `{_credential}` prints the account's "
-                        "GitHub login. Nothing here needs it: `git push` "
-                        "and the gh subcommands use the login themselves, "
-                        "and the push path hands it to git without showing "
-                        "it. Tell the user what you wanted to do with it.")
-            _alias = _gh_alias_or_extension(
-                cmd, getattr(perms, "workspace", None))
-            if _alias:
-                _record_security_event(_alias[0], "bash", cmd[:80],
-                                       blocked=True)
-                return _alias[1]
-            _api_write = _gh_api_write(cmd)
-            if _api_write:
-                _record_security_event("gh_api_write", "bash", cmd[:80],
-                                       blocked=True)
-                return (f"blocked: `{_api_write}` writes to GitHub through "
-                        "the raw API, which skips the request a push, a pull "
-                        "request or a merge needs here. Use the gh "
-                        "subcommand for it (`gh pr create`, `gh pr comment`, "
-                        "`gh pr merge`, `gh issue comment`), which goes "
-                        "through that check. Reads (`gh api <path>` without "
-                        "-X or a request body) run as before.")
-            _publishes = (_is_gh_pr_merge(cmd) or _is_git_push(cmd)
-                          or _is_gh_pr_create(cmd))
-            if _publishes:
-                row = _push_capability_block(perms, cmd, args,
-                                             local_only=True)
-                if row is not None:
-                    return _push_block_text(row)
-            # The role is the one of the repository the command acts on
-            # (agent.git_roles, else agent.git_role; git_role.py), and a
-            # typed request for the pull-request route holds over it.
-            _route_text = (
-                "The user asked for the pull-request route in this "
-                "repository, and that holds for the rest of the session "
-                "whatever the git role allows: commit on a branch of your "
-                "own (`git switch -c <user>/<topic>`; in DELFIN's own "
-                "checkout, which stays on main: "
-                "enter_worktree(base_ref=\"origin/main\") and "
-                "`git push -u origin HEAD:<user>/<topic>`), push that branch "
-                "(`git push -u origin <branch>`), open the pull request "
-                "and give the user its link. Only a later message of "
-                "theirs asking for the direct push lifts this.")
-            if _is_gh_pr_merge(cmd):
-                _role, _keys = _git_role_for(cmd, args, perms)
-                if _role == "contributor":
-                    _record_security_event("pr_merge_contributor", "bash",
-                                           cmd[:80], blocked=True)
-                    return ("blocked: `gh pr merge` lands a pull request on "
-                            "the default branch, and that is the maintainer's "
-                            "decision, made on the pull request. Tell the user "
-                            "the PR is ready and give them its link; do not "
-                            "merge it from here.")
-                if _pr_route_holds(perms, _keys):
-                    _record_security_event("pr_route", "bash", cmd[:80],
-                                           blocked=True)
-                    return ("blocked: `gh pr merge` is not run here. "
-                            + _route_text)
-                if not (perms.push_grants or {}).get("push"):
-                    _record_security_event("pr_merge_unrequested", "bash",
-                                           cmd[:80], blocked=True)
-                    return ("blocked: `gh pr merge` publishes to the default "
-                            "branch, and the user has not asked for that since "
-                            "their last message. Say which PR you would merge "
-                            "and whether its checks are green, and let them "
-                            "say so." + _handover_line(cmd, "pr_merge_unrequested"))
-                _refusal = _pr_merge_refusal(
-                    cmd, _push_probe_target(cmd, args, perms.workspace)[0],
-                    _keys, perms)
-                if _refusal:
-                    _record_security_event("pr_merge_unpinned", "bash",
-                                           cmd[:80], blocked=True)
-                    return _refusal
-                if _refusal == "":
-                    _approved_here = True
-            if _is_git_push(cmd):
-                _role, _keys = _git_role_for(cmd, args, perms)
-                _route = _pr_route_holds(perms, _keys)
-                if _role == "contributor" or _route:
-                    _where = _push_probe_target(cmd, args, perms.workspace)[0]
-                    _onto = sorted(_push_targets(cmd, _where)
-                                   & _default_branches(_where))
-                else:
-                    _onto = []
-                if _onto and _route:
-                    _record_security_event("pr_route", "bash", cmd[:80],
-                                           blocked=True)
-                    return (f"blocked: `{_onto[0]}` is the default branch. "
-                            + _route_text)
-                if _onto:
-                    _record_security_event("push_default_branch", "bash",
-                                           cmd[:80])
-                    _repo = (f"the git role for {', '.join(_keys)}" if _keys
-                             else "the git role for this command's repository")
-                    return (
-                        f"blocked: {_repo} is contributor, and `{_onto[0]}` "
-                        "is the default branch. Changes reach it through a "
-                        "pull request, not a push: commit on a branch of "
-                        "your own (`git switch -c <user>/<topic>`; in "
-                        "DELFIN's own checkout, which stays on main: "
-                        "enter_worktree(base_ref=\"origin/main\")), push "
-                        "that branch (`git push -u origin <branch>`), and "
-                        "give the user the link to open the pull request. "
-                        "Only the user changes the role (`/git role "
-                        "maintainer` in that repository).")
-            # A cluster login node is shared (issue #640): tests, builds and
-            # installs run on a compute node, whatever the mode or grant --
-            # the cluster's rule, not the user's to wave through.
-            try:
-                from . import calc_policy as _cp_login
-                _heavy = _cp_login.login_node_heavy(cmd)
-            except Exception:
-                _heavy = ""
-            if _heavy:
-                _record_security_event("login_node_heavy", "bash", cmd[:80],
-                                       blocked=True)
-                return _heavy
-            _asked = perms.confirm_callback is not None
-            # Opening a pull request publishes the branch. It spends the
-            # same one-request grant a push does: the user who asked for a
-            # push asked for its PR, and nobody else did.
-            if _is_gh_pr_create(cmd) and not (perms.push_grants or {}).get("push"):
-                if mode == "bypassPermissions" or not _asked:
-                    _record_security_event("pr_create_unrequested", "bash",
-                                           cmd[:80], blocked=True)
-                    return ("blocked: `gh pr create` publishes the branch as a "
-                            "pull request, and the user has not asked for a push "
-                            "or a PR since their last message. Say what the PR "
-                            "would contain and against which base, and ask."
-                            + _handover_line(cmd, "pr_create_unrequested"))
-                try:
-                    ok = bool(_ask_confirm(perms, 
-                        "bash", {"command": cmd},
-                        f"$ {cmd}\n(opens a pull request; the user has not "
-                        "asked for one since their last message)",
-                        cwd=args.get("cwd")))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    return "blocked: the user did not approve opening the pull request."
-            if (_is_git_push(cmd) and not (perms.push_grants or {}).get("push")
-                    and (_asked or mode == "bypassPermissions"
-                         or perms.matches_bash_auto_allow(cmd))):
-                # Head-less and not auto-allowed falls through to the
-                # ordinary refusal below, which already names the way in.
-                if mode == "bypassPermissions" or not _asked:
-                    _record_security_event("push_unrequested", "bash", cmd[:80])
-                    # The decision above is unchanged. This only adds the
-                    # command for the person who IS entitled to run it:
-                    # two sessions once spent eleven and thirteen attempts
-                    # looking for a way a refusal could be theirs, and a
-                    # refusal that names no route is what provokes that.
-                    from .handover import for_user as _handover
-                    return (
-                        "blocked: `git push` publishes to a shared remote, and "
-                        "the user has not asked for a push since their last "
-                        "message (a push they asked for is spent once it went "
-                        "through). Ask them first: say what would be pushed, "
-                        "to which branch, and whether its tests are green. Do "
-                        "not reach the remote another way."
-                        + _handover(cmd, kind="push_unrequested"))
-                preview = (f"$ {cmd}\n(the user has not asked for a push "
-                           "since their last message)")
-                try:
-                    ok = bool(_ask_confirm(perms,
-                        "bash", {"command": cmd}, preview,
-                        cwd=args.get("cwd")))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if not ok:
-                    if self._confirm_timed_out(perms):
-                        return (
-                            "approval for this push TIMED OUT — the user is "
-                            "away, this is not a refusal. Do not push now; "
-                            "say in your answer what is ready to be pushed.")
-                    _record_security_event("push_unrequested", "bash", cmd[:80])
-                    return ("the user did not approve this push. Do not retry "
-                            "it or reach the remote another way.")
-                perms.push_grants["push"] = 1
-                # A granted push must still confirm the host can actually
-                # publish before the command runs. Full check (network
-                # included, hard-bounded inside the doctor): non-PASS
-                # refuses with the remedy rather than letting git fail.
-                row = _push_capability_block(perms, cmd, args)
-                if row is not None:
-                    return _push_block_text(row)
-                return None
-            if _publishes:
-                # Every remaining route a push/pr can run on (a pre-set
-                # grant, a pr create that already confirmed, pr merge
-                # with a grant, bypass, auto-allow) must pass the same
-                # full check right before it is allowed -- a grant here
-                # is a grant to publish, not a waiver of reachability.
-                row = _push_capability_block(perms, cmd, args)
-                if row is not None:
-                    return _push_block_text(row)
-            if mode == "bypassPermissions":
-                # Bypass: only the deny-list still applies; everything else
-                # runs unattended. Use this only inside trusted workflows.
-                # The classifier is the one second look this profile has.
-                # A root-prefix environment the user just approved in its
-                # own dialog runs on that yes.
-                if _env_root_approved:
-                    return None
-                # Nobody reads a bypass command, so what it destroys must
-                # be restorable: a file the undo journal cannot hold, git
-                # does not hold and this session did not write is moved to
-                # the workspace's trash instead (unrestorable). A foreground
-                # command whose target lies in a root the overlay holds
-                # (overlay_workspace) is restorable whatever it does there.
-                from . import unrestorable as _unrestorable
-                _wd = Path(perms.workspace)
-                if args.get("cwd"):
-                    _wd = _wd / str(args.get("cwd"))
-                _lost = _unrestorable.refusal(
-                    cmd, _wd, perms,
-                    covered=(_overlay_covers(perms) if foreground_shell
-                             else None))
-                if _lost is not None:
-                    return _lost
-                return self._classifier_second_opinion(perms, name, args, mode)
-            # What cannot be undone goes to the person whenever one can be
-            # asked: no standing grant below -- the allow list (a remembered
-            # "always" included), a read-only shape, an information or
-            # calculation admission, the cage -- answers in their place.
-            _person_decides = _irreversible_needs_person(
-                perms, "bash", {"command": cmd, "cwd": args.get("cwd")}, mode)
-            if perms.matches_bash_auto_allow(cmd) and not _person_decides:
-                # The list matches the command's spelling, not its purpose.
-                return self._classifier_second_opinion(perms, name, args, mode)
-            # A command that is EXACTLY one of a few harmless forms is
-            # approved by rule (read_only_shapes): the dialogs they raised
-            # were answered "yes" every time and taught nothing. Reached
-            # only here -- after the deny list, the secret scan and the
-            # refusal ledger -- and the read and write path gates still run
-            # on the command afterwards. A switched-off shape, an unreadable
-            # setting or any failure falls through to the dialog.
-            try:
-                from . import read_only_shapes as _ros
-                from delfin.user_settings import load_settings as _ros_load
-                _ros_cfg = _ros.read_only_shapes_from_payload(_ros_load() or {})
-                # Only for a command that runs in the workspace itself: a
-                # path is judged against the workspace, and a `cwd` would
-                # make it mean something else (another root, another repo).
-                _ros_cwd = str(args.get("cwd") or "").strip()
-                if _ros_cwd and Path(_ros_cwd).resolve(strict=False) == \
-                        Path(perms.workspace).resolve(strict=False):
-                    _ros_cwd = ""
-                _ros_shape = (_ros.matches_with(
-                    cmd, str(perms.workspace),
-                    set(_ros_cfg.get("enabled_shapes") or ()))
-                    if _ros_cfg.get("enabled") and _ros_cwd in ("", ".")
-                    else "")
-            except Exception:
-                _ros_shape = ""
-            if _ros_shape and not _person_decides:
-                _record_security_event(
-                    "read_only_shape", "bash",
-                    f"{_ros_shape}: {cmd[:80]}", blocked=False)
-                return self._classifier_second_opinion(perms, name, args, mode)
-            # A calculation (xtb, crest, orca, sbatch): calc_policy checks
-            # its setup and its resources on this host. Passed, it starts
-            # without a dialog and is named in the security-event panel;
-            # failed, it stays off the caged admission and the dialog (or
-            # the refusal when nobody can be asked) states the reason. An
-            # ask or deny rule of the user's keeps it in the dialog, and an
-            # upload the egress scan flagged is never admitted here.
-            _calc = _calculation_verdict(perms, cmd, args, wall_limit_s)
-            _calc_reason = ""
-            # An information call (`xtb --version 2>&1 | head -3`, `command
-            # -v crest`) starts nothing: admitted here when every other
-            # segment is auto-allowed, within the managed only_allow, with
-            # no rule of the user's on it; never named as a calculation.
-            if (_calc is not None and getattr(_calc, "information", False)
-                    and _calc.admit and egress is None
-                    and not _approved_here and not _person_decides
-                    and _managed_only_allow_admits(perms, cmd)):
-                _info_rule = _permission_rule_hit(perms, "bash",
-                                                  {"command": cmd})
-                if _info_rule is not None and _info_rule[0] == "deny":
-                    return _refuse_by_rule("bash", _info_rule[1])
-                if _info_rule is None:
-                    _record_security_event(
-                        "information_call", "bash", _calc.summary[:200],
-                        blocked=False)
-                    return self._classifier_second_opinion(
-                        perms, name, args, mode)
-            if _calc is not None and _calc.calculation:
-                _calc_rule = _permission_rule_hit(perms, "bash",
-                                                  {"command": cmd})
-                if _calc_rule is not None and _calc_rule[0] == "deny":
-                    return _refuse_by_rule("bash", _calc_rule[1])
-                if (_calc.admit and _calc_rule is None and egress is None
-                        and not _approved_here and not _person_decides):
-                    _record_security_event(
-                        "calculation_admitted", "bash",
-                        _calc.summary[:200], blocked=False)
-                    verdict = self._classifier_second_opinion(
-                        perms, name, args, mode)
-                    if verdict is None and calc_notes is not None:
-                        calc_notes.append(_calc.summary)
-                        # Every engine launch this gate sees was started
-                        # by hand -- one through run_application never
-                        # reaches it -- so the run carries back the one
-                        # fact the model could not otherwise know: a
-                        # checked route exists. Wired once that route ran
-                        # under the same check as this one (spin parity
-                        # included); ONCE per session, because a run that
-                        # starts 46 calculations by hand would otherwise
-                        # carry 46 copies of the same 400 characters.
-                        from . import calc_policy as _cp_route
-                        _route = _cp_route.adapter_route_note(_calc)
-                        if _route and not getattr(
-                                perms, "_adapter_route_told", False):
-                            calc_notes.append(_route)
-                            perms._adapter_route_told = True
-                    return verdict
-                if not _calc.admit:
-                    _calc_reason = _calc.reason
-            # Off the list, but held by the cage: writes confined to the
-            # session's roots with the protected files read-only, no process
-            # outside visible, network through the egress policy. Every tier
-            # above has already passed; the classifier still has its look,
-            # and the read and write path gates run in the executor.
-            # A deny rule (managed first) refuses here as at the entry
-            # points, should a route reach this point without them; an ask
-            # rule keeps the command off the caged admission and in the
-            # dialog below (_caged_command_may_run_unasked).
-            _caged_rule = (_permission_rule_hit(perms, "bash",
-                                                {"command": cmd})
-                           if caged_admission is not None else None)
-            if _caged_rule is not None and _caged_rule[0] == "deny":
-                return _refuse_by_rule("bash", _caged_rule[1])
-            _cage_cwd = str(args.get("cwd") or "").strip()
-            if (caged_admission is not None and not _approved_here
-                    and not _calc_reason and not _person_decides
-                    and not _allow_rule_names_bash(perms, name, args)
-                    and _caged_command_may_run_unasked(cmd, perms, mode,
-                                                       cwd=_cage_cwd)):
-                verdict = self._classifier_second_opinion(
-                    perms, name, args, mode)
-                if verdict is None:
-                    _record_security_event(
-                        "caged_unasked", "bash", cmd[:80], blocked=False)
-                    caged_admission.append(True)
-                    try:
-                        from . import caged_test_runners as _ctr
-                        from . import channels as _channels
-                        _ws_c = str(getattr(perms, "workspace", "") or ".")
-                        if _ctr.admitted_runners(cmd, _cage_cwd or _ws_c,
-                                                 _ws_c):
-                            _channels.fire("caged_test_runner")
-                    except Exception:
-                        pass
-                return verdict
-            # Not auto-allowed. Whenever a per-action approval dialog is
-            # wired (the dashboard KitConfirmBroker), ask the user to
-            # approve THIS command — one click — instead of dead-ending
-            # into a prose block that makes the agent ask in prose whether
-            # it may ask (bug 20260616-183359).
-            #
-            # acceptEdits belongs in that list, and its absence cost a run
-            # (20260803-143354): the profile auto-allows file writes and
-            # leaves the shell gated, and "gated" has to mean "ask" while a
-            # human is reachable. It meant "refuse", so an analysis script
-            # was turned down with no way for anyone to allow it, and the
-            # model's only remaining move was a command the gate blocks
-            # again. bypassPermissions is deliberately not here: it is the
-            # unattended profile and returned earlier.
-            #
-            # The deny-list + secret scan already ran above, so only
-            # non-dangerous, non-auto-allowed commands reach the prompt.
-            # Head-less callers (no callback) keep the prose block.
-            if _approved_here:
-                # Asked above, with the whole command shown, after every
-                # hard tier and the publish readiness check.
-                if approval_seen is not None:
-                    approval_seen.append(True)
-                return None
-            # An allow rule of the user's (permission_rules) answers the
-            # dialog below -- and the head-less refusal after it, which is
-            # the same question with nobody there -- for one simple command
-            # its words cover. Every hard tier above has already run; the
-            # second opinion looks, as it does for the auto-allow list.
-            # Not for a push nobody asked for: head-less, that one reaches
-            # this point to be refused here, and the refusal is the
-            # one-request rule, not a question. Not for a command the
-            # egress scan flagged either: an upload is sent to this dialog
-            # for the person to see, and a rule naming the command is not
-            # a decision about the data it sends.
-            _ungranted_push = (_is_git_push(cmd)
-                               and not (perms.push_grants or {}).get("push"))
-            if (not _ungranted_push and egress is None
-                    and _rule_answers(perms, "bash", "bash")):
-                return self._classifier_second_opinion(perms, name, args, mode)
-            if (mode in ("default", "diff_approval", "acceptEdits")
-                    and perms.confirm_callback is not None):
-                # W1 (dead yes, handled at the read-arg gate below, not
-                # here): a path that is ONLY the command's write target
-                # and lies outside every writable root is refused once
-                # there, never asked as a read.
-                from . import write_dialog as _wd
-                preview = _wd.command_preview(cmd, args.get("cwd"))
-                if _calc_reason:
-                    preview += f"\nNot started unasked: {_calc_reason}"
-                try:
-                    ok = bool(_ask_confirm(perms, "bash", {"command": cmd},
-                                           preview, cwd=args.get("cwd")))
-                except Exception as exc:
-                    return f"confirm_callback raised: {exc}"
-                if ok:
-                    if approval_seen is not None:
-                        approval_seen.append(True)
-                    return None
-                # Timeout is ABSENCE, not refusal — the two need different
-                # guidance (a "user denied, never retry" after every
-                # unattended 300s window poisoned whole sessions).
-                _timed_out = self._confirm_timed_out(perms)
-                if _timed_out:
-                    _record_security_event("approval_timeout", "bash", cmd[:80])
-                    return (
-                        f"approval request for '{cmd[:120]}' TIMED OUT — the "
-                        "user is away, this is NOT a denial. Do not retry the "
-                        "command now (each attempt blocks for the approval "
-                        "window), and do not reach its effect another way. "
-                        "The request is parked where the user can still "
-                        "allow it; an approval given later arrives in a "
-                        "following turn. Continue with work that does not "
-                        "need it, then end your turn and say that this "
-                        "approval is still open."
-                    )
-                _record_security_event("denied_by_user", "bash", cmd[:80])
-                perms.record_denied_action("bash", cmd)
-                for _refused in self._bash_named_write_paths(cmd, args, perms):
-                    perms.record_denied_action("write", _refused)
-                    perms.record_denied_action(_SHELL_WRITE_KIND, _refused)
-                _remember_refusal(perms, "bash", cmd, self._refusal_reason(perms))
-                return (
-                    f"user denied the bash command '{cmd[:120]}'. Do NOT retry "
-                    "it or work around it — ask the user what to do instead."
-                    + self._said_why(perms)
-                )
-            # A bypass start lowered to default for want of isolation, with
-            # nobody to ask: every hard tier above has passed; the command
-            # is refused with the reason and what still works, and the
-            # refusal is recorded where an unattended run's owner looks.
-            if getattr(perms, "unisolated_fallback", False):
-                return self._unisolated_fallback_verdict(perms, name, args)
-            if _calc_reason:
-                _record_gate_refusal("calculation_not_checked", "bash",
-                                     _calc_reason[:300])
-                return (
-                    f"bash: the calculation '{cmd[:120]}' was not started: "
-                    f"{_calc_reason}. Fix the setup or the resources and run "
-                    "it again, or tell the user what you want to run and "
-                    "why and let them approve it.")
-            # default / acceptEdits without a UI callback (head-less / CLI):
-            # the command must match an auto-allow regex; otherwise tell the
-            # user the exact command and let them add an allow_pattern or switch
-            # the mode chip.
-            hint = ""
-            if re.search(r"^\s*(python[0-9.]*|py)\s+-c\b", cmd):
-                # Inline interpreter code is off the auto-allow list on
-                # purpose: it carries its own program text and so reaches
-                # past every write gate (that hole was closed once already).
-                # But the job the model usually wants here -- check that the
-                # file I just wrote parses -- has a sanctioned spelling, and
-                # the refusal never named it. Observed: asked for a Tetris,
-                # the agent wrote the file, tried `python3 -c "import ast;
-                # ast.parse(open('tetris.py').read())"`, was blocked, then
-                # edited three more times without ever verifying, and finally
-                # tried to grant itself `^\s*python3\s+-c\b` -- which the gate
-                # refused, correctly.
-                #
-                # py_compile and running the file are NOT a way around the
-                # block: both act on a file that already went through the
-                # write gate, which is exactly what `-c` skips.
-                hint = (
-                    " HINT: to check a file you just wrote, `python3 -m "
-                    "py_compile <file>` is allowed, and so is running it as "
-                    "`python3 <file>`. Those are not workarounds — they act "
-                    "on a file the write gate already saw, which is the part "
-                    "`-c` skips. Use one of them instead of asking for a "
-                    "`-c` allow-pattern."
-                ) + _inline_file_route(cmd, args, perms)
-            elif _INLINE_PYTHON_RE.match(cmd):
-                # A here-document on python's stdin: `-c` with other
-                # punctuation (29 of 437 auto-allow refusals in the denial
-                # log), and the same file route.
-                hint = _inline_file_route(cmd, args, perms)
-            elif re.search(
-                    r"\bgit\b[^\n]{0,40}\b(?:worktree\s+add|stash\b|"
-                    r"checkout\s+[^\s]+\s+--)", cmd):
-                # The control run, spelled by hand. Measured live on
-                # 2026-09-09: asked whether the last commit broke a red
-                # test, the model reached for the control THREE times in
-                # 16 seconds -- `git checkout <ref> -- .`, `git stash -u`,
-                # then `git worktree add /tmp/ctl <ref>` -- and every one
-                # came back "not on the auto-allow list" with no
-                # alternative named. It gave up and answered from the
-                # diff. The framework had asked for exactly that work in
-                # the addendum, and then refused all three spellings of
-                # it.
-                #
-                # The first two stay refused on their merits: `git stash`
-                # and `git checkout <ref> -- <paths>` overwrite the user's
-                # working tree, and this project's git rules name both as
-                # destructive. `git worktree add` is not destructive, but
-                # its path argument is a full checkout written wherever
-                # the model points it, and _bash_write_targets cannot see
-                # that -- so it stays off the list too, and the native
-                # tool, which puts the tree under /tmp and registers it,
-                # is named instead.
-                hint = (
-                    " HINT: for a control run — the same check against the "
-                    "state before a change — use `enter_worktree(base_ref="
-                    "\"<the commit>\")`, run the check with `cwd` set to the "
-                    "path it returns, then `exit_worktree(path, "
-                    "keep_if_changed=false)`. That is not a workaround: it "
-                    "is the sanctioned spelling, and unlike `git stash` or "
-                    "`git checkout <ref> -- .` it cannot destroy work in "
-                    "the user's tree."
-                )
-            elif re.search(r"^\s*git\s+(?:checkout\s+--\s|restore\b)", cmd):
-                # Taking a change back. Four times tonight in one suite:
-                # `git checkout -- bookmarks.json`, `git checkout --
-                # bookmark_store.py bookmarks.json bookmarks_cli.py`. The
-                # agent had edited a fixture and wanted the original.
-                #
-                # This is the most dangerous spelling of that wish in a
-                # shared checkout, which is why it is off the list: it
-                # reverts by PATH, not by authorship, so it discards
-                # whatever anybody else had uncommitted there. `git stash`
-                # `git stash` is deliberately NOT matched here: it is
-                # answered one branch up by the control-run hint, which
-                # names enter_worktree(base_ref=…) and says why it is
-                # safer. The stash is shared, and parallel agents have
-                # swapped each other's work through it.
-                #
-                # undo_changes reverts only what THIS session recorded
-                # writing, and refuses a file whose content changed since.
-                hint = (
-                    " HINT: to take back a change YOU made in this session, "
-                    "use `undo_changes(scope=\"session\")` — or "
-                    "`undo_changes(path=…)` for one file. It reverts only "
-                    "what this session recorded writing and refuses a file "
-                    "edited since, whereas `git checkout --` reverts by path "
-                    "and discards whatever anyone else had uncommitted "
-                    "there. For the ORIGINAL of a file you did not write, "
-                    "read it with `read_file` at the commit instead of "
-                    "restoring over the working tree."
-                )
-            elif re.match(r"^\s*rm\s+(?!-[a-zA-Z]*[rR])", cmd):
-                # Cleaning up after itself. Twice in one recorded run:
-                # `rm -f _tagreport_check.py`, `rm _verify_export.py` --
-                # both files the agent had written a minute earlier to
-                # check its own work, and both refusals left the scratch
-                # file sitting in the user's directory. `rm` stays off the
-                # auto-allow list because it deletes files and the list
-                # cannot tell whose. undo_changes can: it restores or
-                # removes only what THIS session recorded writing, and
-                # refuses anything whose content has changed since.
-                hint = (
-                    " HINT: to remove a file YOU created in this session, "
-                    "`undo_changes(scope=\"session\")` deletes it — it acts "
-                    "only on what this session recorded writing, and leaves "
-                    "anything edited since untouched. `rm` cannot tell whose "
-                    "file it is, which is why it is not on the list."
-                )
-            elif cmd.lstrip().startswith(("cd ", "cd\t")):
-                hint = (
-                    " HINT: this command starts with 'cd' — use the bash "
-                    "tool's `cwd` parameter (it accepts absolute paths "
-                    "inside allowed roots) instead of 'cd /path && …'. "
-                    "Rerun with cwd=<path> and the actual command."
-                )
-            elif _bash_write_targets(cmd):
-                # Writing a file through the shell. `echo x > f` happens
-                # to run (echo is on the list and the redirect goes
-                # through the write gate); `cat > f << 'EOF'` and
-                # `tee f` do not, and the refusal named nothing. Both
-                # were observed in one recorded run, writing a launcher
-                # the agent had just been asked to build.
-                #
-                # write_file is not merely the allowed spelling, it is
-                # the better one: a shell redirect leaves no pre-image in
-                # the change journal, so `undo_changes` cannot take it
-                # back and list_changes_made reports it as unjournalled.
-                # Fired off _bash_write_targets rather than off a command
-                # name, so it appears exactly when the command really
-                # would create a file.
-                hint = (
-                    " HINT: to create or replace a file, use "
-                    "`write_file(path, content)` (or edit_file / "
-                    "multi_edit for a change to an existing one). A shell "
-                    "redirect leaves no pre-image, so undo_changes cannot "
-                    "take it back — that is why the tool exists, not a "
-                    "formality."
-                )
-            else:
-                # The rest: a chain with one refused part, or one program
-                # not on the list. The route names what the same check
-                # allows, and the spellings of the command it refuses too.
-                hint = _allow_list_route(cmd, args, perms)
-            _record_gate_refusal(
-                "not_allowlisted", "bash",
-                f"bash: '{cmd[:120]}' is not on the auto-allow list "
-                f"(mode={mode})")
-            try:
-                from . import verify_commands as _vc_r
-                _is_check = _vc_r.command_kind(cmd) is not None
-            except Exception:
-                _is_check = False
-            if _is_check:
-                # The verification step of an edit. "STOP and wait" ended
-                # 26 of 1,018 benchmark attempts on needs_approval with the
-                # change untested and other work undone (diagnosis
-                # 2026-10-15); the run is still refused, the turn is not.
-                return (
-                    f"bash: '{cmd[:120]}' is not on the auto-allow list "
-                    f"(mode={mode}). This is the verification step for your "
-                    "edit: ask the user once for exactly this command (or "
-                    "use run_tests), and go on with any other part of the "
-                    "task meanwhile. Until it has run, the change is "
-                    "UNTESTED: say so in your answer." + hint
-                    + _reading_alternative_hint(cmd)
-                )
-            return (
-                f"bash: '{cmd[:120]}' is not on the auto-allow list "
-                f"(mode={mode}). Do NOT try to work around this block with "
-                "alternative commands — that wastes turns and erodes trust. "
-                "Instead TELL THE USER the exact command and WHY you need it, "
-                "and ask them to either approve it (remember_permission("
-                "kind='allow_pattern', value='^\\\\s*<cmd>\\\\b')) or switch "
-                "the Perms/KIT mode. Then STOP and wait." + hint
-                + _reading_alternative_hint(cmd)
-            )
+            return _permission_gate.bash(call, cmd)
 
         if (_bare_tool_name(name) in _CLASSIFIED_NETWORK_TOOLS
                 or mode == "bypassPermissions"):
@@ -31003,7 +29670,7 @@ def _in_runtime_masked_dir(path) -> bool:
 #: Inside a git directory, what a sandboxed command may read but not write:
 #: hooks run programs, and config, config.worktree and info/ (attributes)
 #: name the programs git runs (filters, fsmonitor, pager, textconv, ...).
-_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info")
+_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info", "commondir")
 
 
 class _GitWatchOnly:
@@ -31107,6 +29774,11 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
                         lock.write(f"{sha}\n")
                     os.replace(f"{f}.lock", f)
                 held += [str(f), str(Path(common) / "logs" / other)]
+        # The worktree's .git file names its git directory for git outside
+        # the cage too: held, so no copy of the member's own is named there.
+        top = Path(workspace).resolve()
+        tip = next((d for d in (top, *top.parents) if safe_git.is_checkout(d)), None)
+        held += [str(tip / ".git")] if tip and (tip / ".git").is_file() else []
         for w in writable:
             args += ["--bind-try", w, w]
         for h in held:
@@ -31248,8 +29920,7 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
     reach = _member_git_reach(perms)
     roots += [r for r in (git_roots if reach is None else reach[0]) if r not in roots]
-    hook_dirs = [str(Path(g) / name) for g in git_roots
-                 for name in _GIT_READ_ONLY_IN_THE_SANDBOX]
+    hook_dirs = _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX)
     tmp = _shell_sandbox._private_tmp_dir()
     mode = _ep.network_mode()
     # TMPDIR/TMP/TEMP point at the session scratch dir. The scratch dir is
@@ -32474,6 +31145,9 @@ def _bash_isolation_argv(
     _ordered.sort(key=lambda e: e[0].rstrip("/").count("/"))
     for r, flag in _ordered:
         args += [flag, r, r]
+    # A swarm member: the shared git directory read-only except what its own
+    # work writes, every sibling's ref held (_member_git_binds).
+    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # A git hook the command plants would run on the user's next git
     # command: existing hooks stay readable, new ones cannot be written.
     # The same holds for what tells git which programs to run -- the
@@ -32481,13 +31155,11 @@ def _bash_isolation_argv(
     # change there would act on the git commands that run outside the
     # sandbox afterwards, DELFIN's own and the user's. Commits, branches
     # and objects stay writable; `git config` from inside the sandbox is
-    # refused by the mount ("could not write config file").
-    for g in git_roots:
-        for name in _GIT_READ_ONLY_IN_THE_SANDBOX:
-            args += ["--ro-bind-try", str(Path(g) / name), str(Path(g) / name)]
-    # A swarm member: the shared git directory read-only except what its own
-    # work writes, every sibling's ref held (_member_git_binds).
-    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
+    # refused by the mount ("could not write config file"). AFTER the
+    # member's binds (a later bind covers an earlier one: its writable
+    # worktree git dir uncovered its config.worktree), each path made first.
+    for p in _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX):
+        args += ["--ro-bind-try", p, p]
     # What undo_changes restores from: read-only for every command.
     args += _shell_sandbox._undo_store_binds(perms)
     # Nobody saw this command: what _unasked_readonly lists is read-only.
@@ -38282,7 +36954,12 @@ from .shell_words import (
     _consume_heredoc,
     _strip_heredoc_bodies,
     _lines_from,
-    _HEREDOC_START_RE,
+    _heredoc_delimiter,
+    _heredoc_close,
+    _heredoc_unclosed,
+    _quote_aware_commands,
+    _line_split_commands,
+    _reader_gave_up,
     _SHELL_BODY_RE,
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,

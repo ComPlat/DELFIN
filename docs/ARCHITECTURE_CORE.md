@@ -138,7 +138,7 @@ Test files that patch ANY private attribute on each module, which is the populat
 
 | gate method | held by | lines |
 |---|---|---|
-| `_run_permission_gate` | `_DocToolExecutor` (delfin/agent/api_client.py) | 1340 |
+| `_run_permission_gate` | `_DocToolExecutor` (delfin/agent/api_client.py) | 68 (orchestrator; the phases are in `delfin/agent/permission_gate/`, 2027-01-01) |
 | `_gate_write_path` | `_DocToolExecutor` (delfin/agent/api_client.py) | 342 |
 | `_classifier_second_opinion` | `_DocToolExecutor` (delfin/agent/api_client.py) | 427 |
 
