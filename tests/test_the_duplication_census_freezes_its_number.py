@@ -205,7 +205,10 @@ def test_the_fixture_round_trips_through_its_own_text(measured):
 def test_the_recorded_fixture_is_not_empty():
     """An emptied baseline would pass every check below."""
     recorded = load(FIXTURE)
-    assert len(recorded.clusters) >= 94, (
+    # One merge of slack below the recorded count (93 since the tadf CREST
+    # stage stopped cloning the xTB opt stage): the canary catches a
+    # truncated fixture, not a merged cluster.
+    assert len(recorded.clusters) >= 92, (
         f"the fixture records {len(recorded.clusters)} clusters; a baseline "
         "this small means it was truncated, not that the tree got clean")
     assert recorded.family_keys(), "no family members recorded"

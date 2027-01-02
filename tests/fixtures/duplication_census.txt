@@ -72,7 +72,6 @@ clone-size	134	delfin/dashboard/tab_settings.py::create_tab._on_install_qm_tools
 clone-size	133	delfin/tools/adapters/orca_goat_opi.py::validate_goat|delfin/tools/adapters/orca_sp_opi.py::validate_method
 clone-size	128	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_dom|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_dom
 clone-size	125	delfin/agent/mcp_client.py::MCPServer.list_prompts|delfin/agent/mcp_client.py::MCPServer.list_resources|delfin/agent/mcp_client.py::MCPServer.list_tools
-clone-size	125	delfin/tadf_xtb.py::_run_crest|delfin/tadf_xtb.py::_run_xtb_opt
 clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_line_col_from_file_offset|delfin/dashboard/tab_remote_archive.py::create_tab._line_col_from_local_file_offset
 clone-size	117	delfin/dashboard/tab_calculations_browser.py::create_tab._calc_update_chunk_controls|delfin/dashboard/tab_remote_archive.py::create_tab._update_chunk_controls
 clone-size	117	delfin/dashboard/tab_settings.py::create_tab._pip_install_tool|delfin/dashboard/tab_settings.py::create_tab._pip_update_tool

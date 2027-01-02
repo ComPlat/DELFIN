@@ -10,6 +10,7 @@ from delfin.tools._base import StepAdapter
 from delfin.tools._types import StepResult, StepStatus
 from delfin.tools._registry import register
 from delfin.tools._spec import DataKeySpec, ParamSpec
+from delfin.agent.run_evidence import crest_terminated_normally
 
 # CREST GFN level → CLI flag (gfn2 is the default, so no flag).
 _GFN_FLAGS = {"gfn2": [], "gfn1": ["--gfn1"], "gfnff": ["--gfnff"], "gfn2//gfnff": ["--gfn2//gfnff"]}
@@ -126,7 +127,11 @@ class CrestConformersAdapter(StepAdapter):
         if ensemble.is_file():
             artifacts["ensemble"] = ensemble
 
-        if result.returncode == 0 and best_xyz.is_file():
+        if (
+            result.returncode == 0
+            and best_xyz.is_file()
+            and crest_terminated_normally(out_path)
+        ):
             return self._make_result(
                 self.name, StepStatus.SUCCESS, work_dir, start,
                 geometry=best_xyz, output_file=out_path, artifacts=artifacts,
@@ -134,7 +139,11 @@ class CrestConformersAdapter(StepAdapter):
             )
         return self._make_result(
             self.name, StepStatus.FAILED, work_dir, start,
-            output_file=out_path, error=f"CREST failed (rc={result.returncode})",
+            output_file=out_path,
+            error=(f"CREST failed (rc={result.returncode})"
+                   if result.returncode != 0 else
+                   "CREST ended without its normal-termination line "
+                   "(truncated or abnormal run; crest_best.xyz not accepted)"),
         )
 
 

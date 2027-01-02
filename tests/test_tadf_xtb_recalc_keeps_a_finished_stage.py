@@ -97,7 +97,14 @@ class _StandInTools:
         elif name == "crest":
             (cwd_path / "crest_best.xyz").write_text(_REAL_XTB_OPT_XYZ, encoding="utf-8")
             if stdout is not None:
+                # A finished CREST run ends with CREST's own termination
+                # line (the marker run_evidence.crest_terminated_normally
+                # matches); without it the recalc skip does not keep the
+                # stage's own files. The wording is checked against a real
+                # CREST 3.0.2 output in
+                # tests/test_a_real_crest_output_carries_the_marker.py.
                 stdout.write("stand-in crest\n")
+                stdout.write("CREST terminated normally.\n")
         elif name == "xtb4stda":
             (cwd_path / "wfn.xtb").write_text("stand-in wfn\n", encoding="utf-8")
             if stdout is not None:
@@ -221,6 +228,32 @@ def test_recalc_keeps_a_finished_crest_stage(workspace):
 
     assert tools.calls == [], (
         "`--recalc --crest` recomputed finished stages: " f"{tools.calls}"
+    )
+
+
+def test_recalc_recomputes_a_crest_stage_with_a_truncated_log(workspace):
+    """RED on main: the CREST stage skip accepted ``CREST.out`` on file
+    existence alone, so a run cut before the normal-termination line was
+    kept as a result. Here the log is cut and the structure the stage
+    handed on is gone, so nothing later depends on a kept structure and
+    the second run must compute the stage again."""
+    run_dir, source, tools = workspace
+
+    assert _run(run_dir, source, "--crest") == 0
+    # state the reproducible cut: drop the termination line from the
+    # recorded CREST.out, leaving a truncated run
+    recorded = Path(run_dir) / "mol" / "crest" / "CREST.out"
+    log = recorded.read_text(encoding="utf-8")
+    cut = log.replace("CREST terminated normally.\n", "")
+    assert "CREST terminated normally" not in cut
+    recorded.write_text(cut, encoding="utf-8")
+    (Path(run_dir) / "mol" / "crest_best.xyz").unlink()
+
+    tools.calls.clear()
+    assert _run(run_dir, source, "--crest", "--recalc") == 0
+    assert "crest" in [name for name, _ in tools.calls], (
+        "a truncated CREST.out was kept on recalc — the stage must run "
+        f"again, got {tools.calls}"
     )
 
 
