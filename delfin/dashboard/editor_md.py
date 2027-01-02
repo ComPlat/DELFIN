@@ -79,14 +79,6 @@ HAND_NEEDS_ONE = ('MD hand needs one connected molecule; plain MD runs '
 #: Said when the molecule falls apart under a held hand (checked every frame).
 HAND_SPLIT = 'Hand released: the molecule split into fragments; MD goes on.'
 
-LIMITS = (
-    'Femtoseconds per second, picoseconds per session: only vibrations and '
-    'conformer changes happen. A drag pulls through a thermal hand: it '
-    'follows the cursor at about thermal speed and never harder than Grip; '
-    'its work is work along that drag, not a barrier. '
-    'Classical nuclei. GFN2 barriers can be far off (Diels-Alder: 6.3 kcal/mol '
-    'under GFN2, 21.7 under g-xTB); closed shell. The bath is not a solvent. '
-    'Stop keeps a snapshot, not a minimum.')
 
 
 def timing_points(bohr: np.ndarray) -> List[np.ndarray]:
@@ -282,10 +274,7 @@ class MDPanel:
             value=_hand.SHARE, min=0.0, max=3.0, step=0.05,
             description='Grip', continuous_update=False, readout_format='.2f',
             style={'description_width': '34px'},
-            tooltip=('How hard a drag may pull while MD runs, as a share of '
-                     'a bond: 0.4 is about what room temperature allows. The '
-                     'hand follows the cursor at about thermal speed and '
-                     'stalls at this force.'),
+            tooltip='Largest pull, as a share of a bond (0.4 at room temperature).',
             layout=widgets.Layout(width='220px'))
         self.mark = widgets.Button(description='Mark', icon='bookmark',
                                    tooltip='Keep this frame on the timeline.',
@@ -294,14 +283,13 @@ class MDPanel:
         self.ledger = widgets.HTML(layout=widgets.Layout(display='none'))
         self.timeline = widgets.HBox(layout=widgets.Layout(flex_flow='row wrap'))
         self.check = _check.CheckPanel(self)
-        self.limits = widgets.HTML(f'<small>{LIMITS}</small>')
         self.panel = widgets.VBox(
             # T/K is the editor's own box (linked in wire), on screen through
             # editor_temperature whenever this toggle is on the row.
             [widgets.HBox([self.friction, self.grip, self.mark, self.line],
                           layout=widgets.Layout(gap='6px', flex_flow='row wrap',
                                                 align_items='center')),
-             self.ledger, self.timeline, self.check.box, self.limits],
+             self.ledger, self.timeline, self.check.box],
             layout=widgets.Layout(width='100%', display='none',
                                   flex_flow='column wrap'))
         self.hooks: Dict[str, Any] = {}
