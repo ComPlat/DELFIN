@@ -2587,7 +2587,7 @@ def _as_ap_method(value: Any) -> int | None:
     try:
         parsed = int(candidate)
     except Exception as exc:  # noqa: BLE001
-        raise ValueError("must be an integer (e.g. 1-4) or 'none'") from exc
+        raise ValueError("must be 1, 2, 3, or none") from exc
 
     if parsed <= 0:
         return None
@@ -3445,7 +3445,7 @@ CONTROL_FIELD_SPECS: Iterable[FieldSpec] = (
     FieldSpec("OWN_TREE_PURE_WINDOW", _as_int, default=None, allow_none=True,
              help="OCCUPIER auto mode: width of the pure-spin-state window around the previous winner's m value when generating candidates."),
     FieldSpec("approximate_spin_projection_APMethod", _as_ap_method, default=2,
-             help="Spin-projection method for the broken-symmetry (BS) energies (ORCA APMethod): e.g. 1 (Noodleman) or 2 (Yamaguchi/Ruiz-style)."),
+             help="Spin-projection method for the broken-symmetry (BS) energies (ORCA APMethod): 1 (Noodleman), 2 (Ruiz), 3 (Yamaguchi), or none (no projection)."),
     FieldSpec("co2_coordination", _as_on_off, default="off",
              help="Turn on the CO2 coordination workflow: candidates for how CO2 coordinates to the substrate are built and ranked across the redox states."),
     FieldSpec("co2_species_delta", _as_int, default=0,
