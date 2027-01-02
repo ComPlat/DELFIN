@@ -45,7 +45,8 @@ def charge_balance_report(xyz: str, smiles: str) -> Dict:
     # Try sanitized variant — sometimes sanitization removes/adds H
     # which changes effective charge.
     try:
-        mol_san = Chem.MolFromSmiles(smiles)
+        from delfin.manta._oxidation_state import mol_keeping_hydride_charge
+        mol_san = mol_keeping_hydride_charge(smiles)     # a hydride written as an atom keeps its charge
         san_total = (
             sum(a.GetFormalCharge() for a in mol_san.GetAtoms())
             if mol_san is not None else None

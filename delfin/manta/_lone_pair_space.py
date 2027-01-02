@@ -550,7 +550,8 @@ def seat_results(results, smiles=None):
             from rdkit import Chem
             from delfin.manta._oxidation_state import _ox_cut as oxidation_state  # #528: the cut, not the donor table
             from delfin.manta import _elements as _el
-            om = Chem.MolFromSmiles(smiles)
+            from delfin.manta._oxidation_state import mol_keeping_hydride_charge
+            om = mol_keeping_hydride_charge(smiles)             # a dative hydride keeps its charge
             if om is None:
                 om = Chem.MolFromSmiles(smiles, sanitize=False)
             if om is not None:

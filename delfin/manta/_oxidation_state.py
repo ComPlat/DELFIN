@@ -173,16 +173,21 @@ OXSTATE_CUT_FLAG = "DELFIN_OXSTATE_CUT"
 def mol_keeping_hydride_charge(smi):
     """``Chem.MolFromSmiles(smi)``, but a charged H on a metal keeps its charge.
 
-    RDKit's default parse removes a terminal H atom and adds it to its
-    neighbour's H count; for a hydride written as an atom of its own
-    ([H-]->[Fe+2], [H-][Fe+2]) it drops the H's minus with it, so the complex
-    reads one unit too positive and the metal one oxidation state too high.
-    Here the SMILES is read with every H kept (removeHs=False, as
+    How RDKit's default parse reads a hydride written as an atom of its own
+    ([H-]->[Fe+2], [H-][Fe+2]) depends on the release (measured 02.01.2027).
+    Up to release 2025.09.1 it removes the H into the metal's H count and
+    drops the H's minus with it, so the complex reads one unit too positive
+    and the metal one oxidation state too high.  From 2025.09.2 on it keeps the
+    charged H as an atom: the charge is right, but the H is then a sixth graph
+    neighbour of the metal, not a metal H.  A proton written on a metal
+    ([H+][Co-]) loses its plus on every release measured.  Here the SMILES
+    is read with every H kept (removeHs=False, as
     ``delfin.common.constructor_inputs._rdkit_mol`` reads) and each charged H
     on a single bond or arrow to a metal (``_elements.METALS``) is folded into
     that metal, its charge included: [H-]->[Fe+2] becomes [FeH+], the bracket
     form every DELFIN reader already reads right (the H counted as hydride,
-    the metal +1 per H; IUPAC 2016, Karen et al.).  The remaining hydrogens are
+    the metal +1 per H; IUPAC 2016, Karen et al.), on every RDKit release
+    alike.  The remaining hydrogens are
     removed as the default parse removes them, so the atoms keep the default
     order.  A SMILES without such a hydride, or one that cannot be read with
     its hydrogens kept, comes back as the default parse, byte for byte.  None

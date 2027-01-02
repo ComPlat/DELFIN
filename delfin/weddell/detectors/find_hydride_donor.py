@@ -169,8 +169,9 @@ def prior_band(metal, mode):
 # 1) STRUCTURAL hydride / borohydride contacts from the SMILES graph
 # ===================================================================================================
 def _terminal_hydride_on() -> bool:
-    """WEDDELL2_TERMINAL_HYDRIDE=1: terminal hydrides are read from the metal's H count (default off)."""
-    return os.environ.get("WEDDELL2_TERMINAL_HYDRIDE", "0").strip() == "1"
+    """Terminal hydrides are read from the metal's H count, one contact per H (default ON since
+    02.01.2027); WEDDELL2_TERMINAL_HYDRIDE=0 opts out and gives the axis as it was before."""
+    return os.environ.get("WEDDELL2_TERMINAL_HYDRIDE", "1").strip() != "0"
 
 
 def hydride_contacts_from_smiles(smi):
@@ -187,11 +188,15 @@ def hydride_contacts_from_smiles(smi):
     Empty list if the SMILES has no metal-bonded H.  rdkit atom idx (build/crystal placement via the
     heavy correspondence for the metal + B; the H is resolved geometrically per structure).
 
-    A TERMINAL hydride never becomes a graph atom: RDKit's parse folds it into the metal's H count
-    in every spelling ([FeH+], [H][Fe+], [H-]->[Fe+2]), so the loop below finds none and the axis is
-    silent on every terminal M-H.  Under WEDDELL2_TERMINAL_HYDRIDE=1 (default off, Paper-1 byte
-    identity) the metal's H count is read too, one terminal contact per H ("h": None -- the H is
-    placed geometrically anyway), from the reading that keeps a hydride's charge."""
+    A TERMINAL hydride in the bracket or neutral-H spelling ([FeH+], [H][Fe+]) never becomes a graph
+    atom: RDKit's parse folds it into the metal's H count, so the loop below finds none and the axis
+    is silent on it.  A charged [H-] atom stays a graph atom from RDKit 2025.09.2 on (up to
+    2025.09.1 it was folded away too), so which terminal M-H the loop sees depends on spelling and
+    release.
+    By default (WEDDELL2_TERMINAL_HYDRIDE=0 opts out, the axis as before) the SMILES is read with
+    the reader that folds every terminal hydride into its metal, and the metal's H count is read
+    too: one terminal contact per H ("h": None -- the H is placed geometrically anyway), the same
+    for every spelling on every release."""
     if Chem is None:
         return []
     terminal = _terminal_hydride_on()
@@ -258,7 +263,7 @@ def detect_build_contacts(syms, P, smi):
     declares a hydride/borohydride on is eligible -> silent on a random near-metal B / carborane) and
     capped at the SMILES contact count (never over-detect).  Returns dicts
         {"mode":"bh","m":metal_xyz,"l":B_xyz,"metal":sym} | {"mode":"mh","m":metal_xyz,"l":None,...};
-    under WEDDELL2_TERMINAL_HYDRIDE=1 a terminal M-H carries its own H ("l":H_xyz), one per H."""
+    by default (WEDDELL2_TERMINAL_HYDRIDE=0 opts out) a terminal M-H carries its own H ("l":H_xyz), one per H."""
     contacts_smi = hydride_contacts_from_smiles(smi)
     if not contacts_smi:
         return []
@@ -432,7 +437,7 @@ def crystal_hydride_reference(smi, ccdc_syms, ccdc_P, build_syms, build_P):
             if d <= _bond_ceiling(c["metal"], "B"):
                 ref[("bh", c["m"], c["l"])] = d
                 used[cm].add(bx)
-        elif c.get("l") is not None:                         # one terminal H (WEDDELL2_TERMINAL_HYDRIDE)
+        elif c.get("l") is not None:                         # one terminal H (the per-H path, default)
             # the k-th shortest build M-H on this metal against the crystal's k-th shortest M-H
             k = mh_rank[cm]
             mh_rank[cm] += 1

@@ -1,9 +1,15 @@
 """A hydride written as an atom of its own keeps its charge in every DELFIN reading.
 
-RDKit's default parse removes a terminal H atom and adds it to its
-neighbour's H count (RemoveHs, removeHydrides=True); for a hydride written
-as an atom ([H-]->[Fe+2], [H-][Fe+2]) it drops the H's minus with it.  The
-complex then read one unit too positive and the metal one oxidation state
+Up to RDKit 2025.09.1 the default parse removes a terminal H atom
+and adds it to its neighbour's H count (RemoveHs, removeHydrides=True); for
+a hydride written as an atom ([H-]->[Fe+2], [H-][Fe+2]) it drops the H's
+minus with it.  From 2025.09.2 on the charged H stays an atom: the charge is
+right, but the H is a sixth neighbour of the metal, so WEDDELL's d8
+polyhedron check still lost the centre and the converted-geometry check
+reported an H count.  A proton written on a metal loses its plus on every
+release.  These tests read RDKit's behaviour from RDKit itself and hold
+the readings to the bracket form on every release.  With the loss, the
+complex read one unit too positive and the metal one oxidation state
 too high (measured 02.01.2027 on main 93d247963): [FeH(NH3)5]+ written
 [H-]->[Fe+2](<-N)x5 came out Fe(III) d5 with a CONTROL shift of -1 and seven
 OCCUPIER candidates instead of Fe(II) d6 with three; Pt(II) read Pt(III),
@@ -78,11 +84,12 @@ def _sig(mol):
      "[FeH+](<-N)(<-N)(<-N)<-[H-]->[Fe+2](<-N)(<-N)(<-N)<-N"),
 ])
 def test_a_hydride_written_as_an_atom_reads_as_its_bracket_form(written, bracket):
-    # red before: the default parse puts +1 per hydride on the complex
+    # the reader gives the bracket form on every RDKit; the default parse either lost +1 per
+    # terminal hydride (RDKit up to 2025.09.1) or keeps the hydride as a charged atom
+    # (from 2025.09.2 on), never anything else
     assert _sig(mol_keeping_hydride_charge(written)) == _sig(Chem.MolFromSmiles(bracket))
-    assert Chem.GetFormalCharge(Chem.MolFromSmiles(written)) \
-        == Chem.GetFormalCharge(Chem.MolFromSmiles(bracket)) + written.count("[H-]") \
-        - written.count("<-[H-]->")                           # a bridging hydride is kept by default
+    lost = Chem.GetFormalCharge(Chem.MolFromSmiles(written)) - Chem.GetFormalCharge(Chem.MolFromSmiles(bracket))
+    assert lost in (0, written.count("[H-]") - written.count("<-[H-]->")), lost
 
 
 def test_a_ligand_stereocentre_survives_the_fold():
@@ -253,14 +260,25 @@ def test_the_converted_geometry_check_reads_the_hydride_charge_one_way(smiles, x
 
 # ----------------------------------------------------------------- WEDDELL terminal-hydride axis
 
+def _graph_h_on(smiles, metal):
+    """H atoms the DEFAULT parse keeps in the graph on *metal*: 0 when this RDKit folds a terminal
+    hydride into the metal's H count (up to 2025.09.1), one per hydride when it keeps the
+    charged H as an atom (from 2025.09.2 on).  Read from RDKit itself, not from a version number."""
+    return sum(1 for a in Chem.MolFromSmiles(smiles).GetAtoms()
+               if a.GetAtomicNum() == 1 and any(n.GetSymbol() == metal for n in a.GetNeighbors()))
+
+
 @pytest.mark.parametrize("smiles", [FE_DATIVE, FE_CHARGE_SEP, FE_BRACKET, FE_H_ATOM])
-def test_a_terminal_hydride_is_a_contact_only_under_its_switch(smiles, monkeypatch):
+def test_a_terminal_hydride_is_one_contact_in_every_spelling(smiles, monkeypatch):
+    # default on: one terminal contact for every spelling on every RDKit
     from delfin.weddell.detectors import find_hydride_donor as HY
     monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)
-    assert HY.hydride_contacts_from_smiles(smiles) == []      # off: as before (Paper-1 identity)
-    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "1")
     got = HY.hydride_contacts_from_smiles(smiles)
     assert [(c["mode"], c["metal"]) for c in got] == [("mh", "Fe")], got
+    # opt-out (=0): the axis as before -- only the H atoms RDKit itself keeps in the graph
+    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "0")
+    off = HY.hydride_contacts_from_smiles(smiles)
+    assert [(c["mode"], c["metal"]) for c in off] == [("mh", "Fe")] * _graph_h_on(smiles, "Fe"), off
 
 
 def _rh2_frame(h_long):
@@ -270,7 +288,7 @@ def _rh2_frame(h_long):
     return syms, P
 
 
-def test_a_dihydride_is_two_measured_m_h_contacts_under_the_switch(monkeypatch):
+def test_a_dihydride_is_two_measured_m_h_contacts(monkeypatch):
     # the review case ex_0571 (RhH2): two contacts from the SMILES, and each H measured on its own;
     # before, the build side kept one contact per metal and measured only the shortest M-H
     from delfin.weddell.detectors import find_hydride_donor as HY
@@ -279,9 +297,11 @@ def test_a_dihydride_is_two_measured_m_h_contacts_under_the_switch(monkeypatch):
     h_long = min(hi + HY._PRIOR_PAD + 0.10, reach - 0.05)
     assert h_long > hi + HY._PRIOR_PAD                        # the long H is outside the band, still in reach
     syms, P = _rh2_frame(h_long)
-    monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)
-    assert HY.detect_build_contacts(syms, P, RH2_DATIVE) == []       # off: as before
-    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "1")
+    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "0")
+    off = HY.detect_build_contacts(syms, P, RH2_DATIVE)      # opt-out: the per-metal path as before,
+    assert off == ([{"mode": "mh", "m": 0, "l": None, "metal": "Rh"}]  # one contact at most, on an
+                   if _graph_h_on(RH2_DATIVE, "Rh") else []), off    # RDKit that keeps the H atoms
+    monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)   # default
     assert len(HY.hydride_contacts_from_smiles(RH2_DATIVE)) == 2
     contacts = HY.detect_build_contacts(syms, P, RH2_DATIVE)
     assert sorted(c["l"] for c in contacts) == [1, 2], contacts
@@ -296,19 +316,71 @@ def test_a_dihydride_is_two_measured_m_h_contacts_under_the_switch(monkeypatch):
 
 
 @pytest.mark.parametrize("smiles", ["N->[Pt+2](<-N)(Cl)Cl", "[H-].[Na+]", "c1ccncc1"])
-def test_the_terminal_hydride_switch_changes_nothing_without_a_metal_hydride(smiles, monkeypatch):
+def test_the_terminal_hydride_axis_changes_nothing_without_a_metal_hydride(smiles, monkeypatch):
     from delfin.weddell.detectors import find_hydride_donor as HY
-    monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)
+    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "0")
     off = HY.hydride_contacts_from_smiles(smiles)
-    monkeypatch.setenv("WEDDELL2_TERMINAL_HYDRIDE", "1")
+    monkeypatch.delenv("WEDDELL2_TERMINAL_HYDRIDE", raising=False)
     assert HY.hydride_contacts_from_smiles(smiles) == off == []
+
+
+# ----------------------------------------------------------------- WEDDELL charge messages
+
+@pytest.mark.parametrize("smiles", [FE_DATIVE, FE_CHARGE_SEP, PT_DATIVE, RU_DATIVE, RH2_DATIVE,
+                                    "[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"])
+def test_the_charge_balance_report_reads_a_hydride_as_written(smiles):
+    # red before on an RDKit that drops the hydride's charge (and for the proton on every RDKit):
+    # the sanitized sum came out one unit off and the report said unbalanced
+    from delfin.weddell.detectors.charge_balance import charge_balance_report
+    rep = charge_balance_report("", smiles)
+    assert rep["sanitized_total_charge"] == rep["smiles_total_charge"], rep
+    assert rep["ok"] is True, rep
+
+
+@pytest.mark.parametrize("smiles, total", [(FE_DATIVE, 1), (PT_DATIVE, 0), (RU_DATIVE, -1), (RH2_DATIVE, 1),
+                                           ("[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]", 0)])
+def test_the_energy_realism_charge_reads_a_hydride_as_written(smiles, total):
+    from delfin.weddell.detectors.find_energy_realism import charge_balance_extended
+    rep = charge_balance_extended(smiles)
+    assert (rep["sum_formal_charge"], rep["sanitized_total_charge"]) == (total, total), rep
+
+
+# ----------------------------------------------------------------- MANTA bond-valence context
+
+@pytest.mark.parametrize("smiles", [FE_DATIVE, FE_BRACKET])
+def test_the_lone_pair_seat_reads_the_oxidation_state_of_a_dative_hydride(smiles, monkeypatch):
+    # behind DELFIN_FFFREE_LONE_PAIR_SPACE + _MD (default off): the seat step reads Fe(II) in every spelling
+    from delfin.manta import _lone_pair_space as LPS
+    seen = []
+
+    def _seat_frame(syms, pts, ox):
+        seen.append(ox)
+        return pts, 0, None
+
+    monkeypatch.setenv(LPS.FLAG, "1")
+    monkeypatch.setenv(LPS.LONE_PAIR_MD_FLAG, "1")
+    monkeypatch.setattr(LPS, "seat_frame", _seat_frame)
+    LPS.seat_results([("1\n\nFe 0.0 0.0 0.0\n", "frame")], smiles)
+    assert seen == [2], seen
+
+
+def test_manta_bond_valence_targets_of_a_dative_hydride_are_those_of_its_bracket_form():
+    # red before: on an RDKit that drops the hydride's charge the dative [FeH(NH3)5]+ read Fe(III)
+    # with an M-N target of 2.11 A; on an RDKit that keeps the H atom it read CN 6 and 2.20 A;
+    # the bracket form reads Fe(II), CN 5, 2.17 A (the shipped table has rows for this Fe case only)
+    from delfin.manta._ml_targets_bv import build_context
+    got, ref = build_context(FE_DATIVE), build_context(FE_BRACKET)
+    assert ref is not None and (ref["ox"], ref["cn"]) == (2, 5)
+    keys = ("metal", "ox", "cn", "by_element", "by_class")
+    assert {k: got[k] for k in keys} == {k: ref[k] for k in keys}, (got, ref)
 
 
 # ----------------------------------------------------------------- mutants the tests must see
 
 def _fold_dropping_the_charge(smi):
-    """Mutant: the H goes into the metal's H count, its charge is lost (= the old default parse)."""
-    return Chem.MolFromSmiles(smi)
+    """Mutant: the H goes into the metal's H count, its charge is lost (what the default parse did
+    up to RDKit 2025.09.1).  Built explicitly, as the neutral-H spelling, so it is the loss on every RDKit."""
+    return Chem.MolFromSmiles(smi.replace("[H-]->", "[H]").replace("<-[H-]", "[H]").replace("[H-]", "[H]"))
 
 
 def _fold_dropping_the_h(smi):

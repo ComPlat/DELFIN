@@ -594,7 +594,8 @@ def charge_balance_extended(smiles: str) -> Dict:
     # Sanitized vs raw
     san_total = None
     try:
-        ms = Chem.MolFromSmiles(smiles)
+        from delfin.manta._oxidation_state import mol_keeping_hydride_charge
+        ms = mol_keeping_hydride_charge(smiles)          # a hydride written as an atom keeps its charge
         if ms is not None:
             san_total = sum(a.GetFormalCharge() for a in ms.GetAtoms())
     except Exception:
