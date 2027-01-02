@@ -374,7 +374,7 @@ def _put_back(dfd: int, data: bytes, mode: int, sleep: Callable) -> None:
     inside the directory ``dfd`` holds."""
     part = f".{_NAME}.{secrets.token_hex(8)}.harness"
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                 mode, dir_fd=dfd)
+                 mode & 0o600, dir_fd=dfd)   # owner only: no bit the old file had for others
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
