@@ -209,6 +209,26 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--archive-bins", type=int, default=None,
                      help=f"bin count per archive axis (default "
                           f"{ARCHIVE_BINS_DEFAULT})")
+    run.add_argument("--selector", default="tournament",
+                     choices=("tournament", "novelty", "quality+novelty",
+                              "maxmin"),
+                     help="which scored candidates become the next "
+                          "parents: 'tournament' (the best of k drawn at "
+                          "random, the default), 'novelty' (the most "
+                          "novel, the property left out), "
+                          "'quality+novelty' (a weighted sum) or "
+                          "'maxmin' (the best, then the picks furthest "
+                          "from those already made)")
+    run.add_argument("--novelty-weight", type=float, default=None,
+                     metavar="W",
+                     help="how much novelty counts against the property in "
+                          "the 'quality+novelty' selector, 0..1 "
+                          "(default 0.3); ignored by the others")
+    run.add_argument("--novelty-neighbours", type=int, default=None,
+                     metavar="K",
+                     help="how many nearest neighbours the novelty metric "
+                          "averages over (default 5); ignored by the "
+                          "tournament and maxmin selectors")
     describe = sub.add_parser(
         "describe",
         help="conjugated span and backbone twist of SMILES strings",
@@ -529,6 +549,9 @@ def run_cli(argv: list[str]) -> int:
                                mode=args.mode,
                                archive_axes=args.archive_axis,
                                archive_bins=args.archive_bins,
+                               selector=args.selector,
+                               novelty_weight=args.novelty_weight,
+                               novelty_neighbours=args.novelty_neighbours,
                                operators=(args.operators
                                           or declared["operators"] or None),
                                source_data=source_data,

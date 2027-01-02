@@ -1979,6 +1979,13 @@ if os.environ.get("WEDDELL2_COD_LIKELIHOOD", "0").strip() == "1":
     from delfin.weddell.detectors import cod_coord_likelihood as _CODLIK
     _REGISTRY.append(_CODLIK.REGISTRY_ENTRY)
 
+# WEDDELL2: the fine order (cod_fine) -- the verdict carries cod_fine = [F, F_met, max_s, n], the
+# mean COD coordinate surprise of the frame, a sort position for both orders; no finding, never
+# n_hard.  The module is imported only when WEDDELL2_FINE_ORDER=1: off = no field, no import.
+_FINE = None
+if os.environ.get("WEDDELL2_FINE_ORDER", "0").strip() == "1":
+    from delfin.weddell.detectors import cod_fine as _FINE
+
 # detectors deliberately LEFT OUT of the verdict (documented, not silently dropped)
 _LEFT_OUT = {
     "find_ligand_collapse": "false-positive: 139 anomalies on 32/60 clean (1.20A heavy cut flags "
@@ -2283,6 +2290,10 @@ def _run_full_battery(syms, P, smiles, include_core):
            "findings": merged, "per_detector": per_det}
     if _CODLIK is not None:                  # the switch is on: the likelihood as a score
         out["cod_coord_score"] = _CODLIK.verdict_score(syms, P)
+    if _FINE is not None:                    # the switch is on: F as a sort position
+        fine = _FINE.verdict_fine(syms, P)
+        if fine is not None:                 # absent: the frame cannot be scored
+            out["cod_fine"] = fine
     return out
 
 

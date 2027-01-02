@@ -16,6 +16,8 @@ The numbers below are worked out by hand.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 pytest.importorskip("rdkit")
@@ -40,7 +42,8 @@ from delfin.stability_constant import (  # noqa: E402
 RT_LN_GAS_298 = 1.894328
 # ln 55.5 = 4.016383
 RT_LN_WATER_298 = 2.379647
-TO_LOG_K = 2.303 * 0.592484873
+# log K = -dG / (ln 10 * RT): ln 10 = 2.302585093, not the rounded 2.303
+TO_LOG_K = math.log(10.0) * 0.592484873
 
 
 def _species(label, g):
@@ -74,10 +77,11 @@ def test_aqueous_ammine_exchange_releases_all_six_waters(tmp_path):
         _species("water", -76.4))
     # by hand: -1866.0 + 6(-76.4) + 2097.9 + 4(56.5) = -0.5 Eh
     assert result.delta_g_hartree_1atm == pytest.approx(-0.5)
-    # 2 * 1.894328 + 6 * 2.379647 = 18.066538 kcal/mol; log K -13.2405
+    # 2 * 1.894328 + 6 * 2.379647 = 18.066538 kcal/mol; log K -13.2429
+    # (the rounded 2.303 gave -13.2405)
     assert result.standard_state_correction_kcal == pytest.approx(18.066538, abs=1e-5)
     assert result.delta_g_kcal == pytest.approx(-0.5 * 627.5095 + 18.066538, abs=1e-5)
-    assert result.log_k - result.log_k_1atm == pytest.approx(-13.2405, abs=1e-4)
+    assert result.log_k - result.log_k_1atm == pytest.approx(-13.2429, abs=1e-4)
 
     report = tmp_path / "STABILITY.txt"
     write_stability_report(report, result)
@@ -99,14 +103,15 @@ def test_aqueous_ammine_exchange_releases_all_six_waters(tmp_path):
 
 
 def test_the_bare_ion_cycle_gains_one_gas_term_per_bound_ligand():
-    # Cu2+ + 4 NH3 -> [Cu(NH3)4]2+ in toluene: dn = -4, no solvent: log K +5.55
+    # Cu2+ + 4 NH3 -> [Cu(NH3)4]2+ in toluene: dn = -4, no solvent: log K +5.554
+    # (the rounded 2.303 gave +5.553)
     a = analyze_complex("[Cu+2]([NH3])([NH3])([NH3])[NH3]", "toluene", 6)
     ligands = {lig.smiles: _species(lig.label, -56.5) for lig in a.unique_ligands}
     result = compute_stability_constant(
         a, _species("complex", -1866.0), _species("ion", -1639.5), ligands, None)
     assert result.standard_state_correction_kcal == pytest.approx(-4 * RT_LN_GAS_298, abs=1e-5)
     assert result.log_k - result.log_k_1atm == pytest.approx(4 * RT_LN_GAS_298 / TO_LOG_K, abs=1e-5)
-    assert result.log_k - result.log_k_1atm == pytest.approx(5.553, abs=1e-3)
+    assert result.log_k - result.log_k_1atm == pytest.approx(5.5542, abs=1e-4)
 
 
 def _reaction():

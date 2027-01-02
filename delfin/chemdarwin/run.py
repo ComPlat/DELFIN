@@ -42,8 +42,10 @@ from . import selectors as _selectors  # registers the shipped selector
 from .archive import SUPPORTED_AXES, NicheMap, descriptor_axes
 from .molecule import canonical
 from .oracles import BudgetedOracle, DomainGuardedOracle
+from .novelty import spread
 from .registry import (
     ORACLES,
+    SELECTORS,
     check_registrations,
     get_operator,
     get_oracle,
@@ -106,6 +108,31 @@ def _build_oracle(config: "RunConfig"):
                    if _accepts_keyword(cls, name)}
         return _guarded(cls(work_root=config.work_root, **options), config)
     return _guarded(get_oracle(config.oracle), config)
+
+
+def _build_selector(config: "RunConfig"):
+    """The selector named by the run, with the options it accepts.
+
+    Built like the oracle: by name from the registry, handed only the
+    keywords its own constructor takes. A selector that knows nothing of a
+    novelty weight is therefore not broken by a run that sets one -- and a
+    caller who sets a weight on the tournament selector is told by the
+    record, which names the selector and the options that reached it.
+    """
+    cls = SELECTORS[config.selector]
+    if not isinstance(cls, type):
+        # A registry entry that is already an instance is shared by every
+        # run that names it. It is handed back as it is -- nothing here can
+        # copy a contributed object safely -- but its per-run account is
+        # cleared, because a run that published the PREVIOUS run's parents
+        # as its own is worse than one that publishes none.
+        reset = getattr(cls, "reset", None)
+        if callable(reset):
+            reset()
+        return cls
+    options = {name: value for name, value in config.selector_options.items()
+               if _accepts_keyword(cls, name)}
+    return cls(**options)
 
 
 def _guarded(oracle, config: "RunConfig"):
@@ -302,7 +329,8 @@ class RunConfig:
                  "parents_per_generation", "breed_retries", "seeds",
                  "work_root", "oracle_options", "mode", "archive_axes",
                  "archive_bins", "operators", "source_data",
-                 "forbidden", "protected", "gap_floor_ev")
+                 "forbidden", "protected", "gap_floor_ev",
+                 "selector", "selector_options")
 
     def __init__(self, *, seed: int, budget: int, oracle: str,
                  seeds: list[str], population: int = 8,
@@ -317,7 +345,10 @@ class RunConfig:
                  source_data: dict[str, str] | None = None,
                  forbidden: list[str] | None = None,
                  protected: list[str] | None = None,
-                 gap_floor_ev: float | None = None) -> None:
+                 gap_floor_ev: float | None = None,
+                 selector: str = "tournament",
+                 novelty_weight: float | None = None,
+                 novelty_neighbours: int | None = None) -> None:
         self.seed = int(seed)
         if self.seed < 0:
             # RDKit reads a negative embedding seed as "use randomness",
@@ -328,6 +359,21 @@ class RunConfig:
                 f"the run seed must not be negative (got {self.seed}): a "
                 f"negative seed makes RDKit embed at random and the run "
                 f"stops being reproducible")
+        # Which selector decides the parents. Validated here, against the
+        # registry, so an unknown name is refused BEFORE the seeds are
+        # measured -- the same reason the operator names are checked here.
+        if selector not in SELECTORS:
+            raise ValueError(
+                f"no ChemDarwin selector {selector!r}; registered: "
+                f"{sorted(SELECTORS)}")
+        self.selector = selector
+        # Only what the caller actually set: a selector is constructed with
+        # the options it accepts, and a None would otherwise overwrite the
+        # class default with "no answer".
+        self.selector_options = {
+            name: value for name, value in
+            (("weight", novelty_weight), ("neighbours", novelty_neighbours))
+            if value is not None}
         self.budget = int(budget)
         self.oracle = oracle
         self.seeds = list(seeds)
@@ -465,7 +511,10 @@ class Run:
         self.rng = random.Random(config.seed)
         self.oracle = BudgetedOracle(_build_oracle(config),
                                      config.budget)
-        self.selector = get_selector("tournament")
+        # One per run: the novelty selectors carry the archive of what they
+        # have been shown, and a selector shared between two runs would
+        # report the first run's molecules in the second run's record.
+        self.selector = _build_selector(config)
         # Sorted, so the operator that runs is a function of the seed and
         # the names, never of import order. An explicit config list names
         # the set (and is validated against the registry at once); it is
@@ -879,6 +928,11 @@ class Run:
     # -- the record ----------------------------------------------------
     def record(self) -> dict:
         best = self.population[0] if self.population else None
+        # The parents the selector drew LAST, by its own account: which
+        # molecules, what they scored, and the number it ranked them by.
+        # Absent for a selector that keeps no such account (the tournament
+        # selector reports its draws in the generations instead).
+        parents = list(getattr(self.selector, "last_decision", []) or [])
         # What the calculation policy answered per molecule, read off the
         # wrapped oracle like property_name. An oracle with no policy keeps
         # this empty and the key stays out of the record: silence must not
@@ -959,6 +1013,24 @@ class Run:
             # as the run's seed).
             "seeds": list(self.config.seeds),
             "population_size": len(self.population),
+            # How wide what the run produced actually is: the spread of the
+            # surviving population, the spread of everything that was
+            # scored, and the decision the selector made last. A record that
+            # names only the best score cannot distinguish a search that
+            # found one good family from one that found three.
+            "diversity": {
+                # Everything the oracle was asked about, and the best
+                # population_size of them -- the window a campaign reports
+                # from. The two differ: a run can score sixty molecules
+                # across four scaffolds and have all eight of its best on
+                # one of them, and the best score alone says neither.
+                "scored": spread(sorted({call.smiles
+                                         for call in self.oracle.calls})),
+                "top": spread([candidate.smiles for candidate, _score
+                               in self.population[
+                                   :self.config.selectors_population]]),
+                **({"parents": parents} if parents else {}),
+            },
             "rejected_children": self.rejected_children,
             "generations": self.generations,
             "failures": self.failures,

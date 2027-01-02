@@ -1178,6 +1178,114 @@ whose others are sound would be judged on a geometry its score was not taken
 from. Guarding each conformer — dropping the ones the guard refuses and
 keeping the rest — is the next piece of work; until it exists, asking for
 both is a `ValueError` that says why.
+
+## Selection — survival of the highest, and what that costs
+
+"Survival of the highest beta" is one rule among several, and for most of
+this package's life it was the only one: a tournament, best of three. The
+run now names its selector, and three more are shipped — because a rule that
+only ever keeps the highest walks into one family and reports the best
+member of it, and nothing in the record said whether that had happened.
+
+| `--selector` | what decides | what it is for |
+| --- | --- | --- |
+| `tournament` | the best of k drawn at random (default) | selection pressure, explicit and readable in the record |
+| `novelty` | distance to what the run has already seen | the control arm: the property plays no part at all |
+| `quality+novelty` | a weighted sum of both, each normalised in the generation | the campaign setting: the property decides, but the fourth variation on the incumbent no longer outranks a different answer |
+| `maxmin` | the best candidate, then the picks furthest from those already made | a parent set chosen for spread, inside a window of good candidates |
+
+The last one is fully determined by the molecules: RDKit's picker uses its
+seed for the first pick, and this selector names that pick itself (the best
+by score), so two runs differing only in the RNG seed get the same parent
+set out of the same population. The run still differs by seed -- breeding
+draws from the same RNG -- but not here.
+
+`--novelty-weight` (0..1, default 0.3) is how much novelty counts in the
+third; `--novelty-neighbours` (default 5) is how many nearest neighbours the
+novelty metric averages over. **Both** axes are scaled inside the generation
+before they are added: a property in its own units drowns a distance on
+0..1, and -- the quieter direction -- a raw novelty whose spread within one
+generation is narrow (measured: 0.72 to 1.0 on a three-molecule population)
+is itself drowned by the score, so a weight of 0.7 answered the best scorer
+where both-scaled axes answer the novel molecule. The decision record keeps
+the unscaled novelty beside the key, so a reader sees the real distance and
+the number it was ranked by. The measurements behind them live in
+`delfin/chemdarwin/novelty.py`: novelty is the mean Tanimoto distance to the
+k nearest molecules the selector has been shown — the metric of novelty
+search (Lehman and Stanley 2011), with the run's own history as the archive
+— over ECFP4 fingerprints (Morgan radius 2, 2048 bits; Rogers and Hahn
+2010), and the diverse pick is the MaxMin picker (Ashton et al. 2002) RDKit
+ships.
+
+Every run now records how wide it stayed, under `diversity`: the spread of
+everything the oracle was asked about, the spread of the best
+`population_size` of them, and — for the selectors that rank rather than
+draw — the parents the selector picked last, with the number it ranked each
+by. A record that names only the best score cannot tell a search that found
+one good family from one that found three.
+
+### What it measured
+
+Four selectors, two objectives, three RNG seeds each, a budget of 60 real
+oracle calls, population 8, seed molecule 4-dimethylamino-4'-nitrostilbene.
+The number is the mean pairwise distance over everything scored (higher is
+wider):
+
+| selector | QED | penalised logP | distinct scaffolds | best score |
+| --- | --- | --- | --- | --- |
+| `tournament` | 0.287 | 0.292 | 56-57 | the seed |
+| `novelty` | 0.334 | 0.334 | 57 | the seed |
+| `quality+novelty` | 0.332 | 0.296 | 56-57 | the seed |
+| `maxmin` | 0.321 | 0.324 | 58 | the seed |
+
+Two things in that table are worth reading twice.
+
+The novelty arm's two columns are **identical to six decimal places**. That
+is a consequence of the arm reading no score at all -- not even as a
+tie-break, which it did until an external review showed that two candidates
+always tie on novelty and the score was therefore deciding the control arm.
+The agreement of the two columns is what that fix looks like from outside;
+the evidence for it is the code and the test that swaps the scores.
+
+The novelty arm is the widest of the four wherever it was measured, and the
+weighted arm depends on the objective it is weighed against (0.332 on QED,
+0.296 on penalised logP) — a weight is a compromise and behaves like one.
+From a benzene seed the same four arms measured 0.381, 0.408, 0.372 and
+0.372 on penalised logP, with the last three overlapping in range: at this
+budget the difference between the weighted arms and the tournament is not
+something one run can show.
+
+The best score is the seed in every single arm — on both objectives, on all
+three RNG seeds, and from both seed molecules. No child beat its parent: the
+best child scored 0.124 against the seed's 0.481 on QED, and -5.64 against
+-1.83 on penalised logP. So at this budget the objective cannot tell the
+four arms apart at all, and the spread is the only instrument that can.
+
+That is a finding about where the search is limited, and it points away from
+the selection rule: what a run of this size is short of is not pressure but
+proposals worth measuring. It is the argument for the space sources — the
+curated ladders, the mined pairs, the fragment libraries — rather than for a
+cleverer way of choosing among the same offspring. Selection decides where a
+run looks next; it cannot decide what the operators are able to build.
+
+### Two limits of the measurement, stated
+
+The Bemis-Murcko scaffold of a donor-bridge-acceptor chromophore is the bare
+core: 4-dimethylamino-4'-nitrostilbene and 4-diethylamino-4'-cyanostilbene
+both reduce to `C(=C\c1ccccc1)/c1ccccc1`. A scaffold count is blind to
+exactly the substitution that moves the hyperpolarisability, which is why
+the distance is the fine measure here and the count is the coarse one.
+
+The fingerprint does not see double-bond configuration. Two stereoisomers —
+what `stereo:flip` proposes — sit at distance 0 from each other, and the
+minimum pairwise distance in a run that used that source is 0.0 for that
+reason and not because a molecule was scored twice.
+
+**Not built here:** a chemical-space embedding, a scaffold tree, a diversity
+measure over 3D shape, and any selector that changes the population rule.
+Elitism stays a property of the run, so a contributed selector cannot lose
+the incumbent.
+
 ## The map's axes — the chromophore ones too
 
 `--mode archive` grids the map on `--archive-axis` names, and the names are

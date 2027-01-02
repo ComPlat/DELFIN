@@ -994,6 +994,7 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.dashboard.tool_install", "_PRESENT"),
     ("delfin.weddell.cod_recal_switch", "_WARNED"),
     ("delfin.weddell.detectors.cod_coord_likelihood", "_WARNED_BAD"),
+    ("delfin.weddell.detectors.cod_fine", "_WARNED_FAILED"),
     ("delfin.common.control_validator", "_CANDIDATES_WARNED"),
     ("delfin.common.control_validator", "_INITIAL_BS_WARNED"),
     ("delfin.occupier_dcount_source", "_NOTED"),
