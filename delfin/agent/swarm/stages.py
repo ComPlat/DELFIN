@@ -767,9 +767,11 @@ def _no_deliverable(run: str, tid: str, deliv: str) -> dict:
 # the guard before it marks, so no final path can forget the check.
 from .final_guard import (  # noqa: F401
     ENDED_WITHOUT_ANSWER as _ENDED_WITHOUT_ANSWER,
+    arm_commits as _fg_arm_commits,
     branch_commits as _branch_commits,
     undelivered as _undelivered,
     final_guard as _final_guard)
+from . import final_nudge
 
 
 #: The note a member is resumed with when its worktree still carries work it
@@ -1112,25 +1114,9 @@ def _is_integrator(tid: str) -> bool:
 
 
 def _arm_commits(run: str, task: dict, state: dict) -> list[dict]:
-    """The integrator's arms (its ``collect`` refs) with how many commits
-    each branch is ahead of its base. Refs of other runs are skipped: their
-    worktrees are not this run's to read."""
-    repo = Path(state.get("repo") or ".")
-    out = []
-    for ref in task.get("collect") or []:
-        orun, _, otid = str(ref).partition("/")
-        if orun != run:
-            continue
-        a = (state.get("agents") or {}).get(otid)
-        if not a:
-            continue
-        base = str((a.get("task") or {}).get("base") or gitrefs.DEFAULT_BASE)
-        try:
-            n = gitrefs.count_ahead(wave._git, repo, base, a["branch"])
-        except gitrefs.GIT_ERRORS:
-            n = 0
-        out.append({"id": otid, "branch": a["branch"], "commits": n})
-    return out
+    """The integrator's arms with their commits ahead: the door's one read
+    (``final_guard.arm_commits``); a git error counts 0 here."""
+    return _fg_arm_commits(run, task, state, git_error=0)
 
 
 def _best_arm(run: str, task: dict, wt: Path, arms: list[dict]) -> dict | None:
@@ -1190,7 +1176,7 @@ def _integrator_empty(run: str, task: dict, a: dict, wt: Path) -> dict | None:
                                   str(task.get("base") or gitrefs.DEFAULT_BASE),
                                   a["branch"])
     except gitrefs.GIT_ERRORS:
-        own = 0
+        return None    # unknown, not 0: a git error sends no "0 commits ahead" resume
     arms = _arm_commits(run, task, state)
     ahead = [x for x in arms if x["commits"]]
     if own or not ahead:
@@ -1653,8 +1639,10 @@ def advance(run: str, busy: set | None = None, *, start_real_run=None,
             # P5: EVERY lander final mark goes through the hold. Before this,
             # "land-test findings" -> "asked for a real run" -> "final: ended
             # twice without asking" reached final with no clean result at all:
-            # the else branch had no hold and the ask marker was enough.
-            held = _mark_final(run, tid, "ended twice without asking for a real run\n", wt)
+            # the else branch had no hold and the ask marker was enough. The
+            # nudge's row (an ending no branch names) stands in for the mark.
+            held = (final_nudge.stage_final_nudge(run, tid, d, res, busy)
+                    or _mark_final(run, tid, "ended twice without asking for a real run\n", wt))
             done.append(held or {"id": tid, "did": "final",
                                  "why": "ended twice without asking"})
     return done

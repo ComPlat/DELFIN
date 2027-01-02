@@ -275,7 +275,7 @@ def _relativistic_reason(request: str, steps: List[dict]) -> Optional[str]:
             return None
     return (f"the metal set {sorted(set(metals))} needs a relativistic "
             f"Hamiltonian by DELFIN's policy (_should_use_rel): set "
-            f"relativity to zora/dkh/x2c with a matching recontracted basis")
+            f"relativity to zora/iora/dkh/x2c/dlu-x2c with a matching recontracted basis")
 
 
 def _word_in(text: str, word: str) -> bool:
@@ -365,6 +365,9 @@ def _lint_verdict(findings: List[dict], answer: str,
     out: List[dict] = []
     for f in findings:
         entry = dict(f)
+        if f.get("level") == "info":   # an intended deviation: no reason owed
+            out.append(entry)
+            continue
         if f.get("level") == "error":
             entry["justified"] = False
             reasons.append(f"lint error in step '{f.get('step')}': "

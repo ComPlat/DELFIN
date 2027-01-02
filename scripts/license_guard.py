@@ -85,7 +85,10 @@ QM_OUTPUT_SIGNATURES = (
     r"^\s*\* O\s+R\s+C\s+A\s+\*$",                    # ORCA banner
     r"ORCA\s+TERMINATED\s+NORMALLY",                   # normal-termination block
     r"^\s*ORCA\s+terminated\s+normally",               # lowercase variant
-    r"Program\s+Version\s+6\.\d+\.\d+\s+-\s+RELEASE",  # ORCA version line
+    # ORCA version line, any major version (5.x, 6.x, 7.x, ...). The
+    # number is read as orca_knowledge/versions.py BANNER_RE reads it (to
+    # fold in once that is on main); "- RELEASE" keeps prose out.
+    r"Program\s+Version\s+\d+\.\d+\.\d+\s+-\s+RELEASE",
     r"^\s*\* Host name:",                              # ORCA run header
     r"^\s*\* Working dir\.:",                          # ORCA run header
     r"^\|\s*\d+>",                                     # ORCA INPUT FILE echo block

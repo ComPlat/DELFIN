@@ -93,6 +93,8 @@ def _imag_count_and_modes(out_path: Path):
     inary_modes`, which reads the ``***imaginary mode***`` lines.
     """
     modes = collect_imaginary_modes(str(out_path))
+    if modes is None:          # last frequency block cut off: unknown
+        return None, None
     return len(modes), modes
 
 
@@ -233,7 +235,12 @@ def check_run(work_dir, base_name: str, job_type: str,
 
     # --- job-type consistency (imaginary modes) --------------------------
     consistent_job = None
-    if job_type == "minimum":
+    if img_count is None and job_type in ("minimum", "ts"):
+        # A cut-off frequency block is no evidence either way: fail closed.
+        consistent_job = False
+        reason = ("frequency block cut off: imaginary modes unknown, the "
+                  f"{job_type} character is not confirmed")
+    elif job_type == "minimum":
         consistent_job = (img_count == 0)
         reason = (f"{img_count} imaginary mode(s); a minimum must have 0"
                   if not consistent_job

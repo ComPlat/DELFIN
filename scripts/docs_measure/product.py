@@ -82,9 +82,17 @@ def settings_keys(root: Path) -> list[str]:
     code = ("import json,sys; sys.path.insert(0, sys.argv[1]);"
             "from delfin.user_settings import DEFAULT_SETTINGS as D;"
             "print(json.dumps(D, default=str))")
-    out = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True,
-                         text=True, timeout=120, cwd=tempfile.gettempdir(), check=True)
-    data = json.loads(out.stdout)
+    res = subprocess.run([sys.executable, "-c", code, str(root)], capture_output=True,
+                         text=True, timeout=120, cwd=tempfile.gettempdir())
+    if res.returncode != 0:
+        # A child that cannot import delfin.user_settings must name the
+        # reason (same rule as the argparse walk below): a raw
+        # CalledProcessError leaves M1 with no clue which import failed.
+        raise RuntimeError(
+            "settings_keys child failed (exit %d) importing "
+            "delfin.user_settings from %s: %s"
+            % (res.returncode, root, (res.stderr or "").strip()[-500:]))
+    data = json.loads(res.stdout)
     keys: list[str] = []
 
     def walk(d: dict, prefix: str) -> None:

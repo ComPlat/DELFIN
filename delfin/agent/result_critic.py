@@ -28,6 +28,7 @@ a separate, human-confirmed decision.
 
 from __future__ import annotations
 
+import re as _re
 from pathlib import Path
 
 from delfin.ontology.core.rules import (
@@ -42,6 +43,16 @@ from delfin.ontology.core.rules import (
 # Spin-contamination deviation thresholds (|<S^2> - S(S+1)|).
 _SPIN_WARN = 0.10
 _SPIN_ERROR = 1.0
+
+
+def ideal_s2(mult: int) -> float:
+    """Ideal <S^2> = S(S+1) of a spin multiplicity M, with S = (M-1)/2.
+
+    Singlet 0.0, doublet 0.75, triplet 2.0, quartet 3.75, quintet 6.0,
+    sextet 8.75.
+    """
+    s = (mult - 1) / 2.0
+    return s * (s + 1.0)
 # Imaginary modes with magnitude below this are usually numerical noise
 # (low-frequency rotations / soft modes), not a real saddle point.
 _IMAG_NOISE_CM = 50.0
@@ -122,10 +133,77 @@ def _job_kind(content: str) -> set[str]:
         kinds.add("opt")
     if "vibrational frequencies" in low:
         kinds.add("freq")
-    # Transition-state search markers (input echo / driver banner).
-    if "optts" in low or "transition state" in low or "ts optimization" in low:
+    # A transition-state search is read from the user's input echo only:
+    # the credits header of every ORCA 6 output names "initial TS
+    # optimization" among its authors' contributions, so a free-text match
+    # anywhere in the file made every real output a TS job.
+    if _echo_names_ts_search(_input_echo(content)):
         kinds.add("ts")
     return kinds
+
+
+#: ``!`` keywords that make ORCA search for a saddle point (manual 6.1.1:
+#: OptTS, ScanTS; NEB-TS / NEB-CI and their FAST-/LOOSE-/TIGHT-/ZOOM-
+#: variants end in a TS optimisation or a climbing image).
+_TS_BANG_KEYWORDS = frozenset({"optts", "scants"})
+_TS_NEB_KEYWORD = _re.compile(r"(?:^|-)neb-(?:ts|ci)$")
+#: ``%geom`` keywords that only a TS search reads.
+_TS_GEOM_KEYWORD = _re.compile(r"\bts_(?:search|mode)\b")
+
+
+def _input_echo(content: str) -> list[str]:
+    """The ``|  n> `` lines ORCA echoes between ``INPUT FILE`` and
+    ``****END OF INPUT****``, comments (``#`` onward) removed.
+
+    Lines outside that section are never read, so program text (header,
+    credits, banners) cannot name the job. An echo without its end marker
+    (a synthetic or cut file) ends at the first line that is not an echo
+    line. No ``INPUT FILE`` section yields ``[]``: the job kind is then
+    unknown and no TS marker is assumed.
+    """
+    from delfin.smart_recalc import _ECHOED_INPUT_RE
+
+    echo: list[str] = []
+    in_section = False
+    for line in content.splitlines():
+        if not in_section:
+            in_section = line.strip() == "INPUT FILE"
+            continue
+        m = _ECHOED_INPUT_RE.match(line)
+        if m is None:
+            if echo:
+                break
+            continue
+        body = m.group(1)
+        if "****END OF INPUT****" in body:
+            break
+        echo.append(body.split("#", 1)[0])
+    return echo
+
+
+def _echo_names_ts_search(echo: list[str]) -> bool:
+    """True when the echoed input asks ORCA for a saddle point: a ``!``
+    keyword of :data:`_TS_BANG_KEYWORDS` or a NEB-TS/NEB-CI variant, or
+    ``TS_Mode`` / ``TS_Search`` inside a ``%geom`` block. A ``%geom``
+    block is taken to run until the next ``%`` block, ``*`` coordinate
+    block, ``!`` line or ``$new_job``."""
+    in_geom = False
+    for raw in echo:
+        line = raw.strip().lower()
+        if line.startswith("!"):
+            in_geom = False
+            words = line[1:].split()
+            if any(w in _TS_BANG_KEYWORDS or _TS_NEB_KEYWORD.search(w)
+                   for w in words):
+                return True
+            continue
+        if line.startswith("%"):
+            in_geom = line.startswith("%geom")
+        elif line.startswith(("*", "$new_job")):
+            in_geom = False
+        if in_geom and _TS_GEOM_KEYWORD.search(line):
+            return True
+    return False
 
 
 def _check_termination(content: str) -> list[Finding]:
@@ -209,9 +287,16 @@ def _check_frequencies(out_path: Path, kinds: set[str]) -> list[Finding]:
         return []
     try:
         from delfin.imag import collect_imaginary_modes
-        modes = collect_imaginary_modes(str(out_path)) or []
+        modes = collect_imaginary_modes(str(out_path))
     except Exception:
         return []
+    if modes is None:
+        return [_finding(
+            "warn", "freq-cut-off",
+            "The frequency block is cut off (the job ended during the "
+            "print): the imaginary modes are unknown, the stationary point "
+            "is not confirmed.",
+            (("n_imag", "unknown"),))]
     n = len(modes)
     if n == 0:
         if "ts" in kinds:
@@ -548,11 +633,14 @@ def _check_uvvis(content: str, out_path: Path) -> list[Finding]:
         return findings
     table_text = table_m.group(1)
     rows_m = _re.search(r"\n-+\n(.*?)$", table_text, _re.DOTALL)
-    # Reference multiplicity from the echo: ideal <S^2> = S(S+1). A
-    # triplet reference (mult 3) has ideal 2.0, a singlet 0.0.
-    mult_m = _re.search(r"Multiplicity\s+\.{2,}\s+(\d+)", content)
+    # Reference multiplicity from the echo: ideal <S^2> = S(S+1) with
+    # S = (M-1)/2. A triplet reference (mult 3) has ideal 2.0, a
+    # singlet 0.0. ORCA's echo carries the keyword between the label
+    # and the dots ("Multiplicity   Mult   ....   2"); both forms match.
+    mult_m = _re.search(
+        r"Multiplicity\s+(?:Mult\s+)?\.{2,}\s+(\d+)", content)
     mult = int(mult_m.group(1)) if mult_m else 1
-    ideal = 0.0 if mult == 1 else mult * (mult + 1)  # S(S+1)
+    ideal = ideal_s2(mult)
     contaminated: list[tuple[str, float]] = []
     unparsable = False
     n_parsed = 0

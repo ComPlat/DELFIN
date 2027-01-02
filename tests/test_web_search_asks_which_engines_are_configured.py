@@ -14,8 +14,10 @@ would pass on the unfixed code (the first configured engine answers and
 the unconfigured one is never fetched anyway), which is exactly the
 "assertion that cannot fail" shape from the wave rules.
 """
+import datetime as _dt
 import json
 
+from delfin.agent import search_backends as B
 from delfin.agent import web_tools as W
 
 
@@ -27,6 +29,9 @@ def test_web_search_asks_which_engines_are_configured(monkeypatch):
     The mount claim: the question is consulted by the entry, seen through
     a spy, not asserted from a helper's return value.
     """
+    # Google's JSON API is offered only before search_backends.GOOGLE_ENDS; this
+    # test describes the engine while it is offered, whatever today's date is.
+    monkeypatch.setattr(B, "GOOGLE_ENDS", _dt.date.max)
     consulted = []
 
     real = W.keyed_engines_configured

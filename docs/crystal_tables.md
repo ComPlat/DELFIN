@@ -230,6 +230,18 @@ fills the other places (`CODLIK_FLOOR_SHARE` in
 Off (the default), nothing is read, and a result's record of its tables
 lists neither the table nor its line (the line only when you override it).
 
+`WEDDELL2_FINE_ORDER=1` (default off) reads the same table and the same rows
+for a second number: F, the mean surprise over all internal coordinates of a
+frame (about 1 on a crystal). Every reading then carries
+`cod_fine = [F, F_met, max_s, n]`, and both orders use it after the score:
+SORT FRAMES after the sort number with a dead zone (a gate score up to 0.087,
+the 95th percentile of clean COD dev crystals, counts as 0), the funnel before
+the tool preference. The floor above stays as it is: it compares against the
+order without the score and without F. Replace the table and F follows it.
+With F on, a result's record of its tables names this table even without the
+likelihood (the line only when the likelihood is on or you override it), so a
+cached reading is never served after the table changed.
+
 DELFIN ships the table built from COD (CC0) as
 `delfin/weddell/calibration/cod_coord_q.tsv.gz`: gzipped text with a
 `# source:` / `# generator:` / `# meta:` header and one row per key (key, N,

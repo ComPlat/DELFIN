@@ -180,6 +180,46 @@ def test_the_active_shards_follow_the_selected_seconds():
     assert 1 <= r["active"] <= 4
 
 
+def test_the_active_shards_keep_each_planned_shard_under_the_target(
+        monkeypatch):
+    """The fewest shards whose slowest planned shard fits the target.
+
+    Base: the count was the selected seconds over one full-run shard's
+    share of the suite, so a selection the size of #1706's (5482 measured
+    seconds) was planned on 3 shards at about 1830 s of tests each, and one
+    shard was cancelled at the job's 40-minute limit.
+    """
+    monkeypatch.setattr(st, "SHARD_TARGET_SECONDS", 100.0)
+    files = [f"tests/test_{i:02d}.py" for i in range(10)]
+    durations = {f: 45.0 for f in files}          # 450 s in all
+    k = st.active_shards(files, durations, 7)
+    assert k == 5                                  # 4 shards would carry 135 s
+    plan = cs.plan(files, durations, k)
+    load = [sum(durations[f] for f in files if plan[f] == s)
+            for s in range(1, k + 1)]
+    assert max(load) <= st.SHARD_TARGET_SECONDS, load
+    assert set(plan) == set(files)
+
+
+def test_the_active_shards_stop_at_the_cap_and_at_the_matrix(monkeypatch):
+    monkeypatch.setattr(st, "SHARD_TARGET_SECONDS", 1.0)
+    files = [f"tests/test_{i:02d}.py" for i in range(20)]
+    durations = {f: 10.0 for f in files}
+    assert st.active_shards(files, durations, 7) == st.MAX_ACTIVE == 6
+    assert st.active_shards(files, durations, 4) == 4
+    assert st.active_shards(files[:2], durations, 7) == 2
+    assert st.active_shards([], durations, 7) == 1
+
+
+def test_a_selection_short_of_the_full_run_fits_the_shard_cap():
+    """MAX_ACTIVE is enough for the heaviest selection that does not run
+    the full suite: FULL_ABOVE of the measured suite, at the target."""
+    durations = cs.load_durations()
+    heaviest = st.FULL_ABOVE * sum(durations.values())
+    assert heaviest <= st.MAX_ACTIVE * st.SHARD_TARGET_SECONDS * 1.05, (
+        heaviest, st.MAX_ACTIVE)
+
+
 @pytest.mark.parametrize("path", [
     "tests/conftest.py",
     "tests/sub/conftest.py",
@@ -364,6 +404,22 @@ def test_the_always_run_file_names_the_guards():
         assert any(word in p for p in patterns), word
 
 
+def test_the_red_team_replay_runs_in_every_selected_run():
+    """The corpus replay, the suite index and every cage regression the
+    index derives (``tests/test_rt*``) are pinned, so a change to a gate
+    whose suite no import reaches still replays the recorded attacks."""
+    patterns = st.always_run_patterns(
+        (CI_DIR / "always-run.txt").read_text(encoding="utf-8"))
+    tests_dir = ROOT / "tests"
+    wanted = ["tests/test_every_recorded_attack_is_blocked.py",
+              "tests/test_every_attack_suite_is_registered.py"]
+    wanted += sorted(f"tests/{p.name}" for p in tests_dir.glob("test_rt*.py"))
+    assert len(wanted) > 2
+    missing = [f for f in wanted
+               if not any(st._match(f, p) for p in patterns)]
+    assert not missing, missing
+
+
 # --------------------------------------------------------------------------
 # the selection over real commits
 # --------------------------------------------------------------------------
@@ -415,8 +471,8 @@ def test_the_command_selects_over_two_commits(tmp_path):
     assert doc["changed"] == ["delfin/core/units.py"]
     assert "tests/test_energy.py" in doc["files"]
     assert len(doc["head"]) == 40 and len(doc["base"]) == 40
-    # 30 s selected of an 80 s suite on 4 shards (20 s each): two carry it
-    assert doc["active"] == 2
+    # 30 s selected fits one shard's SHARD_TARGET_SECONDS: one carries it
+    assert doc["active"] == 1
     assert "idle=true" in gh   # shard 3 of 4 has nothing to run
 
 

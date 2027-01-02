@@ -35,6 +35,8 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
+from delfin.common import relativity_table as _relativity_table
+
 __all__ = [
     "OrcaInputError", "Statement", "Block", "Item",
     "parse_job", "render_job", "parse_settings", "merge_settings", "split_jobs",
@@ -42,7 +44,8 @@ __all__ = [
     "job_keywords", "add_keywords", "remove_keywords", "replace_in_family", "keyword_family",
     "block_value", "set_block_values", "remove_block_values", "has_block",
     "setting_value", "set_setting", "remove_setting",
-    "geometry_atoms", "with_coordinates", "apply_to_job",
+    "geometry_atoms", "with_coordinates", "apply_to_job", "job_requests_broken_symmetry",
+    "broken_symmetry_sites",
 ]
 
 #: Table 2.2 of the manual: '%' keywords with no closing 'end'.
@@ -382,7 +385,9 @@ _FAMILIES = {
     "reference": {"rhf", "uhf", "rohf", "rks", "uks", "roks"},
     "RI approximation": {"ri", "rijcosx", "rijk", "rijonx", "rijdx", "nori"},
     "dispersion": {"d2", "d3", "d3bj", "d3zero", "d4"},
-    "relativity": {"zora", "dkh", "dkh2", "x2c"},
+    # every Hamiltonian keyword of ORCA 6.1.1 (delfin/common/relativity_table.py)
+    "relativity": {kw.lower() for kw in _relativity_table.HAMILTONIAN_KEYWORDS},
+    "relativistic one-centre": {kw.lower() for kw in _relativity_table.ONE_CENTER_KEYWORDS.values()},
     "guess": {"pmodel", "patom", "hueckel", "hcore", "moread"},
     "optimisation level": {"opt", "normalopt", "tightopt", "looseopt", "verytightopt", "sloppyopt",
                            "crudeopt", "copt", "zopt"},
@@ -692,6 +697,42 @@ def split_jobs(text: str) -> List[str]:
             current.append(line)
     jobs.append("".join(current))
     return jobs
+
+
+_BROKEN_SYM = re.compile(r"\bBrokenSym\s*=?\s*(\d+)\s*,\s*(\d+)", re.IGNORECASE)
+_FLIP_SPIN = re.compile(r"\bFlipSpin\b", re.IGNORECASE)
+
+
+def _job_lines_without_comments(text: str) -> List[str]:
+    """The lines of *text* with their ``#`` comments cut off."""
+    return [line.split("#", 1)[0] for line in str(text or "").splitlines()]
+
+
+def broken_symmetry_sites(text: str) -> Optional[tuple]:
+    """``(NA, NB)`` of the first ``BrokenSym NA,NB`` with NA + NB > 0 in one ORCA job, else None.
+
+    ``BrokenSym 0,0`` (switched off) and comments do not count.  ``FlipSpin``
+    names no sites and gives None.  Pass one job (:func:`split_jobs`).
+    """
+    for code in _job_lines_without_comments(text):
+        for match in _BROKEN_SYM.finditer(code):
+            sites = (int(match.group(1)), int(match.group(2)))
+            if sum(sites) > 0:
+                return sites
+    return None
+
+
+def job_requests_broken_symmetry(text: str) -> bool:
+    """True when one ORCA job asks for a broken-symmetry solution.
+
+    That is ``BrokenSym NA,NB`` in its ``%scf`` with NA + NB > 0, or the
+    ``FlipSpin`` route.  ``BrokenSym 0,0`` is a request to switch it off.
+    Comments (``#`` to the end of the line) are ignored.  Pass one job
+    (:func:`split_jobs`), not a whole ``$new_job`` file.
+    """
+    if broken_symmetry_sites(text) is not None:
+        return True
+    return any(_FLIP_SPIN.search(code) for code in _job_lines_without_comments(text))
 
 
 # ------------------------------------------------------------ block variables

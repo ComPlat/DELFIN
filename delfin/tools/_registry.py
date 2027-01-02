@@ -12,6 +12,13 @@ logger = get_logger(__name__)
 _REGISTRY: Dict[str, StepAdapter] = {}
 _DISCOVERED = False
 
+#: Every adapter ``register()`` has ever seen, by step name.  Discovery
+#: re-populates an EMPTY registry from this record instead of re-executing
+#: the adapter modules (see ``_reexec_module``'s docstring for why re-exec
+#: is wrong: it overwrites attributes a test set on an already-imported
+#: module before the first ``get()``/``run_step()``).
+_RECORDED: Dict[str, StepAdapter] = {}
+
 # Modules kept for backwards compatibility that the directory walk cannot
 # reach (currently none — every adapter lives as <stem>.py under adapters/).
 # Kept as a hook so a renamed/legacy module still loads after discovery.
@@ -46,6 +53,9 @@ def register(adapter: StepAdapter) -> StepAdapter:
             adapter.name, new_mod, held_mod,
         )
     _REGISTRY[adapter.name] = adapter
+    # The record discovery re-populates an empty registry from, so a second
+    # discovery never has to re-execute an already-imported module body.
+    _RECORDED.setdefault(adapter.name, adapter)
     logger.debug("Registered step adapter: %s", adapter.name)
     return adapter
 
@@ -73,6 +83,14 @@ def _discover_builtin_adapters() -> None:
     but their module names were missing from a hardcoded tuple and nothing
     imported them).  The explicit tuple below is kept ONLY for modules whose
     names no longer match their file (legacy); prefer the directory walk.
+
+    Rule (the e-opi-artefacts package, point C): a module that is ALREADY in
+    ``sys.modules`` is not re-executed.  Its body ran once and its
+    ``register()`` calls ran; re-executing it here would rebind its module
+    attributes and overwrite anything a test (or any consumer) set on the
+    imported module before the first ``get()``/``run_step()``.  Re-populating
+    an empty registry -- the wave-20 batch-order case -- is served from the
+    ``_RECORDED`` table instead, which every ``register()`` feeds.
     """
     global _DISCOVERED
     _DISCOVERED = True
@@ -84,35 +102,45 @@ def _discover_builtin_adapters() -> None:
             if path.stem == "__init__":
                 continue
             mod_name = f"{__name__.rsplit('.', 1)[0]}.adapters.{path.stem}"
-            _reexec_module(mod_name, path)
+            _import_module_once(mod_name)
+    # Re-populate from the record: covers a registry that was cleared in a
+    # process whose adapter modules are already imported (the wave-20
+    # batch-order leak) without re-executing any module body.  A recorded
+    # adapter is re-served ONLY if it lives in a shipped adapters/<stem>.py
+    # file: a test-registered fake (whose __module__ is spoofed into the
+    # delfin.tools.adapters namespace, e.g. test_one_step_name_one_adapter's
+    # "_collision_probe") must not be resurrected as a shipped adapter, or a
+    # later discovery inflates the shipped count and reports an uncategorized
+    # entry (the measured defect: the count and contract guards went red under
+    # the full-suite order once _RECORDED existed).
+    shipped_mods = {
+        f"{__name__.rsplit('.', 1)[0]}.adapters.{path.stem}"
+        for path in (adapters_dir.glob("*.py") if adapters_dir.is_dir() else [])
+        if path.stem != "__init__"
+    }
+    for name, adapter in _RECORDED.items():
+        if adapter.__class__.__module__ in shipped_mods:
+            _REGISTRY.setdefault(name, adapter)
     for mod in _LEGACY_ADAPTER_MODULES:
         _try_import(mod)
     _load_user_adapters()
 
 
-def _reexec_module(mod_name: str, path) -> None:
-    """(Re-)execute an adapter module so registration always happens.
+def _import_module_once(mod_name: str) -> None:
+    """Import an adapter module unless this process already imported it.
 
-    Import from sys.modules cache re-runs no module body, so a SECOND
-    discovery in one process (e.g. after a registry reset) registered
-    nothing and the registry stayed empty.  Re-executing the file
-    guarantees every module-level ``register(...)`` call runs again.
-    User adapters never enter sys.modules (spec_from_file_location),
-    so only the builtin walk needs this.
+    An already-imported module registered itself on its first import; its
+    registration is restored from ``_RECORDED`` by the discovery walk when
+    the registry was cleared.  Re-executing the module body here is exactly
+    what this function refuses to do: it would clobber attributes set on the
+    imported module (the measured defect: a test's ``monkeypatch.setattr``
+    before the first ``get()`` was overwritten by discovery).
     """
     import sys
 
-    try:
-        module = sys.modules.pop(mod_name, None)
-        if module is None:
-            __import__(mod_name)
-            return
-        # The module must be in sys.modules while its body runs: @dataclass
-        # (and typing.get_type_hints) look the class's module up there.
-        sys.modules[mod_name] = module
-        module.__spec__.loader.exec_module(module)
-    except ImportError:
-        logger.debug("Optional adapter module not available: %s", mod_name)
+    if mod_name in sys.modules:
+        return
+    _try_import(mod_name)
 
 
 def _user_adapter_dirs():

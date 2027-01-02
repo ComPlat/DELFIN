@@ -49,6 +49,7 @@ from . import bypass_scope as _bypass_scope
 # same object. The code below reads them as _shell_sandbox.<name>: one
 # place of lookup, so a patch of that module reaches every caller.
 from . import shell_sandbox as _shell_sandbox
+from ..common.paths import is_within, is_within_or_unknown
 from .shell_sandbox import (  # noqa: F401
     _bwrap_functional,
     _landlock_functional,
@@ -58,6 +59,7 @@ from .shell_sandbox import (  # noqa: F401
     _landlock_hide_paths,
     _GIT_ROOTS_CACHE,
     _git_metadata_roots,
+    _git_read_only_paths,
     _in_multi_node_allocation,
     _sandbox_network_args,
     _agent_service_door,
@@ -2146,26 +2148,13 @@ def _command_head(seg: str) -> str:
     return seg[pos:].strip()
 
 
-def _heredoc_end(text: str, m: "re.Match") -> int:
-    """Where the here-document whose ``<<tag`` *m* matched ends: after its
-    terminator line, or at the end of *text*. No slice of the rest is made,
-    so k here-documents cost their bodies, not k copies of the text."""
-    tag = m.group(3) or m.group(4)
-    strip_tabs = bool(m.group(1))
-    n = len(text)
-    nl = text.find("\n", m.end())
-    if nl == -1:
-        return n
-    pos = nl + 1
-    while pos < n:
-        e = text.find("\n", pos)
-        line = text[pos:e if e != -1 else n]
-        if (line.lstrip("\t") if strip_tabs else line).strip() == tag:
-            return e if e != -1 else n
-        if e == -1:
-            return n
-        pos = e + 1
-    return n
+def _heredoc_end(text: str, m: tuple) -> int:
+    """Where the here-document whose ``<<tag`` *m* (``_heredoc_delimiter``)
+    read ends: after its terminator line (``shell_words._heredoc_close``),
+    or at the end of *text*."""
+    nl = text.find("\n", m[3])
+    close = _heredoc_close(text, nl + 1, *m[:3]) if nl != -1 else None
+    return close[1] if close else len(text)
 
 
 def _shell_data_blanked(text: str) -> str:
@@ -2270,7 +2259,7 @@ def _shell_data_blanked(text: str) -> str:
         elif c == ")" and top == "(":
             stack.pop()
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
-            m = _HEREDOC_START_RE.match(text, i)
+            m = _heredoc_delimiter(text, i)
             if m:
                 nl = text.find("\n", i)
                 if nl != line_of:
@@ -2280,12 +2269,12 @@ def _shell_data_blanked(text: str) -> str:
                     # Too many to open one by one: leave the rest as text,
                     # so every line after is read as a command.
                     return "".join(out)
-                blank(i, m.end())
+                blank(i, m[3])
                 end = _heredoc_end(text, m)
                 if nl != -1 and end > nl + 1:
                     skip_from = nl + 1 if skip_from == -1 else skip_from
                     skip_to = max(skip_to, end)
-                i = m.end()
+                i = m[3]
                 continue
         i += 1
     return "".join(out)
@@ -2379,7 +2368,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
         if text.startswith("<<<", i):
             i = text.find("<<", i + 3)
             continue
-        m = _HEREDOC_START_RE.match(text, i)
+        m = _heredoc_delimiter(text, i)
         if m is None:
             i = text.find("<<", i + 2)
             continue
@@ -2396,7 +2385,7 @@ def _shell_read_heredoc_bodies(text: str) -> list[str]:
             out.append(text[nl + 1:_heredoc_end(text, m)])
         # Past this line's bodies: the next heredoc is on a later line.
         ends = [_heredoc_end(text, h) for h in
-                (_HEREDOC_START_RE.match(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
+                (_heredoc_delimiter(text, start + a) for a in starts[:_HEREDOCS_PER_LINE])
                 if h is not None]
         if len(starts) > _HEREDOCS_PER_LINE:
             out.append(text[nl + 1:])
@@ -2684,11 +2673,9 @@ def _canonical_patch_arguments(arguments: Any, perms: Any) -> Optional[str]:
 
     def _read(rel: str) -> Optional[str]:
         root = Path(ws).resolve()
-        path = (root / rel).resolve()
-        try:
-            path.relative_to(root)
-        except ValueError:
+        if not is_within(root / rel, root):
             raise ValueError(f"{rel} is outside the workspace")
+        path = (root / rel).resolve()
         if _is_secret_path(perms, path):
             raise ValueError(f"{rel} matches a secret deny-glob")
         if not path.exists():
@@ -2956,13 +2943,15 @@ def _bash_symlink_escapes(cmd: str, workspace: Path) -> list[str]:
                     if not (joined.exists() or joined.parent.exists()):
                         continue
                     resolved = joined.resolve()
-                except (OSError, RuntimeError):
+                except RuntimeError:      # a loop up to 3.12
+                    resolved = joined
+                except OSError:
                     continue
                 if str(resolved).startswith(_SYSTEM_PATH_PREFIXES):
                     continue
                 if _is_safe_device(resolved) or _is_safe_device(token):
                     continue
-                if resolved == ws or str(resolved).startswith(str(ws) + "/"):
+                if is_within(joined, ws):   # unplaceable: reported
                     continue
                 out.append(f"{token} -> {resolved}")
                 break
@@ -5310,24 +5299,20 @@ def _quoted_text_spans(cmd: str, owners: Optional[frozenset] = None) -> list:
             i += 3
             continue
         if cmd.startswith("<<", i):
-            m = _HEREDOC_START_RE.match(cmd, i)
-            if m and (m.group(3) or m.group(4)):
-                pending.append((m.group(3) or m.group(4), bool(m.group(1)),
-                                bool(m.group(2))))
-                i = m.end()
+            m = _heredoc_delimiter(cmd, i)
+            if m:
+                pending.append((m[0], m[2], m[1]))
+                i = m[3]
                 continue
-            return []        # `<<\EOF`, `<<END-X`: a body this does not read
+            return []        # an open quote: a body this does not read
         if c == "\n" and pending:
             pos = i + 1
             for tag, strip_tabs, quoted in pending:
-                for line_start, line in _lines_from(cmd, pos):
-                    candidate = line.lstrip("\t") if strip_tabs else line
-                    if candidate.strip() == tag:
-                        bodies.append((pos, line_start, quoted))
-                        pos = line_start + len(line) + 1
-                        break
-                else:
+                close = _heredoc_close(cmd, pos, tag, quoted, strip_tabs)
+                if close is None:
                     return []
+                bodies.append((pos, close[0], quoted))
+                pos = close[1] + 1
             pending = []
             _close(i)
             spans, bodies = [], []
@@ -5799,7 +5784,7 @@ def _own_scratch_target(perms: Any, target: str, cwd: Path, journal: dict,
             return False
         parent = Path(os.path.realpath(str(lexical.parent)))
         full = parent / lexical.name
-        if full == ws or not full.is_relative_to(ws) or os.path.islink(str(full)):
+        if not is_within(full, ws, include_root=False) or os.path.islink(str(full)):
             return False
         if not os.path.lexists(str(full)):
             return str(full) in made_here
@@ -6256,40 +6241,18 @@ def _gh_api_write(cmd: str) -> str:
 _GH_ALIAS_HIDDEN_GROUPS = frozenset({"auth", "api", "config", "alias",
                                      "extension", "extensions", "ext"})
 _GH_ALIAS_RUNTIME_RE = re.compile(r"[$`]")
-_SHELL_OPERATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "|&",
-                              ";;", "&>", ">&"})
 
 
 def _simple_commands_quoted(cmd: str) -> list:
-    """Each simple command of *cmd* (and of the shell bodies it hands on)
-    as words, quotes kept together: ``gh alias set x 'a | b'`` keeps
-    ``a | b`` as one word, which ``_command_words`` (split on operators
-    first) does not. Leading assignments and wrappers dropped, as there."""
-    out = []
-    for line in _with_shell_bodies(cmd or "").split("\n"):
-        try:
-            lex = shlex.shlex(line, posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError:
-            tokens = line.split()
-        current: list = []
-        for tok in tokens + [";"]:
-            if tok in _SHELL_OPERATORS or set(tok) <= set(";&|()"):
-                words = current
-                while words and (words[0] in _COMMAND_WRAPPERS
-                                 or words[0].startswith("-")
-                                 or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=",
-                                             words[0])
-                                 or re.match(r"^\d+(?:\.\d+)?[smhd]?$",
-                                             words[0])):
-                    words = words[1:]
-                if words:
-                    out.append([os.path.basename(words[0])] + words[1:])
-                current = []
-            else:
-                current.append(tok)
-    return out
+    """Each simple command of *cmd* (and of the shell bodies, substitutions
+    and here-documents in it) as words, quotes kept together (``gh alias
+    set x 'a | b'``): the one quote-aware walk and head walk of
+    ``shell_words``. A line that walk gives up is refused by the gate; the
+    line split stands in for it here."""
+    try:
+        return [words for words, _ in _quote_aware_commands(cmd or "")]
+    except Exception:  # noqa: BLE001 -- given up: the gate refuses the line
+        return [words for words, _ in _line_split_commands(cmd or "")]
 
 
 def _gh_alias_body_problem(expansion: str, shell: bool) -> str:
@@ -7885,19 +7848,9 @@ def _workspace_is_locked(workspace) -> bool:
     """True when *workspace* is (or lies inside) a folder that is locked."""
     if workspace is None:
         return False
-    try:
-        resolved = Path(workspace).expanduser().resolve()
-    except OSError:
-        return False
-    for root in _locked_workspace_roots():
-        if resolved == root:
-            return True
-        try:
-            resolved.relative_to(root)
-            return True
-        except ValueError:
-            continue
-    return False
+    asked = Path(workspace).expanduser()   # refusing: unplaceable is locked
+    return any(is_within_or_unknown(asked, root)
+               for root in _locked_workspace_roots())
 
 
 def _hook_workspace(perms) -> "Path | None":
@@ -9393,12 +9346,10 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
        a shell-executing MCP tool runs REMOTELY and would otherwise
        bypass the native gate entirely;
     3. the registry call, with the agent session id riding in the
-       request rather than the spawn, and the result wrapped as
-       UNTRUSTED. That wrap stays for DELFIN's own servers too: a tool
-       DESCRIPTION is this repository's text (see
-       ``mcp_client.advertised_description``), and a RESULT is data
-       about the world -- a calculation's output, a file, a search
-       answer -- whoever served it;
+       request rather than the spawn, and the result -- or the error it
+       raised, which may quote the server -- wrapped as UNTRUSTED, for
+       DELFIN's own servers too: a RESULT is data about the world (a
+       calculation's output, a file, a search answer), whoever served it;
     4. the post-tool hooks, audit included, on the base name.
     """
     base = (name.rsplit("__", 1)[-1]
@@ -9437,7 +9388,9 @@ def execute_mcp_call(name: str, arguments: dict, permissions,
                     payload = _reg.call(name, arguments, agent_session_id=sid)
                 result = _wrap_untrusted(payload)
         except Exception as exc:                        # noqa: BLE001
-            result = json.dumps({"error": f"MCP dispatch failed: {exc}"})
+            from . import untrusted
+            result = json.dumps({"error": "MCP dispatch failed: "
+                                 + untrusted.quoted("MCP dispatch", exc)})
     doc_executor._run_post_tool_hooks(base, arguments, permissions, result)
     return result
 
@@ -10106,10 +10059,10 @@ def _is_forbidden_workspace_root(path: Path | str | None) -> bool:
     if str(p) in _FORBIDDEN_WORKSPACE_DIRS:
         return True
     try:
-        home = Path.home().resolve()
+        home = Path.home()
     except Exception:
         return False
-    return p == home or p in home.parents
+    return is_within_or_unknown(home, Path(path).expanduser())
 
 
 # Directories a single approved READ never widens into. Reading
@@ -10448,6 +10401,10 @@ _DEFAULT_PATH_PROTECTED_GLOBS: tuple[str, ...] = (
     # it decides which variables a child process sees and what a tool
     # result may carry, and was guarded here while it lived above.
     "delfin/agent/scrub.py",
+    # The secret detection the land gate and the scrub use.
+    "delfin/agent/output_guard.py",
+    "delfin/agent/secret_shapes.py",
+    "delfin/agent/secret_fold.py",
     # What the second opinion does without a verdict (moved 2026-12-12).
     "delfin/agent/watcher_floor.py",
     # The cage a shell command runs in (moved 2026-12-14).
@@ -12241,8 +12198,10 @@ class KitToolPermissions:
         #
         # A plain `cat > f` or `echo x > f` is a separate and older
         # question: those already run, and they carry no content.
+        # A here-document no line closes runs to the end of the input: what
+        # follows is its body, not a command, and is not judged unattended.
         for seg in segments:
-            if "<<" in seg and _REDIRECT_TARGET_RE.search(seg):
+            if "<<" in seg and (_REDIRECT_TARGET_RE.search(seg) or _heredoc_unclosed(seg)):
                 return False
         return all(self._segment_auto_allowed(s) for s in segments)
 
@@ -14943,7 +14902,7 @@ def _scoped_test_dir(edited_paths: list, workspace) -> Optional[Path]:
             return None
         import os as _os
         common = Path(_os.path.commonpath([str(d) for d in dirs]))
-        if common != ws and ws not in common.parents:
+        if not is_within(common, ws):
             return None                       # edited outside the workspace
         cur = common
         inner: Optional[Path] = None
@@ -14956,7 +14915,7 @@ def _scoped_test_dir(edited_paths: list, workspace) -> Optional[Path]:
                     inner = inner or cur
                 else:
                     return cur
-            if cur == ws or ws not in cur.parents:
+            if not is_within(cur, ws, include_root=False):
                 return inner
             cur = cur.parent
     except Exception:
@@ -16074,10 +16033,10 @@ def bind_agent_workspace(
         return None
     try:
         resolved = Path(str(path)).expanduser().resolve()
-        home = Path.home().resolve()
+        home = Path.home()
     except (OSError, RuntimeError, ValueError):
         return None
-    if (resolved == home or resolved in home.parents
+    if (is_within_or_unknown(home, Path(str(path)).expanduser())
             or resolved == Path(resolved.anchor) or not resolved.is_dir()):
         return None
     try:
@@ -16895,7 +16854,7 @@ def _untrusted_json(text: str):
     except Exception:
         return None
     try:
-        return json.loads(inner)
+        return json.loads(untrusted.read_tag_spelling(inner))
     except (TypeError, ValueError):
         return None
 
@@ -17066,19 +17025,14 @@ def _observe_test_evidence(
 # the rounds after it stay warm until the budget is crossed again.
 _ELIDE_TO_FRACTION = 0.6
 
-#: Whole-request compaction cliff (shared with the engine's auto-compact):
-#: when the WHOLE request -- tool output + assistant reasoning + the system
-#: prompt -- reaches this share of the planning window, older rounds are
-#: summarised even if the tool-only budget is far from exhausted. The tool
-#: elider and the in-turn compactor both only measure role=="tool" content;
-#: this is the guard that keeps assistant-heavy turns over a model that
-#: could not hold them before the tool budget ran out.
-_WHOLE_REQUEST_COMPACT_PCT = 0.95
-
-#: Characters per token used to convert the token planning window into a
-#: char budget, kept consistent with _tool_context_char_budget's 4 chars/token
-#: so a whole-request comparison never mixes units (operator finding 1).
-_CHARS_PER_TOKEN = 4
+# The between-rounds compaction lives in round_compaction.py (size
+# ratchet); the names stay importable from here.
+from .round_compaction import (
+    _CHARS_PER_TOKEN as _CHARS_PER_TOKEN,
+    _WHOLE_REQUEST_COMPACT_PCT as _WHOLE_REQUEST_COMPACT_PCT,
+    _compact_between_rounds as _compact_between_rounds,
+    compact_after_overflow as _compact_after_overflow,
+)
 
 
 def _tool_context_char_budget(caps, model: str = "") -> int:
@@ -17132,109 +17086,6 @@ def _planning_window_for_turn(self, caps) -> int:
         return int(w)
     except Exception:
         return int(getattr(caps, "context_window", 0) or 0)
-
-
-def _compact_between_rounds(api_messages: list, budget_chars: int,
-                            turn_rows_base: int, session_id: str,
-                            planning_window: int = 0,
-                            system_chars: int = 0,
-                            schema_chars: int = 0,
-                            workspace=None) -> str:
-    """Compact older rounds of the running turn in place when the tool
-    output is still over budget after the elision; returns a one-line
-    notice when it did, "" otherwise. Never raises: a failed compaction
-    leaves the turn exactly as it was.
-
-    ``planning_window`` (tokens) also guards the WHOLE request: assistant
-    text and tool-call arguments can push a turn over the window while its
-    tool output sits far under the tool budget. The request is summed in
-    chars (``_CHARS_PER_TOKEN`` per token): every row's content and
-    tool-call arguments, ``schema_chars`` (the advertised tool schemas,
-    sent outside the rows) and ``system_chars`` -- the latter only when no
-    system/developer row is in ``api_messages``, since the client carries
-    the prompt as row 0 and would otherwise count it twice. Above
-    ``_WHOLE_REQUEST_COMPACT_PCT`` of the window the tool-only compactor is
-    given ``budget - non_tool`` (at least 1) as its tool-char budget, which
-    lies under the current tool chars, so it summarises old rounds.
-    """
-    try:
-        from . import in_turn_compaction as _itc
-        new, record = _itc.compact(
-            api_messages, budget_chars, turn_rows_base=turn_rows_base,
-            session_id=str(session_id or ""), workspace=workspace)
-    except Exception:
-        return ""
-    if record:
-        api_messages[:] = new
-        try:
-            from .compaction_log import record_compaction
-            record_compaction(
-                session_id, kind="in_turn",
-                messages_compacted=int(record.get("rounds_compacted", 0) or 0),
-                note=str(record.get("note", "") or ""))
-        except Exception:
-            pass
-        _note = (f"\n🗜️ Context compacted within the turn: "
-                 f"{int(record.get('rounds_compacted', 0) or 0)} older "
-                 "round(s) summarised; the working state and your goals are "
-                 "kept.\n")
-    else:
-        # No tool-only compaction fired. Do NOT return: the whole-request
-        # guard below still has to run -- an assistant-heavy turn can exceed
-        # the window with its tool output sitting far under the tool budget,
-        # and the tool compactor being silent is precisely that case.
-        _note = ""
-    try:
-        if planning_window > 0:
-            from . import in_turn_compaction as _itc2
-            whole = 0
-            has_system_row = False
-            for m in api_messages:
-                whole += len(str(m.get("content") or ""))
-                for tc in m.get("tool_calls") or []:
-                    try:
-                        whole += len(str(
-                            (tc.get("function") or {}).get("arguments") or ""))
-                    except Exception:
-                        pass
-                if m.get("role") in ("system", "developer"):
-                    has_system_row = True
-            if not has_system_row:
-                whole += int(system_chars or 0)
-            whole += int(schema_chars or 0)
-            capacity = int(int(planning_window) * _CHARS_PER_TOKEN)
-            budget = int(capacity * _WHOLE_REQUEST_COMPACT_PCT)
-            if whole > budget:
-                tool_chars = sum(
-                    len(str(m.get("content") or ""))
-                    for m in api_messages if (m.get("role") == "tool"))
-                non_tool = whole - tool_chars
-                tool_room = max(int(budget) - int(non_tool), 1)
-                new2, rec2 = _itc2.compact(
-                    api_messages, tool_room, turn_rows_base=turn_rows_base,
-                    session_id=str(session_id or ""), workspace=workspace)
-                if rec2:
-                    api_messages[:] = new2
-                    try:
-                        from .compaction_log import record_compaction
-                        record_compaction(
-                            session_id, kind="in_turn_whole_request",
-                            messages_compacted=(
-                                int(rec2.get("rounds_compacted", 0) or 0)),
-                            note=str(rec2.get("note", "") or ""))
-                    except Exception:
-                        pass
-                    _extra = (f"\n🗜️ Context compacted, the whole request was "
-                              f"over the window: "
-                              f"{int(rec2.get('rounds_compacted', 0) or 0)} older "
-                              "round(s) summarised.\n")
-                else:
-                    _extra = ""
-                _note = ((_note or "") + _extra)
-    except Exception:
-        # Never raises: a guard that broke leaves the turn as it was.
-        pass
-    return _note or ""
 
 
 _PENDING_JOBS_MARK = "\u2699 STILL PENDING"
@@ -21187,7 +21038,7 @@ class _DocToolExecutor:
                     real = fp.resolve(strict=True)
                 except (OSError, RuntimeError):
                     continue
-                if real != scan_root and scan_root not in real.parents:
+                if not is_within(real, scan_root):
                     links_outside += 1
                     continue
                 if perms is not None and _is_secret_path(perms, real):
@@ -21391,9 +21242,8 @@ class _DocToolExecutor:
             given = Path(rel_path).expanduser()
             if not given.is_absolute():
                 return False
-            ws = Path(workspace).resolve()
-            given = given.resolve(strict=False)
-            return given != ws and given in ws.parents
+            # A hint, not a gate: an unplaceable path names no ancestor.
+            return is_within(workspace, given, include_root=False)
         except (OSError, ValueError, RuntimeError):
             return False
 
@@ -23605,6 +23455,8 @@ class _DocToolExecutor:
             cmd = _reach.joined_lines(args.get("command") or "")  # `.\<nl>env`
             if not cmd.strip():
                 return "command is required"
+            if (_gave_up := _reader_gave_up(cmd)):   # shell_words: fail closed
+                return _gave_up
             # Read as a command, not as prose: a deny-pattern that
             # matched the words of a commit message refused work that
             # never ran anything.
@@ -25163,8 +25015,7 @@ class _DocToolExecutor:
                                              "multi_edit"):
                 return ""
             target = Path(resolved).resolve()
-            ws = Path(perms.workspace).resolve()
-            if not target.is_relative_to(ws):
+            if not is_within(resolved, perms.workspace):
                 return ""
             old: Optional[str]
             if target.exists():
@@ -31108,12 +30959,9 @@ def _in_runtime_masked_dir(path) -> bool:
     closed."""
     try:
         from delfin.agent.sandbox import runtime_masked_dirs
-        real = Path(path).expanduser().resolve()
-        for d in runtime_masked_dirs():
-            base = Path(d)
-            if real == base or base in real.parents:
-                return True
-        return False
+        asked = Path(path).expanduser()
+        return any(is_within_or_unknown(asked, d)
+                   for d in runtime_masked_dirs() if d)
     except Exception:
         return True
 
@@ -31121,7 +30969,7 @@ def _in_runtime_masked_dir(path) -> bool:
 #: Inside a git directory, what a sandboxed command may read but not write:
 #: hooks run programs, and config, config.worktree and info/ (attributes)
 #: name the programs git runs (filters, fsmonitor, pager, textconv, ...).
-_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info")
+_GIT_READ_ONLY_IN_THE_SANDBOX = ("hooks", "config", "config.worktree", "info", "commondir")
 
 
 class _GitWatchOnly:
@@ -31186,11 +31034,11 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
     """Binds narrowing the shared git directory for a SWARM MEMBER: `git
     worktree prune` in any spelling unregistered the hidden worktrees
     (2026-12-05). Read-only; writable on top: ``objects/``, its worktree dir,
-    its branch's ``refs/heads/wave/<run>/`` and reflogs (git renames a lock
-    beside the ref). Each sibling ref and reflog there is held read-only over
-    itself (RT-36; renaming onto a mount point is EBUSY), a packed-only one
-    unpacked first. Own branch: the harness's label, not HEAD. Fails closed
-    to the read-only common directory; never raises."""
+    its own ref's directory (``member_refs``) + reflogs (git renames a lock
+    beside the ref). Held read-only over itself: each sibling ref and reflog
+    there (RT-36; renaming a mount point is EBUSY; a packed-only one unpacked
+    first) and the member's own ``locked`` (``wtlock``: no self-unlock). Own
+    branch: the harness's label, not HEAD. Fails closed (common dir ro)."""
     if not os.environ.get("DELFIN_SWARM_RUN") or len(git_roots) < 2:
         return []
     git_dir, common = str(git_roots[0]), str(git_roots[1])
@@ -31198,7 +31046,7 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
         return []
     args = ["--ro-bind", common, common]
     try:
-        writable, held = [str(Path(common) / "objects"), git_dir], []
+        writable, held = [str(Path(common) / "objects"), git_dir], [f"{git_dir}/locked"]
         from .reversibility import _this_members_branch
         ref = _this_members_branch()
         if not ref:
@@ -31225,6 +31073,13 @@ def _member_git_binds(workspace, git_roots) -> list[str]:
                         lock.write(f"{sha}\n")
                     os.replace(f"{f}.lock", f)
                 held += [str(f), str(Path(common) / "logs" / other)]
+        # The worktree's .git file names its git directory for git outside
+        # the cage too: held, so no copy of the member's own is named there.
+        # Any .git FILE stops the walk (junk, empty); a non-checkout dir does not.
+        top = Path(workspace).resolve()
+        tip = next((d for d in (top, *top.parents)
+                    if (d / ".git").is_file() or safe_git.is_checkout(d)), None)
+        held += [str(tip / ".git")] if tip and (tip / ".git").is_file() else []
         for w in writable:
             args += ["--bind-try", w, w]
         for h in held:
@@ -31366,8 +31221,7 @@ def _seatbelt_argv(plain: list[str], perms, extra_write=()) -> list[str]:
     git_roots = _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", "."))
     reach = _member_git_reach(perms)
     roots += [r for r in (git_roots if reach is None else reach[0]) if r not in roots]
-    hook_dirs = [str(Path(g) / name) for g in git_roots
-                 for name in _GIT_READ_ONLY_IN_THE_SANDBOX]
+    hook_dirs = _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX)
     tmp = _shell_sandbox._private_tmp_dir()
     mode = _ep.network_mode()
     # TMPDIR/TMP/TEMP point at the session scratch dir. The scratch dir is
@@ -32219,17 +32073,9 @@ def _caged_readonly_paths(perms) -> list[str]:
         roots = [Path(getattr(perms, "workspace", "."))]
     for g in _shell_sandbox._git_metadata_roots(getattr(perms, "workspace", ".")):
         _add(g)
-    rels: set[str] = set()
-    for g in tuple(getattr(perms, "path_protected_globs", ()) or ()):
-        g = str(g)
-        while g.startswith("**/"):
-            g = g[3:]
-        if g.endswith("/**"):
-            g = g[:-3]
-        if g and not any(ch in g for ch in "*?["):
-            rels.add(g)
+    rels = _bypass_cage.protected_literals(perms)
     for r in roots:
-        for rel in sorted(rels):
+        for rel in rels:
             _add(r / rel)
     # The memory and lesson stores in the home directory
     # (_is_memory_store_path), which a granted ~/.delfin would otherwise
@@ -32321,15 +32167,15 @@ def _bypass_layer_refusal(perms, kind: str) -> list[str]:
     return _shell_sandbox._refusal_argv(why) if why else []
 
 
-def _unasked_readonly(perms, roots, caged_unasked: bool) -> "list[str] | str":
+def _unasked_readonly(perms, roots, caged_unasked: bool, cmd="", cwd="."):
     """What a command nobody saw gets read-only: the caged admission's whole
-    list, bypass's workspace configuration, else nothing. A list that
-    cannot be built answers the refusal reason (one event recorded)."""
+    list, bypass's protected paths (bypass_cage.unasked_hold), else nothing.
+    A str refuses: a list not built (one event), a git *cmd* (held_git)."""
     try:
         if caged_unasked:
             return _caged_readonly_paths(perms)
         if _bypass_cage.applies(perms):
-            return _bypass_cage.readonly_configs(perms, roots)
+            return _bypass_cage.unasked_hold(perms, roots, cmd, cwd)
         return []
     except _bypass_cage.CageIncomplete as exc:
         return _bypass_cage.refusal(exc)
@@ -32565,7 +32411,7 @@ def _bash_isolation_argv(
     # by renaming a parent. bwrap binds from the host view and recursively,
     # so a later bind of an ancestor would hide an earlier one beneath it:
     # the writable binds go shallow first.
-    _caged_ro = _unasked_readonly(perms, roots, caged_unasked)
+    _caged_ro = _unasked_readonly(perms, roots, caged_unasked, cmd, run_cwd)
     if isinstance(_caged_ro, str):
         return _shell_sandbox._refusal_argv(_caged_ro)
     _rooms: list[str] = []
@@ -32600,6 +32446,9 @@ def _bash_isolation_argv(
     _ordered.sort(key=lambda e: e[0].rstrip("/").count("/"))
     for r, flag in _ordered:
         args += [flag, r, r]
+    # A swarm member: the shared git directory read-only except what its own
+    # work writes, every sibling's ref held (_member_git_binds).
+    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
     # A git hook the command plants would run on the user's next git
     # command: existing hooks stay readable, new ones cannot be written.
     # The same holds for what tells git which programs to run -- the
@@ -32607,13 +32456,11 @@ def _bash_isolation_argv(
     # change there would act on the git commands that run outside the
     # sandbox afterwards, DELFIN's own and the user's. Commits, branches
     # and objects stay writable; `git config` from inside the sandbox is
-    # refused by the mount ("could not write config file").
-    for g in git_roots:
-        for name in _GIT_READ_ONLY_IN_THE_SANDBOX:
-            args += ["--ro-bind-try", str(Path(g) / name), str(Path(g) / name)]
-    # A swarm member: the shared git directory read-only except what its own
-    # work writes, every sibling's ref held (_member_git_binds).
-    args += _member_git_binds(getattr(perms, "workspace", "."), git_roots)
+    # refused by the mount ("could not write config file"). AFTER the
+    # member's binds (a later bind covers an earlier one: its writable
+    # worktree git dir uncovered its config.worktree), each path made first.
+    for p in _shell_sandbox._git_read_only_paths(git_roots, _GIT_READ_ONLY_IN_THE_SANDBOX):
+        args += ["--ro-bind-try", p, p]
     # What undo_changes restores from: read-only for every command.
     args += _shell_sandbox._undo_store_binds(perms)
     # Nobody saw this command: what _unasked_readonly lists is read-only.
@@ -35042,7 +34889,7 @@ class OpenAIClient(_BaseClient):
                              else 0)
         except Exception:
             _schema_chars = 0
-
+        _round_in, _overflow_retried = 0, False  # last request's real count
         for _round in range(_MAX_TOOL_ROUNDS + 1):
             # A Stop the user pressed while a tool was running. The engine
             # only checks its flag between STREAM EVENTS, and everything
@@ -35193,7 +35040,8 @@ class OpenAIClient(_BaseClient):
                 str(getattr(self, "session_id", "") or ""),
                 planning_window=(_planning_window_for_turn(self, _caps)),
                 schema_chars=_schema_chars,
-                workspace=getattr(self, "workspace", None))
+                workspace=getattr(self, "workspace", None),
+                prompt_tokens=_round_in)
             if _in_turn_note:
                 # The notice below reaches the user and nothing else. What is
                 # still running goes into the summary message, which the
@@ -35453,7 +35301,7 @@ class OpenAIClient(_BaseClient):
                         raise _got
                     stream = _got
                     break
-                _silent = _SilentRoundProgress(_round_t0)
+                _silent, _uhw = _SilentRoundProgress(_round_t0), _usage.StreamUsage()
                 try:
                     for chunk in _chunks_with_ticks(stream, _tick_s):
                         _say = _silent.due(time.monotonic(), _round_out)
@@ -35463,13 +35311,13 @@ class OpenAIClient(_BaseClient):
                             continue
                         if not _round_served:
                             _round_served = _served_model_of(chunk)
-                        if chunk.usage:
-                            _total_in += chunk.usage.prompt_tokens or 0
-                            _round_in += chunk.usage.prompt_tokens or 0
-                            _total_out += chunk.usage.completion_tokens or 0
-                            _total_cached += _cached_tokens_of(chunk.usage)
-                            _round_out += chunk.usage.completion_tokens or 0
-                            _round_cached += _cached_tokens_of(chunk.usage)
+                        _di, _do, _dc = _uhw.step(chunk.usage, _cached_tokens_of)
+                        _total_in += _di
+                        _round_in += _di
+                        _total_out += _do
+                        _total_cached += _dc
+                        _round_out += _do
+                        _round_cached += _dc
 
                         if not chunk.choices:
                             continue
@@ -35814,13 +35662,21 @@ class OpenAIClient(_BaseClient):
                         finish_reason = None
                         continue
 
-                    # Context-window overflow is deterministic — retrying the
-                    # same request just fails again. End the turn cleanly with a
-                    # terminal stop instead of crashing the generator (which
-                    # would discard every round's progress); the engine compacts
-                    # before the next turn. Whatever text/tool results already
-                    # streamed this turn are preserved.
+                    # Context overflow: the same request fails again, so older
+                    # rounds are cut and the round re-sent ONCE (a headless run
+                    # has no next turn); a second overflow in a row ends it.
                     if _is_context_length_error(_stream_exc):
+                        _ovf = "" if _overflow_retried else _compact_after_overflow(
+                            api_messages, int(getattr(self, "_turn_rows_base", 0) or 0),
+                            str(getattr(self, "session_id", "") or ""),
+                            schema_chars=_schema_chars,
+                            workspace=getattr(self, "workspace", None))
+                        if _ovf:
+                            _overflow_retried = True
+                            _append_pending_jobs_to_summary(api_messages, self._pending_jobs_note())
+                            yield StreamEvent(type="notice", text=_ovf)
+                            _text_chunks, _tool_calls, _round_in, finish_reason = [], {}, 0, None
+                            continue
                         yield StreamEvent(type="notice", text=(
                             "\n⚠️ The request exceeded the model's context "
                             "window. Ending this turn; the conversation will be "
@@ -35939,8 +35795,8 @@ class OpenAIClient(_BaseClient):
 
             # Got a response (streamed or fallback): clear the transient-retry
             # budget so a later hiccup in this same (possibly long) turn gets a
-            # fresh set of retries rather than inheriting an exhausted count.
-            _stream_attempt = 0
+            # fresh set of retries (and an overflow its one compacted retry).
+            _stream_attempt, _overflow_retried = 0, False
 
             # The endpoint's current first-token time, for the watcher's
             # wait (_adaptive_classifier_wait), whether or not metrics are
@@ -36539,11 +36395,10 @@ class OpenAIClient(_BaseClient):
                                           _redacted, cap=_cap_here, label="tool_result"))
                     # The cut is judged on the result itself, before the
                     # fence adds its lines.
-                    _cut_len = len(context_result)
                     _seen_text = context_result
                     if _fence_this:
                         context_result = _result_fence.fence(
-                            fn_name, context_result)
+                            fn_name, context_result, _cap_here)
                     _note_untrusted_read(self._permissions, fn_name,
                                          context_result)
                     _tool_cut = ("truncated," in _redacted
@@ -36577,8 +36432,8 @@ class OpenAIClient(_BaseClient):
                         # is why nobody would notice, and written verbatim
                         # to a group-readable file that gets shipped.
                         tool_output=_ui_preview,
-                        output_truncated=(_cut_len != len(_redacted)
-                                          or _tool_cut),
+                        output_truncated=_tool_cut or _result_fence.was_cut(
+                            _seen_text, _redacted, _cap_here if _fence_this else None),
                         output_chars=len(_redacted),
                         output_notes=_result_notes,
                         seen_text=_seen_text,
@@ -38400,7 +38255,12 @@ from .shell_words import (
     _consume_heredoc,
     _strip_heredoc_bodies,
     _lines_from,
-    _HEREDOC_START_RE,
+    _heredoc_delimiter,
+    _heredoc_close,
+    _heredoc_unclosed,
+    _quote_aware_commands,
+    _line_split_commands,
+    _reader_gave_up,
     _SHELL_BODY_RE,
     _GH_SEGMENT_SPLIT_RE,
     _COMMAND_WRAPPERS,

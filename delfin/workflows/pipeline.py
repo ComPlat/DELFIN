@@ -17,9 +17,9 @@ from delfin.common.paths import resolve_path
 from delfin.copy_helpers import copy_if_exists, read_occupier_file
 from delfin.workflows.scheduling.manager import get_global_manager
 from delfin.workflows.engine.scheduler import GlobalOrcaScheduler
-from delfin.workflows.engine.occupier import OccupierExecutionContext, run_occupier_orca_jobs
+from delfin.workflows.engine.occupier import OccupierExecutionContext, _parse_step_list, run_occupier_orca_jobs
 from delfin.workflows.engine.classic import execute_classic_workflows, execute_manually_workflows, normalize_parallel_token, WorkflowRunResult
-from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, run_crest_workflow
+from delfin.xtb_crest import XTB, XTB_GOAT, XTB_SOLVATOR, crest_result_unfinished, run_crest_workflow
 from delfin.workflows import gpu_stage
 from delfin.cli_calculations import calculate_redox_potentials, select_final_potentials
 from delfin.energies import find_gibbs_energy
@@ -296,7 +296,7 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
+        _run_crest_stage(ctx, charge, multiplicity, _override_skip)
 
     metals_list = list(ctx.metals) if isinstance(ctx.metals, (list, tuple, set)) else ([ctx.metals] if ctx.metals else [])
 
@@ -461,15 +461,22 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                 config.get("calc_initial"),
             )
 
-        if config.get("oxidation_steps", "").strip() or config.get("reduction_steps", "").strip():
-            def _extract_steps(raw: str) -> List[int]:
-                if not raw:
-                    return []
-                return [int(token) for token in re.findall(r"\d+", str(raw)) if token.strip()]
+        # The parsed CONTROL holds the step lists as lists ([1], [1, 2]) or,
+        # unparsed, as text ("1,2"); one reader takes both.  ``str.strip()``
+        # on the parsed list raised AttributeError, so any redox step with
+        # XTB_SOLVATOR=yes ended the run before OCCUPIER started.
+        _extract_steps = _parse_step_list
 
+        # The initial OCCUPIER run (need_occ_workflows set above) does not
+        # depend on redox steps: with none requested it still runs, so the
+        # solvator below receives the multiplicity it selected.
+        has_redox_steps = bool(
+            _extract_steps(config.get("oxidation_steps"))
+            or _extract_steps(config.get("reduction_steps")))
+        if has_redox_steps:
             # Check if we need to run ox/red workflows
             if not need_occ_workflows:
-                for step in _extract_steps(config.get("oxidation_steps", "")):
+                for step in _extract_steps(config.get("oxidation_steps")):
                     if not _occupier_results_fresh(
                             ctx.control_file_path,
                             Path(f"ox_step_{step}_OCCUPIER")):
@@ -477,65 +484,65 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
                         break
 
             if not need_occ_workflows:
-                for step in _extract_steps(config.get("reduction_steps", "")):
+                for step in _extract_steps(config.get("reduction_steps")):
                     if not _occupier_results_fresh(
                             ctx.control_file_path,
                             Path(f"red_step_{step}_OCCUPIER")):
                         need_occ_workflows = True
                         break
 
-            if need_occ_workflows:
-                logger.info("Running OCCUPIER workflows (initial + ox/red) prior to solvation")
+        if need_occ_workflows:
+            logger.info("Running OCCUPIER workflows (initial + ox/red) prior to solvation")
 
-                from delfin.workflows.engine.occupier import build_flat_occupier_fob_jobs
-                from delfin.workflows.engine.classic import _WorkflowManager
+            from delfin.workflows.engine.occupier import build_flat_occupier_fob_jobs
+            from delfin.workflows.engine.classic import _WorkflowManager
 
-                # Build ALL OCCUPIER FoBs as flat top-level jobs
-                # This avoids nested managers and deadlocks!
-                all_jobs = build_flat_occupier_fob_jobs(config)
+            # Build ALL OCCUPIER FoBs as flat top-level jobs
+            # This avoids nested managers and deadlocks!
+            all_jobs = build_flat_occupier_fob_jobs(config)
 
-                if all_jobs:
-                    manager = _WorkflowManager(config, label="occupier_all")
-                    try:
-                        # Check if sequential execution is requested
-                        parallel_mode = normalize_parallel_token(config.get('parallel_workflows', 'auto'))
-                        if parallel_mode == 'disable':
-                            logger.info("[occupier_all] parallel_workflows=no → enforcing sequential execution")
-                            manager.enforce_sequential_allocation()
-                            if manager.pool.max_concurrent_jobs != 1:
-                                manager.pool.max_concurrent_jobs = 1
-                                manager.max_jobs = 1
-                                manager._sync_parallel_flag()
+            if all_jobs:
+                manager = _WorkflowManager(config, label="occupier_all")
+                try:
+                    # Check if sequential execution is requested
+                    parallel_mode = normalize_parallel_token(config.get('parallel_workflows', 'auto'))
+                    if parallel_mode == 'disable':
+                        logger.info("[occupier_all] parallel_workflows=no → enforcing sequential execution")
+                        manager.enforce_sequential_allocation()
+                        if manager.pool.max_concurrent_jobs != 1:
+                            manager.pool.max_concurrent_jobs = 1
+                            manager.max_jobs = 1
+                            manager._sync_parallel_flag()
 
-                        for job in all_jobs:
-                            manager.add_job(job)
+                    for job in all_jobs:
+                        manager.add_job(job)
 
-                        manager.run()
+                    manager.run()
 
-                        if manager.failed_jobs:
-                            logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
-                            if _report_occuper_stage_failures(manager, ctx, config):
-                                ctx.extra["occuper_stage_failed"] = True
-                    finally:
-                        manager.shutdown()
+                    if manager.failed_jobs:
+                        logger.warning("OCCUPIER workflows completed with failures (continuing): %s", list(manager.failed_jobs.keys()))
+                        if _report_occuper_stage_failures(manager, ctx, config):
+                            ctx.extra["occuper_stage_failed"] = True
+                finally:
+                    manager.shutdown()
 
-                # Mark that we used combined execution
-                config['_used_combined_occupier'] = True
+            # Mark that we used combined execution
+            config['_used_combined_occupier'] = True
 
-                # Stamp the freshly produced results so the NEXT run can
-                # judge their freshness against its own control file.
-                _stamp_occupier_control(ctx.control_file_path,
-                                        Path("initial_OCCUPIER"))
-                for step in _extract_steps(config.get("oxidation_steps", "")):
-                    _stamp_occupier_control(
-                        ctx.control_file_path,
-                        Path(f"ox_step_{step}_OCCUPIER"))
-                for step in _extract_steps(config.get("reduction_steps", "")):
-                    _stamp_occupier_control(
-                        ctx.control_file_path,
-                        Path(f"red_step_{step}_OCCUPIER"))
-            else:
-                logger.info("Reusing existing OCCUPIER oxidation/reduction workflows")
+            # Stamp the freshly produced results so the NEXT run can
+            # judge their freshness against its own control file.
+            _stamp_occupier_control(ctx.control_file_path,
+                                    Path("initial_OCCUPIER"))
+            for step in _extract_steps(config.get("oxidation_steps")):
+                _stamp_occupier_control(
+                    ctx.control_file_path,
+                    Path(f"ox_step_{step}_OCCUPIER"))
+            for step in _extract_steps(config.get("reduction_steps")):
+                _stamp_occupier_control(
+                    ctx.control_file_path,
+                    Path(f"red_step_{step}_OCCUPIER"))
+        elif has_redox_steps:
+            logger.info("Reusing existing OCCUPIER oxidation/reduction workflows")
 
         multiplicity_0, broken_sym_0, _, gbw_initial = read_occupier_file(
             "initial_OCCUPIER", "OCCUPIER.txt", None, None, None, config
@@ -544,6 +551,17 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
         ctx.extra['broken_sym_0'] = broken_sym_0
         ctx.extra['ground_broken_sym'] = broken_sym_0
         ctx.extra['gbw_initial'] = gbw_initial
+
+        if multiplicity_0 is None:
+            # No multiplicity selected (the initial OCCUPIER stage failed or
+            # left no result): the solvator is not called with None (its ORCA
+            # input would read "*xyz 0 None"); the run stops and exits 1.
+            line = ("XTB_SOLVATOR skipped: initial_OCCUPIER/OCCUPIER.txt gives no selected "
+                    "multiplicity, so the solvator has no spin state to run with; the run stops here.")
+            logger.error(line)
+            with open(ctx.control_file_path.parent / "DELFIN.txt", "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+            return False
 
         preferred_parent_xyz = Path("input_initial_OCCUPIER.xyz")
         if not preferred_parent_xyz.exists():
@@ -647,6 +665,45 @@ def run_occuper_phase(ctx: PipelineContext) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _classic_dft_multiplicity(ctx: PipelineContext) -> int:
+    """The multiplicity of classic's DFT states at the CONTROL's charge.
+
+    User decision 28.12.2026: classic computes every DFT state (initial, ox,
+    red) in the lowest spin its electron parity allows, M=1 for an even and
+    M=2 for an odd count, as its ox/red jobs always did. A start spin the
+    CONTROL sets (multiplicity_global_opt) acts only on the geometry before
+    DFT (structure build, xTB pre-optimisation, GOAT, CREST, solvator);
+    ctx.multiplicity keeps it for those. Without a start spin this is
+    ctx.multiplicity as before (the parity guess of the run start). High
+    spin: method=OCCUPIER or manually. The run says so once, with the note
+    the Submit check gives (spin_parity.classic_start_spin_note), on the
+    keys the CONTROL itself sets (not the slots cli.py filled).
+    """
+    from delfin.common.spin_parity import classic_start_spin_note, parity_default_multiplicity
+    from delfin.workflows.engine.classic import DERIVED_MULTIPLICITY_KEYS
+
+    raw = ctx.config.get('multiplicity_global_opt')
+    try:
+        start = int(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        start = None
+    try:
+        neutral = int(ctx.total_electrons_txt)
+        charge = int(ctx.charge)
+    except (AttributeError, TypeError, ValueError):
+        return ctx.multiplicity
+    if neutral <= 0:
+        return ctx.multiplicity
+    filled = set(ctx.config.get(DERIVED_MULTIPLICITY_KEYS) or ())
+    as_written = {key: value for key, value in ctx.config.items() if key not in filled}
+    note = classic_start_spin_note(as_written, neutral)
+    if note:
+        logger.warning("[classic] %s", note)
+    if start is None or start <= 0:
+        return ctx.multiplicity
+    return parity_default_multiplicity(neutral - charge)
+
+
 def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
     config = ctx.config
     multiplicity = ctx.multiplicity
@@ -669,7 +726,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
+        _run_crest_stage(ctx, charge, multiplicity, _override_skip)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -681,7 +738,7 @@ def run_classic_phase(ctx: PipelineContext) -> Dict[str, Any]:
             config,
         )
 
-    ground_multiplicity = multiplicity
+    ground_multiplicity = _classic_dft_multiplicity(ctx)
     classic_kwargs = {
         'total_electrons_txt': ctx.total_electrons_txt,
         'xyz_file': ctx.file_bundle.xyz_initial,
@@ -823,7 +880,7 @@ def run_manual_phase(ctx: PipelineContext) -> Dict[str, Any]:
     gpu_stage.stop_after_global_opt(ctx.control_file_path, config)
 
     if config['CREST'] == "yes":
-        run_crest_workflow(ctx.PAL, ctx.solvent, ctx.charge, multiplicity, ctx.config.get('input_file'), config=ctx.config)
+        _run_crest_stage(ctx, ctx.charge, multiplicity, _override_skip)
 
     if config['XTB_SOLVATOR'] == "yes":
         XTB_SOLVATOR(
@@ -1674,6 +1731,28 @@ def _keep_built_structure(config: Dict[str, Any], workdir: Path) -> str:
     if _skip_preprocessing_for_override(config, workdir):
         return "--occupier-override active, upstream geometry reused."
     return ""
+
+
+def _run_crest_stage(ctx: "PipelineContext", charge, multiplicity, keep_reason: str) -> None:
+    """The CREST stage (CREST=yes), guarded like XTB_OPT and XTB_GOAT.
+
+    Under a recalc that keeps the structure the finished jobs were computed
+    from (*keep_reason*), an earlier CREST run that did not end normally but
+    left a crest_best.xyz is not started again: a new search would overwrite
+    start.txt, and the recalc would then compute the finished steps again from
+    another geometry.  The stage is skipped with a warning instead.  Every
+    other case runs :func:`run_crest_workflow` as before (it skips a run that
+    ended normally under recalc itself).
+    """
+    from delfin import smart_recalc
+
+    input_file = ctx.config.get('input_file')
+    if keep_reason and smart_recalc.recalc_enabled() and crest_result_unfinished(input_file or "start.txt"):
+        logger.warning(
+            "[recalc] Skipping CREST: %s CREST/CREST.out has no normal end (the earlier run was killed or "
+            "crashed); CREST is not run again, start.txt stays.", keep_reason)
+        return
+    run_crest_workflow(ctx.PAL, ctx.solvent, charge, multiplicity, input_file, config=ctx.config)
 
 
 def _manta_run_settings(config: Dict[str, Any]) -> Dict[str, Any]:

@@ -52,6 +52,7 @@ import threading
 import time
 from pathlib import Path
 from ..agent.state_paths import state_root
+from ..common.paths import is_within, resolve_links
 
 #: How long an invitation link is valid.
 INVITATION_TTL_S = 600
@@ -221,13 +222,14 @@ def deliver(door: str, root: Path | None, rid: str, fields: dict, *,
     when the door took them."""
     if root is None or not door or not pid:
         return False
+    if not is_within(door, root, include_root=False):
+        return False
     try:
-        real = Path(door).resolve()
-        real.relative_to(Path(root).resolve())
+        real, top = resolve_links(door), resolve_links(root)
         info = os.lstat(door)
     except (OSError, ValueError):
         return False
-    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or real.parent != Path(root).resolve():
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or real.parent != top:
         return False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:

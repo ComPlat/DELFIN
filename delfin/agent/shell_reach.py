@@ -25,6 +25,8 @@ import re
 import shlex
 from pathlib import Path
 
+from delfin.common.paths import is_within, is_within_or_unknown
+
 #: Where a path goes when the gate cannot know where it leads. No root
 #: contains it, so a path reported under it is refused or asked.
 UNRESOLVED_DIR = Path(
@@ -156,7 +158,7 @@ def joined_lines(cmd: str) -> str:
     quotes and inside double quotes, not inside single quotes or `$'...'`,
     a comment, or a here-document body. Every scanner reads the result,
     so `cat ..\\<newline>/x` is the `cat ../x` bash runs."""
-    from .shell_words import _HEREDOC_START_RE, _lines_from
+    from .shell_words import _heredoc_body, _heredoc_delimiter
     if "\\\n" not in (cmd or ""):
         return cmd
     out, i, n, q = [], 0, len(cmd), ""
@@ -187,21 +189,23 @@ def joined_lines(cmd: str) -> str:
             out.append(cmd[i:end])      # a comment: no continuation in it
             i = end - 1
         elif c == "<" and cmd[i:i + 2] == "<<" and cmd[i:i + 3] != "<<<":
-            m = _HEREDOC_START_RE.match(cmd, i)
-            if m:
-                pending.append((m.group(3) or m.group(4), bool(m.group(1))))
-                out.append(cmd[i:m.end()])
-                i = m.end() - 1
+            # The delimiter word as bash reads it (``<<\\EOF``, ``<<'E F'``):
+            # a body this joiner missed had its lines joined, and a ``\\``
+            # at a body line's end swallowed the delimiter line after it.
+            start = _heredoc_delimiter(cmd, i)
+            if start:
+                tag, quoted, tabs, end = start
+                pending.append((tag, quoted, tabs))
+                out.append(cmd[i:end])
+                i = end - 1
             else:
                 out.append(c)
         elif c == "\n" and pending:
             out.append(c)               # the bodies follow, as they are
             pos = i + 1
-            for tag, tabs in pending:
-                for start, line in _lines_from(cmd, pos):
-                    pos = start + len(line) + 1
-                    if (line.lstrip("\t") if tabs else line).strip() == tag:
-                        break
+            for tag, quoted, tabs in pending:
+                pos = min(_heredoc_body(cmd, pos, tag, quoted, tabs)[1] + 1,
+                          n)
             out.append(cmd[i + 1:pos])
             pending, i = [], pos - 1
         else:
@@ -1485,14 +1489,12 @@ def ephemeral_sink(path, workspace) -> bool:
                 _squeeze(text) in _SAFE_DEVICES
                 or re.fullmatch(r"/dev/fd/\d+", _squeeze(text))):
             return True
-        real = os.path.realpath(text)
         roots = {os.path.realpath(r) for r in scratch}
-        if not any(real == r or real.startswith(r.rstrip("/") + "/") for r in roots):
+        if not any(is_within(text, r) for r in roots):
             return False
-        if workspace is not None:
-            ws = os.path.realpath(str(workspace))
-            if any(ws == r or ws.startswith(r.rstrip("/") + "/") for r in roots):
-                return False
-        return True
+        # A workspace in scratch revokes the sink; one whose place cannot be
+        # told may lie there, so it revokes it too.
+        return workspace is None or not any(
+            is_within_or_unknown(str(workspace), r) for r in roots)
     except Exception:  # best-effort: no sink, so the write is gated
         return False

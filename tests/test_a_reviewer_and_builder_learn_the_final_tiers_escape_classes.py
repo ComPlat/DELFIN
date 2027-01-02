@@ -46,7 +46,7 @@ def test_the_product_wave_runs_an_adversary_reviewer():
     by = _composed()
     assert "zz-rev-adversary" in by, sorted(t for t in by if t.startswith("zz-rev-"))
     adv = by["zz-rev-adversary"]
-    assert adv["base"] == "wave/w1/zz-land"
+    assert adv["base"] == "wave/w1/zz-land/head"   # a new run: the per-member layout
     assert adv["after"] == ["w1/zz-land.final"], "the adversary reviews the bundle"
     assert set(adv["collect"]) == {"w1/zz-land", "w1/p1-int", "w1/p2-int"}, \
         "the adversary reads the integrators' reports too, like the old roles"

@@ -29,20 +29,70 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import friction, guard, landing_state, resume_refusal, run_gate, wave
+from . import (
+    code_identity,
+    friction,
+    guard,
+    landing_state,
+    resume_refusal,
+    run_gate,
+    run_orphans,
+    wave,
+)
 
 
 def _dumps(obj: Any) -> str:
     return json.dumps(obj, indent=1, default=str)
 
 
-def _answer(fn, *a, **kw) -> str:
+#: The harness code this server imported, fingerprinted once at its start
+#: (``code_identity``): the server lives for days and never re-imports.
+#: Unreadable at the start: "" -- no later read equals it, so it never acts.
+#: Any failure, not only OSError: this import must not fail, or the server
+#: and its emergency stop never start.
+try:
+    STARTED_ON = code_identity.fingerprint()
+except Exception:
+    STARTED_ON = ""
+
+
+def _stale() -> bool:
+    """Whether the swarm code on disk is no longer the code this process
+    runs. Anything that prevents the answer counts as stale."""
     try:
-        return _dumps(fn(*a, **kw))
+        return code_identity.changed_since(STARTED_ON)
+    except Exception:
+        return True
+
+
+def _answer(fn, *a, **kw) -> str:
+    """``fn``'s result as JSON; a dict answer carries ``stale_code: true``
+    when the code on disk changed since this server started."""
+    try:
+        got = fn(*a, **kw)
     except (wave.WaveError, ValueError) as exc:
-        return _dumps({"error": str(exc)})
+        got = {"error": str(exc)}
     except subprocess.CalledProcessError as exc:
-        return _dumps({"error": f"git: {(exc.stderr or exc.stdout or '').strip()[:400]}"})
+        got = {"error": f"git: {(exc.stderr or exc.stdout or '').strip()[:400]}"}
+    if isinstance(got, dict) and _stale():
+        got = dict(got, stale_code=True)
+    return _dumps(got)
+
+
+def _act(verb: str, fn, *a, **kw) -> str:
+    """An acting verb: refused while this server runs code the disk no
+    longer holds (measured 2027-01-01: servers started 2026-12-21 recorded
+    branch names the cages of 2026-12-30 no longer grant). Refused rather
+    than re-executed: a stdio server cannot start over under a client that
+    already opened the session. ``wave_emergency_stop`` never comes here."""
+    if _stale():
+        return _dumps({"error": (
+            f"{verb} refused: the swarm harness code on disk changed since this "
+            "MCP server started, and this process still runs the old code. "
+            "Restart (reconnect) the delfin-swarm MCP server, then ask again. "
+            "Reading verbs still answer; wave_emergency_stop always works."),
+            "stale_code": True})
+    return _answer(fn, *a, **kw)
 
 
 # -- handlers -------------------------------------------------------------------------
@@ -60,6 +110,11 @@ def h_runs() -> str:
             out.append({"run": run, "priority": wave.priority(run),
                         "members": len(members), "states": states,
                         "final": sum("final" in m["marks"] for m in members),
+                        # The orphan rule's verdict for this run (run_orphans
+                        # is the one place that rule lives): a jam reader sees
+                        # here which runs the tick will start when a slot
+                        # frees, and which it will never touch.
+                        "flow": run_orphans.classify(run)["verdict"],
                         "landing": {k: land[k] for k in (
                             "refused", "classes", "oldest_refusal_age_min")}})
         return {"root": str(wave.root()), "runs": out,
@@ -120,14 +175,14 @@ def h_start(run: str, tasks: list, repo: str, stages_on: bool = True,
                 raise wave.WaveError(f"a run priority is an integer (got {priority!r})")
             wave._save_state(run, st)
         return res
-    return _answer(start)
+    return _act("wave_start", start)
 
 
 def h_priority(run: str, n: int) -> str:
     def priority():
         run_gate.require_started(run)
         return wave.set_priority(run, n)
-    return _answer(priority)
+    return _act("wave_priority", priority)
 
 
 def h_compose(run: str, packages: list, arms: list, integrator: dict, lander: dict,
@@ -155,7 +210,7 @@ def h_add_tasks(run: str, tasks: list) -> str:
         run_gate.require_started(run)
         run_gate.refuse_add_to_closed(run)
         return wave.add_tasks(run, tasks)
-    return _answer(add)
+    return _act("wave_add_tasks", add)
 
 
 def h_watch(runs: list, timeout_s: float = 600, cursors: dict | None = None) -> str:
@@ -190,21 +245,23 @@ def h_resume(run: str, member: str, note: str = "", fresh: bool = False,
         if resume_refusal.is_refusal(answer):
             answer = dict(answer, refusal=resume_refusal.note_refusal(run, member, answer))
         return answer
-    return _answer(resume)
+    return _act("wave_resume", resume)
 
 
 def h_stop(run: str, member: str = "") -> str:
     def stop():
         run_gate.require_started(run)
         return wave.stop(run, member)
-    return _answer(stop)
+    return _act("wave_stop", stop)
 
 
 def h_tick() -> str:
-    return _answer(guard.tick)
+    return _act("wave_tick", guard.tick)
 
 
 def h_emergency_stop(why: str) -> str:
+    """The brake works on stale code too: stopping with the old code beats
+    not stopping, so this verb never passes ``_act``."""
     return _answer(guard.emergency_stop, why or "stopped by the orchestrator")
 
 
@@ -225,11 +282,12 @@ def _persons(verb: str, fn):
 
 
 def h_clear_stop() -> str:
-    return _answer(_persons("clear-stop", guard.clear_stop))
+    return _act("wave_clear_stop", _persons("clear-stop", guard.clear_stop))
 
 
 def h_release_hold(model: str, reason: str) -> str:
-    return _answer(_persons("release-hold", guard.release_hold), model, reason)
+    return _act("wave_release_hold", _persons("release-hold", guard.release_hold),
+                model, reason)
 
 
 def h_review(run: str, member: str) -> str:
@@ -350,7 +408,7 @@ def h_land(runs: list | None = None, member: str = "", push: bool = False) -> st
         results = land.land(list(runs) if runs else None, dry_run=not push,
                             only={member} if member else None, log=lines.append)
         return {"results": results, "log": lines}
-    return _answer(land_them)
+    return _act("wave_land", land_them)
 
 
 def h_land_test(run: str, member: str, base: str = "origin/main") -> str:
@@ -367,17 +425,18 @@ def h_land_test(run: str, member: str, base: str = "origin/main") -> str:
             raise wave.WaveError(f"{run}/{member} has no member record")
         got = land.test_duty(Path(a["worktree"]), base, run=run, tid=member)
         return {"run": run, "member": member, **got}
-    return _answer(duty)
+    return _act("wave_land_test", duty)
 
 
 def h_guard_install(every_minutes: int = 1, systemd: bool = False) -> str:
     if systemd:
-        return _answer(guard.install_unit, int(every_minutes) * 60)
-    return _answer(guard.install_entry, int(every_minutes))
+        return _act("wave_guard_install", guard.install_unit, int(every_minutes) * 60)
+    return _act("wave_guard_install", guard.install_entry, int(every_minutes))
 
 
 def h_guard_remove() -> str:
-    return _answer(lambda: {"removed": guard.remove_entry(), "unit_removed": guard.remove_unit()})
+    return _act("wave_guard_remove",
+                lambda: {"removed": guard.remove_entry(), "unit_removed": guard.remove_unit()})
 
 
 # -- the stdio server ----------------------------------------------------------------
@@ -414,7 +473,8 @@ def run_server(argv: list[str] | None = None) -> None:
                    parallel: int = 0, priority: int = 0, test_python: str = "") -> str:
         """Start a wave: tasks = [{"id", "brief", "base"?, "provider"?, "model"?,
         "seconds"?, "turns"?, "after"?, "after_min"?, "after_wait_s"?, "collect"?,
-        "attach"?, "hide"?, "no_realrun"?}], repo = the git repository. Starts what is
+        "attach"?, "hide"?, "no_realrun"?, "owned"?}], repo = the git repository (owned:
+        write globs; one covering a protected path is refused). Starts what is
         ready now; the tick starts the rest as their dependencies end. With stages,
         every member that ends gets its real runs and a resume to read them. priority:
         an integer (default 0); the tick starts the highest-priority ready run first.
@@ -434,7 +494,7 @@ def run_server(argv: list[str] | None = None) -> None:
                      reviewer: dict | list, fixer: dict, base: str = "origin/main",
                      stages: list | None = None, arm_refs: dict | None = None,
                      priority: int = 0) -> str:
-        """The wave as it has been run, as a task list: packages [{id, title, body}];
+        """The wave as it has been run, as a task list: packages [{id, title, body, owned?}];
         arms [{provider, model}, ...] of different families; integrator, lander,
         reviewer (another family than the lander; a list of two families lets a block
         rest on their agreement), fixer {provider, model}. Returns the

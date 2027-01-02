@@ -860,7 +860,9 @@ def _opi_says(output: Path, eh: float, energy: str, reader) -> str:
         return ""
     if reader is not None:
         try:
-            reader(found)
+            # The gate's own signature (``reader(path, max_bytes)``, as
+            # every other read here): one argument was a TypeError.
+            reader(found, MAX_OUTPUT_BYTES)
         except SpecError:
             return ""
     return opi_witness.compare(eh, opi_witness.structured(found), energy)
@@ -1195,6 +1197,38 @@ def card_result(result: PlotResult) -> str:
     return card + "\n" + notes if notes else card
 
 
+#: The most of a refusal that quotes a file read for the plot the model is
+#: shown, counted on the fenced body (spelt-out invisible characters too).
+MAX_REFUSAL_TEXT = 2_000
+
+
 def make_plot(spec: dict, *, out_dir: str = "", reader=None) -> str:
-    """Render ``spec`` (:func:`plot`) and return :func:`card_result`."""
-    return card_result(plot(spec, out_dir=out_dir, reader=reader))
+    """Render ``spec`` (:func:`plot`) and return :func:`card_result`.
+
+    A refusal raised once a data file or an output was read can quote what
+    was read: a cell (``got '...'``), a CSV header, a parser's complaint
+    about a line. The tool's results are the harness's own and its error
+    envelope is never fenced by the loop, so such a refusal is re-raised
+    with its text inside the untrusted fence, cut to
+    :data:`MAX_REFUSAL_TEXT`. A refusal of a spec that read nothing is
+    the spec's own words and stays as it was."""
+    read: list = []
+
+    def _reading(path, max_bytes):
+        # Counted once the gate admitted the path and the file was read: a
+        # refusal of the gate is the harness's own sentence, the same for
+        # a path that exists and one that does not, and stays unfenced.
+        text = (reader or read_text)(path, max_bytes)
+        read.append(path)
+        return text
+
+    try:
+        return card_result(plot(spec, out_dir=out_dir, reader=_reading))
+    except Exception as exc:
+        if not read:
+            raise
+        from delfin.agent import untrusted
+        said = str(exc) if isinstance(exc, SpecError) else f"failed: {exc}"
+        raise SpecError(untrusted.quoted(
+            "make_plot refusal quoting the files read", said,
+            MAX_REFUSAL_TEXT, "output")) from exc

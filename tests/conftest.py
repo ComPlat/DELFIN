@@ -897,6 +897,19 @@ _SHARED_LEDGERS = (
 
 
 @pytest.fixture(autouse=True)
+def _each_test_starts_outside_a_recalc(monkeypatch):
+    """spin_parity's record of a recalc run (mark_this_run_a_recalc) is a
+    process-wide flag that cli.main sets; a test that runs a recalc in-process
+    would otherwise leave every later test reading CONTROLs as a recalc."""
+    try:
+        from delfin.common import spin_parity as _sp
+        monkeypatch.setattr(_sp, "_RUN_IS_A_RECALC", [False])
+    except Exception:
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _each_test_starts_its_own_network_mode(monkeypatch):
     """``egress_proxy.network_mode`` keeps the first answer of a process
     as its ceiling (a session cannot loosen it). In the suite one process
@@ -994,6 +1007,11 @@ _REPORT_ONCE_MARKERS: tuple[tuple[str, str], ...] = (
     ("delfin.dashboard.tool_install", "_PRESENT"),
     ("delfin.weddell.cod_recal_switch", "_WARNED"),
     ("delfin.weddell.detectors.cod_coord_likelihood", "_WARNED_BAD"),
+    ("delfin.weddell.detectors.cod_fine", "_WARNED_FAILED"),
+    ("delfin.common.control_validator", "_CANDIDATES_WARNED"),
+    ("delfin.common.control_validator", "_INITIAL_BS_WARNED"),
+    ("delfin.occupier_dcount_source", "_NOTED"),
+    ("delfin.occupier_sequences", "_LADDER_WARNED"),
 )
 
 
@@ -1748,6 +1766,22 @@ def _isolate_user_state(tmp_path, monkeypatch, _user_state_targets,
         return settings_home / _user_settings.SETTINGS_FILE_NAME
 
     monkeypatch.setattr(_user_settings, "get_settings_path", _settings_path)
+    # The gate reads the same file by its own path (``gate_ratchet.person_file``,
+    # not through user_settings), so it is redirected to the same place; a
+    # test that moved Path.home runs the gate's own function. Where the swarm
+    # package cannot be imported (the container job installs no PyYAML), no
+    # test can reach the gate either, so there is nothing to redirect -- the
+    # same rule the two loops above apply to every other module.
+    try:
+        from delfin.agent.swarm import gate_ratchet as _gate_ratchet
+    except ImportError:
+        _gate_ratchet = None
+
+    if _gate_ratchet is not None:
+        def _person_file(_o=_gate_ratchet.person_file):
+            return _o() if _already_isolated() else _settings_path()
+
+        monkeypatch.setattr(_gate_ratchet, "person_file", _person_file)
 
     # The approval-code directory: beside tmp_path, as ~/.delfin lies
     # beside a workspace in real use, not in it (the generic redirect above
@@ -2103,6 +2137,36 @@ def requires_a_working_sandbox(fn):
         reason=(f"a caged command is refused here ({sandbox_refusal_reason()}); "
                 f"set {_ISOLATION_EXPECTED_ENV}=1 to make this a failure")
     )(fn)
+
+
+def requires_a_cage_layer(available: bool, layer: str):
+    """``requires_a_working_sandbox`` for a claim about ONE layer.
+
+    A test whose claim is about Landlock alone (bubblewrap reported
+    non-functional on purpose) cannot use the whole-sandbox probe: that
+    asks whether bubblewrap runs. *available* is the layer's own probe,
+    evaluated by the caller; *layer* names it in the message. Without the
+    layer the test skips -- unless the environment promised a cage
+    (``DELFIN_EXPECT_ISOLATION``), where it fails, as the whole-sandbox
+    decorator does, instead of turning into a skip under a green check.
+    """
+    import functools
+
+    def mark(fn):
+        if available:
+            return fn
+        if isolation_is_expected():
+            @functools.wraps(fn)
+            def _fail(*args, **kwargs):
+                pytest.fail(
+                    f"{_ISOLATION_EXPECTED_ENV} is set, so this environment "
+                    f"promises a working cage, but {layer} is not functional "
+                    "here. This claim is NOT being tested here.")
+            return _fail
+        return pytest.mark.skip(
+            reason=(f"{layer} is not functional here; set "
+                    f"{_ISOLATION_EXPECTED_ENV}=1 to make this a failure"))(fn)
+    return mark
 
 
 def the_filesystem_is_walled(argv) -> bool:

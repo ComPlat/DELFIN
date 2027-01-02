@@ -25,11 +25,28 @@ The decision is a record, not a flag:
   task file afterwards makes the digest differ, the approval is stale, and
   the run is held again. The approval is re-checked at every member launch,
   not once at start.
-* **Who writes it.** ``approval_approve`` only, which refuses without a
-  terminal -- the TTY is the person-presence check (the ``--yes``/isatty
-  pattern of ``cli_swarm._start_as_job``; a ``--yes`` bypass is deliberately
-  absent, it would put the unattended route back). It is NOT served over
-  MCP: an orchestrator that can write its own approval has no gate.
+  The staged marker ``staged.json`` is bound the same way
+  (``staged_sha256``): it names the repository the wave starts in and its
+  priority, so a marker edited after the approval holds the run exactly as
+  an edited task file does. A record without that digest (written before
+  it was bound) holds too: re-approve.
+* **Who writes it.** ``approve`` only, and only where a person runs it:
+  it refuses inside an agent session or a process a swarm member or the
+  remote door started (``audit_restart.who_refuses``, the check every
+  person-only verb asks: the marker, or the marker in this process's or an
+  ancestor's START environment, which the kernel keeps and a command cannot
+  rewrite), and it refuses without a terminal. A terminal alone is not the
+  proof: ``script -qec '...'`` gives an agent's shell a pty, and measured
+  on b4221fd62 that wrote the record. The agent's shell gate refuses the
+  verb as text too (``approval_guard.operator_command``). A typed code is
+  not added: the one-time code of ``approval_code`` works because a
+  waiting process shows it on a channel the forger does not see; here the
+  forger would be the process showing it. It is NOT served over MCP: an
+  orchestrator that can write its own approval has no gate.
+* **Not replayed.** Staging removes an approval record left from an
+  earlier run of the same name (``discard_stale``), and every staged
+  marker carries a fresh ``staged_id``, so an earlier approval never
+  digests a later staging even where the composition is byte-identical.
 
 Fail closed: a staged marker or approval record that cannot be read, a
 partial or non-object record, or a task file that is missing (its digest is
@@ -62,6 +79,7 @@ write, the digest and the run-directory rule are all reused
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -93,6 +111,27 @@ def approvals_dir() -> Path:
     return operator_dir() / "approvals"
 
 
+def operator_room() -> Path:
+    """The operator directory as an answer room (``approval_guard
+    .answer_rooms``): every write tool and shell write target refuses a
+    path in it, and bubblewrap binds it read-only where a session's
+    workspace is the waves root or holds it. Both digests a record carries
+    are computable from the run directory, so the record is only the
+    person's while no agent can write here.
+
+    Made (0700, with ``approvals/``) when the waves root exists and it does
+    not: a room that does not exist is not bound, and a command could
+    create it. Not made without a waves root, which only a swarm makes.
+    Never raises."""
+    d = operator_dir()
+    try:
+        if d.parent.is_dir() and not os.path.lexists(d):
+            (d / "approvals").mkdir(parents=True, mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
 def _run_name(run: str) -> str:
     """Validate a run name through ``wave.run_dir`` (one rule for names)."""
     from . import wave
@@ -122,6 +161,61 @@ def tasks_digest(run: str) -> str:
     return got or ""
 
 
+def staged_digest(run: str) -> str:
+    """sha256 of the staged marker as its bytes stand; ``""`` when it cannot
+    be read -- a digest no approval can ever match."""
+    got = change_journal.sha256_file_bytes(marker_path(run))
+    return got or ""
+
+
+def discard_stale(run: str) -> bool:
+    """Remove an approval record left from an earlier run of RUN's name
+    before a new staging: an approval is given to the wave a person read,
+    never to the next wave that happens to reuse its name. Output: whether
+    a record was removed. Raises ApprovalError when it exists and cannot be
+    removed -- the caller then stages nothing."""
+    p = record_path(run)
+    if not os.path.lexists(p):
+        return False
+    try:
+        p.unlink()
+    except OSError as exc:
+        raise ApprovalError(
+            f"an approval record of an earlier {p.stem} cannot be removed "
+            f"({type(exc).__name__}); nothing is staged over it") from exc
+    return True
+
+
+def approved_wave(run: str) -> tuple:
+    """The staged task list and marker, each read ONCE and checked against
+    the approval's digests of them: what ``start_approved`` starts is what
+    the person approved, not a file replaced after ``hold_reason`` read it.
+    Output: ``(tasks, marker)``. Raises ApprovalError otherwise."""
+    rec = _read_json(record_path(run))
+    digest, marker = _marker(run)
+    try:
+        raw = tasks_path(run).read_bytes()
+        tasks = json.loads(raw)
+    except (OSError, RecursionError, ValueError) as exc:
+        raise ApprovalError(f"tasks.json cannot be read ({type(exc).__name__})") from exc
+    if (rec.get("staged_sha256") != digest
+            or rec.get("tasks_sha256") != change_journal.sha256_bytes(raw)):
+        raise ApprovalError("the staged wave changed after the approval: the "
+                            "approval is stale, re-approve the wave you re-read")
+    return tasks, marker
+
+
+def _marker(run: str) -> tuple:
+    """The staged marker's digest and its object, from ONE read of its
+    bytes, so the approval binds exactly what it was read from."""
+    p = marker_path(run)
+    try:
+        raw = p.read_bytes()
+    except OSError as exc:
+        raise ApprovalError(f"{p.name} cannot be read ({type(exc).__name__})") from exc
+    return change_journal.sha256_bytes(raw), _parsed(p.name, raw)
+
+
 def is_staged(run: str) -> bool:
     return marker_path(run).exists()
 
@@ -135,7 +229,18 @@ def _read_json(p: Path) -> dict:
     gate owes a refusal with a reason, not a crash out of every caller.
     ``state_file.read_json(strict=True)`` guards the same case."""
     try:
-        body = json.loads(p.read_text())
+        raw = p.read_bytes()
+    except OSError as exc:
+        raise ApprovalError(
+            f"{p.name} cannot be read ({type(exc).__name__}: {str(exc)[:160]})") from exc
+    return _parsed(p.name, raw)
+
+
+def _parsed(name: str, raw: bytes) -> dict:
+    """The JSON object in RAW, or ApprovalError (see ``_read_json``)."""
+    p = Path(name)
+    try:
+        body = json.loads(raw)
     except RecursionError as exc:
         raise ApprovalError(
             f"{p.name} is nested too deeply to read ({type(exc).__name__})") from exc
@@ -145,6 +250,16 @@ def _read_json(p: Path) -> dict:
     if not isinstance(body, dict):
         raise ApprovalError(f"{p.name} is not a JSON object")
     return body
+
+
+def _from_findings(marker: dict) -> bool:
+    """A marker ``swarm/findings.stage`` wrote: no PR (a finding has none
+    yet), so no rework state record either -- it names the signatures it was
+    composed from instead. Everything else (the terminal, the digest, the
+    re-check at every launch) is the same gate."""
+    sigs = marker.get("findings")
+    return (marker.get("origin") == "findings" and isinstance(sigs, list)
+            and bool(sigs))
 
 
 def hold_reason(run: str) -> str:
@@ -168,25 +283,37 @@ def hold_reason(run: str) -> str:
     try:
         body = _read_json(marker)
         pr = body.get("pr")
-        if pr is None:
+        if pr is None and not _from_findings(body):
             raise ApprovalError("the staged marker names no pr")
     except ApprovalError as exc:
         return f"its staged marker fails closed ({exc})"
-    try:
-        rework.recorded_state(pr, strict=True)
-    except (rework.RecordError, wave.WaveError, TypeError, ValueError) as exc:
-        return f"its rework state record fails closed ({exc})"
+    if pr is not None:
+        try:
+            rework.recorded_state(pr, strict=True)
+        except (rework.RecordError, wave.WaveError, TypeError, ValueError) as exc:
+            return f"its rework state record fails closed ({exc})"
     p = record_path(run)
+    # A link on the way is a directory an agent made before it was a room
+    # (no waves root yet); the link itself is not bound and can be turned.
+    if any(os.path.islink(q) for q in (operator_dir(), approvals_dir(), p)):
+        return ("its approval record fails closed (a symbolic link on its "
+                "path; remove it, then re-approve)")
     if not p.exists():
-        return ("is staged for a rework and awaits a person's approval "
-                f"(`delfin-agent swarm wave approve {pr}`)")
+        return ("is staged and awaits a person's approval "
+                f"(`delfin-agent swarm wave approve {run if pr is None else pr}`)")
     try:
         rec = _read_json(p)
         want = rec.get("tasks_sha256")
         if not isinstance(want, str) or not want:
             raise ApprovalError("the approval names no task-file digest")
+        want_marker = rec.get("staged_sha256")
+        if not isinstance(want_marker, str) or not want_marker:
+            raise ApprovalError("the approval names no staged-marker digest")
     except ApprovalError as exc:
         return f"its approval record fails closed ({exc})"
+    if want_marker != staged_digest(run):
+        return ("its staged marker (repository, priority) changed after the "
+                "approval: the approval is stale, re-approve the wave you re-read")
     now = tasks_digest(run)
     if not now:
         return "its staged task file cannot be read; nothing may start from a wave nobody can see"
@@ -232,6 +359,12 @@ def approve(run: str, *, tty: bool | None = None) -> dict:
     (a half-written approval would read as a corrupt one and hold a wave a
     person did approve).
     """
+    from ..audit_restart import who_refuses
+    why = who_refuses()
+    if why:
+        raise ApprovalError(
+            f"{why}: a rework wave starts only on a person's approval, "
+            "given by the person at their own terminal -- ask the user to run it")
     if tty is None:
         tty = bool(sys.stdin and sys.stdin.isatty())
     if not tty:
@@ -244,12 +377,14 @@ def approve(run: str, *, tty: bool | None = None) -> dict:
             f"run {name} is not staged: nothing composed is waiting for an "
             "approval (a rework wave is staged by the tick from a review "
             "record; `swarm wave status` lists runs)")
-    rec = _read_json(marker_path(name))
+    marker_digest, rec = _marker(name)
     from . import rework
-    try:
-        rework.recorded_state(rec.get("pr"), strict=True)
-    except (rework.RecordError, TypeError, ValueError) as exc:
-        raise ApprovalError(f"the rework state record fails closed: {exc}") from exc
+    if rec.get("pr") is not None or not _from_findings(rec):
+        try:
+            rework.recorded_state(rec.get("pr"), strict=True)
+        except (rework.RecordError, TypeError, ValueError) as exc:
+            raise ApprovalError(
+                f"the rework state record fails closed: {exc}") from exc
     digest = tasks_digest(name)
     if not digest:
         raise ApprovalError(
@@ -257,7 +392,7 @@ def approve(run: str, *, tty: bool | None = None) -> dict:
     p = record_path(name)
     p.parent.mkdir(parents=True, exist_ok=True)
     body = {"run": name, "pr": rec.get("pr"), "tasks_sha256": digest,
-            "approved": time.time()}
+            "staged_sha256": marker_digest, "approved": time.time()}
     write_json_atomic(p, body, mode=0o600)
     return {"run": name, "pr": rec.get("pr"), "tasks_sha256": digest,
             "record": str(p)}

@@ -108,6 +108,41 @@ def build_parser() -> argparse.ArgumentParser:
                      help="registered oracle name, e.g. qed")
     run.add_argument("--budget", type=int, required=True,
                      help="hard cap on real oracle evaluations")
+    run.add_argument("--gap-floor", type=float, default=None,
+                     metavar="EV",
+                     help="refuse a candidate whose frontier gap is under "
+                          "this many eV before the property is measured: "
+                          "the response chain diverges as the gap closes, "
+                          "so the largest number can be the molecule where "
+                          "the method stopped applying (measured on DANS: "
+                          "an artefact at 0.151 eV, the seed at 0.983 eV). "
+                          "Refused candidates are recorded as unmeasured, "
+                          "never as bad. No default: the floor is a "
+                          "judgement the run has to state")
+    run.add_argument("--conformers", type=int, default=1, metavar="N",
+                     help="measure N conformers per molecule and combine "
+                          "them (default 1: one embedded conformer, the "
+                          "measurement every number in the docs was made "
+                          "with). Conformers closer than --conformer-rms "
+                          "are the same geometry and are not measured "
+                          "twice, so a rigid molecule costs one run however "
+                          "many are asked for (measured: DANS keeps 1 of 12 "
+                          "at any threshold, a dibutylamino donor keeps 10)")
+    run.add_argument("--conformer-combine", default="max",
+                     choices=("max", "mean", "median", "min"),
+                     help="how the ensemble becomes one number: max (the "
+                          "best accessible conformer, what a selector that "
+                          "keeps the highest is really selecting on), mean, "
+                          "median, or min. Not a thermal average: that "
+                          "needs each conformer's energy from the method "
+                          "that measures the property, which the seam does "
+                          "not return")
+    run.add_argument("--conformer-rms", type=float, default=0.5,
+                     metavar="ANGSTROM",
+                     help="heavy-atom RMSD under which two conformers count "
+                          "as the same geometry (default 0.5). It decides "
+                          "how many conformers exist: measured on a "
+                          "thiobarbituric acceptor, 2 at 0.5 and 5 at 0.1")
     run.add_argument("--seed", type=_seed_value, required=True,
                      help="the run's RNG seed")
     run.add_argument("--out", required=True,
@@ -124,7 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "Names an arity-3 operator such as "
                           "morphing:ruleset, which the default set skips. "
                           "A SPACE SOURCE may be named here too -- "
-                          "ruleset:<path>, fragment:<path>, selfies:mutate, "
+                          "ruleset:<path>, fragment:<path>, mmp:<path>, "
+                          "selfies:mutate, "
                           "crem:mutate|grow|link, model:command, "
                           "operator:<name> -- and then breeds inside the "
                           "scoring loop under this run's budget, cache, "
@@ -137,9 +173,11 @@ def build_parser() -> argparse.ArgumentParser:
     # and a person who built a space can breed with it by changing the verb.
     run.add_argument("--source-data", action="append", default=[],
                      metavar="NAME=PATH", dest="source_data",
-                     help="data one named space source needs, as NAME=PATH "
+                     help="data one named space source needs, as NAME=VALUE "
                           "(repeatable), e.g. --source-data "
-                          "crem:mutate=fragments.db")
+                          "crem:mutate=fragments.db; a path for the sources "
+                          "that read a file, the attachment context as a "
+                          "SMARTS for crossover:graph")
     run.add_argument("--forbidden-file", default=None, metavar="PATH",
                      help="pattern file applied to every product of every "
                           "named space source: a newly formed match blocks "
@@ -171,6 +209,26 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--archive-bins", type=int, default=None,
                      help=f"bin count per archive axis (default "
                           f"{ARCHIVE_BINS_DEFAULT})")
+    run.add_argument("--selector", default="tournament",
+                     choices=("tournament", "novelty", "quality+novelty",
+                              "maxmin"),
+                     help="which scored candidates become the next "
+                          "parents: 'tournament' (the best of k drawn at "
+                          "random, the default), 'novelty' (the most "
+                          "novel, the property left out), "
+                          "'quality+novelty' (a weighted sum) or "
+                          "'maxmin' (the best, then the picks furthest "
+                          "from those already made)")
+    run.add_argument("--novelty-weight", type=float, default=None,
+                     metavar="W",
+                     help="how much novelty counts against the property in "
+                          "the 'quality+novelty' selector, 0..1 "
+                          "(default 0.3); ignored by the others")
+    run.add_argument("--novelty-neighbours", type=int, default=None,
+                     metavar="K",
+                     help="how many nearest neighbours the novelty metric "
+                          "averages over (default 5); ignored by the "
+                          "tournament and maxmin selectors")
     describe = sub.add_parser(
         "describe",
         help="conjugated span and backbone twist of SMILES strings",
@@ -217,9 +275,11 @@ def build_parser() -> argparse.ArgumentParser:
     # record's definition, so the space names the exact data it grew from.
     space.add_argument("--source-data", action="append", default=[],
                        metavar="NAME=PATH", dest="source_data",
-                       help="data one source needs, as NAME=PATH "
-                            "(repeatable), e.g. "
-                            "--source-data crem:mutate=fragments.db")
+                       help="data one source needs, as NAME=VALUE "
+                            "(repeatable), e.g. --source-data "
+                            "crem:mutate=fragments.db; a path for the "
+                            "sources that read a file, the attachment "
+                            "context as a SMARTS for crossover:graph")
     # The rule-set source's chemist's constraints, read by the SAME loader
     # as the rule file itself (load_pattern_file: refused with the line
     # number, never silently dropped). The dashboard's tab starts with the
@@ -489,6 +549,9 @@ def run_cli(argv: list[str]) -> int:
                                mode=args.mode,
                                archive_axes=args.archive_axis,
                                archive_bins=args.archive_bins,
+                               selector=args.selector,
+                               novelty_weight=args.novelty_weight,
+                               novelty_neighbours=args.novelty_neighbours,
                                operators=(args.operators
                                           or declared["operators"] or None),
                                source_data=source_data,
@@ -498,6 +561,10 @@ def run_cli(argv: list[str]) -> int:
                                protected=(load_pattern_file(
                                    args.protected_file)
                                    if args.protected_file else ()),
+                               # The frontier-gap floor, when asked for: the
+                               # run builds the guard around the measuring
+                               # oracle (see run._guarded).
+                               gap_floor_ev=args.gap_floor,
                                # Where an oracle that runs a binary writes.
                                # The run directory is the one the user asked
                                # for, so a measurement never lands in the
@@ -507,8 +574,18 @@ def run_cli(argv: list[str]) -> int:
                                # that runs a binary) receives these: every
                                # launch is judged by the calculation policy
                                # and killed at the bound.
-                               oracle_options={"gate": _policy_gate,
-                                               "timeout_s": _wall_limit()})
+                               oracle_options={
+                                   "gate": _policy_gate,
+                                   "timeout_s": _wall_limit(),
+                                   # The ensemble, for an oracle that
+                                   # measures on a geometry. One conformer
+                                   # is the default and takes exactly the
+                                   # path it took before this existed.
+                                   "conformers": args.conformers,
+                                   "conformer_combine":
+                                       args.conformer_combine,
+                                   "conformer_prune_rms":
+                                       args.conformer_rms})
             # Registered inside the try so a rule file's refusals — a path
             # that does not exist, a malformed line, a duplicate operator
             # name — reach the command line's answer like every other

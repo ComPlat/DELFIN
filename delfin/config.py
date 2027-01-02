@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from delfin.common.control_validator import SMILES_CONVERTER_MODES, validate_control_config
+from delfin.common.control_validator import SMILES_CONVERTER_MODES, brokensym_pair_problems, validate_control_config
 from delfin.common.tddft_settings import maxdim_hint
 from delfin.occupier_sequences import remove_existing_sequence_blocks
 from delfin.define import OLD_TEMPLATE as CONTROL_TEMPLATE  # missing-key defaults: define.OLD_TEMPLATE
@@ -42,6 +42,9 @@ _OPTION_PLACEHOLDER_DEFAULTS: Dict[str, Any] = {
     "SELECTION_SCOPE": "",
     "GUPPY_METHOD": "",
     "GUPPY_OPT": "",
+    # NEW_TEMPLATE writes the four OCCUPIER modes as a choice list (user
+    # decision 30.12.2026): left untouched it is auto, never a required key.
+    "OCCUPIER_candidates": "auto",
 }
 _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
     "charge": 0,
@@ -58,6 +61,7 @@ _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
     "SELECTION_SCOPE": "ISOMERS_CONFORMERS",
     "GUPPY_METHOD": "XTB2",
     "GUPPY_OPT": "held_shell",
+    "OCCUPIER_candidates": "auto",   # [auto|custom|dcount|dcount_all] left untouched
 }
 
 #: Choice-list keys the user may leave untouched: the bracket literal means
@@ -66,7 +70,7 @@ _PLACEHOLDER_VALIDATION_VALUES: Dict[str, Any] = {
 #: "must be replaced" -- the RULES FOR THE TEXT say a [a|b|c] list is the
 #: template showing the choices, not a value the user must supply.
 CHOICE_LIST_KEYS_PLACEHOLDER = {"SELECTION", "SELECTION_SCOPE", "GUPPY_METHOD",
-                                "GUPPY_OPT"}
+                                "GUPPY_OPT", "OCCUPIER_candidates"}
 _PLACEHOLDER_MESSAGES: Dict[str, str] = {
     # Say what goes in, not only that something has to. A message that names
     # the accepted values answers the question on the spot; one that says
@@ -643,6 +647,8 @@ def _science_rule_problems(config: Dict[str, Any],
         return [f"science rules could not run: {gate['gate_error']}"]
     for msg in gate.get("warning_messages") or []:
         logger.warning("CONTROL science: %s", msg)
+    for msg in gate.get("info_messages") or []:
+        logger.info("CONTROL science: %s", msg)
     return list(gate.get("error_messages") or [])
 
 
@@ -702,7 +708,9 @@ def read_control_file(file_path: str) -> Dict[str, Any]:
     return merged
 
 
-def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] = None) -> List[str]:
+def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] = None,
+                          geometry_text: Optional[str] = None,
+                          recalc: bool = False) -> List[str]:
     """Validate CONTROL.txt content and return a list of errors (empty if valid).
 
     Collects ALL validation errors instead of stopping at the first one.
@@ -713,6 +721,15 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
     no file to look at here, so a caller that knows — the Submit tab knows what
     is in its input box — should say; otherwise only the CONTROL file's own
     SMILES key can answer.
+
+    `geometry_text` is the structure the run starts from (coordinate lines or
+    a SMILES), when the caller has it: with it, or with the CONTROL's SMILES,
+    a set multiplicity_0/oxN/redN that does not fit its state's electron
+    count is an error naming the allowed neighbours.
+
+    `recalc` (the dashboard's Recalc tab, the agent's verdict on delfin
+    --recalc): the folder already ran, so an empty manual slot is a warning
+    there, as in the recalc run itself (spin_parity.recalc_empty_slot_notes).
     """
     all_errors: List[str] = []
 
@@ -765,7 +782,7 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
 
     # Run full field validation to catch other errors (invalid functionals, solvents, etc.)
     try:
-        validate_control_config(config_for_validation)
+        validate_control_config(config_for_validation, recalc=recalc)
     except ValueError as exc:
         # Split by semicolon and add each error
         for err in str(exc).split(";"):
@@ -780,7 +797,105 @@ def validate_control_text(control_text: str, *, converts_smiles: Optional[bool] 
         if err not in all_errors:
             all_errors.append(err)
 
+    # The multiplicities set for the redox states must fit their electron
+    # counts. Known here only from the structure: the geometry the caller
+    # hands over (the Submit tab's input), else the CONTROL's SMILES. Without
+    # either the run checks at its start, where DELFIN counts the electrons
+    # itself (cli.py, after calculate_total_electrons_txt). Counted on
+    # coordinates, a misfit of a key the run reads is an error; counted on a
+    # SMILES alone, or for a key the run does not read, it is a warning
+    # (get_multiplicity_hints shows it).
+    if "charge" not in placeholder_keys:
+        for err in _redox_parity_findings_of_text(config, geometry_text)[0]:
+            if err not in all_errors:
+                all_errors.append(err)
+
     return all_errors
+
+
+def _redox_parity_findings_of_text(config: Dict[str, Any],
+                                   geometry_text: Optional[str]) -> Tuple[List[str], List[str]]:
+    """(errors, warnings) of spin_parity.redox_parity_findings for a parsed CONTROL and its structure."""
+    from delfin.common.spin_parity import redox_parity_findings
+
+    neutral, exact, converts = _neutral_electrons_of_structure(config, geometry_text)
+    return redox_parity_findings(config, neutral, count_is_exact=exact, converts_smiles=converts)
+
+
+def get_multiplicity_hints(control_text: str, geometry_text: Optional[str] = None, *,
+                           recalc: bool = False) -> List[str]:
+    """The non-blocking multiplicity notes on a CONTROL and its structure.
+
+    A set multiplicity that misfits an electron count taken from a SMILES
+    with a metal, or misfits for a key the run does not read; the multiplicity /
+    BrokenSym_* slot notes, said here only (control_validator.manual_spin_pair_notes:
+    a clash in a key the run does not read, a multiplicity other than the
+    ladder's m=NA-NB+1 with the high-spin spelling NA+NB+1 named,
+    site order); with method=classic, the one note on a set
+    multiplicity_global_opt / multiplicity_0 its DFT steps do not compute
+    (spin_parity.classic_start_spin_note); with ``recalc``, an empty manual
+    slot of a folder that already ran. The run is not refused for any of them, but the person
+    sees them before SUBMIT.
+    """
+    try:
+        from delfin.common.spin_parity import (classic_start_spin_note, recalc_empty_slot_notes,
+                                               redox_broken_sym_findings, redox_parity_findings)
+
+        _load_template_defaults()
+        config = _parse_control_file("<in-memory>", keep_steps_literal=True, content=control_text)
+        hints: List[str] = []
+        if not _is_placeholder_value(config.get("charge")):
+            neutral, exact, converts = _neutral_electrons_of_structure(config, geometry_text)
+            errors, warnings = redox_parity_findings(config, neutral, count_is_exact=exact,
+                                                     converts_smiles=converts)
+            hints.extend(warnings)
+            # classic: one note on a set spin its DFT steps do not compute;
+            # a key a parity message names already is left to that message.
+            named = {text.split("=", 1)[0] for text in errors + warnings}
+            note = classic_start_spin_note(config, neutral, count_is_exact=exact,
+                                           skip_keys=named,
+                                           converts_smiles=converts if neutral else None)
+            if note:
+                hints.append(note)
+        hints.extend(redox_broken_sym_findings(config)[1])
+        if recalc:
+            hints.extend(recalc_empty_slot_notes(config))
+        return list(dict.fromkeys(hints))
+    except Exception:  # noqa: BLE001 - a hint never breaks validation
+        return []
+
+
+def _neutral_electrons_of_structure(config: Dict[str, Any],
+                                    geometry_text: Optional[str]) -> Tuple[Optional[int], bool, bool]:
+    """(sum of the atomic numbers, hydrogens included, of the run's structure; whether it is exact;
+    whether the run builds that structure from a SMILES).
+
+    ``geometry_text`` (coordinate lines, or a SMILES on its own) wins over the
+    CONTROL's SMILES key; read with the agent's CONTROL policy readers
+    (calc_policy.geometry_text_symbols / electrons_of), the count the Submit
+    check of a DELFIN job already uses. The count is None when unknown. It
+    is exact on coordinates, and on a SMILES unless the SMILES names a metal
+    (spin_parity.smiles_count_is_exact, the rule the run start applies too).
+    """
+    text = geometry_text if geometry_text and str(geometry_text).strip() else None
+    if text is None:
+        smiles = str(config.get("SMILES") or "").strip()
+        if not smiles or _is_placeholder_value(smiles):
+            return None, False, False
+        text = smiles
+    try:
+        from delfin.common.spin_parity import smiles_count_is_exact
+        from delfin.agent.calc_policy import (electrons_of, geometry_text_is_smiles,
+                                              geometry_text_symbols)
+
+        symbols = geometry_text_symbols(str(text))
+        if not symbols:
+            return None, False, False
+        exact = (not geometry_text_is_smiles(str(text))
+                 or smiles_count_is_exact(str(text).strip()))
+        return electrons_of(symbols), exact, geometry_text_is_smiles(str(text))
+    except Exception:  # noqa: BLE001 - an unread structure is an unchecked parity, not an error
+        return None, False, False
 
 
 def _esd_parse_transitions(val: Any) -> List[str]:
@@ -794,12 +909,15 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
     """What in the OCCUPIER sequences ORCA cannot run or runs as another spin state.
 
     ``BrokenSym NA,NB`` converges the high-spin state with NA+NB unpaired
-    electrons and flips it to the broken-symmetry state of multiplicity
-    |NA-NB|+1 (ORCA 6.1.1 manual, 5.27), so NA+NB must have the parity of the
-    electron count, and site A carries the larger number.  An older sequence
+    electrons and flips NB of them (ORCA 7.0 manual 5.28), so NA+NB must have
+    the parity of the electron count, and site A carries the larger number.
+    The multiplicity listed with the pair is checked against DELFIN's ladder
+    convention (control_validator.brokensym_pair_problems).  An older sequence
     profile had BrokenSym 3,2 and 5,2 in the even sequence and 4,2 and 6,2 in
     the odd one: 146 archived OCCUPIER runs stopped on "multiplicity (4) is
-    even and number of electrons (242) is even -> impossible".
+    even and number of electrons (242) is even -> impossible".  The rules
+    are delfin.common.spin_parity.broken_symmetry_misfits, which the manual
+    multiplicity_* / BrokenSym_* slots are checked with too.
     """
     sources = []
     for block in config.get("_occupier_sequence_blocks") or []:
@@ -825,26 +943,8 @@ def occupier_sequence_problems(config: Dict[str, Any]) -> List[str]:
             if (m % 2 == 1) != (parity == "even"):
                 problems.append(f"{where}: multiplicity {m} is impossible with an {parity} number of electrons")
                 continue
-            bs = str(entry.get("BS") or "").strip()
-            if not bs:
-                continue
-            try:
-                na, nb = (int(x) for x in bs.split(","))
-            except ValueError:
-                problems.append(f"{where}: BS {bs!r} is not two numbers NA,NB")
-                continue
-            if ((na + nb) % 2 == 0) != (parity == "even"):
-                problems.append(
-                    f"{where}: BrokenSym {na},{nb} has {na + nb} unpaired electrons, impossible with an "
-                    f"{parity} number of electrons; ORCA stops this run ('multiplicity ... -> impossible')"
-                )
-            elif abs(na - nb) + 1 != m:
-                problems.append(
-                    f"{where}: BrokenSym {na},{nb} is a multiplicity-{abs(na - nb) + 1} state, "
-                    f"listed as m={m}"
-                )
-            if na < nb:
-                problems.append(f"{where}: BrokenSym {na},{nb} -- ORCA wants site A to carry the larger number")
+            for problem in brokensym_pair_problems(m, entry.get("BS"), parity):
+                problems.append(f"{where}: {problem}")
     return list(dict.fromkeys(problems))
 
 
@@ -925,29 +1025,11 @@ def get_esd_hints(control_text: str) -> List[str]:
                 "set ESD_T1_opt=uks or ESD_T1_opt=tddft."
             )
 
-    # Warn if ISCs contain same-spin transitions (those belong in ICs)
-    for trans in _esd_parse_transitions(config.get('ISCs')):
-        if '>' in trans:
-            a, b = trans.split('>', 1)
-            a_spin = a.strip()[:1].upper()
-            b_spin = b.strip()[:1].upper()
-            if a_spin and b_spin and a_spin == b_spin:
-                hints.append(
-                    f"ISCs={trans!r}: same-spin transition (S→S or T→T) — "
-                    f"did you mean ICs={trans}? ISCs connect different spin states (S↔T)"
-                )
-
-    # Warn if ICs contain different-spin transitions (those belong in ISCs)
-    for trans in _esd_parse_transitions(config.get('ICs')):
-        if '>' in trans:
-            a, b = trans.split('>', 1)
-            a_spin = a.strip()[:1].upper()
-            b_spin = b.strip()[:1].upper()
-            if a_spin and b_spin and a_spin != b_spin:
-                hints.append(
-                    f"ICs={trans!r}: different-spin transition (S→T or T→S) — "
-                    f"did you mean ISCs={trans}? ICs connect same spin states (S→S, T→T)"
-                )
+    # ISCs that keep their spin, ICs that change it, and transitions naming a
+    # state that states= does not compute (control_validator.esd_list_notes,
+    # which a run logs at its start too).
+    from delfin.common.control_validator import esd_list_notes
+    hints.extend(esd_list_notes(config))
 
     # An IC ORCA cannot compute is skipped at run time; say so before it is.
     # Read the way the ESD module reads it: brackets or not.
@@ -1258,12 +1340,16 @@ def get_orca_name_hints(control_text: str) -> List[str]:
     (control_validator.control_value_notes), for the Submit tab and the
     agent, which validate the text without starting a run.
     """
-    from delfin.common.control_validator import control_value_notes
+    from delfin.common.control_validator import (
+        control_value_notes,
+        eref_precedence_note,
+    )
 
     try:
         config = parse_control_text(control_text)
         _apply_guppy_legacy(config)
-        return control_value_notes(config)
+        eref_note = eref_precedence_note(config)
+        return control_value_notes(config) + ([eref_note] if eref_note else [])
     except Exception:
         return []
 

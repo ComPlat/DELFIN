@@ -1295,10 +1295,33 @@ def _path_is_within(candidate: Path, root: Path) -> bool:
     cannot be resolved is treated as "outside", which keeps the caller on its
     previous, more conservative behaviour.
     """
+    # One containment check for the package; it also answers False on a
+    # symlink loop, where Path.resolve raises RuntimeError on Python <= 3.12.
+    from delfin.common.paths import is_within
+    return is_within(candidate, root)
+
+
+def _isolation_base(parent_dir: Path, scratch_env: Optional[str]) -> Path:
+    """Where the isolated ORCA directory goes: the scratch, or the job folder.
+
+    The scratch from DELFIN_SCRATCH / ORCA_SCRDIR is used unless the job
+    folder already lies on it.  A scratch that cannot be created or used (a
+    symlink loop, no permission, a file in the way) does not crash the run:
+    the isolated directory then stays in the job folder, the same place as
+    without a scratch, and a warning names the scratch path.
+    """
+    if not scratch_env or _path_is_within(parent_dir, Path(scratch_env)):
+        return parent_dir
+    base = Path(scratch_env)
     try:
-        return root.resolve() in (candidate.resolve(), *candidate.resolve().parents)
-    except OSError:
-        return False
+        base.mkdir(parents=True, exist_ok=True)
+        if not base.is_dir():
+            raise NotADirectoryError(str(base))
+    except (OSError, RuntimeError) as exc:
+        logger.warning("ORCA scratch %s cannot be used (%s); the isolated run "
+                       "stays in %s", base, exc, parent_dir)
+        return parent_dir
+    return base
 
 
 def _run_orca_isolated(
@@ -1366,11 +1389,7 @@ def _run_orca_isolated(
     # parent_dir also gives the wrapper the correct destination for free,
     # because it restores each rescued file to dirname(iso_dir).
     scratch_env = os.environ.get("DELFIN_SCRATCH") or os.environ.get("ORCA_SCRDIR")
-    if scratch_env and not _path_is_within(parent_dir, Path(scratch_env)):
-        iso_base = Path(scratch_env)
-        iso_base.mkdir(parents=True, exist_ok=True)
-    else:
-        iso_base = parent_dir
+    iso_base = _isolation_base(parent_dir, scratch_env)
 
     # Ensure uniqueness even when multiple jobs run in parallel threads.
     run_token = uuid.uuid4().hex[:8]
@@ -1409,23 +1428,37 @@ def _run_orca_isolated(
                 modified = True
                 logger.debug(f"Rewrote {n} %moinp reference(s) to absolute path")
 
-            # Rewrite "* xyzfile charge mult file.xyz" (only first job, not after $new_job)
-            new_job_match = re.search(r'\$new_job', iso_inp_content, re.IGNORECASE)
-            first_job_end = new_job_match.start() if new_job_match else len(iso_inp_content)
-            first_job = iso_inp_content[:first_job_end]
-            rest = iso_inp_content[first_job_end:]
-
-            def rewrite_xyzfile(m):
-                prefix, charge, mult, filename = m.group(1), m.group(2), m.group(3), m.group(4)
-                if filename.startswith('/'):
-                    return m.group(0)
-                abs_path = str(parent_dir / filename)
-                return f'{prefix}xyzfile {charge} {mult} {abs_path}'
-            new_first_job, n = re.subn(r'(\*\s*)xyzfile\s+(\S+)\s+(\S+)\s+(\S+)', rewrite_xyzfile, first_job, flags=re.IGNORECASE)
-            if n > 0:
-                iso_inp_content = new_first_job + rest
+            # Rewrite "* xyzfile charge mult file.xyz" to an absolute path
+            # in every job.  ORCA runs with cwd=iso_dir, where only the input
+            # was copied, so a relative name there resolves to nothing.  The
+            # exception is a later job that reads the geometry an EARLIER
+            # job of the same input wrote into iso_dir: ORCA names it after
+            # the input stem, or after that job's %base (an OPT followed by
+            # "* xyzfile ... <stem>.xyz").  Such a name stays relative.
+            job_texts = re.split(r'(?im)^(?=[ \t]*\$new_job)', iso_inp_content)
+            produced_here = {f"{input_path.stem}.xyz"}
+            rewritten_jobs = []
+            n_xyz = 0
+            for job_index, job_text in enumerate(job_texts):
+                def rewrite_xyzfile(m, _later=job_index > 0):
+                    prefix, charge, mult, filename = m.group(1), m.group(2), m.group(3), m.group(4)
+                    if filename.startswith('/'):
+                        return m.group(0)
+                    if _later and filename in produced_here:
+                        return m.group(0)
+                    abs_path = str(parent_dir / filename)
+                    return f'{prefix}xyzfile {charge} {mult} {abs_path}'
+                new_job_text, n = re.subn(r'(\*\s*)xyzfile\s+(\S+)\s+(\S+)\s+(\S+)', rewrite_xyzfile, job_text, flags=re.IGNORECASE)
+                n_xyz += n
+                rewritten_jobs.append(new_job_text)
+                job_base = _extract_base_label(job_text.splitlines())
+                if job_base:
+                    produced_here.add(f"{job_base}.xyz")
+            new_content = "".join(rewritten_jobs)
+            if n_xyz > 0 and new_content != iso_inp_content:
+                iso_inp_content = new_content
                 modified = True
-                logger.debug(f"Rewrote {n} xyzfile reference(s) to absolute path")
+                logger.debug("Rewrote xyzfile reference(s) to absolute path")
 
             # Rewrite "file.hess" -> absolute path
             def rewrite_hess(m):
