@@ -200,7 +200,7 @@ def test_the_read_tools_answer_from_the_eln_and_send_no_approval(eln):
     fake = FakeELN()
     found = json.loads(eln_tools.execute(
         "eln_find", {"element": "samples", "collection": "Synthesis 2026",
-                     "_transport": fake.send}))
+                     "in_full": True, "_transport": fake.send}))
     assert found["count"] == 4, found
     assert found["collection"]["id"] == 3
     # S-003 and S-004 are the rows the fake ships without an analysis.

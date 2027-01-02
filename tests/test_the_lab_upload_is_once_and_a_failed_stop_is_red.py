@@ -33,7 +33,7 @@ from _eln_fake import FAKE_URL, FakeELN
 from _lab_support import call, lab_fixture  # noqa: F401
 
 from test_a_lab_run_uploads_to_the_eln_once import (  # noqa: F401
-    _grant, eln_env, finished as _finished_fixture)
+    _grant, eln_env, finished as _finished_fixture, probed as _probed_fixture)
 
 # ``finished`` is a FIXTURE: the name is used the way pytest uses a fixture --
 # as a parameter -- which ruff reads as a redefinition of the import. Importing
@@ -42,6 +42,7 @@ from test_a_lab_run_uploads_to_the_eln_once import (  # noqa: F401
 # the fixture reachable for pytest AND the import distinct for the linter, so
 # the F811 this file raised is fixed rather than suppressed.
 finished = _finished_fixture
+probed = _probed_fixture
 
 
 # -- helpers -----------------------------------------------------------------
@@ -84,7 +85,7 @@ def _element_creates(fake: FakeELN) -> int:
 # ---------------------------------------------------------------------------
 
 def test_a_dry_run_with_another_collection_cannot_wipe_a_sent_upload(
-        finished, eln):
+        finished, probed):
     """The default, model-callable call must not erase the ``sent`` record.
 
     Base behaviour, measured: a dry run with ``collection_id=4`` rebuilt the
@@ -120,7 +121,7 @@ def test_a_dry_run_with_another_collection_cannot_wipe_a_sent_upload(
 
 
 def test_a_dry_run_for_another_collection_is_refused_with_the_ids(finished,
-                                                                  eln):
+                                                                  probed):
     """The dry run is refused, not silently answered about another collection.
 
     Two answers were possible and only one is honest: a plan for collection 4
@@ -144,7 +145,7 @@ def test_a_dry_run_for_another_collection_is_refused_with_the_ids(finished,
 # ---------------------------------------------------------------------------
 
 def test_a_grant_for_one_server_never_carries_a_write_to_another(
-        finished, eln, monkeypatch):
+        finished, probed, monkeypatch):
     """``DELFIN_ELN_URL`` changed between the approval and the send.
 
     ``eln_write.digest_for`` already includes the display URL for drafts: a
@@ -180,7 +181,7 @@ def test_a_grant_for_one_server_never_carries_a_write_to_another(
     assert ok.get("sent"), ok
 
 
-def test_the_stored_digest_covers_the_server_it_was_planned_for(finished,
+def test_the_stored_digest_covers_the_server_it_was_planned_for(finished, probed,
                                                                 monkeypatch):
     """The property behind the refusal, on the document the product writes.
 
@@ -237,7 +238,7 @@ def test_the_stored_digest_covers_the_server_it_was_planned_for(finished,
 # ---------------------------------------------------------------------------
 
 def test_an_answer_lost_after_the_server_created_it_is_not_resent(finished,
-                                                                  eln):
+                                                                  probed):
     """The server created the element; the reply never came back.
 
     The base stored the id only AFTER the reply, so the next grant saw nothing
@@ -293,7 +294,7 @@ def lab_tools_call_like(fake, transport, approval: str) -> dict:
 
 
 def test_an_unanswered_request_is_settled_by_a_person_not_an_agent(
-        finished, eln):
+        finished, probed):
     """``delfin-agent lab upload RUN --settle absent`` clears the way.
 
     The other half of item 3: leaving the run stuck forever is not a fix
@@ -342,7 +343,7 @@ def test_an_unanswered_request_is_settled_by_a_person_not_an_agent(
 # ---------------------------------------------------------------------------
 
 def test_a_changed_record_is_replanned_instead_of_refused_forever(
-        finished, eln):
+        finished, probed):
     """``refused_record_changed`` said "run the upload again", and that stuck.
 
     ``plan()`` returned the stored document whenever the collection matched,
@@ -371,7 +372,7 @@ def test_a_changed_record_is_replanned_instead_of_refused_forever(
 
 
 def test_an_approval_filed_before_the_record_changed_still_refuses(
-        finished, eln):
+        finished, probed):
     """Control for the re-plan: the OLD grant does not carry the NEW sequence.
 
     Re-planning is safe only because a grant is bound to a digest. This is the
@@ -402,7 +403,7 @@ def test_an_approval_filed_before_the_record_changed_still_refuses(
 # 5. The reaction body is a guess, and it is not sent
 # ---------------------------------------------------------------------------
 
-def test_the_reaction_is_refused_until_its_shape_is_established(finished, eln):
+def test_the_reaction_is_refused_until_its_shape_is_established(finished, probed):
     """``POST /api/v1/reactions`` carries a body no source establishes.
 
     ``eln_api.UNVERIFIED["reaction.create"]`` says the attribute set is not
@@ -438,12 +439,12 @@ def test_the_reaction_is_refused_until_its_shape_is_established(finished, eln):
     assert fake.calls[0]["body"]["body"] == finished["record"]
 
 
-def test_the_plan_names_every_shape_the_client_calls_unverified(finished):
-    """Reviewed as a POPULATION: every entry of ``eln_api.UNVERIFIED``.
+def test_the_plan_names_every_shape_the_client_calls_unverified(finished,
+                                                                probed):
+    """Reviewed as a POPULATION: every shape an upload can hold.
 
-    The set is computed from the client, not written by hand, so a shape the
-    client starts calling unverified is caught here instead of by a person
-    noticing a request nobody read. Each one is either refused by name or sent
+    The set is computed from the upload's own tables, so a step it learns is
+    caught here instead of by a person noticing a request nobody read. Each one is either refused by name or sent
     with the source that establishes its body.
     """
     from delfin.lab import eln_api, eln_upload
@@ -451,7 +452,9 @@ def test_the_plan_names_every_shape_the_client_calls_unverified(finished):
     doc = eln_upload.plan("run-1")
     refused = {s["shape"] for s in doc["refused"]}
     sent = {r["shape"]: r for r in doc["requests"]}
-    for shape in eln_api.UNVERIFIED:
+    for shape in {*eln_upload.ELEMENT_STEPS.values(),
+                  *eln_upload.REFUSED_STEPS.values(), "attachment.attach"}:
+        assert shape in eln_api.UNVERIFIED, shape
         assert shape in refused or shape in sent, shape
         if shape in sent:
             # a sent shape of unverified standing needs a CAPTURE that sent

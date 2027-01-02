@@ -98,6 +98,13 @@ def eln_env(lab, tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture(name="probed")
+def probed(eln, monkeypatch):
+    """The shapes captured the way an operator does it: by the real probe."""
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE", seed_captures(eln / "captures"))
+    return eln
+
+
 def _grant(request_id: str) -> None:
     """The person's approval, on the ledger the product writes."""
     from delfin.lab import eln_write
@@ -217,7 +224,7 @@ def test_the_tool_description_names_the_command_a_blocked_model_cannot_run():
 # 2. The tool a model reaches: files one approval, sends nothing
 # ---------------------------------------------------------------------------
 
-def test_the_tool_files_one_approval_and_sends_nothing(finished, eln):
+def test_the_tool_files_one_approval_and_sends_nothing(finished, probed):
     """``eln_upload_run`` without an approval.
 
     The ops server's registered handler is driven with a fake transport, the
@@ -247,7 +254,7 @@ def test_the_tool_files_one_approval_and_sends_nothing(finished, eln):
 # 3. After the person approves: plan and samples with analyses
 # ---------------------------------------------------------------------------
 
-def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
+def test_after_the_approval_the_run_is_created_in_the_eln(finished, probed,
                                                           monkeypatch):
     """The whole guarantee, after one grant.
 
@@ -300,9 +307,8 @@ def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
     assert paths[0] == "/api/v1/research_plans", paths
     assert "/api/v1/reactions" not in paths, (
         "a reaction was created from a body no source establishes")
-    # No sample is sent without a capture that established its body: the
-    # upload goes through main's capture gate, and this test seeds none.
-    assert "/api/v1/samples" not in paths, paths
+    # The probe captured a sample with a container, so the samples go out.
+    assert "/api/v1/samples" in paths, paths
 
     # the research plan create carried the WHOLE record as its body
     plan_create = fake.calls[0]["body"]
@@ -319,12 +325,8 @@ def test_after_the_approval_the_run_is_created_in_the_eln(finished, eln,
     refused_shapes = {s["shape"] for s in sent["doc"]["refused"]}
     assert "reaction.create" in refused_shapes, sent["doc"]["refused"]
 
-    # and the samples are refused BY the capture gate, with its reason
-    sample_steps = [s for s in sent["doc"]["refused"] if s["shape"] == "sample.create"]
-    assert sample_steps, sent["doc"]["refused"]
-    assert all("never been captured" in s["reason"] for s in sample_steps), sample_steps
 
-def test_a_second_upload_refuses_and_creates_nothing(finished, eln):
+def test_a_second_upload_refuses_and_creates_nothing(finished, probed):
     from delfin.lab import tools as lab_tools
 
     fake = FakeELN()
@@ -355,7 +357,6 @@ def test_a_second_upload_refuses_and_creates_nothing(finished, eln):
     # No duplicate on the server either, counted as a DELTA: the fake starts
     # with five fixture samples of its own, so a bare uniqueness check over
     # ``fake.samples`` would compare the upload against rows it never wrote.
-    # (no capture is seeded, so the capture gate sent no sample at all)
     created = [i for i in first["ids"] if i["path"] == "/api/v1/samples"]
     assert len(fake.samples) - samples_before == len(created), (
         len(fake.samples) - samples_before, len(created))
@@ -364,7 +365,7 @@ def test_a_second_upload_refuses_and_creates_nothing(finished, eln):
     assert len(fake.research_plans) == 1, fake.research_plans
 
 
-def test_a_record_that_changed_cannot_ride_the_old_approval(finished, eln):
+def test_a_record_that_changed_cannot_ride_the_old_approval(finished, probed):
     """The digest is of the sequence the person saw, not of the run."""
     from delfin.lab import tools as lab_tools
 
@@ -391,7 +392,7 @@ def test_a_record_that_changed_cannot_ride_the_old_approval(finished, eln):
 # 5. One model: the upload sends what the file holds
 # ---------------------------------------------------------------------------
 
-def test_the_upload_and_the_import_file_are_one_model(finished):
+def test_the_upload_and_the_import_file_are_one_model(finished, probed):
     """``to_chemotion`` is the file's model, and the sequence is built from it.
 
     The package's own rule (§8): one model for file and request. Asserted from
@@ -427,7 +428,7 @@ def test_the_upload_and_the_import_file_are_one_model(finished):
 # 6. A shape nobody established is refused by name, not guessed
 # ---------------------------------------------------------------------------
 
-def test_a_shape_the_client_never_verified_is_refused_by_name(finished):
+def test_a_shape_the_client_never_verified_is_refused_by_name(finished, probed):
     """Every shape the client names UNVERIFIED is refused or answered by source.
 
     The refusal is a REPORT, not a silent drop: each skipped step names the
@@ -456,7 +457,10 @@ def test_a_shape_the_client_never_verified_is_refused_by_name(finished):
     # nothing is both refused and sent
     assert not (refused & set(sent)), (refused, list(sent))
 
-    for shape in eln_api.UNVERIFIED:
+    # Every shape an upload can hold; the others belong to eln_work.
+    for shape in {*eln_upload.ELEMENT_STEPS.values(),
+                  *eln_upload.REFUSED_STEPS.values(), "attachment.attach"}:
+        assert shape in eln_api.UNVERIFIED
         assert shape in refused or shape in sent, (
             f"{shape} is called unverified by the client and this upload "
             "neither refused it by name nor said what establishes it")
@@ -501,18 +505,24 @@ def test_no_capture_no_sample(finished, eln):
 
 def test_a_capture_without_the_samples_keys_still_sends_no_sample(
         finished, eln, tmp_path, monkeypatch):
-    """The probe captures a sample with name + collection only; the upload's
-    body carries a container tree no capture sent."""
-    from delfin.lab import eln_upload
+    """A capture of a sample with name + collection only does not establish
+    the upload's body, which carries a container tree."""
+    from delfin.lab import eln_probe, eln_upload
     monkeypatch.setenv("DELFIN_ELN_CAPTURE",
                        seed_captures(tmp_path / "captures", fake=FakeELN()))
+    path = next((tmp_path / "captures").glob("*.sample.create.json"))
+    record = json.loads(path.read_text())
+    record["request"] = {k: v for k, v in record["request"].items()
+                         if k in ("name", "collection_id")}
+    record["sha256"] = eln_probe._digest(record)
+    path.write_text(json.dumps(record))
     doc = eln_upload.plan("run-1")
     assert all(r["shape"] != "sample.create" for r in doc["requests"])
     steps = _sample_steps(doc)
     assert steps and all("never sent" in s["reason"] for s in steps), steps
 
 
-def test_an_invalidated_grant_is_a_refusal_not_a_traceback(finished, eln,
+def test_an_invalidated_grant_is_a_refusal_not_a_traceback(finished, probed,
                                                            monkeypatch):
     from delfin.lab import eln_upload, eln_write, tools as lab_tools
 

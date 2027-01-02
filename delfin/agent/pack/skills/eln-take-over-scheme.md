@@ -58,8 +58,8 @@ science, so the check before drafting is the procedure, not a nicety.
 
 ## 4. Sends happen one approved call at a time
 
-- After the person runs the commands and tells you: repeat each call
-  once with its own `approval=<request_id>`. One grant, one write, exact
+- After the person runs the commands and tells you: call `eln_send`
+  once per draft with its own `approval=<request_id>`. One grant, one write, exact
   body. Quote the server's own refusal for any that fails; do not re-file
   it under a changed spelling.
 

@@ -34,7 +34,7 @@ LAB_AUDIT_EVENTS = frozenset({
     "intent", "result", "readback", "refused", "safe_state", "estop",
     "estop_cleared", "deadman", "approval_requested", "approval_granted",
     "approval_consumed", "latched", "cleared", "released", "manifest_pinned",
-    "run_step",
+    "run_step", "eln_sent",
 })
 
 

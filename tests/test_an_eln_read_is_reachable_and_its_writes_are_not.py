@@ -40,10 +40,12 @@ from delfin.agent.api_client import (
 _SERVER = Path(api.__file__).resolve().parent / "ops_server" / "server.py"
 
 #: The ELN reads: GET requests that change nothing.
-_ELN_READS = ("eln_find", "eln_read", "eln_pending")
+_ELN_READS = ("eln_find", "eln_read", "eln_pending", "eln_search",
+              "eln_files")
 
 #: The ELN writes: each needs one person's approval, in every mode.
-_ELN_WRITES = ("eln_draft", "eln_attach", "eln_approve", "eln_upload_run")
+_ELN_WRITES = ("eln_draft", "eln_attach", "eln_approve", "eln_upload_run",
+               "eln_change", "eln_send", "eln_download")
 
 
 def _perms(tmp_path, mode="default", **kw):

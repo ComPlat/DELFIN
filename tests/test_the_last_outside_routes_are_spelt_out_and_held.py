@@ -210,6 +210,7 @@ class _Executor:
 
 def _mcp_error(monkeypatch, tmp_path, message: str) -> str:
     from delfin.agent import api_client as A
+    from delfin.agent import eln_calls as E
     from delfin.agent import mcp_client as M
 
     class Registry:
@@ -217,7 +218,7 @@ def _mcp_error(monkeypatch, tmp_path, message: str) -> str:
             raise RuntimeError(message)
 
     monkeypatch.setattr(A, "_mcp_call_refusal", lambda *a, **k: None)
-    monkeypatch.setattr(A, "_eln_in_process", lambda *a, **k: None)
+    monkeypatch.setattr(E, "eln_in_process", lambda *a, **k: None)
     monkeypatch.setattr(A, "_hook_workspace", lambda perms: tmp_path)
     monkeypatch.setattr(M, "get_registry", lambda ws: Registry())
     return A.execute_mcp_call("mcp__srv__tool", {}, None, _Executor())

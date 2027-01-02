@@ -33,15 +33,24 @@ def _rec() -> dict:
 # 1. The product path reaches record.to_chemotion (the wire itself)
 # ---------------------------------------------------------------------------
 
-def test_build_sequence_builds_its_model_through_to_chemotion(monkeypatch):
+def test_build_sequence_builds_its_model_through_to_chemotion(monkeypatch,
+                                                             tmp_path):
     """The wire: build_sequence must call record.to_chemotion, the named
     wrapper eln_upload's own docstring says is the upload's model.
 
     The marker is a pure delegation sentinel: on the base build_sequence
     calls chemotion.build_import directly, so the marker never appears and
     this test fails -- the reason it names.
+
+    The research plan step is sent only once a probe captured its shape
+    (eln_write._unverified), so the fake ELN is probed first, as an operator
+    does; without it every step is refused and the sequence is empty.
     """
+    from _eln_fake import FakeELN, seed_captures
     from delfin.lab import chemotion, eln_upload, record
+
+    monkeypatch.setenv("DELFIN_ELN_CAPTURE",
+                       seed_captures(tmp_path / "captures", fake=FakeELN()))
 
     calls = []
     real = record.to_chemotion
