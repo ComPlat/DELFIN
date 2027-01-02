@@ -202,12 +202,29 @@ def test_the_fixture_round_trips_through_its_own_text(measured):
 # The ratchet: red on a seeded duplicate, green on the recorded tree
 # ---------------------------------------------------------------------------
 
-def test_the_recorded_fixture_is_not_empty():
-    """An emptied baseline would pass every check below."""
+def test_the_recorded_fixture_is_not_empty(measured):
+    """An emptied baseline would pass every check below.
+
+    The floor is the tree's own measured count, not a hand-edited constant:
+    an earlier hand-edited ``>= 99`` (later ``>= 94``) drifted every time a
+    cluster was legitimately removed and had to be re-edited by hand. The
+    comparison is the ratchet itself — a HIGHER measured count fails (a new
+    duplicate); a lower one passes here, and the ratchet test below fails
+    naming the rows to lower in the same PR.
+    """
     recorded = load(FIXTURE)
-    assert len(recorded.clusters) >= 94, (
-        f"the fixture records {len(recorded.clusters)} clusters; a baseline "
-        "this small means it was truncated, not that the tree got clean")
+    assert len(recorded.clusters) > 0, "the fixture records no clusters"
+    if len(measured.clusters) > len(recorded.clusters):
+        pytest.fail(
+            f"the tree holds {len(measured.clusters)} clone clusters but the "
+            f"fixture records {len(recorded.clusters)}: a new duplicate "
+            "arrived (compare() below names every member)")
+    if len(measured.clusters) < len(recorded.clusters):
+        pytest.fail(
+            f"the tree holds {len(measured.clusters)} clone clusters, the "
+            f"fixture records {len(recorded.clusters)}: lower the recorded "
+            "number in the same PR (remove the gone cluster's row, or "
+            "re-record with `delfin-dev dup --write`)")
     assert recorded.family_keys(), "no family members recorded"
     assert sum(recorded.forks.values()) >= 20, "no provider forks recorded"
 
