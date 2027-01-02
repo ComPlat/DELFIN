@@ -39,6 +39,7 @@ from pathlib import Path
 # only ``shell_words``' resolves a ``-c alias.c=clone`` on the same line and
 # treats a value-carrying option the same way. Re-imported under the name the
 # rest of this file uses, so no caller changed.
+from .git_global_options import git_global_words
 from .shell_words import _git_subcommand  # noqa: F401
 from .shell_words import _strip_redirections
 from .shell_words import _WRAPPER_VALUE_OPTS
@@ -357,34 +358,15 @@ def _git_tree(rest: list[str], base: Path,
     cwd = base
     tree = None
     config_tree = None
-    i = 0
-    while i < len(rest):
-        arg = rest[i]
-        if not arg.startswith("-"):
-            break                    # the subcommand: globals end here
-        nxt = rest[i + 1] if i + 1 < len(rest) else ""
-        if arg == "-C":
-            if nxt:
-                cwd = Path(_resolve(nxt, cwd))
-            i += 2
-            continue
-        if arg == "--work-tree":
-            tree = nxt
-            i += 2
-            continue
-        if arg.startswith("--work-tree="):
-            tree = arg.split("=", 1)[1]
-        elif arg == "-c":
-            key, _, value = nxt.partition("=")
+    for opt, value in git_global_words(rest)[0]:
+        if opt == "-C" and value:
+            cwd = Path(_resolve(value, cwd))
+        elif opt == "--work-tree" and value is not None:
+            tree = value
+        elif opt == "-c":
+            key, _, val = (value or "").partition("=")
             if key.lower() == "core.worktree":
-                config_tree = value
-            i += 2
-            continue
-        elif arg in ("--git-dir", "--namespace", "--super-prefix",
-                     "--config-env"):
-            i += 2
-            continue
-        i += 1
+                config_tree = val
     chosen = tree or env_tree or config_tree
     return (Path(_resolve(chosen, cwd)), True) if chosen else (cwd, False)
 
