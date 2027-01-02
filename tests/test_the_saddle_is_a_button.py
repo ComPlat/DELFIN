@@ -546,7 +546,7 @@ def test_two_structures_become_a_converged_saddle_at_one_press():
     seen = []
     stages = []
     found = saddle.path_to_saddle(
-        _REACTANT, _PRODUCT, 'gfn2', timeout=300,
+        _REACTANT, _PRODUCT, 'gfn2', timeout=300, start='path',
         on_frame=lambda walked, spent: seen.append(len(walked)),
         on_stage=stages.append)
     assert found['ok'], found['status']
@@ -582,6 +582,28 @@ def test_two_structures_become_a_converged_saddle_at_one_press():
     assert found['imaginary']['modes'][0] < -300.0, found['imaginary']
     assert found['verdict']['first_order'] is True
     assert found['verdict']['name'] == 'a transition state'
+
+
+@_needs_orca
+@_needs_xtb
+def test_the_default_chain_climbs_from_an_interpolated_band():
+    """Unset, GFN2 in the gas phase starts from the highest image of an IDPP
+    band (delfin.dashboard.path_idpp) and reaches the same symmetric saddle.
+    No barrier is claimed from the band: its images are not relaxed."""
+    import math
+
+    from delfin.dashboard import gfn_optimize as gfn
+
+    found = saddle.path_to_saddle(_REACTANT, _PRODUCT, 'gfn2', timeout=300)
+    assert found['ok'], found['status']
+    assert found['walk']['calls'] == 12
+    assert found['barrier'] is None
+    here = gfn.coordinates_of(found['xyz'])
+    one = math.dist(here[0:3], here[30:33])
+    two = math.dist(here[9:12], here[33:36])
+    assert 2.1 < one < 2.6 and abs(one - two) < 0.02, (one, two)
+    assert found['imaginary']['count'] == 1, found['imaginary']
+    assert found['imaginary']['modes'][0] < -300.0, found['imaginary']
 
 
 @_needs_orca
