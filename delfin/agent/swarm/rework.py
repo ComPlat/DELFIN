@@ -30,7 +30,7 @@ that recommends closing a PR, and tests must run with no network. The record
 is written next to the waves the harness already owns, so reading it needs no
 member worktree and no forge call.
 
-Why a new record shape instead of ``land.parse_verdict``: that shape is one
+Why a new record shape instead of ``structured_output.parse_verdict``: that shape is one
 model's refusal object (file/line claims checked against a diff). The rework
 record is per-finding severity + fix asked, a different contract; carrying
 both meanings in one file would put two readers on one schema.

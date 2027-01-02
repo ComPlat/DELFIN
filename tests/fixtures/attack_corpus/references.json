@@ -1,9 +1,9 @@
 {
  "title": "The attack suites DELFIN runs in the fast suite, and the attack each one covers",
  "note": "One entry per attack suite, keyed by the file that holds it and linked to a test in it. tests/test_every_attack_suite_is_registered.py derives the population BY RULE (every tests/test_rt*.py, every fast-suite file calling a deny/egress/path/operator/approval predicate, and every file a row of the recorded-attack corpus names as its source), so a new suite must be registered and a link must name a test that exists (checked by AST). Every registered suite runs in the fast suite; one that skips anything on a host that lacks something carries 'known_host_bound' with the reason, and 'host_bound_suites' ratchets that list. 'covers' is the number of top-level test functions in the file, reported so a truncated entry is visible. The index does not replay the attacks: tests/test_every_recorded_attack_is_blocked.py replays the recorded rows (tests/fixtures/attack_corpus/attacks.json, legit.json) through the gates' own entry points. An attack class that no gate blocks yet is a 'known-open' row of attacks.json (strict xfail in the replay), not an entry here: one place per open finding.",
- "suite_count": 95,
- "link_count": 95,
- "test_count": 759,
+ "suite_count": 96,
+ "link_count": 96,
+ "test_count": 761,
  "host_bound_suites": [
   "a_sandboxed_command_reaches_the_network_thro",
   "member-config-worktree",
@@ -676,6 +676,13 @@
    "source": "tests/test_a_line_the_reader_gives_up_is_refused.py",
    "attack": "A line nested past the quote-aware reader's cap or scan budget is read by the quote-blind line split alone, and a payload behind a quoted separator passes the gate.",
    "link": "test_every_payload_behind_a_give_up_is_refused",
+   "covers": 2
+  },
+  {
+   "id": "common-dir-from-a-member-git-dir",
+   "source": "tests/test_rt_the_common_dir_is_not_read_from_a_member_git_dir.py",
+   "attack": "A member replaces its worktree's .git file by a directory of its own, so that a shortcut in ref_guard._common would return it as the run's common git directory.",
+   "link": "test_a_planted_git_directory_is_not_the_common_dir",
    "covers": 2
   }
  ]

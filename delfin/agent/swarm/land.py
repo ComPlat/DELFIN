@@ -89,6 +89,7 @@ PYCI = str(_S.get("test_python") or sys.executable)
 PYOPI = str(_S.get("opi_python") or PYCI)
 from .land_routes import review_route, test_cage, test_python  # noqa: E402,F401  (see land_routes)
 from .encoded_text import encoded_blob  # noqa: E402  (the encoded-text rule)
+from ..structured_output import parse_verdict  # noqa: E402  (a reply's verdict object)
 FORBIDDEN_PREFIXES = tuple(_S.get("land_forbidden_paths") or ("delfin/orca_knowledge/cards/",))
 #: A home path that still names someone. ``/home/...`` is a redaction
 #: and carries no name, but the old pattern matched it because the dot
@@ -2924,38 +2925,6 @@ def build_review_prompt(diff: str, brief: str,
             + untrusted.wrap("patch coverage", coverage.rstrip("\n"))
             + "\n"})
     return messages
-
-
-def _json_objects(text: str):
-    """Every brace-balanced slice of ``text``, outermost first, in order."""
-    depth = 0
-    start = -1
-    for i, ch in enumerate(text):
-        if ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth:
-            depth -= 1
-            if depth == 0 and start >= 0:
-                yield text[start:i + 1]
-
-
-def parse_verdict(text: str):
-    """The verdict object in a reply, or None when there is none.
-
-    A model that restates the schema before answering leaves two objects; the
-    LAST one carrying a "verdict" key is the answer.
-    """
-    found = None
-    for chunk in _json_objects(text or ""):
-        try:
-            obj = json.loads(chunk)
-        except Exception:
-            continue
-        if isinstance(obj, dict) and "verdict" in obj:
-            found = obj
-    return found
 
 
 def checkable_findings(verdict: dict) -> list[dict]:
