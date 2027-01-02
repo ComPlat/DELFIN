@@ -59,13 +59,21 @@ def _real(p) -> str:
     return os.path.realpath(os.path.expanduser(str(p)))
 
 
-def configured() -> list[str]:
-    """``agent.swarm.hidden_roots`` of the person's own file: the string
-    entries that are absolute or start with ``~``. Anything else (a non-list,
-    a relative entry) adds nothing; the defaults stay."""
+#: Where the host keeps copies of the account homes, one folder per account
+#: name (``<base>/<name of the home>``): a backup replica of /home owned by
+#: the account is as readable to its cages as the home itself, secrets
+#: included. ``agent.swarm.home_copies`` can only add bases.
+DEFAULT_HOME_COPIES: tuple[str, ...] = ("/storage/home_replica",)
+
+
+def configured(key: str = "hidden_roots") -> list[str]:
+    """``agent.swarm.<key>`` (``hidden_roots`` or ``home_copies``) of the
+    person's own file: the string entries that are absolute or start with
+    ``~``. Anything else (a non-list, a relative entry) adds nothing; the
+    defaults stay."""
     try:
         from delfin.agent.swarm import gate_ratchet
-        raw = gate_ratchet.person_setting("hidden_roots")
+        raw = gate_ratchet.person_setting(key)
     except Exception:
         return []
     if not isinstance(raw, (list, tuple)):
@@ -95,12 +103,21 @@ def operator_roots() -> list[str]:
         return []
 
 
+def home_copies() -> list[str]:
+    """Each account home's copy under every base of :data:`DEFAULT_HOME_COPIES`
+    and ``agent.swarm.home_copies``: ``<base>/<name of the home>`` for each
+    of :func:`account_homes` (no fixed account name)."""
+    return [os.path.join(os.path.expanduser(b), os.path.basename(h.rstrip("/")))
+            for b in (*DEFAULT_HOME_COPIES, *configured("home_copies"))
+            for h in account_homes()]
+
+
 def hidden_roots(extra: Iterable[str] = ()) -> list[str]:
     """:data:`DEFAULT_HIDDEN_ROOTS`, :func:`operator_roots`,
-    :func:`configured` and ``extra``: existing paths, resolved, once each.
-    Never ``/``."""
+    :func:`home_copies`, :func:`configured` and ``extra``: existing paths,
+    resolved, once each. Never ``/``."""
     out: list[str] = []
-    for e in (*DEFAULT_HIDDEN_ROOTS, *operator_roots(), *configured(), *extra):
+    for e in (*DEFAULT_HIDDEN_ROOTS, *operator_roots(), *home_copies(), *configured(), *extra):
         try:
             r = _real(str(e).strip())
         except (OSError, ValueError):

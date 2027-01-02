@@ -312,7 +312,8 @@ def test_a_path_in_a_hidden_data_root_is_refused(setup, monkeypatch):
     from delfin.agent import cage_roots
     data = setup["tmp"] / "held-out"
     (data / "gate").mkdir(parents=True)
-    monkeypatch.setattr(cage_roots, "configured", lambda: [str(data)])
+    monkeypatch.setattr(cage_roots, "configured",
+                        lambda key="hidden_roots": [str(data)] if key == "hidden_roots" else [])
     m = _member(setup["tmp"], "project", _SEES)
     _configure(monkeypatch, m["repo"], {"SQC_TOOL": str(data / "gate")})
     with pytest.raises(branch_cage.CageUnavailable, match="hides"):

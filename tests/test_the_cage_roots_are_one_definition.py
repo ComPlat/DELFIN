@@ -160,3 +160,14 @@ def test_the_operator_directories_come_from_their_one_definition(home, monkeypat
     assert all(os.path.realpath(p) in got for p in ops) and len(ops) >= 3
     _settings(home, {"waves_root": str(waves), "hide_ops": False})
     assert cage_roots.operator_roots() == []
+
+
+def test_each_home_has_its_copy_hidden_without_a_fixed_name(home, tmp_path):
+    base = tmp_path / "replica"
+    (base / home.name).mkdir(parents=True)
+    _settings(home, {"home_copies": [str(base)]})
+    got = cage_roots.home_copies()
+    assert str(base / home.name) in got
+    assert all(p.startswith(cage_roots.DEFAULT_HOME_COPIES[0] + "/") or
+               p.startswith(str(base) + "/") for p in got)
+    assert os.path.realpath(base / home.name) in cage_roots.hidden_roots()

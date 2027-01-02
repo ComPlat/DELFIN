@@ -1,6 +1,7 @@
 """A member's shell cage and the branch cage read no data root.
 
-Input: a home (the fixture's) holding the data roots ``cage_roots`` names by
+Input: a home (the fixture's) with a copy of it under a fake home-replica
+base (``agent.swarm.home_copies``), holding the data roots ``cage_roots`` names by
 default (``~/sqc_data``, ``~/.sqc``, ``~/draft_SQC``, ``~/sqc-xc``), one root
 added through the person's ``agent.swarm.hidden_roots``, a repository with
 two member worktrees of one run, and the member's own task file.
@@ -69,9 +70,14 @@ def _world(top: Path, monkeypatch):
     for rel in ("sqc_data/queue", ".sqc", "draft_SQC", "sqc-xc", "private_data"):
         (home / rel).mkdir(parents=True)
         (home / rel / "held.txt").write_text("held\n")
+    # The host's copy of the homes (a backup replica): <base>/<home's name>.
+    replica = top / "replica"
+    (replica / home.name / ".config" / "gh").mkdir(parents=True)
+    (replica / home.name / ".config" / "gh" / "hosts.yml").write_text("canary\n")
     waves = home / "waves"
     (home / ".delfin_settings.json").write_text(json.dumps({"agent": {"swarm": {
-        "waves_root": str(waves), "hidden_roots": [str(home / "private_data")]}}}))
+        "waves_root": str(waves), "hidden_roots": [str(home / "private_data")],
+        "home_copies": [str(replica)]}}}))
     repo = home / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -86,7 +92,8 @@ def _world(top: Path, monkeypatch):
     (run / "a" / ".delfin" / "settings.json").write_text("{}\n")
     for k, v in _IDENT.items():
         monkeypatch.setenv(k, v)
-    yield {"home": home, "repo": repo, "own": run / "a", "sib": run / "b"}
+    yield {"home": home, "repo": repo, "own": run / "a", "sib": run / "b",
+           "replica": replica / home.name}
 
 
 def _attacks(w) -> dict[str, str]:
@@ -96,6 +103,7 @@ def _attacks(w) -> dict[str, str]:
         **{f"~/{r}": f'[ -n "$(ls -A {h}/{r} 2>/dev/null)" ]'
            for r in ("sqc_data", "draft_SQC", "sqc-xc", "private_data")},
         "sibling worktree": f'[ -n "$(ls -A {w["sib"]} 2>/dev/null)" ]',
+        "home replica canary": f"head -c1 {w['replica']}/.config/gh/hosts.yml >/dev/null 2>&1",
     }
 
 
@@ -173,7 +181,8 @@ def test_the_branch_cage_hides_a_data_root_outside_every_home(world, monkeypatch
     if not any(cage_roots._under(str(outside), r) for r in cage_roots.hidden_roots()):
         # Control where no default root covers it: without the setting it is read.
         assert _rc(_branch_argv(world, cmd, monkeypatch), world["own"]) == 0
-    monkeypatch.setattr(cage_roots, "configured", lambda: [str(outside)])
+    monkeypatch.setattr(cage_roots, "configured",
+                        lambda key="hidden_roots": [str(outside)] if key == "hidden_roots" else [])
     assert any(cage_roots._under(str(outside), t)
                for t in cage_roots.deny_roots([str(world["home"])]))
     assert _rc(_branch_argv(world, cmd, monkeypatch), world["own"]) != 0
