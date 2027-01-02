@@ -51,6 +51,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from delfin.common.paths import is_within
+
 #: The ONE whole-tree guard derivation, imported rather than copied: the
 #: precheck and the lander answer "which tests scan the tree as a whole" from
 #: the same function. Read as a module, not ``from ... import name``, so a
@@ -1008,12 +1010,12 @@ def _proof_cell_refusal(tree: Path, test: str) -> str:
         return ""
     try:
         root = Path(tree).resolve()
-        target = (root / test).resolve()
+        (root / test).resolve()
     except (OSError, RuntimeError, ValueError):
         return f"the test cell {test!r} cannot be resolved, so it proves nothing"
     if Path(test).is_absolute():
         return f"the test cell names an absolute path ({Path(test).name}), not a file of the branch"
-    if target != root and root not in target.parents:
+    if not is_within(root / test, root):
         return (f"the test cell {test!r} leaves the branch's tree, so it is not this "
                 "branch's test")
     return ""

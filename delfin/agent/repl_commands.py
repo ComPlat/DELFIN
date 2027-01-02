@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from delfin.common.paths import is_within
 __all__ = [
     "CommandResult", "ReplCommand", "BUILTINS", "dispatch",
     "looks_like_command", "palette_rows", "expand_at_references",
@@ -85,10 +86,9 @@ def complete_path(fragment: str, workspace: Path) -> list[str]:
     try:
         base = (workspace / fragment).parent if fragment else workspace
         stem = Path(fragment).name if fragment else ""
-        base = base.resolve()
-        root = workspace.resolve()
-        if base != root and root not in base.parents:
+        if not is_within(base, workspace):
             return []
+        base, root = base.resolve(), workspace.resolve()
         out = []
         for entry in sorted(base.iterdir()):
             if entry.name.startswith(".") and not stem.startswith("."):

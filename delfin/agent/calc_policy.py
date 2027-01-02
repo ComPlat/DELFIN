@@ -69,6 +69,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from delfin.common.paths import is_within_or_unknown
 # Moved to calc_policy_parity (size ratchet); re-imported, so the names stay here.
 from delfin.agent.calc_policy_parity import (  # noqa: F401 - re-exported
     _delfin_job_geometry, _smiles_of_geometry_text, delfin_parity_notes,
@@ -496,11 +497,10 @@ def trusted_program(name: str, *, path: Optional[str] = None,
         return None
     real = os.path.realpath(found)
     for d in tuple(untrusted) + _writable_temp_dirs():
-        try:
-            base = os.path.realpath(str(d))
-        except (OSError, ValueError):
-            continue
-        if real == base or real.startswith(base.rstrip(os.sep) + os.sep):
+        # Inside refuses: a program whose place cannot be told (a link
+        # loop, a component past PATH_MAX) may lie in a directory the
+        # agent writes, so it is not the installed program.
+        if is_within_or_unknown(found, str(d) or "."):
             return None
     return real
 

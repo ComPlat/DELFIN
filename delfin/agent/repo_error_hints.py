@@ -15,9 +15,9 @@ gets a pointer to call the skill; nothing is added otherwise.
 
 Cost (len/4, measured). The skill's entry in the ``skill`` tool's listing
 is the only always-sent text: 19 tokens per request in a code session. A
-matched section adds 85-235 tokens (the held-branch case: 205 with the
+matched section adds 85-270 tokens (the held-branch case: 205 with the
 header) to the one result that matched; the pointer adds about 60 tokens
-to one turn; the whole skill, loaded through the tool, is 1,851.
+to one turn; the whole skill, loaded through the tool, is 2,187.
 
 Rejected: loading the whole skill into every prompt (about 1,850 tokens
 per request, for a situation most sessions never meet); a separate pattern
@@ -62,6 +62,9 @@ TRIGGERS: tuple[tuple[str, str], ...] = (
      r"CONFLICT \([^)\n]+\): Merge conflict in"
      r"|Automatic merge failed; fix conflicts"
      r"|^<{7} \S"),
+    ("A held file stops git",
+     r"unable to (?:unlink old|write file) '[^'\n]+'[^\n]*"
+     r"Device or resource busy"),
     ("Not a git repository",
      r"fatal: not a git repository"),
     ("Shallow clone",
