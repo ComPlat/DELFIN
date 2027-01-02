@@ -347,9 +347,15 @@ def test_the_energy_realism_charge_reads_a_hydride_as_written(smiles, total):
 
 # ----------------------------------------------------------------- MANTA bond-valence context
 
-@pytest.mark.parametrize("smiles", [FE_DATIVE, FE_BRACKET])
-def test_the_lone_pair_seat_reads_the_oxidation_state_of_a_dative_hydride(smiles, monkeypatch):
-    # behind DELFIN_FFFREE_LONE_PAIR_SPACE + _MD (default off): the seat step reads Fe(II) in every spelling
+_CO_PROTON = "[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+_CO_BRACKET = "[CoH](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+
+
+@pytest.mark.parametrize("smiles, metal, ox", [(FE_DATIVE, "Fe", 2), (FE_BRACKET, "Fe", 2),
+                                               (_CO_PROTON, "Co", 1), (_CO_BRACKET, "Co", 1)])
+def test_the_lone_pair_seat_reads_the_oxidation_state_of_a_dative_hydride(smiles, metal, ox, monkeypatch):
+    # behind DELFIN_FFFREE_LONE_PAIR_SPACE + _MD (default off): the seat step reads Fe(II) and
+    # Co(I) in every spelling (the proton on Co loses its plus in the default parse on every RDKit)
     from delfin.manta import _lone_pair_space as LPS
     seen = []
 
@@ -360,12 +366,8 @@ def test_the_lone_pair_seat_reads_the_oxidation_state_of_a_dative_hydride(smiles
     monkeypatch.setenv(LPS.FLAG, "1")
     monkeypatch.setenv(LPS.LONE_PAIR_MD_FLAG, "1")
     monkeypatch.setattr(LPS, "seat_frame", _seat_frame)
-    LPS.seat_results([("1\n\nFe 0.0 0.0 0.0\n", "frame")], smiles)
-    assert seen == [2], seen
-
-
-_CO_PROTON = "[H+][Co-](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
-_CO_BRACKET = "[CoH](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]"
+    LPS.seat_results([("1\n\n%s 0.0 0.0 0.0\n" % metal, "frame")], smiles)
+    assert seen == [ox], seen
 
 
 @pytest.mark.parametrize("smiles, metal, ox", [(FE_DATIVE, "Fe", 2), (FE_BRACKET, "Fe", 2),
