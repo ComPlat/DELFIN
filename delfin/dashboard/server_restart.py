@@ -84,11 +84,17 @@ def blockers(record: Optional[dict]) -> list[str]:
         found.append("an agent turn runs" if len(turns) == 1
                      else f"{len(turns)} agent turns run")
     from delfin.agent import lifeline, subagents
-    shells = [pid for pid, kind in lifeline.children(launcher) if kind == "shell"]
+    listed_children = lifeline.children(launcher)
+    if listed_children is None:
+        found.append("background shells that could not be counted")
+    shells = [pid for pid, kind in listed_children or () if kind == "shell"]
     if shells:
         found.append(f"{len(shells)} background shell{'s' * (len(shells) != 1)} of the "
                      f"agent run{'s' * (len(shells) == 1)}")
-    helpers = [e for e in subagents.read_running().values()
+    running = list(subagents.read_running().values())
+    if any(not (e or {}).get("owner_pid") for e in running):
+        found.append("a subagent whose owner cannot be read")
+    helpers = [e for e in running
                if _below(int((e or {}).get("owner_pid") or 0), launcher)]
     if helpers:
         found.append(f"{len(helpers)} subagent{'s' * (len(helpers) != 1)} "

@@ -162,6 +162,23 @@ def test_a_turn_a_shell_and_a_subagent_each_hold_the_restart(deployed, monkeypat
     assert RS.blockers(record) == []
 
 
+def test_what_cannot_be_counted_holds_the_restart(deployed, monkeypatch, tmp_path):
+    """A shell ledger that exists but cannot be read, and a subagent whose
+    owner is not recorded, each count as the dashboard's own: the restart
+    waits instead of cutting what it could not count."""
+    from delfin.agent import subagents
+    record = _record()
+    monkeypatch.setattr(subagents, "read_running", lambda **k: {})
+    unreadable = tmp_path / "ledger-is-a-directory"
+    unreadable.mkdir()
+    monkeypatch.setattr(lifeline, "_ledger", lambda root: unreadable)
+    assert RS.blockers(record) == ["background shells that could not be counted"]
+    monkeypatch.setattr(lifeline, "_ledger", lambda root: tmp_path / "absent.jsonl")
+    assert RS.blockers(record) == [], "no ledger: no shell was ever started"
+    monkeypatch.setattr(subagents, "read_running", lambda **k: {"a": {"name": "x"}})
+    assert RS.blockers(record) == ["a subagent whose owner cannot be read"]
+
+
 def test_the_command_line_keeps_the_options_and_drops_the_token():
     argv = ["-c", "code", "--strict-port", "--port", "8866", "--token=s3cret", "--token", "s3cret",
             "--keep", "--open-browser", "--resume", "latest"]

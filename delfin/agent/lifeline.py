@@ -130,14 +130,18 @@ def record_child(pid: int, kind: str = "") -> None:
         pass
 
 
-def children(pid: int) -> list[tuple[int, str]]:
+def children(pid: int) -> Optional[list[tuple[int, str]]]:
     """``(pid, kind)`` of every process on the ledger of the root ``pid``
-    that still runs; ends nothing."""
+    that still runs; ends nothing. ``[]`` when there is no ledger (nothing
+    was ever recorded), None when one exists but cannot be read: the caller
+    cannot tell that apart from a running child."""
     out: list[tuple[int, str]] = []
     try:
         lines = _ledger((pid, _start_ticks(pid))).read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return out
+    except OSError:
+        return None
     for line in lines:
         try:
             entry = json.loads(line)
