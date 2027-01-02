@@ -23,7 +23,7 @@ solvent, ΔG(1 mol/L) = ΔG(1 atm) + Δn·RT ln(RT/p) + n_S·RT ln[S], with Δn
 the change in the number of species and n_S the net solvent molecules
 released (auto: Δn = m - Σ count_i, n_S = m; see PURE_SOLVENT_MOLARITY);
 both values are reported.
-  log K = -ΔG / (2.303 · R · T)
+  log K = -ΔG / (ln(10) · R · T)
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from delfin.common.control_validator import brokensym_ladder_multiplicity
 from delfin.common.logging import get_logger
 from delfin.common.orca_blocks import OrcaInputBuilder, collect_output_blocks, resolve_maxiter
 from delfin.common.paths import GLOBAL_CWD_LOCK, pushd
+from delfin.common.units import LN10
 
 if TYPE_CHECKING:  # forward-ref annotations only; no runtime import cost / cycle
     from delfin.parallel_classic_manually import WorkflowJob
@@ -1351,12 +1352,13 @@ def build_orca_input(
     geom_lines, qmmm_range, _ = split_qmmm_sections(coord_lines, coord_file)
     atom_count = len(geom_lines)
 
-    # Resolve level of theory
-    main_basisset = str(config.get("main_basisset", "")).strip() or None
-    metal_basisset = str(config.get("metal_basisset", "")).strip() or None
-    main, metal, rel_token, aux_jk = resolve_level_of_theory(
-        found_metals, config, main_basisset, metal_basisset,
-    )
+    # Resolve level of theory by the policy every other writer uses. Handing
+    # main_basisset/metal_basisset in explicitly wrote them next to ZORA/X2C/DKH
+    # for a 4d/5d/4f complex (e.g. "ZORA def2-SVP" with def2-TZVP on Ru): def2
+    # bases with their ECP under a Hamiltonian, which ORCA 6.1.1 stops on.
+    # Without a heavy metal, and under relativity=none, the policy returns
+    # the same two bases.
+    main, metal, rel_token, aux_jk = resolve_level_of_theory(found_metals, config)
     implicit = _implicit_token(config, solvent)
 
     # Build ! line
@@ -1515,7 +1517,7 @@ def compute_stability_constant(
     # As computed: every species an ideal gas at 1 atm (ORCA's G).
     delta_g_1atm = delta_g
     delta_g_kcal_1atm = delta_g_1atm * HARTREE_TO_KCAL
-    log_k_1atm = -delta_g_kcal_1atm / (2.303 * R_KCAL * temperature)
+    log_k_1atm = -delta_g_kcal_1atm / (LN10 * R_KCAL * temperature)
 
     # Solution standard state: products (complex + m solvent) minus
     # reactants (reference + ligands): dn = m - sum count_i; the m released
@@ -1527,7 +1529,7 @@ def compute_stability_constant(
     delta_g_kcal = delta_g_kcal_1atm + correction_kcal
     delta_g = delta_g_kcal / HARTREE_TO_KCAL
     delta_g_kj = delta_g * HARTREE_TO_KJ
-    log_k = -delta_g_kcal / (2.303 * R_KCAL * temperature)
+    log_k = -delta_g_kcal / (LN10 * R_KCAL * temperature)
 
     species = [g_complex, g_solv_complex] + solvent_species + [
         g_ligands[lig.smiles] for lig in analysis.unique_ligands
@@ -2789,7 +2791,7 @@ def _compute_reaction_delta_g(
     for item in analysis.reactants:
         delta_g -= item.coefficient * species_map[item.species_key].g_total
     delta_g_kcal_1atm = delta_g * HARTREE_TO_KCAL
-    log_k_1atm = -delta_g_kcal_1atm / (2.303 * R_KCAL * temperature)
+    log_k_1atm = -delta_g_kcal_1atm / (LN10 * R_KCAL * temperature)
 
     # Standard state: every species counted with its coefficient; a species
     # that is the solvent itself stands at its pure-liquid concentration.
@@ -2827,7 +2829,7 @@ def _compute_reaction_delta_g(
         delta_g_hartree=delta_g_h,
         delta_g_kcal=delta_g_kcal,
         delta_g_kj=delta_g_h * HARTREE_TO_KJ,
-        log_k=-delta_g_kcal / (2.303 * R_KCAL * temperature),
+        log_k=-delta_g_kcal / (LN10 * R_KCAL * temperature),
         standard_state_correction_kcal=correction,
         delta_g_hartree_1atm=delta_g,
         delta_g_kcal_1atm=delta_g_kcal_1atm,

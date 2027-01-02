@@ -55,9 +55,10 @@ from typing import Any, Iterable
 
 from .approval import refuse_append, refuse_launch  # circular-safe: approval imports wave lazily
 from ..child_reap import reap as _reap_children, remember as _keep_child
-from . import gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
+from . import gate_ratchet, gitrefs, host_headroom, landline, member_refs, member_tmp, ref_guard   # host_room: lazy
 from .collect import collected_refs  # noqa: F401  (the pair rule)
 from .person_holds import proof_held_in, waiting_on_a_stop  # noqa: F401
+from .launch import OPERATOR_DIRS, cage_hide_env, hidden_cage_paths, refuse_operator_run
 from .wtlock import unlock_member_worktree
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -161,6 +162,7 @@ _DEFAULTS = {
     # install the installed DELFIN IS a working tree. "" runs the installed
     # one. ``refresh_harness`` puts it on origin/main at each start.
     "harness": "",
+    "hide_ops": True, "operator_dirs": OPERATOR_DIRS,   # hidden from members: launch.operator_paths
 }
 
 
@@ -180,15 +182,15 @@ class WaitTimeout(WaveError):
 # -- settings and places ----------------------------------------------------------
 
 def settings() -> dict:
-    """``agent.swarm`` from the user's settings over the defaults."""
+    """``agent.swarm`` over the defaults; a ``GATE_NAMES`` key from the person's file only."""
     try:
         from delfin.user_settings import load_settings
         own = ((load_settings() or {}).get("agent") or {}).get("swarm") or {}
     except Exception:
         own = {}
-    merged = dict(_DEFAULTS)
-    merged.update({k: v for k, v in own.items() if k in _DEFAULTS})
-    return merged
+    gated = {k: v for k, v in gate_ratchet.person_swarm().items() if k in gate_ratchet.GATE_NAMES}
+    own = {**{k: v for k, v in own.items() if k not in gate_ratchet.GATE_NAMES}, **gated}
+    return {**_DEFAULTS, **{k: v for k, v in own.items() if k in _DEFAULTS}}
 
 
 def root() -> Path:
@@ -487,23 +489,17 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     """"" when member ``run/tid``'s branch points at a commit its OWN HEAD
     held; otherwise the sentence that says it does not.
 
-    The member cage (``api_client._member_git_binds``) makes the directory of
-    a member's branch ref writable, because git writes a ref through a lock
-    file beside it -- and that directory, ``refs/heads/wave/<run>/``, holds
-    every member of the run. The cage holds each sibling ref that exists when
-    a command starts read-only over itself (RT-36), but a ref created later
-    (or by the member itself) has no such bind, so a move is also
-    DETECTED: a member's ``logs/HEAD`` lives in its own worktree
-    directory, which no other member can write, and git appends to it every
-    time the branch HEAD is on moves -- by a commit, an amend, a reset, or an
-    update-ref of that branch. So while HEAD is on the member's branch, the
-    branch's tip IS the last commit in that log; a tip that is not was put
+    The cage (``api_client._member_git_binds``) holds sibling refs read-only
+    (RT-36) where they share its ref directory; one created later has no such
+    bind, so a move is also DETECTED: a member's ``logs/HEAD`` lives in its own
+    worktree directory, which no other member can write, and git appends to it
+    whenever the branch HEAD is on moves. While HEAD is on the member's
+    branch, the tip IS the last commit in that log; a tip that is not was put
     there by someone else (a rollback to the member's own base included). A
-    HEAD that left the branch proves nothing and is answered as such. Unreadable or missing evidence answers with a sentence too:
-    this check fails closed.
-
-    A worktree that is gone (cleaned up after landing) has nothing to compare
-    and answers "".
+    HEAD that left the branch proves nothing and says so; a recorded name that
+    is gone while HEAD is on another branch is a wrong record, said as such.
+    Unreadable evidence answers with a sentence too: this fails closed. A
+    worktree that is gone (cleaned up after landing) answers "".
     """
     try:
         a = load_state(run)["agents"].get(tid) or {}
@@ -516,11 +512,12 @@ def branch_moved_by_another(run: str, tid: str) -> str:
         git_dir = Path(_git(Path(wt), "rev-parse", "--absolute-git-dir", cwd=Path(wt)))
     except (subprocess.CalledProcessError, OSError):
         return f"{run}/{tid}: its worktree's git directory cannot be read"
-    try:
-        tip = _git(Path(wt), "rev-parse", "--verify", "--quiet",
-                   f"refs/heads/{branch}^{{commit}}", cwd=Path(wt))
-    except (subprocess.CalledProcessError, OSError):
-        tip = ""
+    tip, on = (_git_or_empty(wt, "rev-parse", "--verify", "--quiet",
+                             f"refs/heads/{branch}^{{commit}}"),
+               _git_or_empty(wt, "symbolic-ref", "--quiet", "HEAD"))
+    if not tip and on.startswith("refs/heads/") and on != f"refs/heads/{branch}":
+        return (f"{run}/{tid}: its recorded branch name {branch} differs from "
+                f"HEAD's branch {on[len('refs/heads/'):]}")
     if not tip:
         return f"{run}/{tid}: its branch {branch} is gone (another member deleted it)"
     try:
@@ -528,10 +525,6 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     except OSError:
         return (f"{run}/{tid}: its own HEAD log is missing, so its branch "
                 f"{branch} cannot be shown to be its own work")
-    try:
-        on = _git(Path(wt), "symbolic-ref", "--quiet", "HEAD", cwd=Path(wt))
-    except (subprocess.CalledProcessError, OSError):
-        on = ""
     if on != f"refs/heads/{branch}":
         return (f"{run}/{tid}: its HEAD is not on its branch {branch}, so the "
                 "branch cannot be shown to be its own work")
@@ -541,6 +534,13 @@ def branch_moved_by_another(run: str, tid: str) -> str:
     return (f"{run}/{tid}: its branch {branch} points at {tip[:9]}, not at the "
             f"commit its own HEAD last held ({last[:9] or 'none'}): another "
             "member moved it")
+
+
+def _git_or_empty(wt, *args: str) -> str:
+    try:
+        return _git(Path(wt), *args, cwd=Path(wt))
+    except (subprocess.CalledProcessError, OSError):
+        return ""
 
 
 def _hold_moved(run: str, tid: str, why: str) -> None:
@@ -899,6 +899,8 @@ def _launch_resume(run: str, tid: str, *, note: str = "", fresh: bool = False,
             return {"run": run, "id": tid, "resumed": False, "why": "started meanwhile"}
         landline.park_final(run, tid)   # only with the launch: a refused/queued resume stays final
         info = _launch(run, task, repo, session=sid)
+        if cur.get("branch"):     # a resume never renames: the record, repaired only
+            info["branch"] = member_refs.repaired(str(cur["branch"]), repo)
         info["resumes"] = int(cur.get("resumes", 0)) + 1
         st["agents"][tid] = info
         _save_state(run, st)
@@ -1080,10 +1082,8 @@ def _member_file(wt, rel: str) -> bool:
     return member_files.is_regular(wt, rel)
 
 
-def _hidden(task: dict) -> list[str]:
-    hide = [str(Path(p).expanduser()) for p in task.get("hide") or [] if p]
-    hide.append(str(Path.home() / ".delfin"))
-    return list(dict.fromkeys(hide))
+def _hidden(task: dict, run: str = "", cfg: dict | None = None) -> list[str]:
+    return hidden_cage_paths(task, cfg or settings(), run=run, record=record)
 
 
 def _copy_in(src_wt: Path, dest_wt: Path, dest_rel: str, depth: int = 2,
@@ -1322,8 +1322,7 @@ def _launch(run: str, task: dict, repo: Path, session: str = "") -> dict:
     log = d / f"{tid}.log"
     env = dict(os.environ, DELFIN_SWARM_RUN=run, DELFIN_NO_BROWSER="1", DELFIN_MEMBER_REF=f"refs/heads/{branch}",
                DELFIN_AGENT_LABEL=f"{run}/{tid}", PATH=member_tools.member_path(os.environ.get("PATH")),
-               DELFIN_CAGE_HIDE=os.pathsep.join(
-                   list(dict.fromkeys(_hidden(task) + denied_local_paths(repo, cfg)))))
+               DELFIN_CAGE_HIDE=cage_hide_env(task, run, cfg, repo))
     if cfg.get("harness"):
         env["PYTHONPATH"] = str(Path(str(cfg["harness"])).expanduser())
     host_headroom.member_env(cfg, run, tid, env)      # TMPDIR, frozen-interval file
@@ -1558,6 +1557,7 @@ def start(run: str, tasks: list[dict], repo: str | Path, *, parallel: int | None
             "with them removed from its history), or stop tracking them first. Patterns: "
             "agent.swarm.deny_patterns and the repository's .swarm-hide.")
     caps = {str(k): int(v) for k, v in (cfg["provider_caps"] or {}).items()}
+    refuse_operator_run(run, cfg)            # before the run dir: nothing lands in ops/
     d = run_dir(run)
     d.mkdir(parents=True, exist_ok=True)
     record_harness = refresh_harness(cfg) if cfg.get("harness") and not _state_path(run).exists() else None  # a new run (a staged one has tasks.json, no state): harness on main

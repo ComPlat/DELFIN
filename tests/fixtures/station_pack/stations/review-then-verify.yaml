@@ -1,0 +1,20 @@
+# A station file in format v1 (delfin/agent/pack/stations/README.md): a code
+# change is reviewed, its tests are run and read back by the harness, and a
+# verifier checks the result. Validated by
+# `delfin-agent plugins validate tests/fixtures/station_pack`.
+id: review-then-verify
+version: 1
+description: a code change is reviewed, its tests are run and read, and the result is verified
+stations:
+  - name: review
+    preset: code-reviewer
+    checks: [findings-named]
+    result: text
+  - name: run
+    harness: run
+  - name: read
+    harness: read
+    checks: [exit-status]
+  - name: verify
+    preset: verifier
+    checks: [claims-reproduced]

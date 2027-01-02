@@ -83,12 +83,22 @@ def _find_rings(sym, adj, max_size=7):
 
 
 def _reference_orders(sym, bonds, atoms_3d):
-    """Kekule orders of the metal-stripped heavy graph via RDKit."""
+    """Kekule orders of the metal-stripped heavy graph via RDKit.
+
+    Hydrogens stay in the graph (same proven route as
+    ``_smiles_from_3d``, which strips only metals).  RDKit's charge
+    perception reads an unsanitized O with no implicit H as O(2-):
+    on a bare carboxyl heavy graph every swept charge then fails
+    ("Final molecular charge (x) does not match input (-4)") and the
+    reference is lost -- acetic acid reported SKIP.  With the H atoms
+    present the perceived charge matches the sweep and the carboxyl
+    assigns (measured: charge -1 -> C-C, C-O, C-O on acetic acid).
+    """
     try:
         from rdkit import Chem
     except ImportError:
         return None
-    keep = [i for i, s in enumerate(sym) if s not in _METALS and s != "H"]
+    keep = [i for i, s in enumerate(sym) if s not in _METALS]
     remap = {o: n for n, o in enumerate(keep)}
     # Use the same proven path as _smiles_from_3d: 3D coordinates on the
     # metal-stripped heavy graph + rdDetermineBonds with a charge sweep.
@@ -132,7 +142,13 @@ def _reference_orders(sym, bonds, atoms_3d):
             continue
         a = bond.GetBeginAtomIdx()
         b = bond.GetEndAtomIdx()
-        orders[frozenset((remap[keep[a]], remap[keep[b]]))] = o
+        # Keyed by ORIGINAL atom indices (keep maps RDKit -> original) so
+        # ref_dbl compares against drawn pairs and ring atoms in the same
+        # space audit_calc uses.  H strokes are not drawn: skip pairs with
+        # a hydrogen endpoint, the reference stays a heavy-atom answer.
+        if sym[keep[a]] == "H" or sym[keep[b]] == "H":
+            continue
+        orders[frozenset((keep[a], keep[b]))] = o
     # The stripped graph loses the metal, so atoms that were coordinated
     # carry a free valence and DetermineBondOrders may spend it as a
     # DOUBLE to the former ligand partner (e.g. Ni=N imine).  The real
@@ -314,14 +330,14 @@ def audit_calc(calc_dir):
     return findings
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--calc-root", action="append", default=[],
                     help="directory whose subdirs are calcs (repeatable)")
     ap.add_argument("--json", dest="json_out",
                     help="write findings as JSON to this path")
     ap.add_argument("--only", help="substring filter on calc names")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     # 87_* calcs are excluded everywhere per user rule (2026-11-21).
     if args.only and "87_" in args.only:
         args.only = None

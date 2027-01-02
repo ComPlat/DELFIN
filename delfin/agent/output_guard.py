@@ -42,6 +42,9 @@ from delfin.agent.secret_shapes import (  # noqa: F401  (re-exported)
     _SHORT_PASSWORD, _AT_A_BOUNDARY, _REST_OF_A_TOKEN, _URL_USER_TOKEN,
     _SCHEMELESS_PASSWORD,
 )
+from delfin.agent.secret_fold import (  # noqa: F401  (re-exported)
+    _FOLDED_SHAPES, _FoldedShape, folded_shape_hit,
+)
 
 
 @dataclass
@@ -192,6 +195,8 @@ _SECRET_CHECKS: list[tuple[re.Pattern, str, int, bool]] = [
     (_SCHEMELESS_PASSWORD, "url-password", 1, False),
     (_GITLAB_TOKEN, "gitlab-token", 0, False),
     (_JWT, "jwt", 0, False),
+    # The same shapes on the folded view, last: see ``_FOLD_UNIT``.
+    *((shape, shape.kind, 0, False) for shape in _FOLDED_SHAPES),
 ]
 
 

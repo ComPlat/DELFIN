@@ -183,12 +183,14 @@ def saddle_reason(label: str, hess_path: Path, config: Mapping[str, Any]) -> Opt
             f"({listing}) in {hess_path.name}")
 
 
-def collect_imaginary_modes(log_file: str) -> List[Tuple[int, float]]:
+def collect_imaginary_modes(log_file: str) -> Optional[List[Tuple[int, float]]]:
     """(mode index, frequency) of the imaginary modes an ORCA output prints, most negative first.
 
     Routes through :func:`delfin.orca_read.read` (Quantity.IMAGINARY_MODES);
     the original body below is the text fallback / registered text reader,
     so ``orca.reader=text`` and failed/missing runs behave exactly as before.
+    ``None`` when the last frequency block was cut off: the count is
+    unknown, and a caller must not read it as 0 (a minimum).
     """
     from delfin import orca_read
 
@@ -203,20 +205,35 @@ def collect_imaginary_modes(log_file: str) -> List[Tuple[int, float]]:
     return _collect_imaginary_modes_text(str(log_file))
 
 
-def _collect_imaginary_modes_text(log_file: str) -> List[Tuple[int, float]]:
-    """The established text parser; registered as orca_read's text reader."""
-    modes: List[Tuple[int, float]] = []
+def _collect_imaginary_modes_text(log_file: str) -> Optional[List[Tuple[int, float]]]:
+    """The established text parser; registered as orca_read's text reader.
+
+    Only the LAST ``VIBRATIONAL FREQUENCIES`` block counts
+    (:func:`delfin.agent.energy_profile.last_frequency_block`): a restarted
+    or repeated frequency run prints one block per pass, and a whole-file
+    scan counted a TS's one imaginary mode once per pass. An output with
+    no frequency header keeps the whole-text scan. A last block that was
+    cut off gives ``None`` (unknown), not the modes its tail happens to hold.
+    """
+    from delfin.agent.energy_profile import frequency_block_cut_off, last_frequency_block
+
     try:
         with open(log_file, "r", errors="ignore") as fh:
-            for line in fh:
-                if "***imaginary mode***" not in line:
-                    continue
-                m = re.search(r"^\s*(\d+):\s*([-+]?\d+(?:\.\d+)?)\s+cm\*\*-1", line)
-                if m:
-                    modes.append((int(m.group(1)), float(m.group(2))))
+            text = fh.read()
     except FileNotFoundError:
         logger.error("Log file '%s' not found when collecting imaginary modes.", log_file)
         return []
+    if frequency_block_cut_off(text):
+        logger.warning("Frequency block of '%s' is cut off: imaginary modes unknown.", log_file)
+        return None
+    region = last_frequency_block(text) or text
+    modes: List[Tuple[int, float]] = []
+    for line in region.splitlines():
+        if "***imaginary mode***" not in line:
+            continue
+        m = re.search(r"^\s*(\d+):\s*([-+]?\d+(?:\.\d+)?)\s+cm\*\*-1", line)
+        if m:
+            modes.append((int(m.group(1)), float(m.group(2))))
     return sorted(modes, key=lambda item: item[1])
 
 
@@ -231,7 +248,10 @@ def imaginary_mode_mark(out_file, config: Mapping[str, Any]) -> str:
     """
     if not Path(out_file).is_file():
         return ""
-    freqs = [freq for _, freq in collect_imaginary_modes(str(out_file))]
+    modes = collect_imaginary_modes(str(out_file))
+    if modes is None:
+        return " (frequency block cut off: imaginary modes unknown)"
+    freqs = [freq for _, freq in modes]
     if not freqs:
         return ""
     threshold = _threshold(config)

@@ -455,7 +455,9 @@ def test_control_the_sources_are_whatever_the_registry_holds():
     # it is named), so the non-operator half is the three CReM kinds, the
     # string level's one kind, the model family's one kind, and the two
     # file-family markers (a rule set and a fragment library) -- not one
-    # entry per file on disk, which source_names() cannot know.
+    # entry per file on disk, which source_names() cannot know. The third
+    # file family is a mined one: mmp:<path> reads a set of molecules and
+    # offers the transformations that set already made.
     names = _space_module().source_names()
     assert sorted(n for n in names if n.startswith("operator:")) == [
         "operator:" + name for name in sorted(OPERATORS)]
@@ -467,7 +469,7 @@ def test_control_the_sources_are_whatever_the_registry_holds():
         "crem:mutate", "crem:grow", "crem:link", "selfies:mutate",
         "brics:build", "crossover:graph", "model:command", "ruleset:<path>",
         "stereo:enumerate", "stereo:flip",
-        "fragment:<path>"])
+        "fragment:<path>", "mmp:<path>"])
 
 
 def test_a_seed_a_source_re_proposes_is_not_its_unique_contribution(tmp_path):
