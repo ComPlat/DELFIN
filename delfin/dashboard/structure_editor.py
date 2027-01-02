@@ -3537,12 +3537,14 @@ def build(ctx, *, state, coords_widget, viewer_height, schedule_ui_update,
                               margin='0 0 0 auto',
                               overflow='visible'),
     )
-    # Appended to the row rather than written into the list that builds it.
-    # The control then has one place of its own that stays put while the
-    # contents of that list are rearranged around it, which is what a row
-    # holding forty controls gets rearranged for.
-    submit_manip_toolbar.children = (
-        tuple(submit_manip_toolbar.children) + (submit_bug_group,))
+    # Placed by the code rather than written into the list that builds it, so
+    # it keeps its place while the list is rearranged: at the right-hand end
+    # of the first line, just before the first break.  Appended after the
+    # last control it sat past the always-drawn row break, where the controls
+    # around it are mostly hidden, and took a line of its own.
+    _row = list(submit_manip_toolbar.children)
+    _row.insert(_row.index(submit_fs_row_break), submit_bug_group)
+    submit_manip_toolbar.children = tuple(_row)
 
     def _under_home(path):
         """A path as the user thinks of it, with his home written as ``~``."""

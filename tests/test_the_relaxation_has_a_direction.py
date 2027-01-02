@@ -194,4 +194,16 @@ def test_the_bug_button_stays_at_the_right_hand_end():
     line lies on the picture now, so the push has to be its own."""
     part, _said = _watching()
     assert part.submit_bug_group.layout.margin == '0 0 0 auto'
-    assert list(part.submit_manip_toolbar.children)[-1] is part.submit_bug_group
+
+
+def test_the_bug_button_ends_the_first_line_not_a_line_of_its_own():
+    """Appended after the last control it sat past the always-drawn row
+    break, where the controls around it are mostly hidden, and took a whole
+    line for one button.  It goes before the first break instead."""
+    part, _said = _watching()
+    row = list(part.submit_manip_toolbar.children)
+    at = row.index(part.submit_bug_group)
+    breaks = [i for i, child in enumerate(row)
+              if 'submit-row-break' in child._dom_classes
+              or 'submit-fs-row-break' in child._dom_classes]
+    assert breaks and at < min(breaks), (at, breaks)
