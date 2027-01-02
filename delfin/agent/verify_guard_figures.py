@@ -6,6 +6,7 @@ name here; this module is one claim kind's half of the guard.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .verify_guard_evidence import _keyed_values
@@ -92,6 +93,12 @@ def conflicting_figure_feedback(flags: list[FigureConflict]) -> str:
     )
 
 
+# A number as written in prose: digits with an optional dot-decimal and
+# an optional exponent. Signs are irrelevant here — the match below is
+# sign-insensitive, as the old form.lstrip("-") substring test was.
+_BODY_NUMBER = re.compile(r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
 def conflict_is_addressed(flag: FigureConflict, text: str) -> bool:
     """Did the correction pick a number, or just talk about the question?
 
@@ -100,14 +107,26 @@ def conflict_is_addressed(flag: FigureConflict, text: str) -> bool:
     is the point, because the field answer met every word-shaped standard
     while shipping the wrong column: it called a spread of -2.33% to
     +47.04% a "Formel-Konvention" and delivered its own figures anyway.
+
+    Appearing means STATED, not contained: the old substring test was
+    satisfied by a different number that merely carries the same digits,
+    measured on the replay where a conflict between 2.5 and 2.52 eV was
+    reported as resolved by "Der Wert ist 12.5 eV." — and the caveat the
+    gate exists to append was skipped. So the text is read for whole
+    number tokens, and a token counts when it equals a reported form of
+    one value; 12.5 and 32.52 contain 2.5's digits without stating it,
+    and 2.500 states 2.5.
     """
     body = " ".join(str(text or "").split())
     if not body:
         return False
+    wanted: set[float] = set()
     for value in flag.values:
         for form in (f"{value:.6g}", f"{value:.4f}", f"{value:.2f}"):
-            if form.lstrip("-") in body:
-                return True
+            wanted.add(abs(float(form)))
+    for m in _BODY_NUMBER.finditer(body):
+        if abs(float(m.group(0))) in wanted:
+            return True
     return False
 
 

@@ -8,12 +8,28 @@ session sat locked for two hours on asks nobody could answer, and
 pip installs, ssh to another login node and `git commit -am` — FR1's
 measurement).
 
-Unattended mode replaces waiting with a **layered decision** made by
-`delfin/agent/unattended_policy.decide()`. The policy can only add
-safety, never widen it: it is called where a dialog would open, and it
-chooses between run, refuse, escalate and pause.
+## Status: the policy module is NOT wired into the gate
 
-## The layers, in the order they are checked
+`delfin/agent/unattended_policy.py` is a pure policy library. **No product
+module imports it** — the text below describes the intended contract, not
+the live path (finding F6, x2-18).
+
+What actually runs for an unattended session today:
+
+- **Pause on the third refusal.** `api_client._turn_lockout` returns the
+  "session is PAUSED — queue one session_message to 'operator' … end your
+  turn" refusal when `confirm_callback is None` and three actions were
+  refused in the turn.
+- **No classifier.** `api_client._no_watcher_floor` →
+  `watcher_floor.no_watcher_floor` refuses an outward action under
+  `bypassPermissions` when nobody can be asked.
+- **The hard floor** is the existing deny list / sandbox / write-scope
+  rules, unchanged.
+
+Wiring `unattended_policy.decide()` into the gate where a confirmation
+dialog would open is open work.
+
+## The intended layers, in the order they are checked
 
 1. **Hard floor (unchanged, checked first).** The deny list, sandbox,
    write scope, protected files, no push, no other worktree, no
@@ -52,4 +68,4 @@ anything unclear. Doubt is refusal with the reason.
 An attended session never reaches this policy:
 `unattended_policy.decide()` raises `ValueError` when a person can be
 asked. The attended confirm path, and the attended three-refusal lock
-text ("until the user has answered"), are unchanged.
+text ("until the user has answered"), are unchanged (`api_client._turn_lockout`).

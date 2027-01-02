@@ -238,13 +238,26 @@ def _exists_in_a_sibling(root: Path, path: str) -> bool:
 def _is_observed(path: str, observed: frozenset[str]) -> bool:
     """True when a cited path matches any observed file (suffix-tolerant:
     observed entries may be absolute while the answer cites repo-relative,
-    or vice versa)."""
+    or vice versa).
+
+    The tolerance runs both ways for PATHS — "src/x.py" under one root and
+    "/repo/src/x.py" are one file spelled twice — but never from a BARE
+    NAME: observing "config.json" somewhere says nothing about a cited
+    "erfundener/pfad/config.json", yet the symmetric endswith test let any
+    directory prefix ride on it, and the invented path never reached the
+    existence check below (replayed 2026-12-26). A bare citation may
+    still be grounded by an observed path ending in it — a bare name is
+    a name, not a place, and the bare-name rule in the scanner treats it
+    that way too.
+    """
     if not observed:
         return False
     norm = path.lstrip("./")
     for o in observed:
         on = str(o).replace("\\", "/").lstrip("./")
-        if on == norm or on.endswith("/" + norm) or norm.endswith("/" + on):
+        if on == norm or on.endswith("/" + norm):
+            return True
+        if "/" in on and norm.endswith("/" + on):
             return True
     return False
 
