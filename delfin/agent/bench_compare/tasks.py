@@ -408,6 +408,111 @@ def freeze(rows: list[dict], store: Path, pack_dir: Optional[Path] = None,
     return out
 
 
+#: The three parts of a task set and the share of tasks each gets.
+#: ``compare`` is for the parity measurement alone; ``selection`` is where a
+#: harness-improvement loop may choose among candidates; ``vault`` confirms a
+#: winner and is read by no agent (see :func:`split`).
+SPLIT_SHARES = (("compare", 0.5), ("selection", 0.3), ("vault", 0.2))
+
+
+_CHAINS: dict = {}
+
+
+def landing_merge(repo, fix: str, ref: str = "origin/main") -> str:
+    """The first-parent commit of *ref* that brought *fix* in: tasks that
+    landed in the same merge (one batch) are neighbours. Found by bisection
+    on *ref*'s first-parent chain (holding *fix* is monotone along it)."""
+    from delfin.agent import safe_git
+    key = (str(repo), ref)
+    if key not in _CHAINS:
+        _CHAINS[key] = _git(repo, "rev-list", "--first-parent", "--reverse", ref).split()
+    chain = _CHAINS[key]
+
+    def holds(sha: str) -> bool:
+        return safe_git.run(["merge-base", "--is-ancestor", fix, sha], str(repo)).returncode == 0
+
+    lo, hi = 0, len(chain) - 1
+    if not chain or not holds(chain[hi]):
+        return fix
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if holds(chain[mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    return chain[lo]
+
+
+def split_groups(rows: list[dict], landing: dict) -> list[list[dict]]:
+    """Tasks joined into groups that must stay in one part: the same landing
+    merge (one batch onto main) or the same fix commit. A shared source file
+    does not join two groups: transitively, the few hub modules most fixes
+    touch put nearly every task into one group (measured on the first set:
+    5 groups for 50 tasks). :func:`file_overlap` reports it instead."""
+    parent = list(range(len(rows)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    seen: dict = {}
+    for i, r in enumerate(rows):
+        keys = [("land", landing.get(r["id"], r.get("fix", ""))), ("fix", r.get("fix", ""))]
+        for k in keys:
+            if k in seen:
+                parent[find(i)] = find(seen[k])
+            else:
+                seen[k] = i
+    groups: dict = {}
+    for i, r in enumerate(rows):
+        groups.setdefault(find(i), []).append(r)
+    return list(groups.values())
+
+
+def split(rows: list[dict], landing: dict, *, salt: str, exposed=()) -> dict[str, list[dict]]:
+    """The task set cut into :data:`SPLIT_SHARES`, group by group
+    (:func:`split_groups`), so no landing merge, fix commit or source file
+    has tasks in two parts. Groups are placed in the order of
+    ``sha256(salt + smallest id)``, each into the part furthest below its
+    share. A group holding an *exposed* task (one an arm has already been
+    run on) goes to ``compare``: its outcome has been seen."""
+    import hashlib
+    exposed = set(exposed)
+    total = len(rows)
+    parts: dict = {name: [] for name, _ in SPLIT_SHARES}
+    share = dict(SPLIT_SHARES)
+    groups = split_groups(rows, landing)
+    groups.sort(key=lambda g: hashlib.sha256((salt + min(r["id"] for r in g)).encode())
+                .hexdigest())
+    for g in groups:
+        if exposed & {r["id"] for r in g}:
+            name = "compare"
+        else:
+            name = min(parts, key=lambda n: (len(parts[n]) - share[n] * total) / share[n])
+        parts[name].extend(g)
+    for name in parts:
+        parts[name].sort(key=lambda r: r["id"])
+    return parts
+
+
+def file_overlap(parts: dict) -> dict:
+    """Per pair of parts, the source files tasks of both change."""
+    files = {n: {f for r in rows for f in r.get("source_files") or []}
+             for n, rows in parts.items()}
+    names = list(parts)
+    return {f"{a}/{b}": sorted(files[a] & files[b])
+            for i, a in enumerate(names) for b in names[i + 1:]}
+
+
+def list_digest(rows: list[dict]) -> str:
+    """sha256 of a part's task ids, one per line, sorted."""
+    import hashlib
+    return hashlib.sha256("".join(f"{r['id']}\n" for r in sorted(rows, key=lambda r: r["id"]))
+                          .encode()).hexdigest()
+
+
 def load_manifest(path) -> list[dict]:
     return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 

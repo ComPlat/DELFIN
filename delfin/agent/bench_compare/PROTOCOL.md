@@ -179,12 +179,56 @@ strongest reference agent is expected to be significant on the first run.
 | the operator tunes an arm on the test set | agent settings are fixed before the first trial and recorded in the run row; a change after the first trial is a deviation |
 | selective reporting | every run row is kept; a run that did not start is recorded with its reason and counts as a failure |
 
+## Three parts of the task set (added 2027-01-02, before any R02 run)
+
+A harness that is tuned on tasks overfits them, so the verified set is cut
+into three parts that never share a task (`tasks.split`, the same miner and
+manifest, no second one):
+
+| part | use | who may read it |
+|---|---|---|
+| compare | the parity measurement R02, nothing else | the harness |
+| selection | where a harness-improvement loop picks among candidates | the loop |
+| vault | confirming a loop's winner once | the operator and the user only; no agent, no cage |
+
+Rules:
+- every task of one landing merge on main (one batch) and of one fix commit
+  is in one part; groups are placed in the order of `sha256(salt + id)`,
+  each into the part furthest below its share (50 / 30 / 20 %);
+- a task an arm has already run on (the shakedown and smoke tasks) is in
+  compare;
+- a source file that tasks of two parts both change is reported, not
+  joined: joined transitively, the hub modules most fixes touch made one
+  group of nearly all tasks (measured: 5 groups for 50 tasks). The statement
+  names the file; a winner from selection may still have seen it fixed in
+  another place, and the vault confirmation has to be read with that in mind;
+- the vault's task list, hidden files and cached PR texts live in an
+  owner-only directory outside the store and outside every cage's view. The
+  store's manifests, candidate list and logs no longer name its tasks;
+- a new task set is split by the same command with a new salt; tasks are
+  never moved between parts afterwards.
+
+The split of 2027-01-02 (salt `r01-split-2027-01-02`, main at 8ee770278,
+frozen manifest sha256 `89fbafea47a042198d75ebe71af6c2f5eb1ca2a9ac1bcd2e4a78f7133513c7ee`;
+17 landing merges, 17 groups). The hash is sha256 of the part's task ids,
+one per line, sorted (`tasks.list_digest`):
+
+| part | tasks | easy / medium / hard | sha256 of the task list |
+|---|---|---|---|
+| compare | 24 | 5 / 8 / 11 | `3abd87ae2333ae6dcf73b74588aaa717e25df364cef38b368de0640abca7e1ba` |
+| selection | 16 | 5 / 9 / 2 | `23a0c0bc233f1940121724781f79d12efe775737defb2aba2457b007c0036c91` |
+| vault | 10 | 1 / 3 / 6 | `9082a21faea74ad4561d4b1c9709d71190655464e7ea2328bf479ea3876aab5f` |
+
+Source files shared across parts: compare/selection 3, compare/vault 8,
+selection/vault 1.
+
 ## The big run (R02)
 
-Not on the shared server. On a free machine, after the smoke run:
+Not on the shared server. On a free machine, after the smoke run, on the
+compare part only:
 
 ```
-python -m delfin.agent.bench_compare run --manifest <store>/manifest.jsonl \
+python -m delfin.agent.bench_compare run --manifest <store>/split-compare.jsonl \
     --arms <store>/arms.json --repeats 3 --parallel 4 --out <store>/runs.jsonl
 python -m delfin.agent.bench_compare report --runs <store>/runs.jsonl
 ```

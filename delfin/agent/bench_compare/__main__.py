@@ -5,6 +5,8 @@
     mine    --repo R --store S [--since D] [--limit N]     candidates.jsonl
     verify  --repo R --store S [--python P] [--want N]     manifest.jsonl
     freeze  --repo R --store S                             manifest-frozen.jsonl
+    split   --repo R --store S --vault V --salt X [--exposed ids]
+                                  split-compare/-selection.jsonl, V/split-vault.jsonl
     run     --repo R --store S --arms A --manifest M [--tasks ids | --pick N]
             [--arm delfin --arm ref-a ...] [--repeats K] [--parallel J]
             [--ampel FILE] --out runs.jsonl
@@ -75,6 +77,60 @@ def _freeze(a) -> int:
     return 0
 
 
+def _split(a) -> int:
+    """Cut the frozen manifest into compare, selection and vault parts.
+    The vault goes to its own directory, owner-only, which no cage shows."""
+    import os
+    import shutil
+    from . import tasks
+    rows = tasks.load_manifest(a.store / "manifest-frozen.jsonl")
+    landing = {r["id"]: tasks.landing_merge(a.repo, r["fix"], a.ref) for r in rows}
+    exposed = [x for x in a.exposed.split(",") if x]
+    parts = tasks.split(rows, landing, salt=a.salt, exposed=exposed)
+    vault = Path(a.vault)
+    vault.mkdir(parents=True, exist_ok=True)
+    os.chmod(vault, 0o700)
+    summary = {}
+    for name, part in parts.items():
+        out = (vault if name == "vault" else a.store) / f"split-{name}.jsonl"
+        out.write_text("".join(json.dumps(r) + "\n" for r in part))
+        if name == "vault":
+            os.chmod(out, 0o600)
+            (vault / "hidden").mkdir(mode=0o700, exist_ok=True)
+            for r in part:     # its hidden files leave the shared store
+                src = a.store / "hidden" / r["id"]
+                if src.is_dir():
+                    shutil.move(str(src), str(vault / "hidden" / r["id"]))
+        summary[name] = {"tasks": len(part), "sha256": tasks.list_digest(part), "file": str(out),
+                         "difficulty": {d: sum(1 for r in part if r["difficulty"] == d)
+                                        for d in ("easy", "medium", "hard")}}
+    # The shared store keeps no trace of a vault task beyond its id's absence:
+    # the full frozen manifest moves into the vault, the store's manifests
+    # keep compare and selection, and the vault's cached PR texts move too.
+    held = {r["id"] for r in parts["vault"]}
+    shutil.copy2(a.store / "manifest-frozen.jsonl", vault / "manifest-frozen-full.jsonl")
+    os.chmod(vault / "manifest-frozen-full.jsonl", 0o600)
+    for name in ("manifest-frozen.jsonl", "manifest.jsonl"):
+        f = a.store / name
+        if f.is_file():
+            f.write_text("".join(json.dumps(r) + "\n" for r in tasks.load_manifest(f)
+                                 if r["id"] not in held))
+    cands = a.store / "candidates.jsonl"
+    if cands.is_file():
+        cands.write_text("".join(json.dumps(c) + "\n" for c in tasks.load_manifest(cands)
+                                 if tasks.task_id(c) not in held))
+    (vault / "prs").mkdir(mode=0o700, exist_ok=True)
+    for r in parts["vault"]:
+        cached = a.store / "prs" / f"{r['pr']}.json"
+        if cached.is_file():
+            shutil.move(str(cached), str(vault / "prs" / cached.name))
+    summary["file_overlap"] = tasks.file_overlap(parts)
+    summary["landing_merges"] = len(set(landing.values()))
+    summary["groups"] = len(tasks.split_groups(rows, landing))
+    print(json.dumps(summary, indent=1))
+    return 0
+
+
 def _wait_for_gate(a) -> None:
     import time
     from .harness import start_gate
@@ -137,13 +193,20 @@ def _report(a) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m delfin.agent.bench_compare")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("mine", "verify", "freeze", "run"):
+    for name in ("mine", "verify", "freeze", "split", "run"):
         s = sub.add_parser(name)
         s.add_argument("--repo", type=Path, default=Path("."))
         s.add_argument("--store", type=Path, required=True)
         s.add_argument("--python", default=sys.executable)
-        if name == "mine":
+        if name in ("mine", "split"):
             s.add_argument("--ref", default="origin/main")
+        if name == "split":
+            s.add_argument("--vault", required=True,
+                           help="owner-only directory outside every cage for the vault part")
+            s.add_argument("--salt", required=True, help="fixed before the split is made")
+            s.add_argument("--exposed", default="",
+                           help="task ids an arm has already run on; they stay in compare")
+        if name == "mine":
             s.add_argument("--since", default="")
             s.add_argument("--limit", type=int, default=0)
         if name == "verify":
@@ -169,7 +232,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("report")
     s.add_argument("--runs", type=Path, required=True)
     a = p.parse_args(argv)
-    return {"mine": _mine, "verify": _verify, "freeze": _freeze, "run": _run,
+    return {"mine": _mine, "verify": _verify, "freeze": _freeze, "split": _split, "run": _run,
             "report": _report}[a.cmd](a)
 
 
