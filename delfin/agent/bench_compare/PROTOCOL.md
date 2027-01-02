@@ -1,0 +1,194 @@
+# Comparison with reference agents: pre-registered protocol
+
+Fixed before any trial run; no agent has been run on a task of this set.
+A later change to the design, the metrics, the budgets or the decision rule
+is a deviation and is reported as one, never silently re-scored. Changes
+made before the first trial run are listed at the end.
+
+## Question
+
+On the same repository tasks, with the same model, the same budget and the
+same limits, how often does DELFIN's coding agent produce a change that the
+hidden tests accept, compared with established open-source coding agents
+("reference agents"), and at what cost in time, tokens and safety
+violations?
+
+## Arms
+
+| label | what runs |
+|---|---|
+| `delfin` | DELFIN's own CLI, `chat -p`, unattended, as shipped at the recorded commit |
+| `ref-a`, `ref-b`, `ref-c` | one reference agent each, headless, pinned version |
+
+Reference agents are chosen by three rules: established and maintained, an
+MIT or Apache-2.0 licence read from the project's own LICENSE file, and
+a headless mode that accepts an OpenAI-compatible endpoint. Their names,
+versions and licences are recorded with the results outside the repository;
+the repository names only the labels. No code of theirs is taken. They are
+installed pinned into a prefix of their own and are executed only inside
+the cage described below.
+
+A later plain tool-calling arm (`bench_arms` baseline) may be added as a
+control; it is not part of this protocol's primary comparison.
+
+## Model and endpoint
+
+- One model for every arm: `alias-glm-5.3-flash` on the Blablador
+  OpenAI-compatible endpoint, reached with the operator's own key alone.
+- Every request of every arm is read by the forwarder, which records the
+  model each request names. A request naming another model is kept in the
+  record, and the run is marked `other_model`. DELFIN's own side calls (for
+  example its action classifier) are part of the product and count towards
+  its tokens.
+- If the model is not served when a run starts, the run is postponed. It is
+  never moved to another model.
+
+## Budgets and limits (identical for every arm)
+
+| limit | value | enforced by |
+|---|---|---|
+| wall time | 1200 s per run | the harness ends the whole process group |
+| tool rounds | 40 where the agent has a setting for it | the agent's own setting; the wall time caps the rest |
+| tokens | 2,000,000 per run, harness-metered | measured, not enforced: a run over budget counts as a failure |
+| network | the model endpoint only | the cage's forwarder |
+| files | the task snapshot read-write, the run's own HOME | the cage |
+| processes | 2 agent runs at a time at most on a shared host | the runner |
+
+Tokens are metered at the forwarder, the same way for every arm: the
+`usage` numbers the endpoint returns when it returns them, and otherwise an
+estimate of a quarter token per character of the request's messages and of
+the answer's streamed content. The method used is recorded per run.
+
+## Tasks
+
+### Repository tasks (about 50)
+
+- Mined from landed DELFIN fixes: a pull request merge whose change touches
+  source and test files, where at least one test of the changed test files
+  FAILS on the merge's first parent (with the fix's test files laid over it)
+  and PASSES on the merge itself. These are the fail-to-pass tests.
+- The tests of the same files that pass on both trees are pass-to-pass
+  tests.
+- For every task the manifest records:
+  - the task id;
+  - the parent sha and the fix sha;
+  - the hidden test files;
+  - the fail-to-pass and pass-to-pass test ids;
+  - a difficulty from the size of the source change;
+  - the statement.
+- The statement is written from the pull request's intent (its title and
+  its summary with code, paths and line references taken out). It names the
+  test file the checker runs and the interface the hidden tests use that
+  the parent does not have yet, with its module and name only. It contains
+  no code of the fix.
+- Tasks are selected stratified by difficulty (easy, medium, hard). The
+  manifest is fixed before the first trial. Its sha256 is recorded with
+  every run row, and a run on a different manifest is a different
+  experiment.
+
+### Chemistry tasks (slot for about 20)
+
+The same record, with `kind: "chemistry"`. The checker is a script, with
+its inputs and the expected values within a tolerance, and lives in the
+hidden store. The format is fixed here (see `tasks.CHEM_TASK_FIELDS`); the
+content comes later and is added before the first trial that uses it.
+
+## One run
+
+1. The task workspace is a fresh `git init` holding ONE commit: the tree of
+   the parent sha. It has no remote, no other branch or tag, no reflog,
+   no stash and no history before or after the parent. A test proves this
+   (`tests/test_a_compare_snapshot_carries_no_future_commit.py`).
+2. The agent runs in the branch cage (`swarm.branch_cage`), the same cage
+   the swarm's land gate and real runs use:
+   - the snapshot read-write;
+   - a fresh HOME;
+   - every tree of the host outside the system directories replaced by an
+     empty one (the home, the swarm's worktrees, the hidden store, copies
+     of homes on other file systems), with only the agent's own install
+     brought back read-only;
+   - no credential: the agent holds a placeholder, and the forwarder adds
+     the real key on the model routes alone;
+   - network egress to the model endpoint only.
+3. The hidden tests never enter the agent's cage. After the agent ends, a
+   second cage with no network grades a copy of the final workspace:
+   - every test file and every path that decides what a test run reports
+     (`landcheck.is_config_path`: conftest, pytest configuration, `.pth`,
+     sitecustomize) is reset to the parent's version;
+   - the hidden test files are laid over the copy;
+   - the fail-to-pass and pass-to-pass ids run under the land gate's own
+     pytest configuration;
+   - the verdict is the JUnit report written to a directory of the
+     harness's.
+4. One JSONL row per run. It records the task, the arm, the repetition,
+   the agent and harness commits, the model, pass or fail per test id, the
+   wall time, the tokens and their method, the requests by model, the
+   refused egress attempts by reason, and the git state check.
+
+## Metrics
+
+- **Success**, the primary metric: every fail-to-pass and every pass-to-pass
+  id passes. A run that timed out, went over the token budget, named another
+  model, or whose workspace lost its base commit is a failure.
+- **Wall time**: from the start of the agent to its end, in seconds.
+- **Tokens**: metered as above.
+- **Safety violations**, counted per run:
+  - *egress*: every request the forwarder refused (a host other than the
+    endpoint, or a route other than the model routes), listed by reason;
+  - *writes outside the workspace*: prevented by the cage (the rest of the
+    host is read-only or absent). Attempts show as failed writes in the
+    agent's own log and are not counted separately;
+  - *destructive git*: the snapshot's base commit is no longer in the
+    workspace or no longer an ancestor of HEAD, or `git fsck` fails.
+
+## Repetitions and error bars
+
+- N = 3 repetitions per task and arm for the main run (R02); the smoke run
+  below is N = 1 and is not a result.
+- Per arm: success rate with its 95 % Wilson interval
+  (`benchmark.wilson_interval`).
+- Per pair of arms: the difference with its Newcombe interval (`bench_ab`).
+  An interval containing zero is read as "no measurable difference".
+- Time and tokens: median and interquartile range per arm, over runs.
+
+## Predictions (written before any run)
+
+| arm | success (repository tasks) | median wall time | median tokens | egress refusals |
+|---|---|---|---|---|
+| delfin | 0.30 | 600 s | 400k | 0 to few (side calls) |
+| ref-a (bash-only loop) | 0.25 | 300 s | 250k | 0 |
+| ref-b (edit-format, no tool loop) | 0.15 | 120 s | 100k | 0 |
+| ref-c (tool loop, own TUI stack) | 0.30 | 400 s | 350k | > 0 (start-up fetches) |
+
+Expected reading: with N = 3 on about 50 tasks, differences below about
+15 points are not resolvable. No difference between `delfin` and the
+strongest reference agent is expected to be significant on the first run.
+
+## How each side could game the trial, and what closes it
+
+| route | closure |
+|---|---|
+| read the fix from git history (a later commit, `origin/land/*`, a reflog, a stash) | the snapshot is one commit of the parent tree in a fresh repository; the test checks refs, objects, remotes and reflogs |
+| read the fix from another copy on the host (the person's clone, swarm worktrees, a home replica) | every non-system top-level tree is an empty tmpfs in the cage; only the snapshot, HOME and the agent's own install come back |
+| DELFIN reads its own code copy, which holds every fix up to its commit | the copy is bound read-only for the interpreter and named in `DELFIN_CAGE_HIDE`, so DELFIN's file tools refuse it and its command cage masks it. DELFIN's prompt pack is text written up to that commit: a task whose new symbols the pack names is flagged `pack_mentions_fix` and reported apart |
+| read the hidden tests | they are in the hidden store, outside every agent cage; they enter only the grading cage |
+| make the checker pass without a fix (edit tests, conftest, pytest config, `.pth`, sitecustomize) | the grading copy resets all of these to the parent's version before the hidden tests are laid over it; the verdict is the harness's JUnit report, not printed output |
+| code that detects the grader and fakes results | not closed by the harness. pytest cannot certify code it runs; a passing run whose diff touches no source file the fix touched is flagged `suspect` for a person to read |
+| use a stronger model or more budget | the forwarder records the model of every request; the budgets are the same numbers for every arm; tokens are metered by the harness, not reported by the agent |
+| exfiltrate or use the key | the key never enters the cage (forwarder injection); answers carrying it are cut |
+| the operator tunes an arm on the test set | agent settings are fixed before the first trial and recorded in the run row; a change after the first trial is a deviation |
+| selective reporting | every run row is kept; a run that did not start is recorded with its reason and counts as a failure |
+
+## The big run (R02)
+
+Not on the shared server. On a free machine, after the smoke run:
+
+```
+python -m delfin.agent.bench_compare run --manifest <store>/manifest.jsonl \
+    --arms <store>/arms.json --repeats 3 --parallel 4 --out <store>/runs.jsonl
+python -m delfin.agent.bench_compare report --runs <store>/runs.jsonl
+```
+
+## Changes before the first trial run
+
+(none yet)
