@@ -129,6 +129,13 @@ DEFAULT_HEADLESS_FLOOR = 4
 #: window, so a sustained overload still backs off to the floor.
 _HALVE_COOLDOWN_S = 60.0
 
+#: How long after a congestion signal no answer earns climb credit: one
+#: quiet-recovery period, twice the halving window. Measured in the closed
+#: loop (60 requests/min, 40 members): holding credit only for the 60 s of the
+#: halving window still let the climb catch up between halvings (4 turns ran
+#: their retry ladder to 7/7); at 120 s none did over five seeds.
+_CREDIT_HOLD_S = _QUIET_RECOVER_S
+
 #: How long one wait for a slot may park on the state lock before it gives
 #: up and the request goes out ungated. A healthy holder holds it for
 #: milliseconds; anything longer means the file is stuck (NFS hiccup) and
@@ -403,8 +410,8 @@ class EndpointGate:
         Congestion (``halve``) halves the limit down to
         :func:`halving_floor` and records when it happened -- at most once
         per :data:`_HALVE_COOLDOWN_S`; a signal inside that window only
-        resets the climb. Every ANSWER (``answered``) outside the burst
-        window (:data:`_HALVE_COOLDOWN_S` after the last signal) earns climb
+        resets the climb. Every ANSWER (``answered``) outside the credit
+        hold (:data:`_CREDIT_HOLD_S` after the last signal) earns climb
         credit, and the limit may add one back: once :data:`_SUCCESS_RUN`
         credits have accumulated (two for a quick answer, one for a slow
         one), or once :data:`_QUIET_RECOVER_S` have
@@ -472,7 +479,7 @@ class EndpointGate:
                 # off (closed loop at 60 requests/min: 144 429s/min, 3.4x the
                 # provider's rate). Only an answer earns a credit.
                 in_burst = (last_signal is not None
-                            and 0.0 <= now - last_signal < _HALVE_COOLDOWN_S)
+                            and 0.0 <= now - last_signal < _CREDIT_HOLD_S)
                 if answered and not in_burst:
                     run += 2 if quick else 1
                 if run >= _SUCCESS_RUN and limit < config:

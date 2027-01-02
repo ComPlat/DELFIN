@@ -96,7 +96,7 @@ def test_successes_recover_the_limit_slow_ones_too(runtime):
     for _ in range(G._SUCCESS_RUN):              # inside the burst window
         G.report_result(g, first_byte_s=1.0)
     assert g.current_limit(d) == 14               # ...no climb yet
-    _age_the_last_halving(d, G._HALVE_COOLDOWN_S + 1.0)
+    _age_the_last_halving(d, G._CREDIT_HOLD_S + 1.0)
     for _ in range(G._SUCCESS_RUN):
         G.report_result(g, first_byte_s=60.0)     # a thinking model's first byte
     assert g.current_limit(d) == 15

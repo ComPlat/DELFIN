@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import collections
 import heapq
+import json
 import random
 import time
 from types import SimpleNamespace
@@ -34,6 +35,10 @@ URL = "https://kit.example.test/v1"
 #: The closed loop on main (dc0de0e20) for the same scenarios, 60 simulated
 #: minutes, seed 7: 429s per minute. The bound is twice this.
 MAIN_429_PER_MIN = {"kit_fast": 6.1}
+
+#: Scenarios where no turn may run its retry ladder to 7/7 (main: none does;
+#: 78e89f129: 4 in kit_fast, with the credit hold at 60 s).
+NO_SPENT_LADDER = {"kit_fast"}
 
 #: name: members, provider requests/min, first byte s, answer s, tool s
 SCENARIOS = {
@@ -88,10 +93,14 @@ def test_a_round_without_an_answer_earns_no_credit(gate):
     G.report_result(g, exception=_429())
     low = g.current_limit(d)
     assert low < start
-    clock[0] += G._HALVE_COOLDOWN_S + 1          # out of the burst window
+    clock[0] += G._CREDIT_HOLD_S + 1             # out of the credit hold
     for _ in range(G._SUCCESS_RUN * 4):
         G.report_result(g, exception=None, first_byte_s=None)
-    assert g.current_limit(d) == low
+    # Past the hold the quiet period is over as well: its one time-based step
+    # (+1, re-anchored) is all there is. Sixteen unanswered rounds bought no
+    # credit -- with credit they were four more steps.
+    assert g.current_limit(d) == low + 1
+    assert json.loads((d / "state.json").read_text())["success_run"] == 0
 
 
 def _closed_loop(g, d, clock, sc, minutes=60, seed=7):
@@ -169,13 +178,17 @@ def _closed_loop(g, d, clock, sc, minutes=60, seed=7):
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_the_closed_loop_keeps_to_the_providers_rate(gate, name):
-    """RED ON 40d6f6fa0 for kit_fast: 144 429s/min, 205 sent/min.
+    """RED ON 40d6f6fa0 for kit_fast: 144 429s/min, 205 sent/min; RED ON
+    78e89f129 for kit_fast: 4 turns ran the ladder to 7/7.
 
-    The swarm as a whole sends at most 10 % above the provider's rate, and in
-    the storm scenario its 429s stay within twice what main produces."""
+    The swarm as a whole sends at most 10 % above the provider's rate; in the
+    storm scenario its 429s stay within twice what main produces and no turn
+    spends its whole retry ladder."""
     g, d, clock = gate
     sc = SCENARIOS[name]
     got = _closed_loop(g, d, clock, sc)
     assert got["sent_per_min_median"] <= 1.1 * sc["RPM"], got
     if name in MAIN_429_PER_MIN:
         assert got["429_per_min"] <= 2.0 * MAIN_429_PER_MIN[name], got
+    if name in NO_SPENT_LADDER:
+        assert got["turns_failed"] == 0, got

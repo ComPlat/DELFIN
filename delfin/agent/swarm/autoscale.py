@@ -457,8 +457,9 @@ def member_key(entry: dict) -> tuple[str, str]:
 
 #: How long after its log line a friction row may be stamped: a row's ``t`` is
 #: the clock of the sweep that read it (``friction.sweep``, once per guard
-#: tick), not the time the member printed it. One interval's worth of slack.
-_SWEEP_SLACK_S = 300.0
+#: tick), not the time the member printed it. One to two guard ticks; more
+#: let a wait of one turn excuse the member's NEXT silent turn.
+_SWEEP_SLACK_S = 120.0
 
 
 def slot_waiters(gate: dict) -> dict:
