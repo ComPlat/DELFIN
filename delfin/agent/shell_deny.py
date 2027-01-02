@@ -15,7 +15,7 @@ without the agent client.
 
 from __future__ import annotations
 
-__all__ = ["BASH_DENY_PATTERNS"]
+__all__ = ["BASH_DENY_PATTERNS", "GIT_OPTIONS", "git_options"]
 
 # The gap between a fetch word and the pipe that runs what it fetched, for
 # the fetch-and-run entries below: any character but the stage separators,
@@ -40,6 +40,71 @@ __all__ = ["BASH_DENY_PATTERNS"]
 _FETCH_GAP = r"(?:(?!\b(?:curl|wget)\b)[^|;])*"
 # The same gap for the multi-stage entry, which also stops at `&`.
 _FETCH_STAGE = r"(?:(?!\b(?:curl|wget)\b)[^;&|])*"
+
+#: git's own options that carry a value, so the subcommand is not mistaken
+#: for one of their arguments. The long names are written out because the
+#: deny patterns have to recognise them: an option the pattern does not
+#: know (`-C .`, `-c a=b`) stands between `git` and the subcommand and hid it
+#: from every rule that read the two words as adjacent (measured 2026-12-08,
+#: rework round 3 of #1098: `git -C . clone` was ALLOWED).
+_GIT_VALUE_OPTS = ("git-dir", "work-tree", "namespace", "exec-path",
+                   "config-env", "super-prefix")
+_GIT_VALUE_OPTS_RE = "|".join(_GIT_VALUE_OPTS)
+
+
+def git_options(token_end: str = "") -> str:
+    r"""git's own options before the subcommand, one parse per token: the
+    one grammar every deny pattern uses to read past them
+    (``swarm.policy._GIT_OPTS`` is ``git_options()``).
+
+    EVERY branch is excluded from every other by a lookahead, and the
+    separation is what makes the group LINEAR. The first cut put the value
+    options and a generic `--?\w+` flag in one alternation; `-C` matched
+    both, so `git -C -C -C ...` had exponentially many parses and the gate
+    hung (measured 2026-12-08: 20 option tokens cost 240 ms, 30 more than
+    ten seconds; after the split 0.6 ms at 40).
+
+      -C/-c VALUE          any next token is the value
+      --NAME=VALUE         the long value options, attached form
+      --NAME VALUE         the long value options, separate form
+      --other              any other long option, never one of the names
+      -x                   a short option that is not -C/-c and not `--`
+
+    A VALUE may start with `-`: git takes the next token whatever it is
+    (`git -C -x status` answers "cannot change to '-x'"). Forbidding a
+    leading dash let `git -C -x clone ...` past every rule built on this
+    group (measured 2026-12-26).
+
+    *token_end* is a lookbehind every option token must pass. A pattern
+    that is not anchored at a command position (``git\s+reset``) is
+    retried at every ``git`` in the line, and a group that may consume the
+    next ``git`` made ``git -C git -C ...`` cost the square of its length
+    (measured 2027-01-02: 0.019 s at 500 repeats, 0.075 s at 1000).
+    ``(?<!git)`` stops a token at a word that ends in ``git``, so the
+    attempts read disjoint spans. It refuses nothing less: a match whose
+    run holds such a token also matches from the ``git`` that token ends
+    with, because that is a start of the same pattern and the rest of the
+    match is its suffix.
+    """
+    e = token_end
+    return (r"(?:(?:-C|-c)[ \t]+\S+" + e + r"[ \t]+"
+            r"|--(?:" + _GIT_VALUE_OPTS_RE + r")=\S+" + e + r"[ \t]+"
+            r"|--(?:" + _GIT_VALUE_OPTS_RE + r")[ \t]+\S+" + e + r"[ \t]+"
+            r"|--(?!(?:" + _GIT_VALUE_OPTS_RE + r")(?:[=\s\t]))[^\s;|&]+"
+            + e + r"[ \t]+"
+            r"|-(?!-)(?![Cc][ \t])[^\s;|&]+" + e + r"[ \t]+)*")
+
+
+#: git's own options for a pattern that is not anchored at a command
+#: position (see :func:`git_options`).
+GIT_OPTIONS = git_options(r"(?<!git)")
+
+#: A git call, its own options read through: the subcommand follows.
+#: `git -p reset --hard`, `git --no-pager branch -D x` and `git -C sub
+#: clean -fdx` passed every rule below while they read `git` and the
+#: subcommand as adjacent words (measured 2027-01-02 on main 8385e6de4,
+#: all four tiers).
+_GIT_CMD = r"git\s+" + GIT_OPTIONS
 
 BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*[fF]|-[a-zA-Z]*[fF][a-zA-Z]*[rR])\b",
@@ -92,16 +157,16 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"systemctl\s+(?:-\S+\s+)*(?:reboot|poweroff|halt|kexec))\b(?!=)",
     r"\bsudo\b",
     r"(?:^|\s)su\s+-",
-    r"git\s+push\s+(?:[^|;&]*\s)?(?:--force(?!-with-lease)|-f\b)",
-    r"git\s+reset\s+--hard\b",
-    r"git\s+branch\s+-D\b",
-    r"git\s+branch\s+-d\b",                # local branch delete (gentle form)
-    r"git\s+branch\s+--delete\b",
-    r"git\s+push\s+[^|;&]*--delete\b",     # remote branch delete
-    r"git\s+push\s+\S+\s+:\S",             # legacy 'git push origin :branch' delete
-    r"git\s+tag\s+-d\b",                   # tag delete
-    r"git\s+tag\s+--delete\b",
-    r"git\s+worktree\s+remove\b",
+    _GIT_CMD + r"push\s+(?:[^|;&]*\s)?(?:--force(?!-with-lease)|-f\b)",
+    _GIT_CMD + r"reset\s+--hard\b",
+    _GIT_CMD + r"branch\s+-D\b",
+    _GIT_CMD + r"branch\s+-d\b",           # local branch delete (gentle form)
+    _GIT_CMD + r"branch\s+--delete\b",
+    _GIT_CMD + r"push\s+[^|;&]*--delete\b",  # remote branch delete
+    _GIT_CMD + r"push\s+\S+\s+:\S",  # legacy 'git push origin :branch' delete
+    _GIT_CMD + r"tag\s+-d\b",              # tag delete
+    _GIT_CMD + r"tag\s+--delete\b",
+    _GIT_CMD + r"worktree\s+remove\b",
     # The stash stack belongs to the REPOSITORY, not to a worktree. Four
     # sessions working in worktrees of one repository share it, so a pop
     # takes whatever is on top — which may be another session's work,
@@ -132,16 +197,16 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     # FLAGS instead of one spelling of them: force, plus either recursing
     # into directories or including ignored files, in any order and
     # across any number of tokens.
-    r"git\s+clean\b"
+    _GIT_CMD + r"clean\b"
     r"(?=[^;|&]*(?:\s-[a-zA-Z]*f[a-zA-Z]*\b|\s--force\b))"
     r"(?=[^;|&]*\s-[a-zA-Z]*[dx][a-zA-Z]*\b)",
     # Committing under someone else's name, or with a forged date. The
     # auto-allow entry for `git commit -m` anchors on the message flag
     # and ignores the rest of the line, so this ran unattended.
-    r"git\s+commit\b[^;|&]*--author[=\s]",
-    r"git\s+commit\b[^;|&]*--date[=\s]",
-    r"git\s+update-ref\s+-d\b",
-    r"git\s+filter-(?:branch|repo)\b",     # history rewriting
+    _GIT_CMD + r"commit\b[^;|&]*--author[=\s]",
+    _GIT_CMD + r"commit\b[^;|&]*--date[=\s]",
+    _GIT_CMD + r"update-ref\s+-d\b",
+    _GIT_CMD + r"filter-(?:branch|repo)\b",  # history rewriting
     r">\s*/dev/(sd|nvme|hd|xvd)",
     r">\s*/etc/",
     r"\bchmod\s+-?R?\s*777\b",
@@ -205,4 +270,15 @@ BASH_DENY_PATTERNS: tuple[str, ...] = (
     r"\bkeyring\s*\.\s*get_(?:password|credential)\b",
     r"\borg\.freedesktop\.secrets\b",
     r"\bGet-StoredCredential\b",
+    # A git alias the deny tier cannot read (from the environment, from
+    # ``--config-env``, a value that does not split or that the shell
+    # expands when it runs, a name the line's aliases lead to that git does
+    # not know): the verb it runs is unknown, so it is refused. The text is the view ``shell_expand.deny_views`` gives
+    # such a call (``UNRESOLVED_GIT_ALIAS``); a NUL stands in no command.
+    # Last, so the index of every earlier entry stays as tests pin it.
+    r"\x00git alias not resolved\x00",
+    # A command past the nesting bound that still runs a command line
+    # (``shell_expand.past_the_bound``, ``NESTED_PAST_BOUND``): the tier
+    # does not open it, so it refuses it.
+    r"\x00shell nesting past the bound\x00",
 )
