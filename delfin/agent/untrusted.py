@@ -143,6 +143,52 @@ def escape_invisible(text: str) -> str:
                              text)
 
 
+#: The Default_Ignorable_Code_Point ranges (Unicode DerivedCoreProperties)
+#: that are not format characters (Cf) and that ``str.isprintable`` passes:
+#: the combining grapheme joiner, the Hangul fillers, the Khmer inherent
+#: vowels, the Mongolian free variation selectors and both blocks of
+#: variation selectors. Each is drawn as nothing; the 256 variation
+#: selectors carry one byte apiece, so a run of them is a payload that
+#: looks empty. One table for every reader that has to see them: the
+#: output guard folds them away, :func:`spelt_line` spells them out.
+IGNORABLE_NOT_CF: tuple[tuple[int, int], ...] = (
+    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180D),
+    (0x180F, 0x180F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0),
+    (0xE0100, 0xE01EF))
+
+
+def is_ignorable_not_cf(code: int) -> bool:
+    """Whether ``code`` is in :data:`IGNORABLE_NOT_CF`."""
+    return any(a <= code <= b for a, b in IGNORABLE_NOT_CF)
+
+
+def _unprintable_spelling(code: int) -> str:
+    if code <= 0xFF:
+        return f"\\x{code:02x}"
+    if code <= 0xFFFF:
+        return f"\\u{code:04X}"
+    return f"\\U{code:08x}"
+
+
+def spelt_line(text: str) -> str:
+    """``text`` as one visible line: every code point
+    :func:`invisible_spelling` knows spelt as it spells it, and every other
+    one :data:`IGNORABLE_NOT_CF` names (a variation selector) or
+    ``str.isprintable`` refuses (a line or paragraph separator, NEL, a C0
+    or C1 control, a lone surrogate, an unassigned code point) spelt as
+    ``\\xNN``, ``\\uNNNN`` or ``\\UNNNNNNNN``. For a line of harness text
+    that carries a name someone else chose (the path in a write tool's
+    status line) and stays outside the fence. A line that is printable
+    throughout comes back as the same string, byte for byte; a backslash
+    is not doubled, so a path that holds one reads as it is."""
+    text = escape_invisible(str(text))
+    if text.isprintable() and not any(
+            is_ignorable_not_cf(ord(ch)) for ch in text if ord(ch) > 0x7F):
+        return text
+    return "".join(ch if ch.isprintable() and not is_ignorable_not_cf(ord(ch))
+                   else _unprintable_spelling(ord(ch)) for ch in text)
+
+
 #: The line a held body carries where its middle was cut (:func:`spelt_out`).
 _CUT_MARKER = ("\n... ({} characters cut: invisible characters are spelt "
                "out, which made this text longer than its budget)\n")

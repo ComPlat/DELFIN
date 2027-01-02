@@ -193,3 +193,12 @@ def test_sub_agents_share_the_ledger(tmp_path):
     A._record_submitted_jobs(child, "sbatch run.sh",
                              "Submitted batch job 4711\n")
     assert "4711" in perms.submitted_job_ids
+
+
+@pytest.mark.parametrize("cmd", ["scan\\cel 4711", 's"can"cel 4711',
+                                 "'scancel' 4711", "q\\del 5", "bk\\ill 7"])
+def test_a_cancel_spelled_with_quotes_or_a_backslash_is_read(tmp_path, cmd):
+    """The shell removes the quote and the backslash before it runs the
+    program; a text check for the program's name did not."""
+    assert R.foreign_job_cancels(cmd, ()), cmd
+    assert str(_gate(_perms(tmp_path), cmd)).startswith("blocked:"), cmd
