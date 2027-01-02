@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from delfin import cli_voila
+from delfin.agent import state_paths
 
 
 @pytest.fixture
@@ -262,3 +263,12 @@ def test_a_loose_cache_home_directory_whose_chmod_is_refused_is_not_used(
         _assert_private_and_not_inside(result, loose)
     finally:
         real_chmod(loose, 0o700)
+
+
+def test_a_chmod_that_does_not_take_is_refused(tmp_path, monkeypatch):
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    os.chmod(loose, 0o777)
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: None)
+    with pytest.raises(state_paths.UnsafeDirectory, match="open to others"):
+        state_paths.ensure_private_dir(loose)
