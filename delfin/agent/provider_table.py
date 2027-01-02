@@ -39,7 +39,7 @@ key, and the credential report lists providers in table order.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Tuple
 
 from delfin.agent import credentialed_http as _held
@@ -244,9 +244,22 @@ def canonical(name: str) -> str:
     return key
 
 
+#: The held table's name for a provider this table spells otherwise.
+_HELD_IDS = {"claude": "anthropic"}
+
+
 def record(name: str) -> ProviderRecord | None:
-    """The record for a spelling, or None when the table does not know it."""
-    return PROVIDERS.get(canonical(name))
+    """The record for a spelling, or None when the table does not know it.
+
+    For a provider the held table names (``credentialed_http.ENDPOINTS``) its
+    endpoint, key name and header are the held table's, whatever the record or
+    the dataclass default says: those three decide where a key goes."""
+    rec = PROVIDERS.get(canonical(name))
+    held = _HELD_IDS.get(rec.id, rec.id) if rec else ""
+    if not (held and _held.endpoint(held)):
+        return rec
+    return replace(rec, endpoint=_held.endpoint(held), key_env=_held.key_name(held),
+                   header=_held.header(held))
 
 
 def top_level_ids() -> Tuple[str, ...]:
@@ -396,18 +409,10 @@ def endpoints() -> Dict[str, str]:
 def base_url(provider: str) -> str:
     """The URL a provider answers on, "" when it is the machine itself.
 
-    Reaches the two URLs ``model_capabilities`` owns instead of repeating
-    them, so the string has one home and the table still answers for it.
+    A provider the held table names answers with the held URL (:func:`record`).
     """
     name = record(provider)
-    if name is None:
-        return ""
-    if name.endpoint:
-        return name.endpoint
-    from . import model_capabilities as _mc
-    owned = {"kit": "_KIT_BASE_URL", "blablador": "_BLABLADOR_BASE_URL"}
-    attribute = owned.get(name.id, "")
-    return str(getattr(_mc, attribute, "")) if attribute else ""
+    return name.endpoint if name is not None else ""
 
 
 def live_checks() -> Dict[str, Tuple[str, str]]:
@@ -417,7 +422,8 @@ def live_checks() -> Dict[str, Tuple[str, str]]:
     checked at one address and used at another.
     """
     names: Dict[str, Tuple[str, str]] = {}
-    for key, name in PROVIDERS.items():
+    for key in PROVIDERS:
+        name = record(key)
         if not (name.live_check and name.key_env):
             continue
         url = base_url(key)

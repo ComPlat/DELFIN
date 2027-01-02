@@ -5909,44 +5909,17 @@ def create_tab(ctx):
         """Fetch model list from API. Returns [(label, id), ...] or None."""
         import json as _json
         try:
-            if provider == "kit":
-                key = _provider_key("KIT_TOOLBOX_API_KEY")
+            if provider in ("kit", "blablador", "openai"):
+                # A bearer token on /models. Blablador's ids are server-side
+                # aliases that move, so nothing is shipped. The URL, the key's
+                # name and the send are the held table's (credentialed_http):
+                # a held key goes only below its own endpoint.
+                from delfin.agent import credentialed_http as _held
+                key = _provider_key(_held.key_name(provider))
                 if not key:
                     return None
-                from delfin.agent.model_capabilities import _KIT_BASE_URL as _kit_base
-                url = _kit_base + "/models"
-                import urllib.request
-                req = urllib.request.Request(
-                    url, headers={"Authorization": f"Bearer {key}"}
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = _json.loads(resp.read())
-            elif provider == "blablador":
-                # Same shape as KIT: a bearer token on /models. The ids are
-                # server-side aliases that move, so nothing is shipped.
-                key = _provider_key("BLABLADOR_API_KEY")
-                if not key:
-                    return None
-                from delfin.agent.model_capabilities import (
-                    _BLABLADOR_BASE_URL as _bla_base)
-                url = _bla_base + "/models"
-                import urllib.request
-                req = urllib.request.Request(
-                    url, headers={"Authorization": f"Bearer {key}"}
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = _json.loads(resp.read())
-            elif provider == "openai":
-                key = _provider_key("OPENAI_API_KEY")
-                if not key:
-                    return None
-                url = "https://api.openai.com/v1/models"
-                import urllib.request
-                req = urllib.request.Request(
-                    url, headers={"Authorization": f"Bearer {key}"}
-                )
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = _json.loads(resp.read())
+                data = _held.send(_held.endpoint(provider) + "/models", timeout_s=8,
+                                  api_key=key, provider=provider)
             elif provider == "ollama":
                 # Ollama serves a non-OpenAI ``/api/tags`` payload that
                 # is friendlier (size, modified_at). Fall back to the

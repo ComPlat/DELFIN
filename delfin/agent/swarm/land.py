@@ -2847,19 +2847,17 @@ def kit_key(name: str = "") -> str:
 
 
 def kit_chat(model: str, messages: list[dict], timeout: float | None = None) -> str:
-    """One chat completion where ``model`` is served (``review_route``); raises otherwise."""
-    import urllib.request
+    """One chat completion where ``model`` is served (``review_route``); raises otherwise.
+    Sent through the one credentialed send, which holds the key to its endpoint."""
+    from delfin.agent import credentialed_http
     base_url, key_name = review_route(model)
     key = kit_key(key_name)
     if not key:
         raise RuntimeError(f"no {key_name} available")
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0,
-                       "max_tokens": REVIEW_MAX_TOKENS}).encode()
-    req = urllib.request.Request(
-        base_url + "/chat/completions", data=body,
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout or REVIEW_TIMEOUT_S) as r:
-        data = json.loads(r.read())
+    data = credentialed_http.send(
+        base_url + "/chat/completions", method="POST", api_key=key,
+        timeout_s=timeout or REVIEW_TIMEOUT_S, body={
+            "model": model, "messages": messages, "temperature": 0, "max_tokens": REVIEW_MAX_TOKENS})
     choice = data["choices"][0]
     text = (choice["message"].get("content") or "").strip()
     if not text:

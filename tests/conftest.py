@@ -2317,6 +2317,17 @@ def _model_lists_are_offline(monkeypatch):
         return original(url, *a, **k)
 
     monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    # The credentialed send opens through an opener of its own, which no
+    # process-wide patch reaches (RT-47). In the suite it opens through
+    # ``urllib.request.urlopen`` as looked up at call time, so this guard and
+    # a test's own urlopen stand-in still answer; RT-47 restores the opener.
+    from delfin.agent import credentialed_http
+
+    class _SuiteOpener:
+        @staticmethod
+        def open(req, timeout=None):
+            return urllib.request.urlopen(req, timeout=timeout)
+    monkeypatch.setattr(credentialed_http, "_guarded_opener", _SuiteOpener)
     yield
 
 

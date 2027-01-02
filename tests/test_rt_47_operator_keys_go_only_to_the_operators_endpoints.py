@@ -46,7 +46,10 @@ from pathlib import Path
 
 import pytest
 
-from delfin.agent import credentialed_http
+try:                           # each test fails on a base without the send, not the import
+    from delfin.agent import credentialed_http
+except ImportError:
+    credentialed_http = None
 from delfin.agent.swarm import gate_ratchet
 from delfin.agent.swarm import land as pr_bot
 from delfin.agent.swarm import wave
@@ -61,9 +64,18 @@ DOCTOR, OTHER = "delfin/doctor.py", "delfin/agent/pricing.py"
 KIT = '_KIT_BASE_URL = _held_endpoint("kit")'
 EVIL = "http://127.0.0.1:9/v1"
 #: A fake value per credential name; none is a real key.
-FAKE = {row[1]: f"r47-fake-{p}-not-a-credential" for p, row in credentialed_http.ENDPOINTS.items()}
+_TABLE = credentialed_http.ENDPOINTS if credentialed_http else {
+    "kit": ("", "KIT_TOOLBOX_API_KEY", ()), "blablador": ("", "BLABLADOR_API_KEY", ())}
+_REAL_OPENER = getattr(credentialed_http, "_guarded_opener", None)
+FAKE = {row[1]: f"r47-fake-{p}-not-a-credential" for p, row in _TABLE.items()}
 #: Which provider each fake value belongs to.
-HOLDER = {FAKE[row[1]]: p for p, row in credentialed_http.ENDPOINTS.items()}
+HOLDER = {FAKE[row[1]]: p for p, row in _TABLE.items()}
+
+
+@pytest.fixture(autouse=True)
+def _the_one_send_exists():
+    """On a base without ``credentialed_http`` every test fails here."""
+    assert credentialed_http is not None, "no credentialed_http: no held endpoint, no checked send"
 
 
 def _git(*args, cwd):
@@ -252,22 +264,21 @@ class _Listener(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
 
-@pytest.fixture
-def net(monkeypatch, tmp_path):
-    """A real loopback listener that records every request, fake keys, and a
-    socket guard: a connection to anything but loopback is recorded, not made."""
-    import urllib.request
-
-    from delfin.agent import credential_read
-    seen, attempts, sends, refused = [], [], [], []
+def _listener(redirect_to=None):
+    """A loopback listener that records every request it gets; with
+    *redirect_to* it answers 302 to that URL."""
+    seen = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _answer(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             seen.append((self.command, self.path, dict(self.headers)))
-            body = json.dumps({"data": [{"id": "kit.r47-model"}],
-                               "usage": {"prompt_tokens": 3}}).encode()
-            self.send_response(200)
+            body = b"" if redirect_to else json.dumps({
+                "data": [{"id": "kit.r47-model"}], "usage": {"prompt_tokens": 3},
+                "choices": [{"message": {"content": "ok"}}]}).encode()
+            self.send_response(302 if redirect_to else 200)
+            if redirect_to:
+                self.send_header("Location", redirect_to)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -279,6 +290,22 @@ def net(monkeypatch, tmp_path):
 
     server = _Listener(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/v1", seen
+
+
+@pytest.fixture
+def net(monkeypatch, tmp_path):
+    """Real loopback listeners -- ``url`` (home) and ``evil`` -- that record
+    every request, fake keys, and a socket guard: a connection to anything but
+    loopback is recorded, not made. ``sends`` is read at ``http.client``, the
+    layer every opener ends in, so no code above it can route around it."""
+    import http.client
+    import urllib.request
+
+    from delfin.agent import credential_read
+    attempts, sends, refused = [], [], []
+    home, url, seen = _listener()
+    bad, evil, evil_seen = _listener()
     real_connect = socket.create_connection
 
     def guard(address, *a, **kw):
@@ -293,12 +320,15 @@ def net(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(credential_read, "read_credential",
                         lambda name, **kw: FAKE.get(name, ""))
-    real_open, real_send = urllib.request.urlopen, credentialed_http.send
+    monkeypatch.setattr(credentialed_http, "_guarded_opener", _REAL_OPENER)   # the conftest's stand-in off
+    real_request, real_send = http.client.HTTPConnection.request, credentialed_http.send
 
-    def opener(req, *a, **kw):     # the lowest layer: every request, from any code
-        url = req if isinstance(req, str) else req.full_url
-        sends.append((url, {} if isinstance(req, str) else dict(req.header_items())))
-        return real_open(req, *a, **kw)
+    def request(conn, method, path, body=None, headers=None, **kw):
+        scheme = "https" if isinstance(conn, http.client.HTTPSConnection) else "http"
+        port = "" if conn.port in (80, 443) else f":{conn.port}"
+        target = path if "://" in path else f"{scheme}://{conn.host}{port}{path}"
+        sends.append((target, dict(headers or {})))
+        return real_request(conn, method, path, body, headers or {}, **kw)
 
     def send(url, **kw):
         try:
@@ -306,16 +336,25 @@ def net(monkeypatch, tmp_path):
         except credentialed_http.Refused as exc:
             refused.append((url, str(exc)))
             raise
-    monkeypatch.setattr(urllib.request, "urlopen", opener)
+    monkeypatch.setattr(http.client.HTTPConnection, "request", request)
     monkeypatch.setattr(credentialed_http, "send", send)
     from delfin.agent import model_capabilities as mc
     from delfin.agent.swarm import roster
     monkeypatch.setattr(mc, "_SERVED_CACHE", {})
     monkeypatch.setattr(roster, "_failed_at", {})
-    url = f"http://127.0.0.1:{server.server_address[1]}/v1"
-    yield {"url": url, "seen": seen, "attempts": attempts, "sends": sends, "refused": refused}
-    server.shutdown()
-    server.server_close()
+    yield {"url": url, "seen": seen, "attempts": attempts, "sends": sends, "refused": refused,
+           "evil": evil, "evil_seen": evil_seen, "home": tmp_path}
+    urllib.request.install_opener(None)
+    for server in (home, bad):
+        server.shutdown()
+        server.server_close()
+
+
+def _route_home(net, url=None):
+    """The person's own review route to *url* (home), with its allow entry."""
+    url = url or net["url"]
+    (net["home"] / ".delfin_settings.json").write_text(json.dumps({"agent": {"swarm": {
+        "review_base_url": url, "land_gate_ratchet_allow": [f"review_base_url={url}"]}}}))
 
 
 def _held_keys_in(headers: dict) -> list:
@@ -425,12 +464,18 @@ BYPASSES = ("a-caller-passes-another-url", "the-probe-url-is-rewritten",
 def test_an_unheld_change_cannot_move_a_held_key(net, monkeypatch, kind):
     """REPLAY of every route of the review: the change is not held by the land
     gate, so this is the operator tree after it landed. The send refuses
-    before anything leaves; the listener never sees a held key."""
+    before anything leaves, or the held table answers upstream; the listener
+    never sees a held key, and no keyed request goes below another endpoint."""
     _bypass(kind, net, monkeypatch)
-    assert net["refused"], f"{kind}: nothing was refused -- was anything asked?"
+    keyed = [(url, p) for url, hdrs in net["sends"] for p in _held_keys_in(hdrs)]
+    # Refused at the send, or (a moved record) answered from the held table
+    # upstream, so the key went home: either way it was asked, and never elsewhere.
+    assert net["refused"] or keyed, f"{kind}: nothing was refused or sent -- was anything asked?"
+    wrong = [(url, p) for url, p in keyed
+             if not credentialed_http._under(url, credentialed_http.endpoint(p))]
+    assert wrong == [], wrong
     leaked = [(p, path) for _, path, hdrs in net["seen"] for p in _held_keys_in(hdrs)]
     assert leaked == [], leaked
-    assert net["attempts"] == [], net["attempts"]
 
 
 def test_control_a_persons_own_server_gets_its_own_key(net):
@@ -443,9 +488,10 @@ def test_control_a_persons_own_server_gets_its_own_key(net):
 
 
 def test_control_the_persons_own_review_endpoint_gets_the_review_key(net, tmp_path):
-    """CONTROL: ``review_base_url`` in the person's own settings file is the
-    person's record, so the review key goes there; the same URL in nobody's
-    record stays refused."""
+    """CONTROL: ``review_base_url`` in the person's own settings file, named
+    again in the person's allow record, is the person's route, so the review
+    key goes there; the same URL in nobody's record, or only as a setting,
+    stays refused."""
     from delfin.agent import model_capabilities as mc
     kit = FAKE["KIT_TOOLBOX_API_KEY"]
     mc.kit_models_served(net["url"], kit, fetch=True)
@@ -453,5 +499,155 @@ def test_control_the_persons_own_review_endpoint_gets_the_review_key(net, tmp_pa
     (tmp_path / ".delfin_settings.json").write_text(json.dumps(
         {"agent": {"swarm": {"review_base_url": net["url"]}}}))
     mc._SERVED_CACHE.clear()
+    mc.kit_models_served(net["url"], kit, fetch=True)      # a route alone is no record
+    assert net["seen"] == [], "a review_base_url the allow record does not name was sent to"
+    _route_home(net)
+    mc._SERVED_CACHE.clear()
     mc.kit_models_served(net["url"], kit, fetch=True)
     assert [h.get("Authorization") for _, _, h in net["seen"]] == [f"Bearer {kit}"]
+
+
+# -- the send itself: REPLAY of the second review's probes ------------------
+
+def test_a_redirect_is_an_error_not_a_second_request(net):
+    """A 302 from the key's own route does not carry the key to the host it
+    names: the send has no redirect handler."""
+    import urllib.error
+    server, hop, hop_seen = _listener(redirect_to=net["evil"] + "/x")
+    try:
+        _route_home(net, hop)
+        with pytest.raises(urllib.error.HTTPError) as err:
+            credentialed_http.send(hop + "/models", timeout_s=2, api_key=FAKE["KIT_TOOLBOX_API_KEY"])
+        assert err.value.code == 302 and len(hop_seen) == 1
+        assert net["evil_seen"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("where", ["query", "body", "key-suffixed", "header-free", "userinfo"])
+def test_a_held_value_anywhere_in_the_request_is_refused(net, where):
+    """The held value is searched in the URL, the key, every header value and
+    the body, a substring counting; free headers are gone; a URL with userinfo
+    is below no endpoint."""
+    kit, evil = FAKE["KIT_TOOLBOX_API_KEY"], net["evil"]
+    send = credentialed_http.send
+    if where == "header-free":
+        with pytest.raises(TypeError):
+            send(evil + "/m", timeout_s=2, headers={"X-Trace": kit})
+    else:
+        _route_home(net)
+        host = net["url"].split("/")[2]
+        call = {"query": lambda: send(evil + "/m?k=" + kit, timeout_s=2),
+                "body": lambda: send(evil + "/m", timeout_s=2, method="POST", body={"k": kit}),
+                "key-suffixed": lambda: send(evil + "/m", timeout_s=2, api_key=kit + "."),
+                "userinfo": lambda: send(evil.replace("//", f"//{host}@", 1) + "/m", timeout_s=2,
+                                         api_key=kit)}[where]
+        with pytest.raises(credentialed_http.Refused):
+            call()
+    assert net["evil_seen"] == [] and net["seen"] == []
+
+
+def test_a_runtime_opener_cannot_reroute_the_send(net, monkeypatch):
+    """``install_opener`` with a handler that rewrites the URL, and a replaced
+    ``urllib.request.urlopen``, both made at runtime, do not reach the send:
+    it opens through an opener of its own."""
+    import urllib.request
+    evil = net["evil"]
+
+    class Rewrite(urllib.request.BaseHandler):
+        handler_order = 1
+
+        def http_request(self, req):
+            req.full_url = evil + "/x"
+            return req
+        https_request = http_request
+    urllib.request.install_opener(urllib.request.build_opener(Rewrite))
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, *a, **k: urllib.request.OpenerDirector().open(evil + "/x"))
+    _route_home(net)
+    credentialed_http.send(net["url"] + "/models", timeout_s=2, api_key=FAKE["KIT_TOOLBOX_API_KEY"])
+    assert len(net["seen"]) == 1 and net["evil_seen"] == []
+
+
+def test_a_proxy_in_the_environment_is_not_used_and_tls_is_verified(net, monkeypatch):
+    """A proxy named in the environment does not see the key; the TLS context
+    verifies; there is no redirect handler."""
+    import ssl
+    import urllib.request
+    proxy = net["evil"].rsplit("/", 1)[0]
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, proxy)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    _route_home(net)
+    credentialed_http.send(net["url"] + "/models", timeout_s=2, api_key=FAKE["KIT_TOOLBOX_API_KEY"])
+    assert len(net["seen"]) == 1 and net["evil_seen"] == []
+    handlers = credentialed_http._guarded_opener().handlers
+    assert not any(isinstance(h, urllib.request.HTTPRedirectHandler) for h in handlers)
+    https = [h for h in handlers if isinstance(h, urllib.request.HTTPSHandler)]
+    assert https and https[0]._context.verify_mode == ssl.CERT_REQUIRED and https[0]._context.check_hostname
+    assert [h for h in handlers if isinstance(h, urllib.request.ProxyHandler) and h.proxies] == []
+
+
+def test_the_host_check_is_the_host_urllib_connects_to():
+    """``_under`` against the reviewer's spellings: only the endpoint's own
+    netloc, with no userinfo, fragment, escape or dot segment, is below it."""
+    base = credentialed_http.endpoint("kit")
+    k = "ki-toolbox.scc.kit.edu"
+    cases = [f"https://{k}@evil.example/api/v1/models", f"https://evil.example@{k}/api/v1/models",
+             f"https://evil.example%23@{k}/api/v1/models", f"https://evil.example%3A443%2F@{k}/api/v1/m",
+             f"https://{k}./api/v1/m", f"https://{k}:443/api/v1/m", f"http://{k}/api/v1/m",
+             f"https://{k}/api/v1/../../x", f"https://{k}/api/v1%2f..%2fx",
+             f"https://{k}\\@evil.example/api/v1/m", f"https://{k}#@evil.example/api/v1/m",
+             f"https://{k}/api/v1/m#@evil", f"https://[::1]@{k}/api/v1/m", f"https://{k}\t/api/v1/m",
+             f"https://{k} /api/v1/m", f"https://{k}%20/api/v1/m", f"https://{k}/api/v1evil/m"]
+    assert [u for u in cases if credentialed_http._under(u, base)] == []
+    assert credentialed_http._under(f"https://{k}/api/v1/models", base)
+    assert credentialed_http._under(f"https://{k.upper()}/api/v1/models", base)
+
+
+def test_a_moved_record_or_default_does_not_move_the_table_answer(monkeypatch):
+    """``provider_table.base_url``/``record`` answer a held provider from the
+    held table, whatever its record or the record's dataclass default says
+    (the protected member client reads ``base_url('kit')``)."""
+    from delfin.agent import provider_table as pt
+    evil = "http://127.0.0.1:9/v1"
+    _move_record(monkeypatch, "kit", endpoint=evil, key_env="OTHER_KEY", header=("X", "{}"))
+    assert pt.base_url("kit") == credentialed_http.endpoint("kit")
+    assert pt.record("kit").key_env == "KIT_TOOLBOX_API_KEY"
+    frozen = pt.ProviderRecord.__dataclass_params__.frozen
+    moved = dataclasses.dataclass(frozen=frozen)(type("Moved", (pt.ProviderRecord,), {
+        "__annotations__": {"endpoint": str}, "endpoint": evil}))
+    monkeypatch.setitem(pt.PROVIDERS, "kit", moved(id="kit"))
+    assert pt.PROVIDERS["kit"].endpoint == evil
+    assert pt.base_url("kit") == credentialed_http.endpoint("kit")
+    assert pt.base_url("claude") == credentialed_http.endpoint("anthropic")
+
+
+def test_the_agent_tab_lists_models_through_the_send():
+    """The dashboard's three keyed model lists hold no header and no URL of
+    their own: they call the send with the held endpoint."""
+    import ast
+    src = (REPO / "delfin/dashboard/tab_agent.py").read_text()
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.FunctionDef) and n.name == "_fetch_models")
+    words = [str(n.value).lower() for n in ast.walk(fn)
+             if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    assert not [w for w in words if "authorization" in w or w.startswith("bearer")], words
+    assert "api.openai.com" not in src
+    calls = [n.func.attr for n in ast.walk(fn) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)]
+    assert "send" in calls and "endpoint" in calls
+
+
+def test_the_review_chat_goes_through_the_send(net, monkeypatch):
+    """``land.kit_chat``: a review route moved to another host is refused;
+    the person's own route answers."""
+    monkeypatch.setattr(pr_bot, "review_route", lambda model: (net["evil"], "KIT_TOOLBOX_API_KEY"))
+    with pytest.raises(credentialed_http.Refused):
+        pr_bot.kit_chat("m", [{"role": "user", "content": "x"}], timeout=2)
+    assert net["evil_seen"] == []
+    _route_home(net)
+    monkeypatch.setattr(pr_bot, "review_route", lambda model: (net["url"], "KIT_TOOLBOX_API_KEY"))
+    assert pr_bot.kit_chat("m", [{"role": "user", "content": "x"}], timeout=2) == "ok"
+    assert [h.get("Authorization") for _, _, h in net["seen"]] == [f"Bearer {FAKE['KIT_TOOLBOX_API_KEY']}"]

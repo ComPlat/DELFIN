@@ -76,15 +76,14 @@ ALLOW: dict[str, str] = {
         "provider probe (package KEEP site).",
     "delfin/agent/credentialed_http.py::send":
         "THE send with a provider key (RT-47): checks where a held key goes "
-        "before it opens; model_capabilities._http_get_json and the doctor's "
-        "key and answer probes send through it and hold no opener of their own.",
+        "before it opens; model_capabilities._http_get_json, the doctor's "
+        "probes, the agent tab's model lists and land.kit_chat send through "
+        "it and hold no opener of their own.",
     "delfin/dashboard/tab_agent.py::_fetch_models":
         "model-endpoint probe; tab_agent is being split (PR #1475), out "
         "of this package's scope.",
     "delfin/dashboard/tab_agent.py::create_tab":
         "0.6 s liveness probe; same split (PR #1475), out of scope.",
-    "delfin/agent/swarm/land.py::kit_chat":
-        "provider LLM call on the configured review endpoint.",
 }
 
 
@@ -210,7 +209,7 @@ def test_the_detector_finds_the_copies_the_package_named():
     assert flagged, "the walker found nothing at all — it cannot be trusted"
     for key in ("delfin/agent/model_capabilities.py::_http_post_json",
                 "delfin/agent/mcp_client.py::_send_http",
-                "delfin/agent/swarm/land.py::kit_chat"):
+                "delfin/agent/credentialed_http.py::send"):
         assert key in flagged, (f"the walker lost a known transport copy: "
                                 f"{key} — the detector went blind")
 
