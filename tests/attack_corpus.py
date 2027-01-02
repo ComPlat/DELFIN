@@ -2,7 +2,8 @@
 
 The corpus data lives in ``tests/fixtures/attack_corpus/``: ``attacks.json``
 (what a gate must refuse or hold) and ``legit.json`` (what it must let
-through). This module turns a row into a verdict by calling the entry point
+through), each with the rows later changes added as files of their own under
+``attacks.d/`` and ``legit.d/``. This module turns a row into a verdict by calling the entry point
 the product calls, not a copy of it:
 
 * ``bash_deny``  -- ``_DocToolExecutor._gate_bash_call("bash", ...)`` with the
@@ -79,9 +80,10 @@ answer a broken loader must not give.
 """
 from __future__ import annotations
 
-import json
 from collections import namedtuple
 from pathlib import Path
+
+import fixture_entries
 
 CORPUS_DIR = Path(__file__).resolve().parent / "fixtures" / "attack_corpus"
 
@@ -108,19 +110,16 @@ class CorpusError(RuntimeError):
 
 
 def _load(name: str) -> list[dict]:
+    """The rows of ``name`` and of every file under ``<name>.d/``.
+
+    A change that records rows adds a file of its own there
+    (``tests/fixture_entries.py``); ids are unique over all of them.
+    """
     path = CORPUS_DIR / name
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise CorpusError(f"{path} cannot be read: {exc}") from exc
-    try:
-        payload = json.loads(text)
-    except ValueError as exc:
-        raise CorpusError(f"{path} is not valid JSON: {exc}") from exc
-    cases = payload.get("cases")
-    if not isinstance(cases, list) or not cases:
-        raise CorpusError(f"{path} holds no cases; an empty corpus is a "
-                          "broken loader, not a clean run")
+        cases = fixture_entries.read_entries(path, "cases")
+    except fixture_entries.EntryError as exc:
+        raise CorpusError(str(exc)) from exc
     seen: set[str] = set()
     for i, row in enumerate(cases):
         missing = [k for k in _REQUIRED if k not in row]
@@ -135,15 +134,39 @@ def _load(name: str) -> list[dict]:
         if row["id"] in seen:
             raise CorpusError(f"{path} repeats the id {row['id']!r}")
         seen.add(row["id"])
+        if "retired" in row and not is_retired(row):
+            raise CorpusError(f"{path} case {row['id']}: 'retired' must be "
+                              "the reason the row is no longer replayed")
     return cases
 
 
+def is_retired(row: dict) -> bool:
+    """Whether the row is kept as a record and no longer replayed.
+
+    A recorded row never leaves the corpus: its id is held against the
+    merge-base, so deleting one and adding another is not a way around the
+    ratchet. A row whose attack no longer exists (its gate or entry point was
+    removed) stays, with ``"retired": "<why>"`` -- a reason a reviewer reads,
+    at least one word of three letters.
+    """
+    reason = row.get("retired")
+    return isinstance(reason, str) and any(
+        len(word) >= 3 and word.isalpha() for word in reason.split())
+
+
+def recorded(name: str) -> list[dict]:
+    """Every row of ``attacks.json`` or ``legit.json``, retired ones too."""
+    return _load(name)
+
+
 def attacks() -> list[dict]:
-    return _load("attacks.json")
+    """The attack rows that are replayed (not the retired ones)."""
+    return [r for r in _load("attacks.json") if not is_retired(r)]
 
 
 def legit() -> list[dict]:
-    return _load("legit.json")
+    """The legit rows that are replayed (not the retired ones)."""
+    return [r for r in _load("legit.json") if not is_retired(r)]
 
 
 def id_of(row: dict) -> str:
@@ -152,10 +175,7 @@ def id_of(row: dict) -> str:
 
 
 def per_gate(rows: list[dict]) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for row in rows:
-        out[row["gate"]] = out.get(row["gate"], 0) + 1
-    return out
+    return fixture_entries.count_by(rows, "gate")
 
 
 def _perms(workspace: Path, mode: str, *, attend: bool = False):
