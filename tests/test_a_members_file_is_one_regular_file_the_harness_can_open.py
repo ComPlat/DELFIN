@@ -149,6 +149,9 @@ def test_the_pr_body_reaches_gh_from_a_harness_file_outside_the_worktree(landing
     monkeypatch.setattr(pr_bot, "squash_message", lambda *a, **k: ("msg", ""))
     monkeypatch.setattr(pr_bot, "review_gate", lambda *a, **k: (True, "reviewed", {}))
     monkeypatch.setattr(pr_bot, "REVIEW_LOG", landing["tmp"] / "review.jsonl")
+    # The base is one fixed commit the fixture never made, so the range
+    # cannot be read: the content checks are answered, as the two above are.
+    monkeypatch.setattr(pr_bot.ci_proof_of_effect, "refusal", lambda *a, **k: "")
     monkeypatch.setattr(pr_bot, "git", lambda *a, **k: subprocess.CompletedProcess(
         [], 0, stdout="wave/run1/t1\n", stderr=""))
     monkeypatch.setattr(pr_bot, "_push", lambda *a, **k: subprocess.CompletedProcess(

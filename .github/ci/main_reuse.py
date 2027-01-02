@@ -87,6 +87,9 @@ CI_LOGIC_PATHS = (
     WORKFLOW,
     ".github/ci",                       # main_reuse.py, ci_shards, shard_plugin, select_tests, side_jobs, pr_hygiene, ...
     "delfin/agent/ci_prior_art.py",     # imported by .github/ci/prior_art_check.py (lint)
+    "delfin/agent/ci_proof_of_effect.py",  # imported by .github/ci/effect_check.py (lint)
+    "delfin/agent/commit_metrics.py",   # the scan behind quality.uncalled_report (lint)
+    "delfin/agent/quality.py",          # imported by .github/ci/effect_check.py (lint)
     "delfin/agent/output_guard.py",     # read by .github/ci/pr_hygiene.py (tests (py3.11))
     "env/reference-environment.lock",   # reference environment
     "scripts/claims.py",                # lint

@@ -580,6 +580,47 @@ def diff_revs_text(repo: "Path | str", base_rev: str, head_rev: str, *,
             measured)
 
 
+def uncalled_report(root: "Path | str") -> "tuple[int, list[str]]":
+    """The uncalled tier of the tree at *root*, as the check prints it.
+
+    ``commit_metrics.uncalled`` is the scan (what something names and
+    nothing calls: functions, classes, methods, modules, exports of the
+    terminal client); this is its one text, read by ``delfin-agent metrics
+    report`` and by the pull-request check ``.github/ci/effect_check.py``.
+    Returns ``(code, lines)``: 0 clean, 1 a symbol its ledger does not hold,
+    a stale ledger row or a count above the ceiling, 2 a root that was not
+    measured.
+    """
+    from . import commit_metrics
+
+    row = commit_metrics.uncalled(Path(root))
+    if row.get("error"):
+        return 2, [f"dead-code check: {row['error']}"]
+    ledger = commit_metrics._UNCALLED_LEDGER
+    names = row["uncalled_names"]
+    lines = []
+    for key in row["newly_uncalled"]:
+        path, name = key.split("::", 1)
+        what = ("a module nothing imports or names" if name == "<module>"
+                else f"the {names[key]} {name} is named, and nothing calls it")
+        lines.append(
+            f"FAIL: {path}: {what}. Wire it into the entry path that is to "
+            "use it and show the run, or delete it; if it is reached in a "
+            f"way the scan cannot read, add '{names[key]}<TAB>{key}' with "
+            f"the reason to {ledger}")
+    for key in row["stale_in_ledger"]:
+        lines.append(f"FAIL: {ledger} still lists {key}, which is called "
+                     "again or gone: remove the row")
+    lines.append(f"dead-code backlog (named, never called): {row['uncalled']} "
+                 f"of {row['symbols_defined']} symbols, ceiling {row['ceiling']}")
+    if not row["within_ceiling"]:
+        lines.append(f"FAIL: the backlog is above its ceiling of {row['ceiling']}")
+    failed = len(lines) > 1
+    lines.append("dead-code check: " + (
+        "findings" if failed else "no new symbol without a caller"))
+    return (1 if failed else 0), lines
+
+
 def _clip(names: list[str], cap: int = DISPLAY_CAP) -> str:
     if not names:
         return "(none)"

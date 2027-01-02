@@ -1,0 +1,103 @@
+# Symbols in delfin/agent/ and delfin/tools/ (and exports of tui/src) that
+# something NAMES and nothing CALLS.
+#
+# Read by delfin.agent.commit_metrics.uncalled, checked by
+# tests/test_every_capability_has_a_caller.py and, for every pull request,
+# by .github/ci/effect_check.py. Columns: kind, file::name
+# (file::Class.method for a method, file::<module> for a whole module).
+#
+# This is the tier beside tests/fixtures/unmounted_capabilities.txt: that
+# file holds the functions nothing in delfin/ names at all; this one holds
+# what is named only in a docstring, in prose, in its own body or in a test
+# directory, plus the kinds that census never asked about (classes, public
+# methods of a class without bases, modules, exports of the terminal
+# client).
+#
+# A symbol not in here fails the check: wire it into the entry path that is
+# to use it and show the run, or delete it. A symbol reached in a way the
+# scan cannot read (a name built at run time, a file run by path) gets a row
+# with a '#' line above it saying how it is reached -- a deliberate act, in
+# the pull request that adds the symbol. A row whose symbol is called again
+# or gone must be removed: the list only shrinks.
+#
+# Measured 2027-01-02 on main: every row below was already uncalled then.
+class	delfin/agent/service/bridge.py::PeerRefused
+class	delfin/agent/swarm/lead.py::LeadEventFeed
+export	tui/src/composer/complete.ts::commonPrefix
+export	tui/src/protocol/generated.ts::DURABLE_EVENTS
+export	tui/src/scrollback/rows.tsx::shownText
+export	tui/src/scrollback/tools.ts::filetypeOf
+export	tui/src/scrollback/writers.ts::diffBlock
+export	tui/src/scrollback/writers.ts::isDrawableDiff
+export	tui/src/swarm/watch.ts::ageText
+export	tui/src/theme/logo.ts::logoCells
+export	tui/src/theme/theme.ts::diffColors
+function	delfin/agent/attribution.py::set_attribution
+function	delfin/agent/bench_history.py::unreadable_count
+function	delfin/agent/bench_holdout.py::real_seed
+function	delfin/agent/cli_resume.py::resume_target
+function	delfin/agent/code_mode.py::make_client
+function	delfin/agent/commit_policy.py::has_agent_trailer
+function	delfin/agent/edit_engine.py::apply_multi_edit
+function	delfin/agent/egress_proxy.py::sent_by_host
+function	delfin/agent/memory_store.py::delete_memory
+function	delfin/agent/memory_store.py::format_memory_context
+function	delfin/agent/model_setup.py::connected_providers
+function	delfin/agent/refusal_memory.py::same_change
+function	delfin/agent/session_store.py::cleanup_old_sessions
+function	delfin/agent/show_molecule_guard.py::raw_viewer_hint
+function	delfin/agent/skill_pointers.py::unfindable
+function	delfin/agent/skill_registry.py::install_skill_text
+function	delfin/agent/state_commands.py::apply_incoming
+function	delfin/agent/state_commands.py::clear_wait
+function	delfin/agent/swarm/lead.py::request_swarm_start
+function	delfin/agent/swarm/review_record.py::record_review_verdict
+function	delfin/agent/swarm/wtlock.py::_registration_exists
+function	delfin/tools/adapters/orca_dlpno_opi.py::suggested_default
+function	delfin/tools/adapters/orca_solv_free_opi.py::e0_ox
+function	delfin/tools/adapters/orca_solv_free_opi.py::e0_red
+function	delfin/tools/geometry_edit.py::measured_length
+method	delfin/agent/action_grounding.py::FailureBudget.failure_signature
+method	delfin/agent/campaign_failures.py::FailureLedger.consumed_seconds
+method	delfin/agent/chemdarwin/arms.py::QDArchive.best_fitness
+method	delfin/agent/context_tracker.py::ContextUsageTracker.get_hit_rates
+method	delfin/agent/critic_bench/scoring.py::Score.class_recall
+method	delfin/agent/dup_census.py::Census.cluster_keys
+method	delfin/agent/dup_census.py::Census.fork_counts
+method	delfin/agent/durable.py::RecoveryPlan.decision_for_open_step
+method	delfin/agent/durable.py::RecoveryPlan.would_block_rerun
+method	delfin/agent/experiment.py::InstrumentStamp.stamp_id
+method	delfin/agent/gate_coverage.py::CoverageReport.stale_exemptions
+method	delfin/agent/kit_confirm.py::KitConfirmBroker.resolve_all
+method	delfin/agent/mcp_client.py::MCPRegistry.discover_everything
+method	delfin/agent/mcp_client.py::MCPRegistry.discovery_notice
+method	delfin/agent/prompt_loader.py::PromptLoader.stable_prefix
+method	delfin/agent/scheduler.py::Scheduler.set_fire_callback
+method	delfin/agent/skills.py::Skill.to_summary
+method	delfin/agent/task_state.py::TaskState.set_waiting_for
+method	delfin/agent/user_model.py::UserModel.bounded_load
+method	delfin/tools/_application.py::Application.required_inputs
+method	delfin/tools/pipeline.py::PipelineResult.collect_all
+module	delfin/agent/autonomy_metric.py::<module>
+module	delfin/agent/bench_office_rate.py::<module>
+module	delfin/agent/bench_report.py::<module>
+module	delfin/agent/cited_retrieval.py::<module>
+module	delfin/agent/harness_loop.py::<module>
+module	delfin/agent/longhorizon/handoff_replay.py::<module>
+module	delfin/agent/orca_keyword_extractor.py::<module>
+module	delfin/agent/pack/benchmark/accept/_selftest_fail.py::<module>
+module	delfin/agent/pack/benchmark/accept/_selftest_ok.py::<module>
+module	delfin/agent/pack/benchmark/accept/chem_minimum_au_cyanide.py::<module>
+module	delfin/agent/pack/benchmark/accept/chem_minimum_cr_carbonyl.py::<module>
+module	delfin/agent/pack/benchmark/accept/o1_office_reference.py::<module>
+module	delfin/agent/prompt_surface.py::<module>
+module	delfin/agent/report_flakes.py::<module>
+module	delfin/agent/report_junk.py::<module>
+module	delfin/agent/report_tools.py::<module>
+module	delfin/agent/report_traceio.py::<module>
+module	delfin/agent/scope_route.py::<module>
+module	delfin/agent/state_commands.py::<module>
+module	delfin/agent/swarm/review_record.py::<module>
+module	delfin/agent/unattended_policy.py::<module>
+module	delfin/agent/workspace_selfservice.py::<module>
+module	delfin/tools/manta_checks.py::<module>

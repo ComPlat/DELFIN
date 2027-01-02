@@ -228,16 +228,10 @@ def batch_members(title: str, body: str) -> list[int]:
             if (m := _BATCH_LINE.match(line))]
 
 
-def prior_art_text(body: str) -> str:
-    """EVERY ``Prior art`` section of *body*, as one level-1 section.
-
-    ``prior_art.prior_art_section`` returns the first section only; a batch
-    description carries one section per member pull request (each member's
-    own, copied by the merge train), and a member's explanation must count
-    wherever in the description it stands. The heading and fence rules are
-    the same (``prior_art._HEADING``/``_FENCE``). The result is headed
-    ``# Prior art`` so ``prior_art_section`` reads it back whole: no
-    level-1 heading can stand inside a section outside a fence.
+def heading_sections(body: str, title: str) -> list[list[str]]:
+    """The lines under EVERY heading of *body* whose text starts with *title*
+    (lower case), one list per section, each up to the next heading of the
+    same or a higher level; a heading inside a code fence is not one.
     """
     parts: list[list[str]] = []
     level, fenced = 0, False
@@ -251,9 +245,24 @@ def prior_art_text(body: str) -> str:
             else:
                 parts[-1].append(line)
                 continue
-        if head and head.group(2).lower().startswith("prior art"):
+        if head and head.group(2).lower().startswith(title):
             level = len(head.group(1))
             parts.append([])
+    return parts
+
+
+def prior_art_text(body: str) -> str:
+    """EVERY ``Prior art`` section of *body*, as one level-1 section.
+
+    ``prior_art.prior_art_section`` returns the first section only; a batch
+    description carries one section per member pull request (each member's
+    own, copied by the merge train), and a member's explanation must count
+    wherever in the description it stands. The heading and fence rules are
+    the same (``prior_art._HEADING``/``_FENCE``). The result is headed
+    ``# Prior art`` so ``prior_art_section`` reads it back whole: no
+    level-1 heading can stand inside a section outside a fence.
+    """
+    parts = heading_sections(body, "prior art")
     if not parts:
         return ""
     return "# Prior art\n" + "\n".join("\n".join(p) for p in parts)
@@ -485,6 +494,7 @@ def run(root: Path, rev_range: str, pr_body: str,
 
 
 __all__ = ["ALLOWLIST_RELPATH", "CheckError", "batch_members", "check",
+           "heading_sections",
            "changed_product_files", "env_flag_findings", "load_allowlist",
            "load_allowlist_at",
            "prior_art_findings", "prior_art_text", "run"]

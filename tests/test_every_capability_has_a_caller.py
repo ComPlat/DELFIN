@@ -359,3 +359,48 @@ def test_the_count_only_goes_down(measured):
     assert len(unmounted) <= 13, (
         f"{len(unmounted)} capabilities the product does not reach, against "
         "a ceiling of 13")
+
+
+# ---------------------------------------------------------------------------
+# The stricter tier: named somewhere, called nowhere
+# ---------------------------------------------------------------------------
+# The census above asks whether anything NAMES a function. Measured
+# 2027-01-02, that passes a function named only in a docstring or in its own
+# body, every class, every method and every module. ``commit_metrics.uncalled``
+# asks for a CODE reference of those, and its list
+# (tests/fixtures/uncalled_symbols.txt) has the ledger's semantics.
+
+@pytest.fixture(scope="module")
+def uncalled_row():
+    from delfin.agent import commit_metrics
+
+    row = commit_metrics.uncalled(ROOT)
+    assert not row.get("error"), row.get("error")
+    return row
+
+
+def test_no_symbol_is_newly_uncalled(uncalled_row):
+    new = uncalled_row["newly_uncalled"]
+    names = uncalled_row["uncalled_names"]
+    assert not new, (
+        "something names these and nothing calls them: "
+        + ", ".join(f"{names[k]} {k}" for k in new)
+        + ". Wire it into the entry path that is to use it, delete it, or -- "
+          "if it is reached in a way this scan cannot read -- add it to "
+          "tests/fixtures/uncalled_symbols.txt with the reason.")
+
+
+def test_the_uncalled_list_holds_no_symbol_that_is_called_again(uncalled_row):
+    gone = uncalled_row["stale_in_ledger"]
+    assert not gone, (
+        "these are called now, or gone; take them out of "
+        f"tests/fixtures/uncalled_symbols.txt: {gone}")
+
+
+def test_the_uncalled_count_only_goes_down(uncalled_row):
+    """80 on 2027-01-02: 25 functions, 2 classes, 21 methods, 23 modules and
+    9 exports of the terminal client. Paid down, not raised."""
+    assert uncalled_row["ceiling"] <= 80
+    assert uncalled_row["uncalled"] <= uncalled_row["ceiling"], (
+        f"{uncalled_row['uncalled']} symbols nothing calls, against a "
+        f"ceiling of {uncalled_row['ceiling']}")

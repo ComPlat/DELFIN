@@ -339,6 +339,254 @@ def reachability(tree_root: Path, *, detail: Optional[dict] = None
 
 
 # ---------------------------------------------------------------------------
+# The uncalled census: named somewhere, called nowhere
+# ---------------------------------------------------------------------------
+# ``reachability`` asks "does anything in delfin/ NAME it". Measured on
+# 2027-01-02, that question passes five kinds of symbol nothing calls:
+#
+# * a function whose name stands only in a docstring, in prose, in its own
+#   body or in a test directory under delfin/ (28 on that tree);
+# * a module-level CLASS -- never in the population (3);
+# * a public METHOD of a class without bases (21);
+# * a MODULE nothing imports or names;
+# * an exported function of the terminal client (tui/src), which is product
+#   code no Python scan reads (9, a diff renderer among them).
+#
+# ``uncalled`` asks the stricter question of the same trees: is there a CODE
+# reference -- an identifier outside the definition's own block, a string
+# literal that is wholly a name or a dotted path (name-based dispatch, an
+# entry point), a name in an f-string expression, or a word in a text file
+# that is no Python (YAML, TOML, shell, a skill's or a prompt's Markdown). It is one more function of
+# this instrument, not a second one: the scan dirs, the binary filter, the
+# word patterns and the ledger of ``reachability`` are reused, and a name
+# that ledger already holds is not reported twice.
+
+#: The names this census has accepted, by kind and ``file::name``. Same
+#: semantics as the unmounted ledger: it only shrinks.
+_UNCALLED_LEDGER = "tests/fixtures/uncalled_symbols.txt"
+#: The census on 2027-01-02. Paid down, never raised.
+_UNCALLED_CEILING = 80
+#: Directories whose modules are loaded by walking the directory, so no
+#: text names them: ``tools/_registry.py`` globs the adapters.
+_DISCOVERED_DIRS = ("delfin/tools/adapters",)
+_TS_ROOT = "tui/src"
+_TS_EXPORT = re.compile(r"^export\s+(?:default\s+)?(?:async\s+)?"
+                        r"(?:function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)")
+_TS_WORD = re.compile(r"[A-Za-z_$][\w$]*")
+#: A string literal that is a name, a dotted path or an entry point.
+_NAME_LITERAL = re.compile(r"[A-Za-z_][\w.:/-]*\Z")
+_FSTRING_EXPR = re.compile(r"\{([^{}]*)\}")
+#: Decorators that shape a definition without registering it anywhere; any
+#: other decorator is taken as a registration (a tool, a route, a callback).
+_PLAIN_DECORATORS = frozenset({
+    "dataclass", "lru_cache", "cache", "cached_property", "contextmanager",
+    "asynccontextmanager", "wraps", "total_ordering", "final", "overload",
+    "runtime_checkable", "singledispatch", "staticmethod", "classmethod",
+    "property", "abstractmethod", "unique",
+})
+_LOADED_STEMS = frozenset({"__init__", "__main__", "conftest"})
+
+
+def _is_test_file(rel: str) -> bool:
+    parts = rel.split("/")
+    return (bool({"tests", "test"} & set(parts[:-1])) or ".test." in parts[-1]
+            or parts[-1].startswith("test_") or parts[-1] == "conftest.py")
+
+
+def _registered(node: ast.AST) -> bool:
+    """True when a decorator other than a plain one stands on *node*."""
+    for deco in getattr(node, "decorator_list", ()):
+        target = deco.func if isinstance(deco, ast.Call) else deco
+        name = (target.attr if isinstance(target, ast.Attribute)
+                else getattr(target, "id", ""))
+        if name not in _PLAIN_DECORATORS and not name.endswith(("setter", "getter")):
+            return True
+    return False
+
+
+def symbol_definitions(tree_root: Path) -> dict[str, tuple[str, str, int, int]]:
+    """``{"file::name": (kind, name, first line, last line)}`` under the
+    ratchet's scan dirs: module-level functions and classes, the public
+    methods of a class without bases (keyed ``file::Class.method``) and each
+    module (keyed ``file::<module>``, named by its stem). Test files and
+    definitions a decorator registers are left out.
+    """
+    out: dict[str, tuple[str, str, int, int]] = {}
+    tree_root = Path(tree_root)
+    for sub in _SCAN_DIRS:
+        for path in sorted((tree_root / sub).rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if _is_test_file(rel) or f"{rel}::<module>" in out:
+                continue
+            try:
+                tree = ast.parse(path.read_text(errors="replace"))
+            except SyntaxError:
+                continue
+            if path.stem not in _LOADED_STEMS \
+                    and path.parent.relative_to(tree_root).as_posix() not in _DISCOVERED_DIRS:
+                out[f"{rel}::<module>"] = ("module", path.stem, 0, 0)
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if not node.name.startswith("__") and not _registered(node):
+                        out[f"{rel}::{node.name}"] = (
+                            "function", node.name, node.lineno, node.end_lineno)
+                elif isinstance(node, ast.ClassDef):
+                    if not _registered(node):
+                        out[f"{rel}::{node.name}"] = (
+                            "class", node.name, node.lineno, node.end_lineno)
+                    if node.bases or node.keywords:
+                        continue        # an override is called by its base
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                                and not item.name.startswith("_") \
+                                and not _registered(item):
+                            out[f"{rel}::{node.name}.{item.name}"] = (
+                                "method", item.name, item.lineno, item.end_lineno)
+    return out
+
+
+def code_references(tree_root: Path, symbols: dict) -> dict[str, int]:
+    """How often each symbol of *symbols* has a code reference (see the
+    section comment) in ``delfin/`` and ``pyproject.toml``."""
+    tree_root = Path(tree_root)
+    by_name: dict[str, list[str]] = {}
+    blocks: dict[str, list[tuple[str, int, int]]] = {}
+    for key, (_kind, name, first, last) in symbols.items():
+        by_name.setdefault(name, []).append(key)
+        if first:
+            blocks.setdefault(key.split("::", 1)[0], []).append((key, first, last))
+    dotted = {n.replace("_", "."): n for n in by_name if "_" in n}
+    hits = {key: 0 for key in symbols}
+
+    def count(name: str, rel: str = "", line: int = 0) -> None:
+        inside = {key for key, first, last in blocks.get(rel, ())
+                  if first <= line <= last} if line else set()
+        for key in by_name.get(name, ()):
+            if key not in inside and not (
+                    symbols[key][0] == "module" and key.split("::", 1)[0] == rel):
+                hits[key] += 1
+
+    texts = [p for p in sorted((tree_root / "delfin").rglob("*")) if p.is_file()]
+    texts.append(tree_root / "pyproject.toml")
+    for path in texts:
+        suffix = path.suffix.lower()
+        if suffix in _BINARY_SUFFIXES:
+            continue
+        rel = path.relative_to(tree_root).as_posix()
+        if _is_test_file(rel):
+            continue
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        if suffix == ".py":
+            try:
+                for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+                    if tok.type == tokenize.NAME:
+                        if tok.string in by_name:
+                            count(tok.string, rel, tok.start[0])
+                    elif tok.type == tokenize.STRING:
+                        prefix = tok.string[:tok.string.find(tok.string[-1])]
+                        body = tok.string[len(prefix):].strip("'\"")
+                        if _NAME_LITERAL.match(body):
+                            for word in _WORD.findall(body):
+                                count(word, rel, tok.start[0])
+                            if body in dotted:
+                                count(dotted[body], rel, tok.start[0])
+                        elif "f" in prefix.lower():
+                            for expr in _FSTRING_EXPR.findall(body):
+                                for word in _WORD.findall(expr):
+                                    count(word, rel, tok.start[0])
+                continue
+            except (tokenize.TokenError, IndentationError, SyntaxError):
+                pass        # unparseable: fall through to the word scan
+        for word in set(_WORD.findall(text)):
+            count(word, rel)
+        for run in set(_DOTTED.findall(text)):
+            if run in dotted:
+                count(dotted[run], rel)
+    return hits
+
+
+def unreferenced_exports(tree_root: Path) -> dict[str, int]:
+    """``{"tui/src/x.ts::name": line}``: the exported functions, constants and
+    classes of the terminal client that no other source file names and their
+    own file names once (the definition)."""
+    root = Path(tree_root) / _TS_ROOT
+    counts: dict[str, dict[str, int]] = {}
+    lines: dict[str, list[str]] = {}
+    for path in sorted(root.rglob("*")) if root.is_dir() else ():
+        rel = path.relative_to(tree_root).as_posix()
+        if path.suffix in (".ts", ".tsx") and path.is_file() and not _is_test_file(rel):
+            text = path.read_text(errors="replace")
+            lines[rel] = text.splitlines()
+            tally: dict[str, int] = {}
+            for word in _TS_WORD.findall(text):
+                tally[word] = tally.get(word, 0) + 1
+            counts[rel] = tally
+    out: dict[str, int] = {}
+    for rel, source in lines.items():
+        for lineno, line in enumerate(source, 1):
+            m = _TS_EXPORT.match(line)
+            if m and counts[rel].get(m.group(1), 0) <= 1 and not any(
+                    m.group(1) in tally for other, tally in counts.items()
+                    if other != rel):
+                out[f"{rel}::{m.group(1)}"] = lineno
+    return out
+
+
+def read_uncalled_ledger(path: Path) -> dict[str, str]:
+    """``{"file::name": kind}`` from the uncalled ledger (TAB-separated
+    ``kind``, ``file::name``; ``#`` lines are the reasons)."""
+    rows: dict[str, str] = {}
+    for line in Path(path).read_text().splitlines():
+        parts = line.strip().split("\t")
+        if len(parts) >= 2 and not line.startswith("#"):
+            rows[parts[1]] = parts[0]
+    return rows
+
+
+def uncalled(tree_root: Path) -> dict[str, Any]:
+    """The symbols something names and nothing calls, against their ledger.
+
+    ``uncalled_names`` maps ``file::name`` to its kind (``function``,
+    ``class``, ``method``, ``module``, ``export``). ``newly_uncalled`` are
+    the ones the ledger does not hold -- the failure of the ratchet and of
+    the pull-request check -- and ``stale_in_ledger`` the rows that are
+    called again or gone. A name the unmounted ledger holds is that ledger's
+    finding and is not repeated here. A root below ``reachability``'s floor
+    is not measured, never a count of zero.
+    """
+    tree_root = Path(tree_root)
+    symbols = symbol_definitions(tree_root)
+    population = ("functions, classes, base-less classes' public methods and "
+                  "modules under " + ", ".join(_SCAN_DIRS[:2])
+                  + f"; exports under {_TS_ROOT}")
+    if len(symbols) < _MIN_DEFINITIONS:
+        return {"population": population, "symbols_defined": len(symbols),
+                "uncalled": None, "uncalled_names": {}, "ceiling": _UNCALLED_CEILING,
+                "within_ceiling": None, "newly_uncalled": [], "stale_in_ledger": [],
+                "error": (f"the scan found {len(symbols)} definitions under "
+                          f"{tree_root} (< {_MIN_DEFINITIONS}), so this root "
+                          "was not measured -- not a count of zero")}
+    unmounted_path = tree_root / "tests" / "fixtures" / "unmounted_capabilities.txt"
+    unmounted = read_baseline(unmounted_path) if unmounted_path.is_file() else {}
+    hits = code_references(tree_root, symbols)
+    names = {key: symbols[key][0] for key in sorted(symbols)
+             if hits[key] == 0 and not (symbols[key][0] == "function"
+                                        and symbols[key][1] in unmounted)}
+    names.update({key: "export" for key in unreferenced_exports(tree_root)})
+    ledger_path = tree_root / _UNCALLED_LEDGER
+    ledger = read_uncalled_ledger(ledger_path) if ledger_path.is_file() else {}
+    return {"population": population, "symbols_defined": len(symbols),
+            "uncalled": len(names), "uncalled_names": names,
+            "ceiling": _UNCALLED_CEILING,
+            "within_ceiling": len(names) <= _UNCALLED_CEILING,
+            "newly_uncalled": sorted(k for k in names if k not in ledger),
+            "stale_in_ledger": sorted(k for k in ledger if k not in names)}
+
+
+# ---------------------------------------------------------------------------
 # Per agent: offered tools and system-prompt size
 # ---------------------------------------------------------------------------
 

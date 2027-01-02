@@ -69,7 +69,12 @@ def _git(*args: str, cwd: Path) -> str:
 
 def _pr_md(wt: Path) -> None:
     (wt / "scratch").mkdir(exist_ok=True)
-    (wt / "scratch" / "PR.md").write_text("Bundle the change\n\nThe body.\n")
+    (wt / "scratch" / "PR.md").write_text(
+        "Bundle the change\n\nThe body.\n\n## Proof of effect\n"
+        "- Entry path: the wave's land stage (delfin/bundle.py)\n"
+        "- Real run: the fixture's landing\n"
+        "- Evidence: BUNDLE is 1 on the branch, absent on the base\n"
+        "- Artifact: the run's events.jsonl\n")
 
 
 def _outcomes(repo: Repo) -> dict:

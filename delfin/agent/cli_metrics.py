@@ -186,6 +186,11 @@ def cmd_quality(args: argparse.Namespace) -> int:
     if action == "report":
         snap = _q.snapshot(root, coverage_json=cov, bench_history_root=bh)
         print(_q.render_report(snap))
+        # The stricter tier of the same ratchet: named somewhere, called
+        # nowhere. Printed here; the gate on it is the ratchet test and the
+        # pull-request check, so this command's exit code stays the scan's.
+        print("\n## named, never called\n"
+              + "\n".join(_q.uncalled_report(root)[1]))
         if not snap.measured:
             print(f"ERROR: {root} was not measured", file=sys.stderr)
             return 2

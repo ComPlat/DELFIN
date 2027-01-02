@@ -105,7 +105,13 @@ the cost of ignoring it is written next to it.
 17. scratch/PR.md IS WHERE YOU FINISH. First line: the title. Then one
     table row per item (item, decision, commit, reason in one line), what
     you predicted and what you measured, what you did NOT do and why, and
-    every suite you ran with its numbers.
+    every suite you ran with its numbers. Then `## Proof of effect` with
+    four lines -- `Entry path:` (the CLI command, tool, dashboard callback
+    or swarm verb that reaches the change), `Real run:` (the command that
+    ran), `Evidence:` (before/after numbers, or the test id that was red
+    and is green), `Artifact:` (where the log lies). The gate refuses a
+    PR.md without it, with a test named there that is not in the tree, or
+    where neither the section nor a named test mentions a changed file.
 
 18. ~/.delfin IS NOT YOURS TO READ, by design: the sandbox hides it. To
     measure further, write the real run you need into
