@@ -162,3 +162,43 @@ def test_only_the_named_write_tools_are_judged_by_their_quote():
     assert not F.needs_fence("write_file", staged_new)
     # An envelope is read past leading whitespace.
     assert F.needs_fence("edit_file", "\n" + staged)
+
+
+def test_a_near_miss_report_quotes_the_file_and_is_fenced(tmp_path):
+    # The real executor's near-miss report (edit_engine) carries the
+    # file's own line after the marker result_fence reads; a rewording
+    # on either side leaves the report unfenced and fails here.
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "notes.md").write_text(PLANT)
+    perms = A.KitToolPermissions(workspace=ws, mode="default")
+    A._doc_executor.execute("read_file", {"path": "notes.md"}, perms)
+    out = str(A._doc_executor.execute("edit_file", {
+        "path": "notes.md",
+        "old_string": "summary\n  " + PLANT.split("\n")[2],
+        "new_string": "x"}, perms))
+    err = json.loads(out)["error"]
+    assert F._NEAR_MISS in err and INJECT in err, out
+    assert F.quotes_file_text("edit_file", out)
+    assert F.needs_fence("edit_file", out)
+    assert (ws / "notes.md").read_text() == PLANT
+    # The same envelope without the quoted line stays the harness's text.
+    bare = json.dumps({"error": err.split(F._NEAR_MISS)[0]})
+    assert not F.needs_fence("edit_file", bare)
+
+
+def test_the_status_line_is_paid_from_the_fenced_budget():
+    # A body that is spelt out (Unicode Tag characters) is held to the
+    # cap; the status line kept outside the fence counts against it.
+    tag = "\U000E0041"
+    status = "Edited notes.md (1 replacement(s)):\n"
+    text = status + "@@ -1 +1 @@\n " + tag * 400 + "\n"
+    cap = 600
+    bare = F.fence("edit_file", text, cap)
+    from delfin.agent import untrusted
+    body = untrusted.wrap_as("output", "edit_file", text[len(status):],
+                             cap=cap)
+    assert bare.startswith(status)
+    # The body is held shorter by the status line (to the spelling's
+    # ten-character step), not fenced at the full cap beside it.
+    assert len(bare) <= len(body) + 10, (len(bare), len(body))

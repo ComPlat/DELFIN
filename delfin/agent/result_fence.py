@@ -205,6 +205,10 @@ def fence(fn_name: str, text: str, cap: int | None = None) -> str:
             and not str(text).lstrip().startswith("{")):
         head, sep, text = str(text).partition("\n")
         head += sep
+        # The status line was cut with the body, so it is paid from the
+        # same budget the spelt-out body is held to.
+        if cap is not None:
+            cap = max(0, cap - len(head))
     return head + untrusted.wrap_as("output", _base(fn_name), text, cap=cap)
 
 
