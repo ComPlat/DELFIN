@@ -20,7 +20,8 @@ and on every tick, on both cages (one function, :func:`check_run`):
   member live at its last look. A member whose lock this check never saw
   and whose worktree carries none (launched before the harness locked
   worktrees, or first seen idle and never locked) is locked, recorded
-  (``worktree_lock_put``), not held; its refs are still compared. A lock
+  (``worktree_lock_put``; ``worktree_lock_unreflected`` when the lock
+  does not read back), not held; its refs are still compared. A lock
   with another reason is held at first sight too.
 * REFS. Every member ref of the run is compared with the harness's snapshot,
   taken when that member last wrote it legitimately. A ref that moved is the
@@ -262,8 +263,10 @@ def check_run(run: str, *, state: dict | None = None, live: set | None = None,
                     # (the deploy), or one first seen idle whose worktree
                     # was never locked -- not a lifted lock. Locked now;
                     # held once the lock is verified and then lifted. The
-                    # refs below are still compared.
-                    wave.record(run, "worktree_lock_put", tid)
+                    # refs below are still compared. A relock that did not
+                    # stick is recorded as such, not as a lock put.
+                    wave.record(run, "worktree_lock_put" if s["locked"]
+                                else "worktree_lock_unreflected", tid)
                 else:
                     hold(tid, f"{run}/{tid}: the harness lock on its worktree was "
                               f"{'changed' if have else 'removed'} from inside the "

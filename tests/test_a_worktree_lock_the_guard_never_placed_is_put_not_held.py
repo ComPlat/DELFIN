@@ -2,7 +2,8 @@
 lock does not stick is refused; the cage hands no member a writable worktree
 git directory without a lock to hold.
 
-Measured 2027-01-01 (forensics of a live run):
+Observed 2027-01-01 in a live run's ref-guard holds; reproduced by the tests
+below on a throwaway repository:
 
 * ``ref_guard.check_run`` held a live member with "the harness lock on its
   worktree was removed from inside the cage" when the lock had never been
@@ -104,6 +105,18 @@ def test_a_member_first_seen_idle_and_never_locked_is_locked_when_it_runs(run):
     assert not _held("b") and not _held("a")
     assert _kinds().count("worktree_lock_put") == 1, _kinds()
     assert (_admin(run, "b") / "locked").read_text().strip() == f"swarm member {RUN}/b"
+
+
+def test_a_relock_that_does_not_stick_is_not_recorded_as_put(run):
+    """B first seen idle, never locked, and its ``locked`` path a directory
+    git can neither write nor remove: the relock does not read back, so the
+    event says so instead of ``worktree_lock_put``."""
+    _lock(run, "a")
+    assert ref_guard.check_run(RUN, live={"a"}, stop=False) == []
+    (_admin(run, "b") / "locked").mkdir()
+    assert ref_guard.check_run(RUN, live={"a", "b"}, stop=False) == []
+    assert "worktree_lock_put" not in _kinds(), _kinds()
+    assert _kinds().count("worktree_lock_unreflected") == 1, _kinds()
 
 
 def test_a_lock_the_guard_verified_and_that_is_then_removed_is_held(run):
