@@ -239,6 +239,48 @@ def test_the_bypass_floor_reads_past_git_options(cmd):
     assert A._BYPASS_HIGH_RISK_BASH.search(cmd), cmd
 
 
+@pytest.mark.parametrize("cmd", ["git -C ../git restore .",
+                                 "git -C git checkout -- f",
+                                 "git -C .git checkout -- f"])
+def test_the_bypass_floor_reads_a_value_ending_in_git_from_the_program(cmd):
+    """``watcher_floor`` holds one command whose program is in the floor
+    (``_BYPASS_HIGH_RISK_BASH.match`` on its words): no later ``git`` to
+    start again from, so a value ending in ``git`` must be read through.
+    Held on main (the floor read ``-C VALUE``)."""
+    assert A._BYPASS_HIGH_RISK_BASH.match(cmd), cmd
+
+
+@NEEDS_FLOOR_HUNK
+@pytest.mark.parametrize("cmd", ["git --git-dir=.git checkout -- f",
+                                 "git --git-dir .git restore f",
+                                 "git --work-tree=/r/.git checkout ."])
+def test_the_bypass_floor_reads_a_long_value_ending_in_git(tiers, cmd):
+    assert A._BYPASS_HIGH_RISK_BASH.match(cmd), cmd
+    assert tiers["agent gate"](cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    'git --work-tree="a b" reset --hard',
+    "git --git-dir='a b/.git' branch -D x",
+    'git "--work-tree=a b" clean -fdx',
+    "git --namespace=a\\ b tag -d v1",
+    'git --work-tree="a b" -p push --force origin x',
+])
+def test_an_attached_value_with_a_space_hides_nothing(cmd):
+    """A quoted word with a space is one argument, and the deny view shows
+    it as ``_``; an option written ``--NAME=VALUE`` keeps its name, or the
+    verb after it is not read."""
+    views = list(X.deny_views(cmd, cmd))
+    assert any(_refused_by(BASH_DENY_PATTERNS, v) for v in views), views
+
+
+def test_a_quoted_argument_with_a_space_is_still_one_word():
+    assert X._passed("git commit --message='git reset --hard' x")[1] == [
+        "git", "commit", "--message=_", "x"]
+    assert X._passed("echo '--x=a; rm -rf /'")[1] == ["echo", "--x=_"]
+    assert X._passed("echo 'a --x=b c'")[1] == ["echo", "_"]
+
+
 # -- nesting past the bound ---------------------------------------------------
 
 @pytest.mark.parametrize("head", [

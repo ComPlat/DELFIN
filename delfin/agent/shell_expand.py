@@ -274,13 +274,30 @@ _PLAIN = re.compile(r"[^\s;&|()<>`'\"\\]+")
 _ALIAS_HINT = re.compile(r"alias|GIT_CONFIG", re.IGNORECASE)
 
 
+#: An option with its value attached, the name kept where the value is not
+#: plain: ``--work-tree="a b"`` is ``--work-tree=_``, so a pattern that
+#: reads git's options still finds the verb after it.
+_ATTACHED_OPTION = re.compile(r"--?[A-Za-z0-9][\w-]*=")
+
+
+def _shown(word: str) -> str:
+    """*word* as the deny tier reads it: itself when plain, ``''`` when
+    empty, else ``_`` (one argument), an attached option's name kept."""
+    if _PLAIN.fullmatch(word):
+        return word
+    if not word:
+        return "''"
+    m = _ATTACHED_OPTION.match(word)
+    return m.group(0) + "_" if m else "_"
+
+
 def _passed(head: str) -> tuple[list[str], list[str], list[bool]]:
     """The words of one command as the shell passes them (*values*), each
     as the deny tier reads it (*shown*), and whether it was written with a
     quote or a backslash. A word that is not plain after quote removal is
-    ``_`` in *shown*, because it is one argument (a message, a pattern),
-    never a command or an operator. A token shlex cannot read stays as
-    written."""
+    ``_`` in *shown* (:func:`_shown`), because it is one argument (a
+    message, a pattern), never a command or an operator. A token shlex
+    cannot read stays as written."""
     values: list[str] = []
     shown: list[str] = []
     quoted: list[bool] = []
@@ -293,8 +310,7 @@ def _passed(head: str) -> tuple[list[str], list[str], list[bool]]:
                 words = [tok]
             if not words:
                 words = [""]
-            shown.extend(w if _PLAIN.fullmatch(w) else ("''" if not w else "_")
-                         for w in words)
+            shown.extend(_shown(w) for w in words)
         else:
             shown.append(tok)
         values.extend(words)
