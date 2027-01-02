@@ -1107,12 +1107,10 @@ class Supervisor:
 
     def _sessions_in(self, path: Path) -> list[str]:
         """Ids of the running, starting and sleeping sessions whose folder
-        is *path* or inside it."""
-        def inside(cwd) -> bool:
-            try:
-                return Path(str(cwd)).resolve().is_relative_to(path)
-            except (OSError, ValueError):
-                return False
+        is *path* or inside it; one whose place cannot be told may be."""
+        from delfin.common.paths import is_within_or_unknown
+        def inside(cwd) -> bool:  # inside refuses the merge: unknown counts
+            return is_within_or_unknown(str(cwd) or ".", path)
         ids = [sid for sid, s in self.sessions.items()
                if inside(s.settings.get("cwd"))]
         ids += ["(starting)" for s in self.starting if inside(s.settings.get("cwd"))]

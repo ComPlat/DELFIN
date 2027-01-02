@@ -65,6 +65,7 @@ from delfin.orca_knowledge.experience import _MULT
 from delfin.orca_read import (
     _geometry_converged_text, read_thermochemistry,
 )
+from delfin.common.paths import is_within
 from delfin.smart_recalc import OK_MARKER
 from delfin.tools.orca_out_index import orca_out_section
 
@@ -839,7 +840,7 @@ def _outputs(root: Path, exclude, skipped: list, inside: Path = None):
                 skipped.append((str(path),
                                 f"not an output ({path.suffix or 'no suffix'})"))
                 continue
-            if not path.resolve().is_relative_to(fence):
+            if not is_within(path, fence):
                 skipped.append((str(path),
                                 "links outside the discovery root"))
                 continue
@@ -886,7 +887,7 @@ def discover(root, *, include=None, exclude=DEFAULT_EXCLUDE,
     seen: dict = {}
     for sub in (include or [None]):
         base = root / sub if sub else root
-        if not base.resolve().is_relative_to(root.resolve()):
+        if not is_within(base, root):
             raise GibbsProfileError(
                 f"{sub}: include names a folder outside the root {root}")
         if not base.is_dir():

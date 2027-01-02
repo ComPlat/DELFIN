@@ -84,6 +84,8 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
+from delfin.common.paths import is_within, is_within_or_unknown, resolve_links
+
 from . import state_paths as _sp
 
 TRASH = "trash"
@@ -315,11 +317,19 @@ def protected(root) -> list[str]:
 
 def _kind(path) -> str:
     """``trash``, ``undo`` or ``layers`` for a path in some workspace's
-    state directory, the same for the in-workspace trash, else ""."""
+    state directory, the same for the in-workspace trash, else "".
+
+    Inside refuses here (:func:`is_protected` refuses a write): a path
+    whose place cannot be told (a link loop, a component past PATH_MAX)
+    may lie in an undo store, so it reads as one."""
     text = os.path.realpath(str(path))
-    base = os.path.realpath(str(_sp.workspace_state_root()))
-    if text.startswith(base + os.sep):
-        parts = text[len(base) + 1:].split(os.sep)
+    state = str(_sp.workspace_state_root())
+    if is_within_or_unknown(str(path) or ".", state, include_root=False):
+        try:
+            parts = resolve_links(str(path) or ".").relative_to(
+                resolve_links(state)).parts
+        except (OSError, RuntimeError, ValueError):
+            return UNDO
         if len(parts) > 1 and parts[1] in (TRASH, UNDO, LAYERS):
             return parts[1]
     parts = Path(text).parts
@@ -354,11 +364,12 @@ def _roots(perms) -> list[str]:
 def exposed(perms) -> str:
     """The state root when one of the session's roots contains it, is it
     or lies in it (every S is then inside a directory the command may
-    write), else ""."""
-    base = os.path.realpath(str(_sp.workspace_state_root()))
+    write), else "". Inside refuses (the trash grants go): a root or a
+    state root whose place cannot be told may hold the other."""
+    state = str(_sp.workspace_state_root())
+    base = os.path.realpath(state)
     for r in _roots(perms):
-        if r == base or base.startswith(r.rstrip(os.sep) + os.sep) \
-                or r.startswith(base + os.sep):
+        if is_within_or_unknown(state, r) or is_within_or_unknown(r, state):
             return base
     return ""
 
@@ -403,8 +414,8 @@ def of(perms) -> list[Path]:
 def is_own_trash(path, perms) -> bool:
     """``path`` is, or lies in, the trash of one of the session's roots."""
     try:
-        text = Path(os.path.realpath(os.path.expanduser(str(path))))
-        return any(t == text or t in text.parents for t in of(perms))
+        text = os.path.expanduser(str(path))
+        return any(is_within(text, t) for t in of(perms))
     except Exception:
         return False
 

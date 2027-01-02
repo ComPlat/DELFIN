@@ -34,6 +34,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from delfin.common.paths import is_within, is_within_or_unknown
+
 __all__ = ["ensure_argv_bind_targets", "BIND_FLAGS", "MASK_FLAGS"]
 
 #: Mount flags whose first operand (the HOST source / target) must exist
@@ -171,7 +173,9 @@ def mount_pins(paths, mount_roots) -> tuple[list[str], list[str]]:
     holds something that is not a plain directory (a symlink, a vanished
     entry): a caller keeps those carved out of the Landlock write grant.
     A path under no mount root is in neither list -- nothing beneath a
-    read-only mount is writable there. Real paths. Never raises.
+    read-only mount is writable there; a path whose place cannot be told
+    (a link loop, a component past PATH_MAX) may lie under one, so it is
+    ``unpinned``. Real paths. Never raises.
 
     Cost: a rename between a pinned directory and its parent crosses a
     mount and answers EXDEV (``mv`` copies instead); removing a pinned
@@ -194,14 +198,18 @@ def mount_pins(paths, mount_roots) -> tuple[list[str], list[str]]:
     for p in paths:
         try:
             rp = os.path.realpath(str(p))
-            enclosing = next((r for r in roots if rp != r and
-                              rp.startswith(r.rstrip("/") + "/")), None)
-            if enclosing is None:
+            if not any(is_within_or_unknown(str(p), r, include_root=False)
+                       for r in roots):
                 continue
+            enclosing = next((r for r in roots if is_within(
+                str(p), r, include_root=False)), None)
+            if enclosing is None:
+                raise OSError(str(p))      # its place is not known
             chain: list[str] = []
             d = os.path.dirname(rp)
             while d != enclosing:
-                if os.path.islink(d) or not os.path.isdir(d):
+                if os.path.islink(d) or not os.path.isdir(d) \
+                        or d == os.path.dirname(d):
                     raise OSError(d)
                 chain.append(d)
                 d = os.path.dirname(d)
