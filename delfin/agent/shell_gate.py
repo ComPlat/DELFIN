@@ -33,25 +33,49 @@ class Verdict:
     reason: str
 
 
-def _approved(_name: str, _args: dict, _preview: str) -> bool:
-    """The confirm callback of a command a person has already approved."""
-    return True
+def _approval_for(cmd: str):
+    """The confirm callback bound to one approved command (the digest).
+
+    The person approved THIS command text in the dashboard; the callback
+    answers yes only for the plain approval of exactly that command. Any
+    other question refuses: a consequence dialog ([NO ISOLATION], a
+    widening, an outward send, a write outside the workspace) is not the
+    approval the person gave, and a different command was never approved.
+    The refusal text reaches the dashboard as the gate's verdict.
+    """
+    def _answer(_name, args, preview):
+        if str((args or {}).get("command") or "") != cmd:
+            return False
+        text = str(preview or "")
+        if not text:
+            return False
+        # A consequence dialog carries a statement head (irreversible.split
+        # reads one back) or the gate's own [NO ISOLATION] marker; the
+        # person approved the command, never this consequence.
+        from . import irreversible as _irr
+        if _irr.split(text)[0] is not None:
+            return False
+        if "[NO ISOLATION]" in text:
+            return False
+        return True
+    return _answer
 
 
 def decide(command: str, workspace) -> Verdict:
     """The agent's bash gate on *command*, run in *workspace*, approved.
 
     The same call the agent's ``bash`` tool makes before it runs a
-    command; the confirm callback answers yes, because the person
-    approved this command in the dashboard before it reached here."""
+    command; the confirm callback is bound to the exact approved command,
+    because the person approved this one command in the dashboard before
+    it reached here, and no other consequence."""
     cmd = str(command or "").strip()
     if not cmd:
         return Verdict(False, "empty command")
     try:
         from . import api_client as _ac
         perms = _ac._workspace_sandbox(
-            str(Path(workspace or ".").expanduser()), "default", _approved,
-            None, None)
+            str(Path(workspace or ".").expanduser()), "default",
+            _approval_for(cmd), None, None)
         refusal = _ac._doc_executor._run_permission_gate(
             "bash", {"command": cmd}, perms)
     except Exception as exc:
