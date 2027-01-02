@@ -206,7 +206,11 @@ def _fe_xyz():
     return "%d\n\n" % len(rows) + "".join("%s %.4f %.4f %.4f\n" % r for r in rows)
 
 
-@pytest.mark.parametrize("smiles, xyz", [(RU_DATIVE, _RU_XYZ), (FE_DATIVE, _fe_xyz())])
+@pytest.mark.parametrize("smiles, xyz", [
+    (RU_DATIVE, _RU_XYZ),
+    # ammines bracketed: an unbracketed donor adds an h_ambiguity note, which skips the charge check
+    ("[H-]->[Fe+2](<-[NH3])(<-[NH3])(<-[NH3])(<-[NH3])<-[NH3]", _fe_xyz()),
+])
 def test_the_converted_geometry_check_reads_the_hydride_charge_one_way(smiles, xyz):
     # both charge readings of check_converted_complex go through the one reader: a
     # dative hydride gives no charge finding (a reader change in one of them would)
