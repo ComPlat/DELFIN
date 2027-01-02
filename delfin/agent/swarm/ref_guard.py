@@ -72,14 +72,10 @@ def _git(repo, *args: str) -> tuple[int, str]:
 
 def _common(repo) -> Path | None:
     """The common git directory of the run's repository ``repo`` (real path),
-    as git itself finds it. The one reader of it: ``worktree_config`` too,
-    whose ``git_env`` asks before every harness git command in a member's
-    worktree, so a plain checkout (``.git`` a repository directory of its
-    own, no ``commondir``: git's common directory is that directory) costs
-    no process (measured: 18 ms a git call); any other layout asks git."""
-    dot = Path(repo) / ".git"
-    if dot.is_dir() and (dot / "HEAD").is_file() and not (dot / "commondir").exists():
-        return dot.resolve()
+    as git itself finds it, pinned by ``worktree_config.git_env``. The one
+    reader of it: ``worktree_config`` too. Never read from the file system:
+    ``repo`` may lie in a member's worktree, whose ``.git`` the member can
+    replace by a directory of its own."""
     rc, out = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(out).resolve() if rc == 0 and out else None
 
@@ -104,7 +100,7 @@ def _names(d: Path) -> Path | None:
     try:
         p = d / (d / "gitdir").read_text(errors="replace").strip()
         return p.parent.resolve() / p.name
-    except OSError:
+    except (OSError, ValueError):         # ValueError: a NUL byte planted in it
         return None
 
 
