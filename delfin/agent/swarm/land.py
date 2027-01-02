@@ -110,7 +110,7 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/land.py",
     "delfin/agent/swarm/land_routes.py",
     "delfin/agent/swarm/branch_cage.py", "delfin/agent/swarm/branch_cage_spread.py",
-    "delfin/agent/swarm/member_files.py",
+    "delfin/agent/swarm/member_files.py", "delfin/agent/cage_roots.py",
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
     "delfin/agent/swarm/wave.py",

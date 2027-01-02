@@ -1,0 +1,205 @@
+"""The data roots an agent cage hides, defined once for every cage.
+
+Input: the account's home directories, the person's own settings
+(``agent.swarm.hidden_roots``, read raw through ``gate_ratchet.person_setting``
+and never written) and, for :func:`complement`, the paths a cage keeps.
+Output: resolved absolute paths. Read by the swarm launcher (a member's
+``DELFIN_CAGE_HIDE``, ``swarm/launch.py``), by the branch cage
+(``swarm/branch_cage.py``) and by the member shell cage.
+
+Why. Both cages bound ``/`` read-only and masked a list of known secrets
+under ``$HOME``. Everything not on that list stayed readable: the SQC queue
+data with its held-out acceptance gate (``~/sqc_data``), the SQC keys
+(``~/.sqc``), drafts, other sessions' scratch trees and held-out stores under
+``/schwarm/tmp``, a sibling member's worktree. A list of what to hide is
+never complete; a list of what to keep is. So the rule is default-deny: a
+cage sees its own worktree, the environments and tools it runs with, and
+the system paths -- and of the roots named here only what it binds back.
+
+* :data:`DEFAULT_HIDDEN_ROOTS`: the roots hidden on every host that has them;
+  ``agent.swarm.hidden_roots`` in the person's own file can only ADD to it
+  (absolute paths or ``~``-paths; anything else is ignored, never read as
+  "hide less");
+* :func:`deny_roots`: the homes plus the hidden roots, fewest entries (one
+  beneath another is covered by it);
+* :func:`complement`: for a cage that can only MASK after its binds (the
+  member cage's ``DELFIN_CAGE_HIDE``), every path under the given roots that
+  is neither a kept path nor on the way to one -- the same default-deny,
+  spelled as masks.
+
+Never raises: a part that cannot be read is left out of the keep side
+(which hides more), never out of the hide side.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Iterable
+
+from delfin.common.paths import is_within as _under
+
+#: Roots every cage hides where they exist: the SQC queue data, keys, drafts
+#: and cross-check tree, the shared scratch disk (held-out stores, other
+#: sessions' data) and the operator's approvals under the waves root.
+DEFAULT_HIDDEN_ROOTS: tuple[str, ...] = (
+    "~/sqc_data", "~/.sqc", "~/draft_SQC", "~/sqc-xc",
+    "/schwarm", "/schwarm/tmp", "~/delfin-swarm/.operator",
+)
+
+#: The most entries :func:`complement` returns before it stops descending
+#: and hides the rest whole (a kept path below then stays hidden: the cage
+#: fails closed, the caller sees its command fail, nothing is exposed). The
+#: list travels in one environment string (``DELFIN_CAGE_HIDE``), which the
+#: kernel caps at 128 KiB: 2000 paths of ~50 characters stay below it.
+COMPLEMENT_LIMIT = 2000
+
+
+def _real(p) -> str:
+    return os.path.realpath(os.path.expanduser(str(p)))
+
+
+def configured() -> list[str]:
+    """``agent.swarm.hidden_roots`` of the person's own file: the string
+    entries that are absolute or start with ``~``. Anything else (a non-list,
+    a relative entry) adds nothing; the defaults stay."""
+    try:
+        from delfin.agent.swarm import gate_ratchet
+        raw = gate_ratchet.person_setting("hidden_roots")
+    except Exception:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(e) for e in raw if isinstance(e, str) and e.strip()
+            and (e.strip().startswith("~") or os.path.isabs(e.strip()))]
+
+
+def hidden_roots(extra: Iterable[str] = ()) -> list[str]:
+    """:data:`DEFAULT_HIDDEN_ROOTS`, :func:`configured` and ``extra``:
+    existing paths, resolved, once each. Never ``/``."""
+    out: list[str] = []
+    for e in (*DEFAULT_HIDDEN_ROOTS, *configured(), *extra):
+        try:
+            r = _real(str(e).strip())
+        except (OSError, ValueError):
+            continue
+        if r != "/" and os.path.isabs(r) and os.path.exists(r) and r not in out:
+            out.append(r)
+    return out
+
+
+def minimal(paths: Iterable[str]) -> list[str]:
+    """``paths`` without the entries that lie beneath another entry."""
+    ps = list(dict.fromkeys(paths))
+    return [p for p in ps if not any(q != p and _under(p, q) for q in ps)]
+
+
+def deny_roots(homes: Iterable[str], extra: Iterable[str] = ()) -> list[str]:
+    """The homes and :func:`hidden_roots`, fewest entries, in that order."""
+    return minimal([*[_real(h) for h in homes], *hidden_roots(extra)])
+
+
+def nested_roots(trees: Iterable[str]) -> list[str]:
+    """The :func:`hidden_roots` that lie under one of ``trees`` without
+    being one: a cage that replaced the trees masks these again after a
+    bind that brings one back."""
+    ts = list(trees)
+    return [r for r in hidden_roots() if r not in ts and any(_under(r, t) for t in ts)]
+
+
+def account_homes() -> list[str]:
+    """The account's home directories: ``$HOME`` and the passwd entry's
+    home, resolved, once each. Never ``/``."""
+    out: list[str] = []
+    cands = [str(Path.home())]
+    try:
+        import pwd
+        cands.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError):
+        pass
+    for c in cands:
+        r = _real(c)
+        if r != "/" and os.path.isdir(r) and r not in out:
+            out.append(r)
+    return out
+
+
+#: Home files a shell command reads for itself and that name no secret: git's
+#: own configuration (the identity a member commits with; a credential lives
+#: in ``.git-credentials`` and a helper, both masked) and its ignore file.
+HOME_READABLE: tuple[str, ...] = (".gitconfig", ".config/git")
+
+
+def bind_back(paths: Iterable[str], trees: Iterable[str]) -> list[str]:
+    """The entries of ``paths`` a cage that replaced ``trees`` by a fresh
+    tmpfs binds back read-only: existing directories and regular files that
+    lie under a tree and hold none, resolved, shallow first."""
+    ts = list(trees)
+    out: list[str] = []
+    for p in paths:
+        try:
+            r = _real(p)
+            if not (os.path.isdir(r) or os.path.isfile(r)):
+                continue
+        except (OSError, ValueError):
+            continue
+        if (r not in out and any(_under(r, t) for t in ts)
+                and not any(_under(t, r) for t in ts)):
+            out.append(r)
+    return sorted(out, key=lambda q: q.rstrip("/").count("/"))
+
+
+def complement(roots: Iterable[str], keep: Iterable[str],
+               limit: int = COMPLEMENT_LIMIT) -> list[str]:
+    """Every path under ``roots`` to mask so that only ``keep`` (and the
+    directories on the way to it) stays: a root holding no kept path is one
+    entry; a root holding one is replaced by its entries, each judged the
+    same way. A kept path that is a root, or holds one, leaves that root
+    unmasked. Symbolic links are not entries of their own: the walk reaches
+    what they point to where it lies under a root. An entry that cannot be
+    listed is masked whole. More than ``limit`` entries: the rest is masked
+    whole (see :data:`COMPLEMENT_LIMIT`)."""
+    keep = [k for k in dict.fromkeys(_real(k) for k in keep) if k != "/"]
+    out: list[str] = []
+    stack = [r for r in reversed(minimal(_real(r) for r in roots))]
+    while stack:
+        d = stack.pop()
+        if any(_under(d, k) for k in keep):
+            continue                          # kept whole
+        inside = [k for k in keep if _under(k, d)]
+        if not inside or len(out) + len(stack) >= limit:
+            out.append(d)
+            continue
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name, reverse=True)
+        except OSError:
+            out.append(d)
+            continue
+        for e in entries:
+            try:
+                if e.is_symlink():
+                    continue
+            except OSError:
+                pass
+            stack.append(e.path)
+    return out
+
+
+def bwrap_deny(keep: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The default-deny of a bubblewrap cage that binds ``/`` read-only:
+    ``(head, tail)``. ``head`` goes right after the ``/`` bind: a fresh tmpfs
+    over each of :func:`deny_roots` of :func:`account_homes` (one under
+    ``/tmp`` is behind the cage's fresh ``/tmp`` already), then ``keep`` and
+    :data:`HOME_READABLE` bound back read-only (:func:`bind_back`). Every
+    later bind and mask comes after it and holds as before. ``tail`` goes
+    after the last bind: each tmpfs remounted read-only. Raises when a part
+    cannot be read; the caller refuses the command."""
+    homes = account_homes()
+    trees = [t for t in deny_roots(homes) if not _under(t, "/tmp")]
+    keep = [*keep, *(os.path.join(h, rel) for h in homes for rel in HOME_READABLE)]
+    head: list[str] = []
+    for t in trees:
+        head += ["--tmpfs", t]
+    for p in bind_back(keep, trees):
+        head += ["--ro-bind", p, p]
+    return head, [a for t in trees for a in ("--remount-ro", t)]
+

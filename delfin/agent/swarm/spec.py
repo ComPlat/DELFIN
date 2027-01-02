@@ -48,6 +48,8 @@ PROTECTED_GLOBS: tuple[str, ...] = (
     "delfin/agent/secret_fold.py",
     "delfin/agent/watcher_floor.py",
     "delfin/agent/shell_sandbox.py",
+    # The data roots every cage hides (member shell cage, branch cage).
+    "delfin/agent/cage_roots.py",
     # The bash IO2 gate verdict, moved out of api_client.py.
     "delfin/agent/local_tools/write_notes.py",
     "delfin/agent/engine.py",
