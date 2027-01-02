@@ -41,11 +41,16 @@ and its record written from that.
 Where git places the tree is in ``config.worktree`` too: ``core.worktree``
 there moves every git command run in the member's worktree outside the
 cage (the harness's review and landing, a checkout, a reset) onto a
-directory the member names, and ``extensions.worktreeConfig`` decides
-whether git reads the file at all. :func:`record` keeps both keys' values
-as the file holds them at the launch (none: the harness sets neither
-there), and the tick holds a member whose file sets or changes either, as
-it holds a program key.
+directory the member names, and ``core.bare`` leaves git with no working
+tree there (the harness's review and landing fail). ``extensions.*`` is
+read only from the common config (measured on git 2.43:
+``extensions.worktreeConfig = false`` in ``config.worktree`` does not stop
+git reading the file), so that key there is inert; it is checked anyway, as
+a belt against a git that reads it. :func:`record` keeps these keys' values
+as the file holds them at the launch (none: the harness sets none there),
+and the tick holds a member whose file sets or changes any of them, as it
+holds a program key. A regular file past the reader's size limit, whose
+keys cannot be read, is held the same way (git reads it at any size).
 
 What the check puts back is made in a directory only the harness holds
 (:func:`_replace`): the run directory, or the repository's common git
@@ -124,9 +129,12 @@ STOPPED_BY = "the worktree config check"
 #: The files git places a worktree by (:func:`_path`: where each lies).
 _FILES = (".git", "commondir", "gitdir")
 
-#: The keys of ``config.worktree`` that place the tree or decide whether
-#: git reads the file (lower case, as git lists them).
-_PLACING = ("core.worktree", "extensions.worktreeconfig")
+#: The keys of ``config.worktree`` that place the tree (``core.worktree``)
+#: or take it away (``core.bare``), lower case as git lists them.
+#: ``extensions.worktreeconfig`` is inert there (git 2.43 reads extensions
+#: from the common config only) and checked as a belt against a git that
+#: does not.
+_PLACING = ("core.worktree", "core.bare", "extensions.worktreeconfig")
 
 #: The prefix of the directory a put-back file is made in (:func:`_replace`).
 _HOME_PREFIX = ".delfin-put-back-"
@@ -303,8 +311,9 @@ def check_git_files(run: str, agents: dict, live, repo: str | None = None) -> li
         placed = _placing(data)
         if placed != (rec.get("placing") or []):
             keys += sorted({k for k, _ in placed} | {k for k, _ in rec.get("placing") or []})
-        if f.is_symlink() or (data == b"" and f.exists() and not f.is_file()):
-            keys.append("a link in place of the file")
+        if f.is_symlink() or watch._oversized(f) or (
+                data == b"" and f.exists() and not f.is_file()):
+            keys.append("a link or an oversized file in place of the file")
         if keys:
             (wave.run_dir(run) / f".{tid}.config.worktree.planted").write_bytes(
                 data or b"")

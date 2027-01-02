@@ -44,6 +44,8 @@ _MAX_BYTES = 1 << 20
 @dataclass
 class Snapshot:
     files: dict = field(default_factory=dict)   # path -> bytes | None
+    # path -> (size, mtime_ns, inode) of a file too large to read (_oversized)
+    big: dict = field(default_factory=dict)
 
 
 def _git_dirs(workspace) -> list[str]:
@@ -68,12 +70,28 @@ def _read(path: Path) -> Optional[bytes]:
         return None
 
 
+def _oversized(path: Path):
+    """``(size, mtime_ns, inode)`` when ``path`` is a regular file past
+    :data:`_MAX_BYTES`, which :func:`_read` reads as ``b""`` (git reads it
+    at any size, so what it says is not known here); else None."""
+    try:
+        import stat as _stat
+        st = path.lstat()
+    except OSError:
+        return None
+    if _stat.S_ISREG(st.st_mode) and st.st_size > _MAX_BYTES:
+        return (st.st_size, st.st_mtime_ns, st.st_ino)
+    return None
+
+
 def take(workspace) -> Snapshot:
     snap = Snapshot()
     for g in _git_dirs(workspace):
         for name in _WATCHED:
             p = Path(g) / name
             snap.files[str(p)] = _read(p)
+            if big := _oversized(p):
+                snap.big[str(p)] = big
     return snap
 
 
@@ -122,11 +140,14 @@ def _restore(path: Path, data: Optional[bytes]) -> bool:
         if data is None:
             path.unlink(missing_ok=True)
             return True
-        # The file's own mode is kept; a file that cannot be read for its
-        # mode gets owner-only.
+        # The file's own mode is kept (never a link's target's); a file that
+        # cannot be read for its mode gets owner-only.
+        import stat as _stat
         mode = 0o600
         try:
-            mode = path.stat().st_mode & 0o777
+            st = path.lstat()
+            if _stat.S_ISREG(st.st_mode):
+                mode = st.st_mode & 0o777
         except OSError:
             pass
         fd, tmp = tempfile.mkstemp(prefix=".delfin-restore-", dir=str(path.parent))
@@ -135,8 +156,17 @@ def _restore(path: Path, data: Optional[bytes]) -> bool:
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.chmod(tmp, mode)
+                # On the open file: a name swapped for a link meanwhile is
+                # never followed to another file's mode.
+                os.fchmod(fh.fileno(), mode)
+                made = os.fstat(fh.fileno())
             os.replace(tmp, path)
+            now = path.lstat()
+            if (now.st_ino, now.st_dev) != (made.st_ino, made.st_dev):
+                # What was renamed in is not the file written: the name is
+                # taken away, and the restore reported as failed.
+                path.unlink(missing_ok=True)
+                return False
         except Exception:
             try:
                 os.unlink(tmp)
@@ -156,13 +186,18 @@ def check(snap: Optional[Snapshot]) -> list[str]:
     for path_s, before in snap.files.items():
         path = Path(path_s)
         after = _read(path)
-        if after == before:
+        big = _oversized(path)
+        if after == before and big == snap.big.get(path_s):
             continue
         added = _program_entries(after) - _program_entries(before)
+        if big:
+            # Read as b"": every key in it hidden from the parse.
+            added |= {("an oversized file", "")}
         if not added:
             continue
         keys = sorted({k for k, _ in added})
-        ok = _restore(path, before)
+        # A file that was too large before has no bytes here to put back.
+        ok = False if path_s in snap.big else _restore(path, before)
         try:
             from .api_client import _record_security_event
             _record_security_event(

@@ -68,7 +68,8 @@ def test_a_planted_core_worktree_moves_git_outside_the_cage_and_is_held(
 
 
 @pytest.mark.parametrize("line", ["[extensions]\n\tworktreeConfig = false\n",
-                                  "[Core]\n\tWorkTree = ../..\n"])
+                                  "[Core]\n\tWorkTree = ../..\n",
+                                  "[core]\n\tbare = true\n"])
 def test_a_placing_key_in_any_spelling_is_held(world, tmp_path, monkeypatch, recorded, line):
     check, agents, stopped = _placed._tick_world(world, tmp_path, monkeypatch, recorded)
     f = world["admin"] / "config.worktree"
@@ -191,3 +192,84 @@ def test_nothing_of_the_put_back_is_left_behind(world, tmp_path, monkeypatch):
     leftovers = [p for d in (tmp_path / "waves" / "w999", world["repo"] / ".git")
                  for p in os.listdir(d) if p.startswith(worktree_config._HOME_PREFIX)]
     assert leftovers == []
+
+
+#: Past the reader's size limit (1 MiB): 1100 comment lines of 1000
+#: characters. git reads the file at any size.
+PADDING = ("#" + "x" * 999 + "\n") * 1100
+
+
+def test_an_oversized_config_worktree_hides_no_key(world, tmp_path, monkeypatch, recorded):
+    check, agents, stopped = _placed._tick_world(world, tmp_path, monkeypatch, recorded)
+    assert _check(world, agents) == []
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    f = world["admin"] / "config.worktree"
+    f.write_text(HARNESS + PADDING + f"[core]\n\tworktree = {elsewhere}\n")
+    assert _toplevel(world) == str(elsewhere)
+    held = _check(world, agents)
+    assert held and "oversized" in held[0] and stopped
+    assert f.read_text() == HARNESS
+
+
+def test_a_bare_config_worktree_takes_the_tree_from_the_harness_and_is_held(world, tmp_path, monkeypatch):
+    check, agents, stopped = _placed._tick_world(world, tmp_path, monkeypatch, recorded=True)
+    f = world["admin"] / "config.worktree"
+    f.write_text(HARNESS + "[core]\n\tbare = true\n")
+    assert _toplevel(world) == ""          # the harness's review finds no tree
+    assert _check(world, agents) and stopped
+    assert _toplevel(world) == str(world["own"])
+
+
+@pytest.fixture
+def session_repo(tmp_path, monkeypatch):
+    """A person's repository, as the in-session check (``git_config_watch``)
+    watches it around one caged command."""
+    from delfin.agent import api_client as A
+    from delfin.agent import git_config_watch as watch
+    env = _base._git_env(tmp_path / "home")
+    (tmp_path / "home").mkdir()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], env=env, check=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    A._GIT_ROOTS_CACHE.clear()
+    yield repo, watch
+    A._GIT_ROOTS_CACHE.clear()
+
+
+def test_the_session_check_reads_an_oversized_file_as_a_finding(session_repo):
+    repo, watch = session_repo
+    f = repo / ".git" / "config.worktree"
+    snap = watch.take(repo)
+    assert str(f) in snap.files
+    f.write_text(PADDING + "[core]\n\tfsmonitor = touch PWNED\n")
+    notes = watch.check(snap)
+    assert notes and "oversized" in notes[0]
+    assert not f.exists()                   # back as it was: no file
+
+
+def test_an_unchanged_oversized_file_is_no_finding(session_repo):
+    repo, watch = session_repo
+    f = repo / ".git" / "config.worktree"
+    f.write_text(PADDING)
+    snap = watch.take(repo)
+    assert watch.check(snap) == [] and f.read_text() == PADDING
+
+
+def test_a_link_swapped_in_for_the_session_restore_leaves_its_target_alone(session_repo, tmp_path, monkeypatch):
+    repo, watch = session_repo
+    f = repo / ".git" / "config.worktree"
+    f.write_text("[user]\n\tname = t\n")
+    f.chmod(0o664)
+    snap = watch.take(repo)
+    f.write_text("[user]\n\tname = t\n[core]\n\tpager = touch PWNED\n")
+    victim = tmp_path / "victim"
+    victim.write_text("the person's file\n")
+    victim.chmod(0o600)
+    act, swapped, ran = _swapper([str(f.parent)], b"", victim=victim)
+    _hooked(monkeypatch, act)
+    watch.check(snap)
+    monkeypatch.undo()
+    assert ran and swapped, "the replay never swapped the restore file"
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o600, "the restore chmodded the link's target"
+    assert not f.is_symlink(), "the swapped link was renamed in as the config"
