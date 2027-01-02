@@ -33,13 +33,20 @@ result.
             the stall timeout (the "no byte from the endpoint" deadline).
             Each (endpoint, model) halves ONLY its OWN limit, so a slow
             model (GLM: first byte often minutes) stops throttling the fast
-            ones (DeepSeek, Mistral) behind the same endpoint.
-    floor   the per-model halving floor is 2, not 1 (a model idling at 1
-            queue is unusable: one slow request blocks everything).
-    +1      (a) after _QUICK_SUCCESS_RUN consecutive requests that succeeded
-            quickly (first byte within _QUICK_SUCCESS_S), OR (b) after
-            _QUIET_RECOVER_S without a congestion signal -- time recovery,
-            the safety net for load where no quick success ever occurs.
+            ones (DeepSeek, Mistral) behind the same endpoint. ONE halving
+            per burst: signals within _HALVE_COOLDOWN_S of the last halving
+            were sent under the old limit and answer the same overload, so
+            they reset the climb but do not halve again. A storm that
+            outlasts the window halves once per window, down to the floor.
+    floor   :func:`halving_floor`: one slot above the headless floor
+            (``agent.endpoint_headless_floor``, default 4), so headless runs
+            keep that many slots beside the person's reserved one; never
+            above half the configured maximum, never below 2.
+    +1      (a) after _SUCCESS_RUN credits of answered requests (a quick
+            one, first byte within _QUICK_SUCCESS_S, earns two; a slow one
+            one; none while a burst window is open, none for a round that
+            ended without an answer), OR (b) after _QUIET_RECOVER_S without a congestion signal
+            -- time recovery, the safety net for load with few answers.
             Never above the configured maximum.
 
 When per-model limits are on, every request ALSO takes one slot in the
@@ -67,8 +74,12 @@ from . import file_lock
 #: Default for ``agent.endpoint_max_concurrency``. Zero disables the gate.
 DEFAULT_MAX_CONCURRENCY = 16
 
-#: Consecutive quick successes that raise the limit by one again.
-_QUICK_SUCCESS_RUN = 8
+#: Credits of successful requests that raise the limit by one again. Every
+#: answer without a congestion signal earns one, a quick one two: a thinking
+#: model (GLM, first byte 30 s and more) never answers "quickly", and when
+#: only quick answers counted its limit climbed by time alone, +1 per
+#: _QUIET_RECOVER_S -- 52 min from 2 back to 28 (measured 2027-01-02).
+_SUCCESS_RUN = 4
 
 #: A first byte within this time counts as a quick success -- the endpoint
 #: was not saturated while the request ran. Roughly half of the measured
@@ -101,6 +112,29 @@ _CONGESTION_DECAY_S = 2 * _QUIET_RECOVER_S
 #: back. 1 request at a time is also below a usable queue for any real
 #: retry ladder.
 _HALVING_FLOOR = 2
+
+#: Default for ``agent.endpoint_headless_floor``: the headless slots a model
+#: keeps however often it is halved. Headless requests never take slot-0, so
+#: at the old floor of 2 every headless member of a model shared ONE slot and
+#: queued for it up to _SLOT_WAIT_TIMEOUT_S (2027-01-02: 172 such timeouts,
+#: about 43 member-hours, while the endpoint had answered with a 429 burst).
+DEFAULT_HEADLESS_FLOOR = 4
+
+#: One halving per burst of congestion signals. The requests in flight when
+#: the first 429 came back were sent under the old limit; their 429s are the
+#: same overload, not new evidence, and halving on each of them took a model
+#: from 28 to 2 in one burst (28 -> 14 -> 7 -> 3 -> 2). One window is the
+#: provider's own reset scale: Blablador's retry hint is 47-60 s, KIT counts
+#: requests per minute. A storm that outlasts it halves again, once per
+#: window, so a sustained overload still backs off to the floor.
+_HALVE_COOLDOWN_S = 60.0
+
+#: How long after a congestion signal no answer earns climb credit: one
+#: quiet-recovery period, twice the halving window. Measured in the closed
+#: loop (60 requests/min, 40 members): holding credit only for the 60 s of the
+#: halving window still let the climb catch up between halvings (4 turns ran
+#: their retry ladder to 7/7); at 120 s none did over five seeds.
+_CREDIT_HOLD_S = _QUIET_RECOVER_S
 
 #: How long one wait for a slot may park on the state lock before it gives
 #: up and the request goes out ungated. A healthy holder holds it for
@@ -195,25 +229,49 @@ def _endpoint_key(base_url: str, model: str = "",
     return safe
 
 
-def _config_limit() -> int:
-    """``agent.endpoint_max_concurrency`` from the user's settings.
-    Zero or missing -> the default; a non-number never raises."""
-    limit = DEFAULT_MAX_CONCURRENCY
+def _agent_int(key: str, env: str, default: int) -> int:
+    """``agent.<key>`` from the user's settings, overridden by ``env``.
+    Missing -> ``default``; a non-number never raises."""
+    value = default
     try:
         from delfin.user_settings import load_settings
-        raw = ((load_settings() or {}).get("agent") or {}).get(
-            "endpoint_max_concurrency")
+        raw = ((load_settings() or {}).get("agent") or {}).get(key)
         if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-            limit = int(raw)
+            value = int(raw)
     except Exception:
         pass
     try:
-        env = os.environ.get("DELFIN_ENDPOINT_MAX_CONCURRENCY", "")
-        if env.strip():
-            limit = int(float(env))
+        got = os.environ.get(env, "")
+        if got.strip():
+            value = int(float(got))
     except (TypeError, ValueError):
         pass
-    return limit
+    return value
+
+
+def _config_limit() -> int:
+    """``agent.endpoint_max_concurrency`` from the user's settings.
+    Zero or missing -> the default; a non-number never raises."""
+    return _agent_int("endpoint_max_concurrency",
+                      "DELFIN_ENDPOINT_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY)
+
+
+def halving_floor(config: Optional[int] = None) -> int:
+    """The lowest limit a halving leaves one (endpoint, model) at.
+
+    ``agent.endpoint_headless_floor`` headless slots plus the person's
+    reserved slot-0 -- but never above HALF the configured maximum, so a
+    small cap can still back off once, and never below :data:`_HALVING_FLOOR`.
+    The floor only bounds the per-model limit: every request also takes a
+    slot in the endpoint's total-cap gate, which stays at the configured
+    maximum, so a floor can never put more requests on an endpoint than the
+    person allowed it.
+    """
+    config = _config_limit() if config is None else int(config)
+    headless = max(1, _agent_int("endpoint_headless_floor",
+                                 "DELFIN_ENDPOINT_HEADLESS_FLOOR",
+                                 DEFAULT_HEADLESS_FLOOR))
+    return max(_HALVING_FLOOR, min(headless + 1, config // 2))
 
 
 def _read_state(dirpath: Path) -> dict:
@@ -343,19 +401,23 @@ class EndpointGate:
         return max(1, min(config, adaptive)) if adaptive > 0 else config
 
     def _note_result(self, dirpath: Path, *, halve: bool,
-                     quick: bool) -> int:
+                     quick: bool, answered: bool = True) -> int:
         """Fold one result into the shared adaptive limit, returning the
         limit now in force. Atomic under the state lock; any failure is
         swallowed -- the limit is an optimisation, not a correctness
         requirement.
 
         Congestion (``halve``) halves the limit down to
-        :data:`_HALVING_FLOOR` and records when it happened. Every
-        non-congestion result that carries no signal -- quick or slow
-        success -- may add one back: immediately once
-        :data:`_QUICK_SUCCESS_RUN` quick successes have accumulated, or by
-        one once :data:`_QUIET_RECOVER_S` have passed without a congestion
-        signal (the recovery that works under load).
+        :func:`halving_floor` and records when it happened -- at most once
+        per :data:`_HALVE_COOLDOWN_S`; a signal inside that window only
+        resets the climb. Every ANSWER (``answered``) outside the credit
+        hold (:data:`_CREDIT_HOLD_S` after the last signal) earns climb
+        credit, and the limit may add one back: once :data:`_SUCCESS_RUN`
+        credits have accumulated (two for a quick answer, one for a slow
+        one), or once :data:`_QUIET_RECOVER_S` have
+        passed without a congestion signal (the recovery that works under
+        load). A limit under the floor (a state written with a lower one)
+        is lifted to it by the next result.
         """
         config = _config_limit()
         if config <= 0:
@@ -367,7 +429,8 @@ class EndpointGate:
                     limit = int(state.get("limit", config))
                 except (TypeError, ValueError):
                     limit = config
-                limit = max(1, min(config, limit))
+                floor = min(config, halving_floor(config))
+                limit = max(floor, min(config, limit))
                 now = time.monotonic()
                 try:
                     last_cong = float(
@@ -375,33 +438,56 @@ class EndpointGate:
                 except (TypeError, ValueError):
                     last_cong = now
                 if halve:
-                    limit = max(_HALVING_FLOOR, limit // 2)
+                    try:
+                        last_halve = float(state.get("last_halve_ts"))
+                    except (TypeError, ValueError):
+                        last_halve = None
+                    if (last_halve is None
+                            or not 0.0 <= now - last_halve < _HALVE_COOLDOWN_S):
+                        # The first signal of a burst (or one past the
+                        # window: the overload outlasted it) halves.
+                        limit = max(floor, limit // 2)
+                        state["last_halve_ts"] = now
                     state["limit"] = limit
-                    # A congestion signal resets BOTH climb paths: the quick
-                    # run and the quiet-period baseline start over, or two
-                    # successes after one halving would walk the limit back
-                    # up while the endpoint is still saturated.
-                    state["quick_run"] = 0
+                    # A congestion signal resets BOTH climb paths, inside the
+                    # window too: the success run and the quiet-period
+                    # baseline start over, or two successes after one halving
+                    # would walk the limit back up while the endpoint is
+                    # still saturated.
+                    state["success_run"] = 0
                     state["last_congestion_ts"] = now
+                    # The last real signal, apart from the quiet baseline
+                    # (which a climb re-anchors): the credit climb waits for
+                    # one clean window after it.
+                    state["last_signal_ts"] = now
                     _write_state(dirpath, state)
                     return limit
                 # A non-congestion result: the endpoint answered, so it has
                 # spare capacity and may recover one slot.
                 incremented = False
-                if quick:
-                    run = int(state.get("quick_run", 0) or 0) + 1
-                    if run >= _QUICK_SUCCESS_RUN and limit < config:
-                        limit += 1
-                        state["quick_run"] = 0
-                        incremented = True
-                    else:
-                        state["quick_run"] = run
-                else:
-                    # A slow (but successful) first byte restarts the quick
-                    # run: the endpoint was not fast. It still does not
-                    # block the quiet-period recovery -- no congestion
-                    # occurred.
-                    state["quick_run"] = 0
+                try:
+                    run = int(state.get("success_run", 0) or 0)
+                except (TypeError, ValueError):
+                    run = 0
+                try:
+                    last_signal = float(state.get("last_signal_ts"))
+                except (TypeError, ValueError):
+                    last_signal = None
+                # No additive increase while the burst window is open: an
+                # answer between two 429s of one storm is not spare capacity,
+                # and a climb that outpaces one halving per window never backs
+                # off (closed loop at 60 requests/min: 144 429s/min, 3.4x the
+                # provider's rate). Only an answer earns a credit.
+                in_burst = (last_signal is not None
+                            and 0.0 <= now - last_signal < _CREDIT_HOLD_S)
+                if answered and not in_burst:
+                    run += 2 if quick else 1
+                if run >= _SUCCESS_RUN and limit < config:
+                    limit += 1
+                    run = 0
+                    incremented = True
+                # Bounded: at the ceiling the credits have nothing to buy.
+                state["success_run"] = min(run, _SUCCESS_RUN)
                 if (not incremented and now - last_cong >= _QUIET_RECOVER_S
                         and limit < config):
                     limit += 1
@@ -722,8 +808,14 @@ def report_result(gate: Optional["EndpointGate"], *,
              and first_byte_s <= _QUICK_SUCCESS_S)
     if exception is not None and not halve:
         return                                   # a deterministic failure: no signal
+    # Only an answer earns a credit. The round loop's ``finally`` reports
+    # exception=None and first_byte_s=None for a round that raised out of the
+    # retry ladder (7/7 429s), a Retry-After it would not wait out, a stop or
+    # a cut stream: none of those is a success.
+    answered = exception is None and first_byte_s is not None
     try:
-        gate._note_result(dirpath, halve=halve, quick=quick)
+        gate._note_result(dirpath, halve=halve, quick=quick,
+                          answered=answered)
     except Exception:
         pass
 

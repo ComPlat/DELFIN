@@ -23,6 +23,17 @@ So the tick asks the members, once per ``interval_s``:
     survived, so reading turn records alone read 0 on it. Which ledger rows
     count is ``capacity.stall_witnesses``' decision, shared with the per-model
     report so the size and the report cannot disagree about one member;
+    A turn record's clock starts before the LOCAL endpoint gate
+    (``delfin.agent.endpoint_gate``): a member queued for a slot of our own
+    wrote the same token-less turn as one whose endpoint never answered. A
+    member the friction ledger shows waiting for a local slot while that
+    turn ran (``capacity.gate_witnesses``) is therefore counted as a
+    ``slot_wait``, not a stall, unless an endpoint witness names it too -- a request record (its
+    clock starts after the slot) or a ``no_first_byte`` row. Slot waits and
+    the 429s a member retried through are counted and reported in every
+    decision row; they never step the size down. A slot timeout, or a third
+    of the live members waiting for slots, holds growth: the gate is full,
+    and more members would only queue behind it;
   * slow answers -- a turn whose FIRST TOKEN took ``slow_s`` or more. The
     whole turn's wall time is not the signal: it counts the member's own
     tool rounds, so a busy member on a healthy endpoint always exceeds it.
@@ -444,8 +455,53 @@ def member_key(entry: dict) -> tuple[str, str]:
             str(entry.get("_member") or entry.get("subagent_name") or ""))
 
 
-def kind_of(entry: dict, slow_ms: float) -> str:
-    """``"stall"``, ``"slow"``, ``"rate_limit"`` or "" for one member record.
+#: How long after its log line a friction row may be stamped: a row's ``t`` is
+#: the clock of the sweep that read it (``friction.sweep``, once per guard
+#: tick), not the time the member printed it. One to two guard ticks; more
+#: let a wait of one turn excuse the member's NEXT silent turn.
+_SWEEP_SLACK_S = 120.0
+
+
+def slot_waiters(gate: dict) -> dict:
+    """``{(run, member): [t, ...]}`` -- when each member was seen queued for a
+    local slot, from ``capacity.gate_witnesses``' answer (both notices)."""
+    out: dict = {}
+    for kind in ("slot_wait", "slot_timeout"):
+        for pair, times in (gate.get(kind) or {}).items():
+            out.setdefault(pair, []).extend(times)
+    return out
+
+
+def _waited_during(entry: dict, waited) -> bool:
+    """Whether ``entry``'s member queued for a local slot WHILE this turn ran.
+
+    The turn ran over ``[ts - total_ms, ts]``; a wait notice was printed inside
+    it and stamped by the next sweep, so its row lies in ``[start, end +
+    _SWEEP_SLACK_S]``. A wait earlier in the interval excuses nothing: on
+    2027-01-02 most member-intervals held some wait row, and excusing every
+    token-less turn of such a member hid the endpoint's own silence."""
+    times = (waited or {}).get(member_key(entry)) if isinstance(waited, dict) else None
+    if not times:
+        return False
+    try:
+        end = float(entry.get("ts") or 0)
+        start = end - int(entry.get("total_ms") or 0) / 1000.0
+    except (TypeError, ValueError):
+        return False
+    return any(start <= float(t) <= end + _SWEEP_SLACK_S for t in times)
+
+
+def kind_of(entry: dict, slow_ms: float, waited=None) -> str:
+    """``"stall"``, ``"slow"``, ``"rate_limit"``, ``"slot_wait"`` or "" for one
+    member record.
+
+    ``waited`` is :func:`slot_waiters`' answer for the window: a TURN record
+    that would be a stall, of a member that queued for a local gate slot
+    while that turn ran (:func:`_waited_during`), is a ``slot_wait`` -- the
+    turn's clock ran while the request queued here, and the endpoint had not
+    been asked. A REQUEST record stays a stall: its
+    clock starts after the slot is taken (``api_client``), so a silent one is
+    the endpoint's silence.
 
     A crash is neither: a turn that raised says nothing about how much of the
     endpoint there is, and counting it as a stall would shrink the swarm for
@@ -469,7 +525,11 @@ def kind_of(entry: dict, slow_ms: float) -> str:
     if ttft is None:
         # Present-and-None is an instrumented turn whose first token never
         # came; the turn's wall time is the only bound on that wait.
-        return "stall" if total >= slow_ms else ""
+        if total < slow_ms:
+            return ""
+        if entry.get("_record") != "request" and _waited_during(entry, waited):
+            return "slot_wait"
+        return "stall"
     if ttft == "missing":
         # A record written before the field existed: judged on its total,
         # the documented rule for old rows (the rule ``turn_metrics``
@@ -495,7 +555,7 @@ def stalls_are_bad(stalls: int, members: int) -> bool:
 
 
 def _tally(entries: list[dict], index: dict, slow_ms: float,
-           cut: dict) -> tuple[dict, dict, dict, dict]:
+           cut: dict, waited=None) -> tuple[dict, dict, dict, dict]:
     """Count the three signals overall, per provider and per key.
 
     A stall is counted once per MEMBER (:func:`member_key`), the unit
@@ -522,8 +582,12 @@ def _tally(entries: list[dict], index: dict, slow_ms: float,
     a member that wrote no request record. A slow answer is counted only on
     an answer, so a slow first request is one slow answer and not two (its
     turn row repeats the request's time to first token).
+
+    ``waited`` is :func:`slot_waiters`' answer: their token-less turns are
+    counted in ``counts["slot_wait"]`` (members), never as stalls.
     """
-    counts = {"stall": 0, "slow": 0, "rate_limit": 0}
+    counts = {"stall": 0, "slow": 0, "rate_limit": 0, "slot_wait": 0}
+    queued: set = set()
     by_provider: dict = {}
     by_key: dict = {}
     stalled: set = set()
@@ -562,7 +626,10 @@ def _tally(entries: list[dict], index: dict, slow_ms: float,
         ev["records"] += 1
         answer = e.get("_record") == "request" or member not in with_requests
         ev["answers"] += int(answer)
-        kind = kind_of(e, slow_ms)
+        kind = kind_of(e, slow_ms, waited)
+        if kind == "slot_wait":
+            queued.add(member)
+            continue
         if not kind or (kind == "slow" and not answer):
             continue
         if kind == "stall":
@@ -579,6 +646,7 @@ def _tally(entries: list[dict], index: dict, slow_ms: float,
                 continue
             slot = bucket.setdefault(name, {"stall": 0, "slow": 0, "rate_limit": 0})
             slot[kind] += 1
+    counts["slot_wait"] = len(queued - stalled)
     shown = {name: {"members": len(ev["members"]), "stalls": len(ev["stalled"]),
                     "records": ev["records"], "answers": ev["answers"],
                     "slow": ev["slow"], "rate_limits": ev["rate_limit"]}
@@ -720,8 +788,12 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
     # window unless the caller already asked: the swarm-sized tally and the
     # per-model report both read it (`capacity.stall_witnesses`), so the two
     # rows a person reads cannot disagree about what one stalled member is.
-    cut = capacity.stall_witnesses(since, now) if cut is None else cut
-    counts, by_provider, by_key, evidence = _tally(entries, index, slow_ms, cut=cut)
+    ledger = capacity.ledger_window(since, now)    # one walk for both readings
+    cut = capacity.stall_witnesses(since, now, ledger) if cut is None else cut
+    gate = capacity.gate_witnesses(since, now, ledger)
+    counts, by_provider, by_key, evidence = _tally(
+        entries, index, slow_ms, cut=cut, waited=slot_waiters(gate))
+    gate_n = {k: sum(len(t) for t in v.values()) for k, v in gate.items()}
     records = len(entries)
     limit = float(auto["stall_share_max"])
     # A live member is counted under the provider its task names, or, when
@@ -755,7 +827,14 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
              f"answer(s), {counts['rate_limit']} rate-limit error(s) in "
              f"{records} record(s) in the last {every / 60:.0f} min"
              + (f"; worst {where}: {worst['unit']}, {share:.1%}"
-                if where else ""))
+                if where else "")
+             + (f"; local gate: {counts['slot_wait']} member(s) queued for a "
+                f"slot, {gate_n['slot_timeout']} slot timeout(s), "
+                f"{gate_n['rate_limit_retry']} retried 429(s)"
+                if counts["slot_wait"] or any(gate_n.values()) else ""))
+    # A request that waited the whole slot timeout, or a third of the members
+    # queued: the gate is the bound, and a member started now only queues too.
+    gate_full = bool(gate_n["slot_timeout"]) or stalls_are_bad(counts["slot_wait"], len(live))
     before = st.get("target")
     # The stored number is clamped here too: a person who lowered ``max``
     # between intervals sees THIS decision act on the clamped size, and the
@@ -802,6 +881,12 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
         elif len(live) < decided:
             decision, why = "hold", (f"{len(live)} live of {decided} allowed: "
                                      "the allowance is not in use yet")
+        elif gate_full:
+            decision, why = "hold", (
+                f"the local endpoint gate is full: {counts['slot_wait']} of "
+                f"{len(live)} live member(s) queued for a slot, "
+                f"{gate_n['slot_timeout']} slot timeout(s); more members "
+                f"would only queue ({tally})")
         elif decided >= top:
             decision, why = "hold", (f"at the ceiling ({top}: "
                                      f"{'provider caps and key count' if top < int(auto['max']) else 'autoscale max'})")
@@ -819,6 +904,13 @@ def step(lim: dict, *, outside: str = "", live: list[dict] | None = None,
            "interval_s": every, "records": records,
            "stalls": counts["stall"], "slow": counts["slow"],
            "rate_limits": counts["rate_limit"], "carried_records": carry,
+           # The local gate, apart from the endpoint: members whose token-less
+           # turn was a wait for our own slot, the ledger's slot-wait and
+           # slot-timeout rows, and the 429s members retried through.
+           "slot_wait_members": counts["slot_wait"],
+           "slot_waits": gate_n["slot_wait"],
+           "slot_timeouts": gate_n["slot_timeout"],
+           "rate_limit_retries": gate_n["rate_limit_retry"],
            "bad_share": round(share, 4), "stall_share_max": limit,
            "min_records": int(auto["min_records"]),
            "by_provider": by_provider, "by_key": by_key, "judged": judged,
@@ -901,7 +993,7 @@ def view_safe() -> dict:
 
 __all__ = ["audit_path", "ceiling", "config", "kind_of", "live_cap",
            "member_index", "member_key", "member_of", "member_records",
-           "resolve_index", "settings_block", "shared_index",
+           "resolve_index", "settings_block", "shared_index", "slot_waiters",
            "step", "target", "tick_step", "view", "view_safe"]
 
 
