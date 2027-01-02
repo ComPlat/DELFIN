@@ -194,11 +194,32 @@ def test_a_task_that_stops_being_measured_is_a_regression():
 
 
 def test_too_little_overlap_is_reported_as_thin_not_as_pass():
-    """A run sharing almost nothing with the reference proves nothing."""
+    """A run sharing almost nothing with the reference proves nothing.
+
+    Re-pinned 2026-12-23 (p6-bench D1): this case measures t1 PASSING but
+    is missing the other five reference tasks, so compare_to_baseline now
+    records those five as regressions and the verdict is "regressed" —
+    a task that stops being measured is not a task that passes, and the
+    gate must not exit 0 on it. The "thin" verdict is reserved for a thin
+    run that drops NO reference task; see the test below."""
     ref = _reference(**_SIX_SOLID)
     rows = [_row("t1", 3, [True] * 3)]
     result = compare_to_baseline(rows, ref)
+    assert result["verdict"] == "regressed"
+    assert len(result["regressions"]) == 5
+
+
+def test_thin_overlap_without_missing_tasks_is_thin():
+    """The genuine thin case: few overlapping tasks AND no reference task
+    dropped. With a two-task reference both measured, overlap is 2 (< 3)
+    but nothing is missing, so nothing is proven either way and the
+    verdict stays "thin". (A run that measures <3 of a LARGER reference
+    must have dropped a task, which is a regression, not thin.)"""
+    ref = _reference(**{"t1": (3, 3), "t2": (3, 3)})
+    rows = [_row("t1", 3, [True] * 3), _row("t2", 3, [True] * 3)]
+    result = compare_to_baseline(rows, ref)
     assert result["verdict"] == "thin"
+    assert result["regressions"] == []
 
 
 def test_a_new_task_is_reported_but_not_gated():

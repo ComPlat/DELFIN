@@ -145,6 +145,7 @@ VIBRATIONAL FREQUENCIES
      5:            0.00 cm**-1
      6:          {f} cm**-1 ***imaginary mode***
      7:           54.10 cm**-1
+
 """
 
 

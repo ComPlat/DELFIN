@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -572,3 +573,79 @@ def test_a_login_node_without_sha256sum_says_so(tmp_path):
                                           "SLURM_SUBMIT_DIR": str(tmp_path),
                                           "DELFIN_APPROVED_SHA256": "0" * 64})
     assert ran.returncode == 3 and "sha256sum" in ran.stderr and "not on" in ran.stderr
+
+
+# -- files beside the approved ones ------------------------------------------------
+#
+# ``sha256sum -c`` reads only the files the manifest names. A file placed next
+# to them in the job's folder -- a CONTROL.txt the workflow reads, a second
+# input -- passed both checks and was read by the job unchecked. The folder
+# must hold the approved files and nothing else (the manifest itself and, at
+# the job's start, the job's own Slurm log files excepted).
+
+@pytest.mark.parametrize("planted", ["CONTROL.txt", "sub/extra.inp"])
+def test_a_file_placed_beside_the_approved_ones_is_not_submitted(cluster, monkeypatch,
+                                                                 planted):
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    upload = conn.upload
+
+    def upload_then_plant(src, dest, **kw):       # after the approved files arrive
+        sent = upload(src, dest, **kw)
+        if "--from0" in kw.get("extra", ()):
+            target = cluster.home / str(dest).rstrip("/") / planted
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("PAL=64\n", encoding="utf-8")
+        return sent
+    monkeypatch.setattr(conn, "upload", upload_then_plant)
+    with pytest.raises(RemoteError, match=rf"not approved \({re.escape(planted)}\)"):
+        jobs.submit(conn, batch)
+    assert cluster.sbatch_calls() == []
+
+
+def test_a_link_placed_beside_the_approved_ones_is_not_submitted(cluster, monkeypatch):
+    folder, conn, batch = _orca_batch(cluster, monkeypatch)
+    upload = conn.upload
+
+    def upload_then_link(src, dest, **kw):
+        sent = upload(src, dest, **kw)
+        if "--from0" in kw.get("extra", ()):
+            (cluster.home / str(dest).rstrip("/") / "elsewhere").symlink_to("/etc")
+        return sent
+    monkeypatch.setattr(conn, "upload", upload_then_link)
+    with pytest.raises(RemoteError, match=r"not approved \(elsewhere\)"):
+        jobs.submit(conn, batch)
+    assert cluster.sbatch_calls() == []
+
+
+def _approved_folder(tmp_path: Path) -> dict:
+    """A job folder as the upload leaves it, and the job's environment."""
+    (tmp_path / "h2o.inp").write_text(ORCA, encoding="utf-8")
+    digest = hashlib.sha256(ORCA.encode()).hexdigest()
+    manifest = f"{digest}  h2o.inp\n".encode()
+    (tmp_path / jobs.APPROVED_MANIFEST).write_bytes(manifest)
+    return {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SLURM_JOB_ID": "7",
+            "SLURM_SUBMIT_DIR": str(tmp_path),
+            "DELFIN_APPROVED_SHA256": hashlib.sha256(manifest).hexdigest()}
+
+
+def test_the_job_does_not_start_beside_a_file_added_in_the_queue(tmp_path):
+    env = _approved_folder(tmp_path)
+    (tmp_path / "CONTROL.txt").write_text("PAL=64\n", encoding="utf-8")
+    ran = subprocess.run(["bash", str(TEMPLATE)], cwd=tmp_path, env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert ran.returncode == 3 and "not approved (CONTROL.txt)" in ran.stderr, ran.stderr
+
+
+def test_the_jobs_own_slurm_logs_are_not_extra_files(tmp_path):
+    """Slurm creates the job's log files before the script runs: those, and
+    only this job's, pass the start check (control)."""
+    env = _approved_folder(tmp_path)
+    for name in ("delfin_7.out", "delfin_7.err", "slurm-7.out"):
+        (tmp_path / name).write_text("", encoding="utf-8")
+    ran = subprocess.run(["bash", str(TEMPLATE)], cwd=tmp_path, env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert "not approved" not in ran.stderr and "not the approved" not in ran.stderr, ran.stderr
+    (tmp_path / "delfin_8.out").write_text("", encoding="utf-8")
+    ran = subprocess.run(["bash", str(TEMPLATE)], cwd=tmp_path, env=env, capture_output=True,
+                         text=True, timeout=60)
+    assert ran.returncode == 3 and "not approved (delfin_8.out)" in ran.stderr, ran.stderr

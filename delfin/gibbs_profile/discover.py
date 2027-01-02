@@ -45,7 +45,8 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from delfin.agent.energy_profile import (
-    _ELECTRONIC_LINES, _FREE_LINES, _last, last_frequency_block,
+    _ELECTRONIC_LINES, _FREE_LINES, _last, frequency_block_cut_off,
+    last_frequency_block,
 )
 from delfin.agent.run_evidence import (
     XTB_ABNORMAL_END as _XTB_ABNORMAL_END,
@@ -172,25 +173,30 @@ _FREQ_LINE = re.compile(
     re.IGNORECASE)
 
 
-def imaginary_frequencies(text: str) -> tuple[float, ...]:
+def imaginary_frequencies(text: str) -> Optional[tuple[float, ...]]:
     """Imaginary frequencies (cm^-1, negative) of the LAST frequency block.
 
     Only the last block: a restarted or repeated frequency run prints one
     block per pass, and counting the whole file counts a TS's mode twice
     (the same rule ``imaginary_modes`` of ``delfin.agent.energy_profile``
-    keeps for the count). Returns ``()`` without a frequency block.
+    keeps for the count). Returns ``()`` without a frequency block and
+    ``None`` when the last ORCA block was cut off (unknown, not 0).
     """
-    return tuple(frequency for _, frequency in _imaginary_lines(text))
+    lines = _imaginary_lines(text)
+    return None if lines is None else tuple(f for _, f in lines)
 
 
-def _imaginary_lines(text: str) -> tuple[tuple[int, float], ...]:
+def _imaginary_lines(text: str) -> Optional[tuple[tuple[int, float], ...]]:
     """``(mode index, frequency)`` of every imaginary mode, negative first.
 
     The ORCA mode index is what links a frequency to its displacement: the
     NORMAL MODES table numbers its columns with the same index, so the
     animation is drawn from the column that belongs to THIS frequency rather
-    than from whichever column came first.
+    than from whichever column came first. ``None`` when the last ORCA
+    block was cut off (:func:`frequency_block_cut_off`).
     """
+    if frequency_block_cut_off(text):
+        return None
     block = last_frequency_block(text)
     if block is None:
         # xtb's hessian prints only its projected table
@@ -622,10 +628,18 @@ def read_record(path, root, temperature_k: Optional[float] = None) -> SpeciesRec
 
     program = _program(text)
     imag_lines = _imaginary_lines(text)
+    cut_off = imag_lines is None
+    imag_lines = imag_lines or ()
     imag_cm = tuple(frequency for _, frequency in imag_lines)
     calc_kind = _calc_kind(text, bool(imag_cm))
     has_freq_block = any(b in text for b in _FREQ_TABLES)
-    kind, kind_warnings = classify(imag_cm if has_freq_block else None)
+    if cut_off:
+        # the tail of a cut block is no count: unknown, never a minimum
+        kind, kind_warnings = Kind.UNKNOWN, (
+            "frequency block cut off (the job ended during the print): "
+            "character unknown",)
+    else:
+        kind, kind_warnings = classify(imag_cm if has_freq_block else None)
     warnings.extend(kind_warnings)
 
     # ---- the disposition of the run: one verdict, wherever it is read ----

@@ -50,7 +50,19 @@ def _commit(ws, perms):
            "git -c user.email=t@t -c user.name=t commit -q -m work && echo COMMIT-OK; "
            "git checkout -q -b feature && echo BRANCH-OK")
     argv = A._bash_isolation_argv(cmd, str(ws), perms)
-    return subprocess.run(argv, cwd=str(ws), capture_output=True, text=True, timeout=90)
+    out = subprocess.run(argv, cwd=str(ws), capture_output=True, text=True, timeout=90)
+    # bubblewrap that could not START ran nothing: a mount of the host that
+    # came or went during its recursive bind of / (measured on a CI runner,
+    # 2027-01-01: "Can't bind mount /oldroot/ ... remount
+    # /newroot/run/credentials/systemd-tmpfiles-clean.service: Invalid
+    # argument", the credentials mount of a systemd timer unit). The product
+    # tells the agent to run such a command again as it was
+    # (api_client._sandbox_start_note); the test does the same, once.
+    if (not out.stdout and out.returncode != 0
+            and A._SANDBOX_START_FAILED_RE.search(out.stderr or "")):
+        out = subprocess.run(argv, cwd=str(ws), capture_output=True, text=True,
+                             timeout=90)
+    return out
 
 
 @pytest.mark.skipif(not shell_sandbox._bwrap_functional(), reason="needs bubblewrap")

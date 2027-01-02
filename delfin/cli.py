@@ -2280,7 +2280,25 @@ def main(argv: list[str] | None = None) -> int:
             if str(config.get('relativity', '')).lower() != 'none':
                 logger.info("Light-element system (no 4d/5d/4f/5f metal) → relativity=none (ZORA/X2C/DKH is deactivated).")
             config['relativity'] = 'none'
-    
+
+        # Combinations ORCA 6.1.1 stops on, or computes wrongly without a word,
+        # that depend on the elements (an ECP next to a Hamiltonian, an
+        # element without a basis, an ECP-fitted aux set on all-electron heavy
+        # atoms, spin-orbit coupling with an ECP atom): refused before any
+        # input is written (delfin.common.relativity_table.system_findings).
+        from delfin.common import relativity_table
+        from .utils import _log_note_once, elements_of_geometry_file
+        rel_errors, rel_warnings = relativity_table.system_findings(
+            elements_of_geometry_file(input_file), metals, config)
+        for warning in rel_warnings:
+            # once per process: the writers log the same words (an actinide
+            # under relativity=none) when they resolve the bases
+            _log_note_once(warning)
+        if rel_errors:
+            for error in rel_errors:
+                logger.error(error)
+            return _finalize(1)
+
     
         electron_result = calculate_total_electrons_txt(str(control_file_path), with_source=True)
         if electron_result is None:

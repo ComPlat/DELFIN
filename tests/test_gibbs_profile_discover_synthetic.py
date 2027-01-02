@@ -157,7 +157,7 @@ def test_imaginary_frequencies_reads_last_block_only():
     text = orca_output(freqs=(1651.43, 897.90, 512.19))
     assert imaginary_frequencies(text) == ()
     ts_text = orca_output(freqs=(320.5,)) + (
-        "VIBRATIONAL FREQUENCIES\n  1:  -320.50 cm**-1\n")
+        "VIBRATIONAL FREQUENCIES\n  1:  -320.50 cm**-1\n\n")
     assert imaginary_frequencies(ts_text) == (-320.5,)
 
 
@@ -167,9 +167,11 @@ def test_imaginary_frequencies_empty_without_block():
 
 # ------------------------------------------------ discover on a folder
 
+# zero IMAGINARY modes: a real table of positive modes only (a table with
+# no mode line at all is not a closed frequency list, and reads unknown)
 TS_ZERO_MODES = orca_output(
     input_line="! wB97X-D4 def2-TZVP Opt",
-    freqs=(), gibbs="-155.961890")
+    freqs=(512.19,), gibbs="-155.961890")
 
 MIN_TWO_SIGNIFICANT = orca_output(
     input_line="! wB97X-D4 def2-TZVP Opt Freq",
