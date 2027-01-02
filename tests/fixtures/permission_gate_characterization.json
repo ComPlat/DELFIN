@@ -10196,7 +10196,7 @@
     "event",
     "egress_blocked",
     "web_fetch",
-    "https://example.org/?k=ghp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "https://example.org/?k=[masked:github-token]",
     false
    ]
   ],
