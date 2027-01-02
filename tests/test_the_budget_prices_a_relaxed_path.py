@@ -2444,7 +2444,12 @@ def _scanned(how, steps=20, seconds=600, structure=None, legs=None,
         int(one["steps"]) for one in state["scan_legs"])
     began = time.time()
     part.on_submit_scan_run()
-    while state.get("scan_run") and time.time() - began < seconds:
+    # To the end of the scan's thread, not to its flag: the flag is lowered
+    # before the verdict is written (what the verdict refreshes reads it as
+    # ended), so a read between the two found the last progress line.
+    while ((state.get("scan_run")
+            or "The scan" in (state.get("busy_jobs") or {}).values())
+           and time.time() - began < seconds):
         time.sleep(0.05)
     assert not state.get("scan_run"), "the scan never finished"
     return part, state, box
@@ -3160,7 +3165,7 @@ def test_the_free_energy_is_taken_where_it_means_something():
 
 @_needs_xtb
 @_needs_real_xtb
-def test_xtb_finds_its_own_way_between_the_two_ends_of_a_scan():
+def test_xtb_finds_its_own_way_between_the_two_ends_of_a_scan(monkeypatch):
     """A scan drives a coordinate somebody chose; the path finder is given two
     structures and finds its own way between them.
 
@@ -3179,6 +3184,9 @@ def test_xtb_finds_its_own_way_between_the_two_ends_of_a_scan():
     reactant complex gave 5.755 and 3.3 -- so a barrier from this is a
     statement about the two ends as much as about the reaction.
     """
+    # One xtb thread: a threaded team sums in a different order on a loaded
+    # host, and near its threshold an SCF then fails one run in ten.
+    monkeypatch.setenv("DELFIN_GFN_CORES", "1")
     import math
 
     start = gfn.optimize_with_gfn(_DIELS_ALDER, "gfn2", max_steps=400,
@@ -5373,7 +5381,7 @@ def test_the_window_the_ceiling_is_quoted_over_stays_an_hour():
 
 @_needs_xtb
 @_needs_real_xtb
-def test_the_free_energy_parts_company_where_the_pieces_change():
+def test_the_free_energy_parts_company_where_the_pieces_change(monkeypatch):
     """Why the budget prices an electronic energy against a free ceiling, in
     numbers rather than as an assurance.
 
@@ -5389,6 +5397,9 @@ def test_the_free_energy_parts_company_where_the_pieces_change():
     found it, they agree: ethane turned to eclipsed is +2.592 electronic and
     +2.568 free, 0.02 apart on a barrier of 2.6.
     """
+    # One xtb thread: a threaded team sums in a different order on a loaded
+    # host, and near its threshold an SCF then fails one run in ten.
+    monkeypatch.setenv("DELFIN_GFN_CORES", "1")
     from delfin.dashboard.structure_editor import (
         _HARTREE_TO_KCAL, thermal_ceiling)
 

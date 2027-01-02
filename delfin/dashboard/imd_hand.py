@@ -90,6 +90,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+from . import climb as _climb
+from . import gfn_optimize as _gfn
 from . import imd as _imd
 
 #: Carrier sub-steps per MD step.
@@ -150,12 +152,22 @@ def spread_ok(x: np.ndarray, w: np.ndarray) -> bool:
     return bool(s[1] > LINE_WITHIN * s[0])
 
 
-def choose_frame(amu: Sequence[float], x: np.ndarray, held: Sequence[int]
+def choose_frame(amu: Sequence[float], x: np.ndarray, held: Sequence[int],
+                 piece: Optional[Sequence[int]] = None
                  ) -> Tuple[Optional[np.ndarray], Optional[str]]:
-    """(weights, which set) of the first usable frame set, or (None, None)."""
+    """(weights, which set) of the first usable frame set, or (None, None).
+
+    *piece*: the atoms of the connected piece that holds the held atoms, on
+    a structure of several pieces; the frame and its weights are those
+    atoms' only, and every other atom weighs zero.  None: every atom."""
     amu = np.asarray(amu, dtype=float)
     free = np.ones(len(amu), dtype=bool)
     free[list(held)] = False
+    if piece is not None:
+        inside = np.zeros(len(amu), dtype=bool)
+        inside[list(piece)] = True
+        amu = np.where(inside, amu, 0.0)
+        free &= inside
     heavy = amu > 3.5
     for name, keep in zip(_FRAME_SETS, (heavy & free, free, heavy,
                                         np.ones_like(free))):
@@ -163,6 +175,46 @@ def choose_frame(amu: Sequence[float], x: np.ndarray, held: Sequence[int]
         if spread_ok(x, w):
             return w, name
     return None, None
+
+
+def held_piece(symbols: Sequence[str], angstrom: np.ndarray,
+               held: Sequence[int]) -> Optional[List[int]]:
+    """The atoms of the connected piece (or pieces) holding *held*; None
+    when that is every atom.
+
+    The editor's bond rule (:func:`climb.pieces_in`, through
+    :func:`gfn_optimize.bond_graph`: bonded below 1.3 times the sum of the
+    two covalent radii).  The hand's frame is fitted to these atoms only:
+    fitted across molecules drifting apart it would mean nothing, and its
+    trap would pump energy into the molecule not held."""
+    count = len(symbols)
+    home = list(range(count))
+
+    def root(one: int) -> int:
+        while home[one] != one:
+            home[one] = home[home[one]]
+            one = home[one]
+        return one
+
+    for left, right in _gfn.bond_graph(_climb.xyz_document(symbols, angstrom)):
+        a, b = root(int(left)), root(int(right))
+        if a != b:
+            home[a] = b
+    tops = {root(int(one)) for one in held}
+    piece = [one for one in range(count) if root(one) in tops]
+    return None if len(piece) == count else piece
+
+
+def symbols_of(amu: Sequence[float]) -> List[str]:
+    """The element of each mass (amu): the one whose standard mass is
+    nearest, which is all the bond rule needs (its covalent radius).
+
+    Only for a session given no symbols: an isotope can read as another
+    element (tritium, 3.016, as He), so a caller that knows the elements
+    passes them."""
+    table = np.asarray(_climb._MASSES[1:], dtype=float)
+    return [_climb._SYMBOLS[1 + int(np.argmin(np.abs(table - float(m))))]
+            for m in amu]
 
 
 def fit(x: np.ndarray, w: np.ndarray, ref: np.ndarray
@@ -239,18 +291,22 @@ class HandSession(_imd.Session):
     ``move`` (cursor per held atom, frame Bohr, before the clamp),
     ``let_go``, ``stop``, ``kelvin``, ``friction``.  *log*: keep every
     step's record (:attr:`records`); off, only the newest is kept.
+    *symbols*: the elements, for the bond rule of a grab that names no
+    piece; without them they are read from the masses (:func:`symbols_of`).
     """
 
     def __init__(self, masses: Sequence[float], bohr: np.ndarray,
                  engine: Callable[[np.ndarray], Tuple[float, np.ndarray]], *,
                  kelvin: float, friction: float = _imd.FRICTION,
                  dt_fs: float = _imd.DT_FS, seed: int = 0, rigid: bool = True,
-                 velocities: Optional[np.ndarray] = None, log: bool = True):
+                 velocities: Optional[np.ndarray] = None, log: bool = True,
+                 symbols: Optional[Sequence[str]] = None):
         super().__init__(masses, bohr, engine, kelvin=kelvin,
                          friction=friction, dt_fs=dt_fs, seed=seed,
                          rigid=rigid, velocities=velocities, ramp_fs=0.0,
                          hold_friction=None)
         self.keep_log = bool(log)
+        self.symbols = None if symbols is None else [str(s) for s in symbols]
         self.carriers: Dict[int, np.random.Generator] = {}
         self.ask_count = 0
         self.u_t = 0.0
@@ -267,6 +323,8 @@ class HandSession(_imd.Session):
             'dt_fs': self.dt_fs, 'rigid': self.rigid, 'n_sub': N_SUB,
             'velocities_given': velocities is not None,
             'spring': SPRING, 'reach_A': REACH_A, 'dof': self.dof}
+        if self.symbols is not None:
+            self.header['symbols'] = self.symbols
         self.start_energy = self.kinetic() + self.u
         self.records: List[Dict[str, Any]] = []
         self.last: Optional[Dict[str, Any]] = None
@@ -427,8 +485,12 @@ class HandSession(_imd.Session):
                          'trap force after a re-anchor')
 
     def _grab(self, payload: Any) -> None:
-        held, share, ma = payload
+        held, share, ma = payload[:3]
         held = [int(i) for i in held]
+        # A fourth entry: the held atoms' piece of a structure of several
+        # (taken at the grab, kept until the next one); None is every atom.
+        piece = ([int(i) for i in payload[3]] if len(payload) > 3
+                 and payload[3] is not None else None)
         if self.hand is not None:
             self._remove('stop', self._geometry(self.x)[2], 'a new grab')
         F = force_cap(share)
@@ -437,7 +499,12 @@ class HandSession(_imd.Session):
             return
         frame = self.shown()
         if self.rigid:
-            w, which = choose_frame(self.amu, frame, held)
+            if len(payload) <= 3:
+                # No piece given: the held atoms' own, so the frame never
+                # spans a molecule that is not held.
+                piece = held_piece(self.symbols or symbols_of(self.amu),
+                                   frame * _imd.BOHR, held)
+            w, which = choose_frame(self.amu, frame, held, piece)
             if w is None:
                 self._event('refused', held=held,
                             reason='no three frame atoms off a line')
@@ -459,9 +526,10 @@ class HandSession(_imd.Session):
                 self.carriers[a] = np.random.Generator(
                     np.random.PCG64([self.seed, a]))
         u_t, u_d, f, _trap = self._force(self.x)
+        more = {} if piece is None else {'piece': piece}
         self._event('grab', held=held, share=float(share), ma=float(ma),
                     carrier=True, frame=which, U_t=u_t, U_d=u_d,
-                    f_hand=f)
+                    f_hand=f, **more)
 
     def _move(self, payload: Any) -> None:
         hand = self.hand
@@ -717,7 +785,7 @@ def replay_log(log: Mapping[str, Any], engine: Callable, *,
     run = HandSession(head['masses'], np.array(head['x0']), engine,
                       kelvin=head['kelvin'], friction=head['friction'],
                       dt_fs=head['dt_fs'], seed=head['seed'],
-                      rigid=head['rigid'],
+                      rigid=head['rigid'], symbols=head.get('symbols'),
                       velocities=(np.array(head['v0'])
                                   if head.get('velocities_given', True)
                                   else None))

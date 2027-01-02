@@ -73,12 +73,11 @@ PASS_VERBS = ('editor', 'gfnplay', 'orders', 'undo', 'redo', 'form')
 
 #: Said when a drag finds no hand to give (Grip at 0).
 NO_GRIP = 'Grip is 0: the hand holds nothing. Raise Grip to pull.'
-#: Said when a grab is refused because the structure is not one molecule: the
-#: hand's frame is fitted to every atom, and between fragments drifting apart
-#: that fit means nothing, so its trap pumps energy into the system.
-HAND_NEEDS_ONE = ('MD hand needs one connected molecule; plain MD runs '
-                  'without a hand.')
-#: Said when the molecule falls apart under a held hand (checked every frame).
+#: Said when the held molecule cannot carry the hand's frame.
+HAND_NEEDS_THREE = ('MD hand needs at least three non-collinear atoms in the '
+                    'held molecule.')
+#: Said when the held molecule falls apart under the hand (checked every
+#: frame).
 HAND_SPLIT = 'Hand released: the molecule split into fragments; MD goes on.'
 
 
@@ -462,7 +461,8 @@ class MDPanel:
                                              guarded(self.watched),
                                              kelvin=float(self.kelvin.value),
                                              friction=float(self.friction.value),
-                                             seed=seed)
+                                             seed=seed,
+                                             symbols=parsed['symbols'])
         except Exception as oops:                       # noqa: BLE001
             self.session = None
             self.watched.close()
@@ -480,8 +480,8 @@ class MDPanel:
         self.symbols = parsed['symbols']
         self.numbers = list(parsed['numbers'])
         self.method_settings = (method, charge, uhf, solvent)
-        self.held, self.refused = [], None
-        whole = one_piece(self.symbols, parsed['angstrom'])
+        self.held, self.refused, self.piece = [], None, None
+        self.held_count = 1
         self.ledger.value, self.ledger.layout.display = '', 'none'
         self.start_bohr = bohr.copy()
         self.frames, self.marks, self.stop_asked = [], [], None
@@ -496,8 +496,7 @@ class MDPanel:
         self._hide(True)
         self.refresh()
         h['say'](f'MD at {self.kelvin.value:g} K, one step '
-                 f'{spent * 1e3:.1f} ms. Stop keeps the frame on screen.'
-                 + ('' if whole else ' ' + HAND_NEEDS_ONE))
+                 f'{spent * 1e3:.1f} ms. Stop keeps the frame on screen.')
         h['background'](self._loop, 'Interactive MD',
                         guards={'imd_run': False})
         return True
@@ -546,10 +545,10 @@ class MDPanel:
                                  for v in run.angstrom().ravel()])
                     h['stream'](self.run_id, path, follow=True)
                     break
-                if run.hand is not None and not one_piece(self.symbols,
-                                                          run.angstrom()):
-                    # Fragments: the hand's frame fit no longer means
-                    # anything.  Off at the next step's boundary, logged.
+                if run.hand is not None and not self._piece_whole(run):
+                    # The held molecule fell apart: the hand's frame fit no
+                    # longer means anything.  Off at the next step's
+                    # boundary, logged.
                     run.ask('escape')
                     h['schedule'](self._split_off)
                 path.append([round(float(v), 4)
@@ -564,6 +563,23 @@ class MDPanel:
                     self.sleep(wait)
         finally:
             h['schedule'](self._finish)
+
+    def _pieces_held(self, where: np.ndarray) -> int:
+        """How many pieces the held atoms' molecules are now (every atom
+        when the held union is the whole structure); bonds to the other
+        molecules do not count."""
+        piece = self.piece
+        if piece is None:
+            return _climb.pieces_in(_climb.xyz_document(self.symbols, where))
+        return _climb.pieces_in(_climb.xyz_document(
+            [self.symbols[i] for i in piece], where[piece]))
+
+    def _piece_whole(self, run: Any) -> bool:
+        """Whether no held molecule has broken since the grab: the held
+        union is in no more pieces than it was then.  Held atoms in two
+        molecules are two pieces from the start, and a bond that joins them
+        lowers the count; only a molecule falling apart raises it."""
+        return self._pieces_held(run.angstrom()) <= self.held_count
 
     def _split_off(self) -> None:
         """The molecule fell apart under the hand: said once, the page's
@@ -628,7 +644,6 @@ class MDPanel:
     def _finish(self) -> None:
         h = self.hooks
         state = h['state']
-        state['imd_run'], state['imd_stop'] = False, False
         self._page_hand(False)
         self._set_button(False)
         self._hide(False)
@@ -683,6 +698,10 @@ class MDPanel:
         elif undone:
             h['say']('MD stopped: the structure it ran on was taken back.')
             self.after_stop = None
+        # Ended from here on, and not before: what reads the flag until now
+        # sees MD running.  The row (refresh, with the Check and the T box)
+        # and a Check step taken on Stop (then) read it as ended.
+        state['imd_run'], state['imd_stop'] = False, False
         self.refresh()
         then, self.after_stop = self.after_stop, None
         if then is not None:
@@ -729,16 +748,21 @@ class MDPanel:
         if any(i >= len(parsed['angstrom']) for i in held):
             return
         cursor = parsed['angstrom'][held] / _imd.BOHR
-        if held != self.held and not one_piece(self.symbols, run.angstrom()):
-            if self.refused != held:
-                self.refused = held
-                self.hooks['say'](HAND_NEEDS_ONE)
-            self._page_drop()
-            return
+        if held == self.refused:
+            return                  # released by a split, this gesture
         if held != self.held:
-            self.held = held
+            piece = _hand.held_piece(self.symbols, run.angstrom(), held)
+            if run.rigid and _hand.choose_frame(run.amu, run.shown(), held,
+                                                piece)[0] is None:
+                self.refused = held             # once, for this gesture
+                self.hooks['say'](HAND_NEEDS_THREE)
+                self._page_drop()
+                return
+            self.held, self.piece = held, piece
+            self.held_count = self._pieces_held(run.angstrom())
             share = float(self.grip.value or 0.0)
-            run.ask('grab', (held, share, _hand.MA))
+            run.ask('grab', (held, share, _hand.MA) if self.piece is None
+                    else (held, share, _hand.MA, self.piece))
             if share <= 0.0 and not self.drag_said:
                 self.drag_said = True
                 self.hooks['say'](NO_GRIP)

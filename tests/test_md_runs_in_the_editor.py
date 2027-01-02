@@ -626,28 +626,23 @@ def _two_pieces():
     return '\n'.join(out) + '\n'
 
 
-def test_the_md_hand_is_refused_on_two_molecules_and_plain_md_runs(editor):
-    """Two fragments: MD is offered and runs, the start says the hand needs
-    one molecule, a grab is refused in one line and the page's drag dropped,
-    nothing is pulled; Stop and Undo as always."""
-    from delfin.dashboard import editor_md
+def test_the_md_hand_holds_one_molecule_of_two_and_fits_only_it(editor):
+    """Two molecules: a grab on ethene is offered, its frame is ethene's
+    atoms only (butadiene weighs nothing), the piece is in the protocol and
+    the grab event; the hand pulls; Stop and Undo as always."""
     part, state, box, calls = editor
     md = part.submit_md
     box.value = _two_pieces()
     two = _where(box.value)
     assert _c.pieces_in(box.value) == 2
     names = _c._elements(box.value)['symbols']
-    told = []
-    md.hooks['page_js'] = told.append
     md.refresh()
     assert md.offered()
     md.button.value = True
     assert state.get('imd_run')
-    assert editor_md.HAND_NEEDS_ONE in part.mol_status.value
     assert _wait(lambda: len(md.frames) >= 10)
     _command(part, 'gfngrab', '10')
     moved = _where(box.value).copy()
-    told.clear()
     for _ in range(4):
         moved[10] += (0.0, 0.0, 0.2)
         part.submit_manip_sync.value = _c.xyz_document(
@@ -655,13 +650,15 @@ def test_the_md_hand_is_refused_on_two_molecules_and_plain_md_runs(editor):
         count = len(md.frames)
         assert _wait(lambda: len(md.frames) >= count + 2)
     run = md.session
-    assert run.hand is None and md.held == []
-    assert not any(one['kind'] == 'grab' for one in run.protocol)
-    assert run.ledger['W'] == 0.0
-    head = part.mol_status.value.split('<details')[0]
-    assert editor_md.HAND_NEEDS_ONE in head
-    assert any(',false,' in one for one in told)
-    assert any(',true,' in one for one in told)       # still MD's hand
+    hand = run.hand
+    assert hand is not None and hand['held'] == [10]
+    assert np.all(hand['w'][:10] == 0.0) and np.all(hand['w'][11:] > 0.0)
+    grab = [one for one in run.protocol if one['kind'] == 'grab'][0]
+    assert grab['payload'][3] == list(range(10, 16))
+    event = [e for one in run.records for e in one['events']
+             if e['kind'] == 'grab'][0]
+    assert event['piece'] == list(range(10, 16))
+    assert run.ledger['W'] > 0.0
     md.button.value = False
     assert _wait(lambda: not state.get('imd_run'))
     _quiet(part, state, 30)
@@ -777,8 +774,7 @@ def test_a_normal_drag_on_one_molecule_is_not_touched_by_the_guard(editor):
     _quiet(part, state, 30)
     run = md.session
     assert {one['kind'] for one in run.protocol} <= {'grab', 'move', 'let_go'}
-    assert not any(editor_md.HAND_SPLIT in one or editor_md.HAND_NEEDS_ONE
-                   in one for one in said)
+    assert not any(editor_md.HAND_SPLIT in one for one in said)
     log = json.loads(run.log_json())
     engine = _springs([])([1] * 16, np.array(log['header']['x0']), 'gfn2', 0,
                           0, None, 1)
@@ -821,3 +817,152 @@ def test_an_scf_failure_mid_drag_is_retried_and_md_goes_on(editor):
     assert _wait(lambda: not state.get('imd_run'))
     _quiet(part, state, 30)
     assert 'MD stopped:' not in part.mol_status.value.split('<details')[0]
+
+
+def test_a_held_molecule_too_small_for_a_frame_is_refused_in_one_line(editor):
+    """Pentanone and an H2 8 A off: a grab on the H2 is refused in one line
+    and nothing is pulled; plain MD runs on."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = (_ONE_PIECE.replace('16\n', '18\n', 1)
+                 + 'H 0.0 0.0 8.0\nH 0.0 0.0 8.74\n')
+    names = _c._elements(box.value)['symbols']
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    moved = _where(box.value).copy()
+    moved[16] += (0.0, 0.0, 0.3)
+    part.submit_manip_sync.value = _c.xyz_document(
+        names, moved, 'DELFIN drag-follow held=16')
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 3)
+    run = md.session
+    assert run.hand is None
+    assert not any(one['kind'] == 'grab' for one in run.protocol)
+    head = part.mol_status.value.split('<details')[0]
+    assert editor_md.HAND_NEEDS_THREE in head
+    assert state.get('imd_run')
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+
+
+def _hold_on_two(part, md, box, held, steps=6):
+    names = _c._elements(box.value)['symbols']
+    moved = _where(box.value).copy()
+    note = 'DELFIN drag-follow held=' + ','.join(str(i) for i in held)
+    for _ in range(steps):
+        moved[held] += (0.0, 0.0, -0.15)
+        part.submit_manip_sync.value = _c.xyz_document(names, moved, note)
+        count = len(md.frames)
+        assert _wait(lambda: len(md.frames) >= count + 2)
+
+
+def test_one_atom_held_in_each_of_two_molecules_keeps_the_hand(editor):
+    """Held atoms in two molecules: two pieces from the grab on, which is
+    not a split; the hand stays for the whole drag."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = _two_pieces()
+    said = []
+    say = md.hooks['say']
+    md.hooks['say'] = lambda *a: (said.append(a[0]), say(*a))[1]
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _hold_on_two(part, md, box, [10, 0])
+    run = md.session
+    assert run.hand is not None and run.hand['held'] == [10, 0]
+    assert md.held_count == 2
+    assert not any(e['kind'] in ('stop', 'auto_release') for one in run.records
+                   for e in one['events'])
+    assert not any(editor_md.HAND_SPLIT in one for one in said)
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+
+
+def test_held_molecules_that_join_keep_the_hand(editor, monkeypatch):
+    """The count of pieces held falls when a bond joins the two held
+    molecules: the hand stays."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = _two_pieces()
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _hold_on_two(part, md, box, [10, 0], steps=2)
+    assert md.held_count == 2
+    monkeypatch.setattr(editor_md._climb, 'pieces_in', lambda _xyz: 1)
+    count = len(md.frames)
+    assert _wait(lambda: len(md.frames) >= count + 5)
+    assert md.session.hand is not None
+    monkeypatch.undo()
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+
+
+def test_a_held_molecule_that_breaks_still_lets_go(editor, monkeypatch):
+    """One atom in each of two molecules, and then one of them breaks
+    (three pieces held where there were two): released, said once."""
+    from delfin.dashboard import editor_md
+    part, state, box, calls = editor
+    md = part.submit_md
+    box.value = _two_pieces()
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    _hold_on_two(part, md, box, [10, 0], steps=2)
+    assert md.session.hand is not None and md.held_count == 2
+    monkeypatch.setattr(editor_md._climb, 'pieces_in', lambda _xyz: 3)
+    assert _wait(lambda: md.session.hand is None, 10)
+    monkeypatch.undo()
+    assert _wait(lambda: editor_md.HAND_SPLIT
+                 in part.mol_status.value.split('<details')[0])
+    assert state.get('imd_run')
+    md.button.value = False
+    assert _wait(lambda: not state.get('imd_run'))
+
+
+def test_md_reads_as_running_until_its_end_is_done(editor):
+    """Another thread polling imd_run sees MD running through _finish up to
+    the row's refresh: a slow write of the last frame and a slow settle are
+    still inside the run, and the flag is down when _finish has returned."""
+    import threading
+    part, state, box, calls = editor
+    md = part.submit_md
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    marks = {}
+    write, settle, finish = md.hooks['write'], md.hooks['settle'], md._finish
+
+    def slow_write(*args):
+        time.sleep(0.2)
+        return write(*args)
+
+    def slow_settle(*args):
+        time.sleep(0.2)
+        marks['settled'] = time.monotonic()
+        return settle(*args)
+
+    def timed():
+        marks['began'] = time.monotonic()
+        finish()
+        marks['ended'] = time.monotonic()
+        marks['after'] = bool(state.get('imd_run'))
+
+    md.hooks['write'], md.hooks['settle'], md._finish = (slow_write,
+                                                         slow_settle, timed)
+    seen, done = [], threading.Event()
+
+    def watch():
+        while not done.is_set():
+            seen.append((time.monotonic(), bool(state.get('imd_run'))))
+            time.sleep(0.001)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    md.button.value = False
+    assert _wait(lambda: 'ended' in marks)
+    done.set()
+    watcher.join(2.0)
+    inside = [on for at, on in seen if marks['began'] <= at <= marks['settled']]
+    assert len(inside) > 50 and all(inside)
+    assert marks['after'] is False and not state.get('imd_run')
