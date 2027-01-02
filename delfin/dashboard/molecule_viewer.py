@@ -4412,6 +4412,21 @@ SUBMIT_MANIP_BOOTSTRAP_JS = r"""
         return state.pullShare;
     }
 
+    // MD's hand: a drag is a wish, the atom drawn where the dynamics has it,
+    // the wish a ghost on its dashed line.  Off (or Escape) takes it away.
+    function mdHandDrop(k) { var s = getState(k); s.ffPull = s.ffFading = s.drag = null; drawPull(k); }
+    function setMdHand(scopeKey, on, share) {
+        var state = getState(scopeKey);
+        if (on && !state.mdHand) state.mdWas = [state.pullShare, state.pullMost];
+        if (on) { state.mdHand = true; state.pullMost = 0;
+            state.pullShare = Math.max(0.01, Math.min(3, parseFloat(share) || 0)); return true; }
+        if (!state.mdHand) return false;
+        var was = state.mdWas || [DEFAULT_PULL_SHARE, 0], viewer = getViewer(scopeKey);
+        state.mdHand = false; state.pullShare = was[0]; state.pullMost = was[1];
+        mdHandDrop(scopeKey);
+        if (viewer) { try { viewer.render(); } catch (e) {} }
+        return true;
+    }
     // Whether the drive hand is the one in use.  While it is, the wheel ramps
     // the picked coordinate rather than zooming -- see the wheel handler.  The
     // kernel says so through this, the way it says the pull's strength through
@@ -5787,6 +5802,10 @@ SUBMIT_MANIP_BOOTSTRAP_JS = r"""
         on(window, 'keydown', function(e) {
             if (e.key === 'Shift') { propagateShift(true); }
             var key = e.key || '';
+            if (key === 'Escape') Object.keys(window._submitManipStateByScope || {}).forEach(function(k) {
+                var s = window._submitManipStateByScope[k];     // MD's hand off at once
+                if (s && s.mdHand && s.ffPull) { mdHandDrop(k); pushCommandToPython(k, 'mdescape', 'hand'); }
+            });
             if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'Z') && !e.shiftKey) {
                 // Ctrl-Z belongs to whatever the user is typing in. Taking it
                 // globally meant that undoing a typo in the coordinate box
@@ -5983,6 +6002,7 @@ SUBMIT_MANIP_BOOTSTRAP_JS = r"""
         setDragSensitivity: setDragSensitivity,
         setLiveHand: setLiveHand,
         setPullStrength: setPullStrength,
+        setMdHand: setMdHand,
         setDriveMode: setDriveMode,
         setFixedInternals: setFixedInternals,
         exchangeLigands: exchangeLigands,
