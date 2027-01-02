@@ -456,8 +456,13 @@ def _covered(path: str) -> bool:
 
 def _named_by_ci_yml() -> set[str]:
     """Every repository file a ci.yml step runs, installs from or checks out
-    by name. Test files are left out: they are what the batch run tested."""
+    by name. Test files are left out: they are what the batch run tested.
+    Only tracked files count: a file a step writes before the tests run
+    (test-selection/selection.json) is on disk in CI but in no tree."""
     import re
+    import subprocess
+    tracked = set(subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True,
+                                 capture_output=True, text=True).stdout.split("\0"))
     names: set[str] = set()
 
     def texts(obj):
@@ -475,7 +480,7 @@ def _named_by_ci_yml() -> set[str]:
             for text in texts({k: step.get(k) for k in ("run", "with", "env")}):
                 for tok in re.findall(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*", text):
                     tok = tok.strip("/")
-                    if "/" in tok and (ROOT / tok).is_file() and not tok.startswith("tests/"):
+                    if "/" in tok and tok in tracked and not tok.startswith("tests/"):
                         names.add(tok)
     return names
 
