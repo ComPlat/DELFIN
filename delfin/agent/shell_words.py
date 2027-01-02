@@ -4,7 +4,8 @@ irreversible, reversibility, auto_guard, engine, cluster_tools,
 workspace_selfservice, unrestorable) no longer pull the 39k-line core module
 into their import graph.
 
-Pure text parsing over stdlib only (re, os, shlex); imports nothing else from
+Pure text parsing over stdlib only (re, os, shlex) and the git option
+table of ``git_global_options`` (itself a leaf); imports nothing else from
 delfin.agent. api_client re-exports every name below, so no importer changed.
 """
 
@@ -14,6 +15,9 @@ import os
 import re
 import shlex
 from dataclasses import dataclass
+
+from .git_global_options import VALUE_OPTIONS as GIT_VALUE_OPTIONS
+from .git_global_options import git_global_words, git_subcommand_at
 
 
 def _shell_segments(cmd: str) -> list[str]:
@@ -139,12 +143,6 @@ def _command_words(cmd: str) -> list:
     return out
 
 
-#: git's own options that carry a value, so the subcommand is not mistaken
-#: for one of their arguments.
-_GIT_GLOBAL_OPTS_WITH_VALUE = frozenset({
-    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
-})
-
 #: ``alias.<name>=<sub>`` -- the only ``-c`` value that changes which
 #: subcommand runs. A bare name on each side; anything else is left to fail
 #: closed.
@@ -228,33 +226,24 @@ def _git_call_at(rest: list) -> tuple[str, str, list, int]:
     """
     aliases: dict[str, str] = {}
     args: list = []
-    i = 0
-    program = "git"
-    while i < len(rest):
-        arg = rest[i]
-        if arg == "-c" and i + 1 < len(rest):
-            m = _GIT_ALIAS_ASSIGN.match(rest[i + 1])
+    opts, _ = git_global_words(rest)
+    k = 0
+    for name, value in opts:
+        word = rest[k]
+        k += 2 if word in GIT_VALUE_OPTIONS else 1
+        if name == "-c":
+            m = _GIT_ALIAS_ASSIGN.match(value or "")
             if m:
                 aliases[m.group(1)] = m.group(2)
-            i += 2                  # a config, not an argument
-            continue
-        if arg.startswith("-c") and len(arg) > 2:
-            m = _GIT_ALIAS_ASSIGN.match(arg[2:])
-            if m:
-                aliases[m.group(1)] = m.group(2)
-            i += 1
-            continue
-        if not arg.startswith("-"):
-            sub = aliases.get(arg, arg)
-            program = aliases.get(program, program)
-            return program, sub, args + list(rest[i + 1:]), i
-        if "=" not in arg and arg in _GIT_GLOBAL_OPTS_WITH_VALUE:
-            i += 2                  # the option AND its value: a destination,
-                                    # not something the call does
-            continue
-        args.append(arg)            # --bare, --no-pager: the reach it carries
-        i += 1
-    return program, "", args, len(rest)
+        elif word not in GIT_VALUE_OPTIONS:
+            # --bare, --no-pager, --git-dir=x: the reach the call carries.
+            # A separate value (-C dir) is a destination, not an argument.
+            args.append(word)
+    sub, at = git_subcommand_at(rest)
+    if not sub:
+        return "git", "", args, at
+    return (aliases.get("git", "git"), aliases.get(sub, sub),
+            args + list(rest[at + 1:]), at)
 
 
 def _git_calls(cmd: str) -> list:

@@ -21,6 +21,8 @@ import dataclasses
 import re
 import shlex
 
+from .git_global_options import git_global_words
+
 #: Programs a plan-mode command may run: each prints what it reads and
 #: changes nothing, with the options ``_plan_segment_read_only`` refuses.
 _PLAN_READ_PROGRAMS = frozenset({
@@ -94,14 +96,12 @@ def _plan_segment_read_only(words: list, globbed: bool = False) -> bool:
         return not any(w in ("-C", "--compile") for w in rest)
     if prog != "git":
         return True
-    i = 0
-    while i < len(rest) and rest[i].startswith("-"):
-        if rest[i] == "--no-pager":
-            i += 1
-        elif rest[i] == "-C" and i + 1 < len(rest):
-            i += 2
-        else:
-            return False            # -c, --git-dir, --exec-path, ...
+    opts, i = git_global_words(rest)
+    # --no-pager and -C only: -c, --git-dir, --exec-path, ... change what
+    # git runs or where.
+    if any(o not in ("--no-pager", "-C") or (o == "-C" and v is None)
+           for o, v in opts):
+        return False
     if i >= len(rest) or rest[i] not in _PLAN_GIT_READS:
         return False
     sub, sargs = rest[i], rest[i + 1:]
