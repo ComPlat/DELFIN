@@ -64,6 +64,8 @@ from pathlib import Path
 
 import pytest
 
+import fixture_entries
+
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "tests" / "fixtures" / "fail_open_census.json"
 
@@ -313,15 +315,80 @@ def test_every_scanned_module_parses():
 # the pin
 # ---------------------------------------------------------------------------
 
-def test_the_pin_is_readable_and_consistent():
-    """The failing input: a hand-edited pin whose total is not its rows."""
+def test_the_pin_is_readable_and_consistent(capsys):
+    """The failing input: a pin with no rows, or a row that is not a count.
+
+    The total is the sum of the rows, derived here and printed. It is not
+    stored: a stored total is a line every change to the census edits, and
+    two such changes conflict. A row edited by hand is caught where it is
+    compared with the measurement, in both directions, by the two tests
+    below the population check.
+    """
     data = _pin()
     modules = data.get("modules")
     assert isinstance(modules, dict) and modules, data
-    assert all(isinstance(v, int) and v >= 0 for v in modules.values()), data
-    assert data.get("total") == sum(modules.values()), (
-        "the pin's total is not the sum of its rows, so one of them was "
-        f"edited by hand: {data.get('total')} != {sum(modules.values())}")
+    assert all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+               for v in modules.values()), data
+    with capsys.disabled():
+        print(f"\nfail-open census: {sum(modules.values())} unmarked silent "
+              f"handlers pinned in {len(modules)} modules")
+
+
+def pin_growth(base: dict[str, int], head: dict[str, int]) -> str:
+    """Why ``head`` holds more than ``base`` over the rows ``base`` pins, or "".
+
+    The ratchet the stored total stood for, held over the rows instead of
+    one sum: the modules pinned at the merge-base may hold, together, no more
+    than they held there. Handlers that move from one pinned module to
+    another leave the sum unchanged; handlers that leave for a new module
+    lower it; a handler added to a pinned module raises it whatever the pin
+    and the measurement in the tree agree on.
+    """
+    was = sum(base.values())
+    now = sum(head.get(rel, 0) for rel in base)
+    if now <= was:
+        return ""
+    rows = sorted(rel for rel, n in base.items() if head.get(rel, 0) > n)
+    return (f"the modules pinned at the merge-base held {was} unmarked silent "
+            f"handlers there and hold {now} here; raised rows: "
+            + ", ".join(f"{rel} {base[rel]} -> {head[rel]}" for rel in rows))
+
+
+def test_the_pin_never_rises_above_the_merge_base():
+    """The failing input: a handler added AND its row raised in one change.
+
+    Every in-tree check passes on such a tree (the pin agrees with the
+    measurement); the rows of the merge-base, read through git, are what a
+    branch cannot edit.
+    """
+    sha, why = fixture_entries.merge_base(ROOT)
+    if sha is None:
+        fixture_entries.no_base(f"no base pin to compare with: {why}")
+    try:
+        base = fixture_entries.json_at(
+            ROOT, sha, PIN.relative_to(ROOT).as_posix())
+    except fixture_entries.EntryError as exc:
+        pytest.fail(f"the pin at the merge-base cannot be read: {exc}")
+    if base is None:
+        fixture_entries.no_base(f"the merge-base {sha[:12]} holds no pin yet")
+    grown = pin_growth(base.get("modules") or {}, _pin()["modules"])
+    assert not grown, (
+        grown + ". tests/fixtures/fail_open_census.json may only go down: "
+        "fix or mark the added handler instead of raising its row.")
+
+
+def test_the_merge_base_ratchet_catches_a_raised_row():
+    """Driven on the defect: a raised row, and the moves that are not one."""
+    base = {"a.py": 3, "b.py": 0}
+    assert not pin_growth(base, dict(base))
+    assert not pin_growth(base, {"a.py": 2, "b.py": 0})             # fixed
+    assert not pin_growth(base, {"a.py": 1, "b.py": 2})             # moved
+    assert not pin_growth(base, {"a.py": 1, "b.py": 0, "c.py": 2})  # moved out
+    assert not pin_growth(base, {"b.py": 0})                        # row gone
+    grown = pin_growth(base, {"a.py": 4, "b.py": 0})
+    assert "held 3" in grown and "hold 4" in grown, grown
+    assert "a.py 3 -> 4" in grown, grown
+    assert pin_growth(base, {"a.py": 3, "b.py": 1, "c.py": 0})
 
 
 def test_the_pin_names_every_scanned_module_and_no_other():
@@ -404,7 +471,7 @@ def test_a_fixed_handler_asks_for_the_pin_to_be_lowered(measured):
         + "\n".join(f"  {rel}: pin {was}, measured {now}"
                     for rel, (was, now) in sorted(lower.items()))
         + "\n\nLower each in tests/fixtures/fail_open_census.json to the "
-          "measured count (and the total with it). The pin follows the fixes; "
+          "measured count. The pin follows the fixes; "
           "it never drifts above them.")
 
 

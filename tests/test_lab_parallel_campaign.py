@@ -52,6 +52,25 @@ def _install_campaign(tmp_path):
     return man
 
 
+def _approve_plan(man, workflow, run_id, *, person="alice"):
+    """The person's approval of this plan, stated in the test setup.
+
+    ``plan.run`` runs only after a person's approval of exactly this plan's
+    digest exists (a-lab-signed-plan). The campaign tests measure the
+    scheduler and the hand-over, not the gate, so the approval is part of
+    their setup -- filed and granted here, through the same mechanism the
+    product uses, never inside the code under test.
+    """
+    from delfin.lab import approvals, store
+    binding = approvals.plan_binding(man, workflow, person=person,
+                                     run_id=run_id)
+    with store.state() as doc:
+        rec = approvals.file_plan_request(doc, digest_=binding, person=person,
+                                          run_id=run_id, now=store.now())
+    approvals.grant(rec["id"], approver=person)
+    return rec
+
+
 def test_the_campaign_models_the_four_modules_with_positions_and_units():
     from delfin.lab import manifest
     man = manifest.load(MANIFEST)
@@ -155,10 +174,13 @@ def _lanes(par: int, dwell: float = 4.0) -> dict:
 
 def _time_a_run(tmp_path, par: int, dwell: float = 4.0) -> float:
     from delfin.lab import cli, workflow
-    _install_campaign(tmp_path)
+    man = _install_campaign(tmp_path)
     wf = _lanes(par, dwell)
     path = tmp_path / f"lanes-{par}.yaml"
     path.write_text(yaml.safe_dump(wf, sort_keys=False), encoding="utf-8")
+    # Stated in the setup, not inside the code under test: the campaign
+    # runs only after a person approved exactly this plan (a-lab-signed-plan).
+    _approve_plan(man, wf, f"lanes-{par}")
     t0 = time.time()
     rc = cli.main(["run", str(path), "--parallel", str(par),
                    "--run-id", f"lanes-{par}"])
