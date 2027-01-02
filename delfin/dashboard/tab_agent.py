@@ -16554,7 +16554,7 @@ def create_tab(ctx):
                 for inp in d.glob("*.inp"):
                     out = inp.with_suffix(".out")
                     ok = has_ok_marker(out) if out.exists() else False
-                    fp = fingerprint_unchanged(inp) if ok else False
+                    fp = fingerprint_unchanged(inp, out) if ok else False
                     if not ok or not fp:
                         needs.append(d.name)
                         reason = "no output" if not out.exists() else ("incomplete" if not ok else "input changed")
@@ -16582,7 +16582,7 @@ def create_tab(ctx):
             for inp in sorted(target.glob("*.inp")):
                 out = inp.with_suffix(".out")
                 ok = has_ok_marker(out) if out.exists() else False
-                fp = fingerprint_unchanged(inp) if ok else False
+                fp = fingerprint_unchanged(inp, out) if ok else False
                 needs = not ok or not fp
                 lines.append(
                     f"  {inp.name}: ok={ok}, fingerprint_match={fp}, "
@@ -16606,7 +16606,7 @@ def create_tab(ctx):
                 for inp in d.glob("*.inp"):
                     out = inp.with_suffix(".out")
                     ok = has_ok_marker(out) if out.exists() else False
-                    fp = fingerprint_unchanged(inp) if ok else False
+                    fp = fingerprint_unchanged(inp, out) if ok else False
                     if not ok or not fp:
                         needs.append(d)
                         break
