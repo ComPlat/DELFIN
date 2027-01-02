@@ -647,6 +647,8 @@ def _science_rule_problems(config: Dict[str, Any],
         return [f"science rules could not run: {gate['gate_error']}"]
     for msg in gate.get("warning_messages") or []:
         logger.warning("CONTROL science: %s", msg)
+    for msg in gate.get("info_messages") or []:
+        logger.info("CONTROL science: %s", msg)
     return list(gate.get("error_messages") or [])
 
 
