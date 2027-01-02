@@ -168,6 +168,12 @@ def prior_band(metal, mode):
 # ===================================================================================================
 # 1) STRUCTURAL hydride / borohydride contacts from the SMILES graph
 # ===================================================================================================
+def _terminal_hydride_on() -> bool:
+    """Terminal hydrides are read from the metal's H count, one contact per H (default ON since
+    02.01.2027); WEDDELL2_TERMINAL_HYDRIDE=0 opts out and gives the axis as it was before."""
+    return os.environ.get("WEDDELL2_TERMINAL_HYDRIDE", "1").strip() != "0"
+
+
 def hydride_contacts_from_smiles(smi):
     """Every coordinating hydride / borohydride / agostic contact in the SMILES, from the GRAPH (an
     explicit H bonded to a coordination CENTRE), classified by that H's OTHER heavy neighbour.  Returns
@@ -180,10 +186,25 @@ def hydride_contacts_from_smiles(smi):
                          "donor":"H"}
         terminal M-H    {"mode":"mh",   "m":rdkit_metal, "h":rdkit_H, "metal":sym, "donor":"H"}
     Empty list if the SMILES has no metal-bonded H.  rdkit atom idx (build/crystal placement via the
-    heavy correspondence for the metal + B; the H is resolved geometrically per structure)."""
+    heavy correspondence for the metal + B; the H is resolved geometrically per structure).
+
+    A TERMINAL hydride in the bracket or neutral-H spelling ([FeH+], [H][Fe+]) never becomes a graph
+    atom: RDKit's parse folds it into the metal's H count, so the loop below finds none and the axis
+    is silent on it.  A charged [H-] atom stays a graph atom from RDKit 2025.09.2 on (up to
+    2025.09.1 it was folded away too), so which terminal M-H the loop sees depends on spelling and
+    release.
+    By default (WEDDELL2_TERMINAL_HYDRIDE=0 opts out, the axis as before) the SMILES is read with
+    the reader that folds every terminal hydride into its metal, and the metal's H count is read
+    too: one terminal contact per H ("h": None -- the H is placed geometrically anyway), the same
+    for every spelling on every release."""
     if Chem is None:
         return []
-    m = Chem.MolFromSmiles(smi)
+    terminal = _terminal_hydride_on()
+    if terminal:
+        from delfin.manta._oxidation_state import mol_keeping_hydride_charge
+        m = mol_keeping_hydride_charge(smi)
+    else:
+        m = Chem.MolFromSmiles(smi)
     if m is None:
         return []
     cen = _center_elems([a.GetSymbol() for a in m.GetAtoms()])
@@ -214,6 +235,12 @@ def hydride_contacts_from_smiles(smi):
                              "metal": msym, "donor": "H"})
         else:                                                # terminal hydride M-H
             contacts.append({"mode": "mh", "m": mk, "h": a.GetIdx(), "metal": msym, "donor": "H"})
+    if terminal:                                             # terminal hydrides held in the H count
+        for a in m.GetAtoms():
+            if a.GetSymbol() in cen:
+                for _ in range(int(a.GetTotalNumHs())):
+                    contacts.append({"mode": "mh", "m": a.GetIdx(), "h": None, "metal": a.GetSymbol(),
+                                     "donor": "H"})
     for (mk, bk), g in bh_group.items():
         contacts.append({"mode": "bh", "m": mk, "b": bk, "metal": g["metal"], "donor": "B",
                          "h_bridge": sorted(g["h"])})
@@ -235,7 +262,8 @@ def detect_build_contacts(syms, P, smi):
     decoordinated frame is MEASURED, not missed).  SMILES-gated (only a metal element the SMILES
     declares a hydride/borohydride on is eligible -> silent on a random near-metal B / carborane) and
     capped at the SMILES contact count (never over-detect).  Returns dicts
-        {"mode":"bh","m":metal_xyz,"l":B_xyz,"metal":sym} | {"mode":"mh","m":metal_xyz,"l":None,...}."""
+        {"mode":"bh","m":metal_xyz,"l":B_xyz,"metal":sym} | {"mode":"mh","m":metal_xyz,"l":None,...};
+    by default (WEDDELL2_TERMINAL_HYDRIDE=0 opts out) a terminal M-H carries its own H ("l":H_xyz), one per H."""
     contacts_smi = hydride_contacts_from_smiles(smi)
     if not contacts_smi:
         return []
@@ -267,6 +295,20 @@ def detect_build_contacts(syms, P, smi):
         for d, mi, bi in lst[:n_bh[el]]:
             out.append({"mode": "bh", "m": mi, "l": bi, "metal": el})
     # terminal hydride: a metal (of an mh element) carrying an H whose NEAREST heavy is that metal
+    if _terminal_hydride_on():
+        # one contact per terminal H, each on its own H atom: a dihydride (HRh, H2Ir, ...) is two
+        # M-H, not one metal measured once; per metal element the SMILES count caps it, closest first
+        n_mh = Counter(c["metal"] for c in contacts_smi if c["mode"] == "mh")
+        cand_h = defaultdict(list)                            # metal_elem -> [(dist, m_xyz, h_xyz)]
+        for mi in mets:
+            if syms[mi] in n_mh:
+                for d, hi in _terminal_MH_all(list(syms), P, mi, syms[mi]):
+                    cand_h[syms[mi]].append((d, mi, hi))
+        for el, lst in cand_h.items():
+            lst.sort()
+            for d, mi, hi in lst[:n_mh[el]]:
+                out.append({"mode": "mh", "m": mi, "l": hi, "metal": el})
+        mh_metals = mh_metals - set(n_mh)                     # left: metals with only M-H-M / agostic H
     for mi in mets:
         if syms[mi] not in mh_metals:
             continue
@@ -304,10 +346,17 @@ def _terminal_MH(syms, P, m_xyz, metal_sym):
     coordination range whose NEAREST heavy atom is this metal (a genuine terminal hydride, not a
     riding organic C-H).  None when no such H is placed (an X-ray crystal that omitted the hydride ->
     the caller falls back to the band)."""
+    found = _terminal_MH_all(syms, P, m_xyz, metal_sym)
+    return found[0][0] if found else None
+
+
+def _terminal_MH_all(syms, P, m_xyz, metal_sym):
+    """Every terminal hydride H at metal atom `m_xyz` as [(M-H distance, H index)], shortest first:
+    an H within the M-H coordination range whose NEAREST heavy atom is this metal."""
     P = np.asarray(P, float)
     rm = _COV.get(metal_sym, 1.5)
     rng = _HYDRIDE_TOL * (rm + _COV["H"])
-    best = None
+    found = []
     for i, s in enumerate(syms):
         if s != "H":
             continue
@@ -322,9 +371,10 @@ def _terminal_MH(syms, P, m_xyz, metal_sym):
             dj = _dist(P[i], P[j])
             if dj < nh_d:
                 nh_d, nh_j = dj, j
-        if nh_j == m_xyz and (best is None or d < best):
-            best = d
-    return best
+        if nh_j == m_xyz:
+            found.append((d, i))
+    found.sort()
+    return found
 
 
 # ===================================================================================================
@@ -370,6 +420,7 @@ def crystal_hydride_reference(smi, ccdc_syms, ccdc_P, build_syms, build_P):
 
     ref = {}
     used = defaultdict(set)
+    mh_rank = defaultdict(int)                                # crystal metal -> terminal H matched so far
     for c in contacts_b:
         cm = _crystal_metal(c["m"])
         if cm is None:
@@ -386,6 +437,13 @@ def crystal_hydride_reference(smi, ccdc_syms, ccdc_P, build_syms, build_P):
             if d <= _bond_ceiling(c["metal"], "B"):
                 ref[("bh", c["m"], c["l"])] = d
                 used[cm].add(bx)
+        elif c.get("l") is not None:                         # one terminal H (the per-H path, default)
+            # the k-th shortest build M-H on this metal against the crystal's k-th shortest M-H
+            k = mh_rank[cm]
+            mh_rank[cm] += 1
+            found = _terminal_MH_all(list(ccdc_syms), ccdc_P, cm, c["metal"])
+            if k < len(found):
+                ref[("mh", c["m"], c["l"])] = found[k][0]
         else:                                                # terminal / bridging / agostic hydride M-H
             d = _terminal_MH(list(ccdc_syms), ccdc_P, cm, c["metal"])
             if d is not None:
@@ -417,6 +475,12 @@ def check_hydride(syms, P, smi, crystal_ref=None, contacts=None, report_cryst=_R
             mode, tol = "bh", _TOL_BH_CRYST
             where = f"{c['metal']}{c['m']}...B{c['l']}"
             label = "borohydride M...B"
+        elif c.get("l") is not None:                         # one terminal H, the same atom on every frame
+            build = _dist(P[c["m"]], P[c["l"]])
+            cid = ("mh", c["m"], c["l"])
+            mode, tol = "mh", _TOL_MH_CRYST
+            where = f"{c['metal']}{c['m']}-H{c['l']}"
+            label = "terminal hydride M-H"
         else:
             build = _terminal_MH(list(syms), P, c["m"], c["metal"])
             if build is None:

@@ -2778,7 +2778,8 @@ def _fffree_isomers(smiles: str, max_isomers: int = 50, union: bool = False
         if _LPS.lone_pair_md_enabled():
             from rdkit import Chem as _ChemOS
             from delfin.manta._oxidation_state import _ox_cut as _oxs  # #528: the cut, not the donor table
-            _om = _ChemOS.MolFromSmiles(smiles)
+            from delfin.manta._oxidation_state import mol_keeping_hydride_charge as _mkh
+            _om = _mkh(smiles)                                  # a dative hydride keeps its charge
             if _om is None:
                 _om = _ChemOS.MolFromSmiles(smiles, sanitize=False)
             _ox = None

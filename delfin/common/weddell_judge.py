@@ -200,17 +200,21 @@ def best_config() -> str:
     SORT FRAMES and the funnel after the hard verdict and changes no verdict; and
     the stereo check reading a frame through its bond graph instead of its file
     order (``WEDDELL_STEREO_GRAPHMAP``, measured better on crystal structures).
+    The terminal-hydride axis (``WEDDELL2_TERMINAL_HYDRIDE``) is on in the package
+    itself since 02.01.2027 (the user's decision); ``paper_2026`` opts out of it, so
+    the paper judge reads as the paper did, and ``best_2026_12`` turns it back on.
     ``default`` leaves most of its checks off,
-    only so that an unconfigured run stays byte-identical to the historical
-    defaults; on the shipped examples ``paper_2026`` finds defects ``default``
+    only so that an unconfigured run stays byte-identical to the historical (the
+    terminal-hydride axis aside) defaults; on the shipped examples ``paper_2026`` finds defects ``default``
     misses (a thiolate linear at the metal, H atoms 1.97 A from a non-bonded Se).
 
     RULE: a configuration -- including an optional check added after the paper
-    (``WEDDELL2_*``, off by default) -- enters here only after it has been
+    (``WEDDELL2_*``, off by default unless the user decides otherwise, as for the
+    terminal-hydride axis) -- enters here only after it has been
     MEASURED better than the one it replaces (no more false alarms on the crystal
-    structures, more real defects found), and then by changing this definition
-    alone: no widget, no tool default and no test of an entry point has to
-    follow. tests/test_weddell_judges_any_structure.py pins that.
+    structures, more real defects found), or by the user's decision, and then by
+    changing this definition alone: no widget, no tool default and no test of an
+    entry point has to follow. tests/test_weddell_judges_any_structure.py pins that.
     """
     return "best_2026_12"
 

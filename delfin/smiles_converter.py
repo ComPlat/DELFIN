@@ -4997,14 +4997,17 @@ def check_converted_complex(smiles: str, xyz_text: str) -> List[Dict[str, object
     findings: List[Dict[str, object]] = []
     if not RDKIT_AVAILABLE or not smiles or not xyz_text:
         return findings
+    # Every reading below keeps the charge of a hydride written as an atom
+    # ([H-]->[Fe+2] reads as [FeH+]); RDKit's default parse drops it.
+    from delfin.manta._oxidation_state import mol_keeping_hydride_charge
     mol = None
     try:
         # pinned is safe here: the pin changes H counts only (it rewrites
         # unbracketed metal-neighbour tokens to bracket atoms), so the
         # heavy-atom and charge readings below are unaffected by it.
-        mol = Chem.MolFromSmiles(_pin_metal_neighbour_hydrogens(smiles))
+        mol = mol_keeping_hydride_charge(_pin_metal_neighbour_hydrogens(smiles))
         if mol is None:
-            mol = Chem.MolFromSmiles(smiles)
+            mol = mol_keeping_hydride_charge(smiles)
     except Exception:
         mol = None
     if mol is None:
@@ -5063,7 +5066,7 @@ def check_converted_complex(smiles: str, xyz_text: str) -> List[Dict[str, object
     # user both readings before any calculation.  Findings only, always.
     mol_user = None
     try:
-        mol_user = Chem.MolFromSmiles(smiles)
+        mol_user = mol_keeping_hydride_charge(smiles)
     except Exception:
         mol_user = None
     if mol_user is None:
@@ -5164,7 +5167,7 @@ def check_converted_complex(smiles: str, xyz_text: str) -> List[Dict[str, object
     # shows as atom_count.  Charge check applies only when atom counts match
     # and the SMILES charge is nonzero: then the emitter must not have neutralised.
     if smi_charge != 0 and not findings:
-        findings_check = Chem.MolFromSmiles(smiles)
+        findings_check = mol_keeping_hydride_charge(smiles)
         if findings_check is not None and Chem.GetFormalCharge(findings_check) != smi_charge:
             findings.append({
                 "kind": "charge",
