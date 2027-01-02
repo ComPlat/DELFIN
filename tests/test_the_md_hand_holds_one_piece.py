@@ -81,7 +81,7 @@ def test_a_whole_piece_is_the_frame_of_v3_to_the_bit():
         b = imd_hand.choose_frame(PARSED['masses'], x, held, every)
         assert a[1] == b[1] and np.array_equal(a[0], b[0])
     bohr = _apart(0.0) / imd.BOHR
-    plain = _drive(bohr, ([10], 0.4, imd_hand.MA))
+    plain = _drive(bohr, ([10], 0.4, imd_hand.MA, None))     # every atom
     whole = _drive(bohr, ([10], 0.4, imd_hand.MA, every))
     for one, two in zip(plain.records, whole.records):
         assert np.array_equal(one['x'], two['x'])
@@ -121,7 +121,7 @@ def test_a_held_piece_too_small_for_a_frame_is_refused():
     angstrom = np.vstack([PARSED['angstrom'][:10],
                           [[0.0, 0.0, 9.0], [0.0, 0.0, 9.74]]])
     names = list(PARSED['symbols'][:10]) + ['H', 'H']
-    piece = editor_md.held_piece(names, angstrom, [10])
+    piece = imd_hand.held_piece(names, angstrom, [10])
     assert piece == [10, 11]
     masses = list(PARSED['masses'][:10]) + [1.008, 1.008]
     assert imd_hand.choose_frame(masses, angstrom / imd.BOHR, [10],
@@ -130,8 +130,75 @@ def test_a_held_piece_too_small_for_a_frame_is_refused():
 
 def test_the_held_piece_is_the_union_of_the_pieces_held():
     names, where = PARSED['symbols'], _apart(6.0)
-    assert editor_md.held_piece(names, where, [10]) == ETHENE
-    assert editor_md.held_piece(names, where, [12, 15]) == ETHENE
-    assert editor_md.held_piece(names, where, [3]) == list(range(10))
-    assert editor_md.held_piece(names, where, [3, 10]) is None   # every atom
-    assert editor_md.held_piece(names, _apart(0.0) * 0.4, [3]) is None
+    assert imd_hand.held_piece(names, where, [10]) == ETHENE
+    assert imd_hand.held_piece(names, where, [12, 15]) == ETHENE
+    assert imd_hand.held_piece(names, where, [3]) == list(range(10))
+    assert imd_hand.held_piece(names, where, [3, 10]) is None   # every atom
+    assert imd_hand.held_piece(names, _apart(0.0) * 0.4, [3]) is None
+
+
+# Methane and ammonia 5 A apart: a pair of molecules of its own.
+_PAIR = """9
+methane and ammonia
+C  0.000  0.000  0.000
+H  0.629  0.629  0.629
+H -0.629 -0.629  0.629
+H -0.629  0.629 -0.629
+H  0.629 -0.629 -0.629
+N  5.000  0.000  0.000
+H  5.380  0.940  0.000
+H  5.380 -0.470  0.814
+H  5.380 -0.470 -0.814
+"""
+METHANE = list(range(5))
+
+
+def _pair_run(payload, atoms=9, steps=300, grab_at=20):
+    parsed = climb._elements(_PAIR)
+    bohr = parsed['angstrom'][:atoms] / imd.BOHR
+    run = imd_hand.HandSession(parsed['masses'][:atoms], bohr, _springs(bohr),
+                               kelvin=298.15, friction=1.0, seed=7)
+    run.ask('grab', payload, at=grab_at)
+    for n in range(8):
+        run.ask('move', bohr[[1]] + np.array([0.0, 0.0, 0.12 * (n + 1)]),
+                at=30 + 15 * n)
+    run.ask('let_go', None, at=200)
+    run.run(steps)
+    return run
+
+
+def test_a_library_grab_without_a_piece_fits_only_the_held_molecule():
+    """A grab that names no piece takes the held atoms' own molecule, by
+    the editor's bond rule: the same run as the piece given, and not the
+    run of a frame over both molecules."""
+    run = _pair_run(([1], 0.4, imd_hand.MA), steps=21)
+    w = run.hand['w']
+    assert np.all(w[5:] == 0.0) and np.all(w[[0, 2, 3, 4]] > 0.0)
+    assert imd_hand.symbols_of(run.amu) == climb._elements(_PAIR)['symbols']
+    derived = _pair_run(([1], 0.4, imd_hand.MA))
+    given = _pair_run(([1], 0.4, imd_hand.MA, METHANE))
+    whole = _pair_run(([1], 0.4, imd_hand.MA, None))
+    grab = [e for one in derived.records for e in one['events']
+            if e['kind'] == 'grab'][0]
+    assert grab['piece'] == METHANE
+    assert np.array_equal(derived.x, given.x)
+    assert np.array_equal(derived.v, given.v)
+    assert derived.ledger == given.ledger
+    assert not np.array_equal(derived.x, whole.x)
+
+
+def test_on_one_molecule_a_grab_without_a_piece_is_bitwise_unchanged():
+    """One molecule: the derived piece is every atom, so the frame, the
+    events and the run are those of the whole-structure frame to the bit."""
+    import json
+    derived = _pair_run(([1], 0.4, imd_hand.MA), atoms=5)
+    whole = _pair_run(([1], 0.4, imd_hand.MA, None), atoms=5)
+    assert np.array_equal(derived.x, whole.x)
+    assert np.array_equal(derived.v, whole.v)
+    assert derived.ledger == whole.ledger
+    assert (json.dumps(derived.records, default=repr)
+            == json.dumps(whole.records, default=repr))
+    first = _pair_run(([1], 0.4, imd_hand.MA), atoms=5, steps=21)
+    w, _which = imd_hand.choose_frame(first.amu, first.hand['ref']
+                                      + first.hand['origin'], [1])
+    assert np.array_equal(first.hand['w'], w)

@@ -90,6 +90,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+from . import climb as _climb
+from . import gfn_optimize as _gfn
 from . import imd as _imd
 
 #: Carrier sub-steps per MD step.
@@ -173,6 +175,42 @@ def choose_frame(amu: Sequence[float], x: np.ndarray, held: Sequence[int],
         if spread_ok(x, w):
             return w, name
     return None, None
+
+
+def held_piece(symbols: Sequence[str], angstrom: np.ndarray,
+               held: Sequence[int]) -> Optional[List[int]]:
+    """The atoms of the connected piece (or pieces) holding *held*; None
+    when that is every atom.
+
+    The editor's bond rule (:func:`climb.pieces_in`, through
+    :func:`gfn_optimize.bond_graph`: bonded below 1.3 times the sum of the
+    two covalent radii).  The hand's frame is fitted to these atoms only:
+    fitted across molecules drifting apart it would mean nothing, and its
+    trap would pump energy into the molecule not held."""
+    count = len(symbols)
+    home = list(range(count))
+
+    def root(one: int) -> int:
+        while home[one] != one:
+            home[one] = home[home[one]]
+            one = home[one]
+        return one
+
+    for left, right in _gfn.bond_graph(_climb.xyz_document(symbols, angstrom)):
+        a, b = root(int(left)), root(int(right))
+        if a != b:
+            home[a] = b
+    tops = {root(int(one)) for one in held}
+    piece = [one for one in range(count) if root(one) in tops]
+    return None if len(piece) == count else piece
+
+
+def symbols_of(amu: Sequence[float]) -> List[str]:
+    """The element of each mass (amu): the one whose standard mass is
+    nearest, which is all the bond rule needs (its covalent radius)."""
+    table = np.asarray(_climb._MASSES[1:], dtype=float)
+    return [_climb._SYMBOLS[1 + int(np.argmin(np.abs(table - float(m))))]
+            for m in amu]
 
 
 def fit(x: np.ndarray, w: np.ndarray, ref: np.ndarray
@@ -440,7 +478,7 @@ class HandSession(_imd.Session):
         held, share, ma = payload[:3]
         held = [int(i) for i in held]
         # A fourth entry: the held atoms' piece of a structure of several
-        # (taken at the grab, kept until the next one).
+        # (taken at the grab, kept until the next one); None is every atom.
         piece = ([int(i) for i in payload[3]] if len(payload) > 3
                  and payload[3] is not None else None)
         if self.hand is not None:
@@ -451,6 +489,11 @@ class HandSession(_imd.Session):
             return
         frame = self.shown()
         if self.rigid:
+            if len(payload) <= 3:
+                # No piece given: the held atoms' own, so the frame never
+                # spans a molecule that is not held.
+                piece = held_piece(symbols_of(self.amu), frame * _imd.BOHR,
+                                   held)
             w, which = choose_frame(self.amu, frame, held, piece)
             if w is None:
                 self._event('refused', held=held,

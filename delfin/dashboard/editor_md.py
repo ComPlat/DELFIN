@@ -46,7 +46,6 @@ from . import climb as _climb
 from . import editor_md_check as _check
 from . import editor_md_ladder as _ladder
 from . import editor_saddle_press as _press
-from . import gfn_optimize as _gfn
 from . import imd as _imd
 from . import imd_hand as _hand
 
@@ -234,33 +233,6 @@ def one_piece(symbols: Sequence[str], angstrom: np.ndarray) -> bool:
     :func:`gfn_optimize.bond_graph`: bonded below 1.3 times the sum of the
     two covalent radii); one connected piece of that graph."""
     return _climb.pieces_in(_climb.xyz_document(symbols, angstrom)) == 1
-
-
-def held_piece(symbols: Sequence[str], angstrom: np.ndarray,
-               held: Sequence[int]) -> Optional[List[int]]:
-    """The atoms of the connected piece (or pieces) holding *held*, by the
-    rule of :func:`one_piece`; None when that is every atom.
-
-    The hand's frame is fitted to these atoms only: fitted across molecules
-    drifting apart it would mean nothing, and its trap would pump energy into
-    the system.  Taken at the grab and kept until the next one, so a bond
-    formed to another molecule during the drag does not change it."""
-    count = len(symbols)
-    home = list(range(count))
-
-    def root(one: int) -> int:
-        while home[one] != one:
-            home[one] = home[home[one]]
-            one = home[one]
-        return one
-
-    for left, right in _gfn.bond_graph(_climb.xyz_document(symbols, angstrom)):
-        a, b = root(int(left)), root(int(right))
-        if a != b:
-            home[a] = b
-    tops = {root(int(one)) for one in held}
-    piece = [one for one in range(count) if root(one) in tops]
-    return None if len(piece) == count else piece
 
 
 def can_run(method: str, xyz: Optional[str]) -> bool:
@@ -681,7 +653,6 @@ class MDPanel:
     def _finish(self) -> None:
         h = self.hooks
         state = h['state']
-        state['imd_run'], state['imd_stop'] = False, False
         self._page_hand(False)
         self._set_button(False)
         self._hide(False)
@@ -736,6 +707,10 @@ class MDPanel:
         elif undone:
             h['say']('MD stopped: the structure it ran on was taken back.')
             self.after_stop = None
+        # Ended from here on, and not before: what reads the flag until now
+        # sees MD running.  The row (refresh, with the Check and the T box)
+        # and a Check step taken on Stop (then) read it as ended.
+        state['imd_run'], state['imd_stop'] = False, False
         self.refresh()
         then, self.after_stop = self.after_stop, None
         if then is not None:
@@ -785,7 +760,7 @@ class MDPanel:
         if held == self.refused:
             return                  # released by a split, this gesture
         if held != self.held:
-            piece = held_piece(self.symbols, run.angstrom(), held)
+            piece = _hand.held_piece(self.symbols, run.angstrom(), held)
             if run.rigid and _hand.choose_frame(run.amu, run.shown(), held,
                                                 piece)[0] is None:
                 self.refused = held             # once, for this gesture

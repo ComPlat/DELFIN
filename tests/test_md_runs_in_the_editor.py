@@ -919,3 +919,50 @@ def test_a_held_molecule_that_breaks_still_lets_go(editor, monkeypatch):
     assert state.get('imd_run')
     md.button.value = False
     assert _wait(lambda: not state.get('imd_run'))
+
+
+def test_md_reads_as_running_until_its_end_is_done(editor):
+    """Another thread polling imd_run sees MD running through _finish up to
+    the row's refresh: a slow write of the last frame and a slow settle are
+    still inside the run, and the flag is down when _finish has returned."""
+    import threading
+    part, state, box, calls = editor
+    md = part.submit_md
+    md.button.value = True
+    assert _wait(lambda: len(md.frames) >= 10)
+    marks = {}
+    write, settle, finish = md.hooks['write'], md.hooks['settle'], md._finish
+
+    def slow_write(*args):
+        time.sleep(0.2)
+        return write(*args)
+
+    def slow_settle(*args):
+        time.sleep(0.2)
+        marks['settled'] = time.monotonic()
+        return settle(*args)
+
+    def timed():
+        marks['began'] = time.monotonic()
+        finish()
+        marks['ended'] = time.monotonic()
+        marks['after'] = bool(state.get('imd_run'))
+
+    md.hooks['write'], md.hooks['settle'], md._finish = (slow_write,
+                                                         slow_settle, timed)
+    seen, done = [], threading.Event()
+
+    def watch():
+        while not done.is_set():
+            seen.append((time.monotonic(), bool(state.get('imd_run'))))
+            time.sleep(0.001)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    md.button.value = False
+    assert _wait(lambda: 'ended' in marks)
+    done.set()
+    watcher.join(2.0)
+    inside = [on for at, on in seen if marks['began'] <= at <= marks['settled']]
+    assert len(inside) > 50 and all(inside)
+    assert marks['after'] is False and not state.get('imd_run')
