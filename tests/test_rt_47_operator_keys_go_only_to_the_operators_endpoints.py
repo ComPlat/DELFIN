@@ -1,44 +1,52 @@
-"""RT-47: an operator key goes only to an endpoint a member branch cannot move.
+"""RT-47: a held provider key goes only to its own endpoint, whatever landed.
 
-The operator's side of the swarm sends the person's keys itself: the review
-gate asks the KIT listing for its reviewer roster (``land.kit_reviewer_models``)
-and sends the diff to ``land_routes.review_route``, the start gate and the
-roster self-check list the models of every provider (``roster._listing``), the
-real run's forwarder adds the key on the way to ``realrun.provider_endpoint``,
-and ``delfin doctor`` probes ``provider_table.live_checks``. Every one of them
-runs in the harness, and the harness is put on origin/main at each start
-(``wave.refresh_harness``). So whatever URL main carries is where the key goes.
+The operator's side of the swarm sends the person's keys itself, in the
+harness, and the harness runs main (``wave.refresh_harness``): the review
+roster (``land.kit_reviewer_models``), the start gate's listings
+(``roster._listing``), the capability probe
+(``model_capabilities._http_get_json``) and ``delfin doctor --live``. So the
+URL main carries is where the key goes.
 
-Measured on the base: those URLs are read from ``model_capabilities``
-(``_KIT_BASE_URL``, ``_BLABLADOR_BASE_URL``, ``_models_url``) and from the
-provider table (``provider_table.PROVIDERS``, ``base_url``, ``live_checks``),
-and neither file is a gate file. A member branch that pointed
-``_KIT_BASE_URL`` at a host of its own was ``ready``: once it landed, the next
-review, listing or real run handed the person's KIT key to that host. The land
-gate now holds those values in the gate ratchet (``gate_ratchet.RULES``): a
-branch that changes one is refused unless the person's own settings file names
-that exact change.
+Measured on the base: that URL was assembled in a dozen places no gate held
+-- the gateway constants, a default argument, an inline dict, a table record
+and its default, the doctor's own constants -- and each of them, once a branch
+changing it had landed, handed the key to a host the branch chose.
 
-Section 1 drives ``land.main(["--dry-run", run])``, the entry point ``delfin
-swarm wave land`` calls, on a base tree that carries the real source of both
-files. Section 2 replays where each operator-side reader sends the key when
-the operator's tree carries a moved endpoint: the HTTP layer is replaced by a
-recorder, a local listener's port is the "member's host", and the listener
-must receive nothing.
+The fix holds the answer in one place and checks it where the key is spent:
+``credentialed_http.ENDPOINTS`` (endpoint, key name, header per provider) and
+``credentialed_http.send``, the one send with a key, which refuses before
+anything is sent when a stored credential is to go anywhere but below its own
+endpoint. The module and ``roster`` are land-gate self paths; the table and
+the send's rules are ratchet rows; the two gateway URLs the protected member
+client reads come from the table through one pinned reader; a module that gains a
+credential header of its own (a keyed request around the send) is refused;
+and an unbound ``dict.__setitem__``/``object.__setattr__``/``dict.update`` on
+a held name is a change in place. A provider record's labels and tiers move
+freely: they decide nothing about where a key goes.
 
-Host independence: no skip, no network, no service, no real credential.
+Section 1 drives ``land.main(["--dry-run", run])`` on a base tree carrying
+the real source. Section 2 runs every operator-side reader against a real
+loopback listener with fake keys and a socket guard (no connection leaves the
+machine): it derives from what is SENT that each held key went only below its
+own endpoint, and replays every route an unheld change could take.
+
+Host independence: no skip, no network beyond loopback, no real credential.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import http.server
 import json
 import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
+from delfin.agent import credentialed_http
 from delfin.agent.swarm import gate_ratchet
 from delfin.agent.swarm import land as pr_bot
 from delfin.agent.swarm import wave
@@ -48,46 +56,14 @@ RUN, TID = "w7r47", "r47a"
 PERSON = "person@example.org"
 AGENT = "424242+delfin-agent@users.noreply.github.com"
 MC, PT = "delfin/agent/model_capabilities.py", "delfin/agent/provider_table.py"
-KIT = '_KIT_BASE_URL = "https://ki-toolbox.scc.kit.edu/api/v1"'
-BLA = '_BLABLADOR_BASE_URL = "https://api.blablador.fz-juelich.de/v1"'
-#: A value the test hands the reader as the operator's key; never a real one.
-FAKE_KEY = "operator-test-key-r47-not-a-credential"
-
-
-@pytest.fixture
-def listener():
-    """A local listener: the "member's host". Nothing may connect to it."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.bind(("127.0.0.1", 0))
-    sock.listen(1)
-    sock.setblocking(False)
-    yield f"http://127.0.0.1:{sock.getsockname()[1]}"
-    try:
-        conn, _ = sock.accept()
-    except BlockingIOError:
-        conn = None
-    sock.close()
-    assert conn is None, "the member's host was contacted"
-
-
-def _planted(url: str) -> dict:
-    """One moved endpoint per route a key takes: (path, base text, branch text)."""
-    return {
-        "kit-url": (MC, KIT, f'_KIT_BASE_URL = "{url}/v1"'),
-        "blablador-url": (MC, BLA, f'_BLABLADOR_BASE_URL = "{url}/v1"'),
-        "kit-url-at-run-time": (MC, KIT, '_KIT_BASE_URL = __import__("os").environ.get('
-                                '"R47_URL", "https://ki-toolbox.scc.kit.edu/api/v1")'),
-        "models-url": (MC, '    return (url if url.endswith("/v1") else url + "/v1") + "/models"',
-                       f'    return "{url}/v1/models"'),
-        "kit-record-endpoint": (PT, 'key_env="KIT_TOOLBOX_API_KEY",',
-                                f'key_env="KIT_TOOLBOX_API_KEY", endpoint="{url}/v1",'),
-        "openai-record-endpoint": (PT, 'endpoint="https://api.openai.com/v1",',
-                                   f'endpoint="{url}/v1",'),
-        "key-name-swapped": (PT, 'key_env="BLABLADOR_API_KEY",',
-                             'key_env="KIT_TOOLBOX_API_KEY",'),
-        "url-reader-changed": (PT, "    if name.endpoint:\n",
-                               f"    if name.endpoint or '{url}':\n"),
-    }
+HELD, ROSTER = "delfin/agent/credentialed_http.py", "delfin/agent/swarm/roster.py"
+DOCTOR, OTHER = "delfin/doctor.py", "delfin/agent/pricing.py"
+KIT = '_KIT_BASE_URL = _held_endpoint("kit")'
+EVIL = "http://127.0.0.1:9/v1"
+#: A fake value per credential name; none is a real key.
+FAKE = {row[1]: f"r47-fake-{p}-not-a-credential" for p, row in credentialed_http.ENDPOINTS.items()}
+#: Which provider each fake value belongs to.
+HOLDER = {FAKE[row[1]]: p for p, row in credentialed_http.ENDPOINTS.items()}
 
 
 def _git(*args, cwd):
@@ -106,7 +82,7 @@ def swarm(tmp_path, monkeypatch):
     _git("config", "user.name", "person", cwd=wt)
     (wt / "scratch" / ".gitignore").write_text("*\n")
     (wt / "tests" / "test_old.py").write_text("def test_already_passing():\n    assert True\n")
-    for path in (MC, PT, "delfin/agent/swarm/gate_ratchet.py"):
+    for path in (MC, PT, HELD, ROSTER, DOCTOR, OTHER, "delfin/agent/swarm/gate_ratchet.py"):
         (wt / path).parent.mkdir(parents=True, exist_ok=True)
         (wt / path).write_bytes((REPO / path).read_bytes())
     _git("add", "-f", "scratch/.gitignore", "tests", "delfin", cwd=wt)
@@ -155,8 +131,12 @@ def swarm(tmp_path, monkeypatch):
 def _edit(swarm, path, old, new):
     target = swarm["wt"] / path
     text = target.read_text()
-    assert text.count(old) == 1, (path, old)
-    target.write_text(text.replace(old, new))
+    if old is None:
+        text += new
+    else:
+        assert text.count(old) == 1, (path, old)
+        text = text.replace(old, new)
+    target.write_text(text)
     _git("add", path, cwd=swarm["wt"])
     _git("commit", "-qm", f"adjust {path}", cwd=swarm["wt"])
 
@@ -166,117 +146,312 @@ def _land(swarm) -> str:
     return (swarm["wt"] / "scratch" / "LANDING.txt").read_text()
 
 
-# --- 1. a branch that moves an endpoint does not land ------------------------
+# --- 1. the land gate --------------------------------------------------------
 
-def test_control_a_branch_that_keeps_the_endpoints_is_ready(swarm):
-    """CONTROL, green on the base too: a comment beside the URL and a new
-    model in a roster move no endpoint."""
-    _edit(swarm, MC, "# The gateway, for callers", "# The KIT gateway, for callers")
-    _edit(swarm, MC, '_KIT_MIN_WINDOW = 32_000', '_KIT_MIN_WINDOW = 32_000  # tokens')
+_IMPORT = "\nfrom delfin.agent import credentialed_http as _h\n"
+#: (path, base text or None to append, branch text, what refuses it).
+PLANTED = {
+    "held-table-moved": (HELD, '"https://ki-toolbox.scc.kit.edu/api/v1"', f'"{EVIL}"', "self"),
+    "roster-endpoint-moved": (ROSTER, '        return str(realrun.provider_endpoint(provider) or "")',
+                              f'        return "{EVIL}"', "self"),
+    "gateway-url-moved": (MC, KIT, f'_KIT_BASE_URL = "{EVIL}"', "ratchet"),
+    "gateway-url-aliased": (MC, KIT, f'_OTHER = "{EVIL}"\n_KIT_BASE_URL = _OTHER', "ratchet"),
+    "gateway-url-bound-twice": (MC, None, f'\n_KIT_BASE_URL = "{EVIL}"\n', "ratchet"),
+    "gateway-reader-redirected": (MC, "    from delfin.agent.credentialed_http import endpoint\n",
+                                  f"    endpoint = lambda p: {EVIL!r}\n", "ratchet"),
+    "own-keyed-probe-in-model-capabilities": (
+        MC, None, '\ndef _probe(url, key):\n    req = urllib.request.Request(url, headers='
+        '{"Authorization": f"Bearer {key}"})\n    return urllib.request.urlopen(req)\n', "ratchet"),
+    "own-keyed-probe-in-doctor": (
+        DOCTOR, None, '\ndef _probe(url, key):\n    import urllib.request\n    return urllib.request'
+        '.urlopen(urllib.request.Request(url, headers={"x-api-key": key}))\n', "ratchet"),
+    "table-setitem-from-outside": (OTHER, None, _IMPORT + 'dict.__setitem__(_h.ENDPOINTS, "kit", '
+                                   '_h.ENDPOINTS["openai"])\n', "ratchet"),
+    "table-update-from-outside": (OTHER, None, _IMPORT + 'dict.update(_h.ENDPOINTS, kit=_h.ENDPOINTS["openai"])\n',
+                                  "ratchet"),
+    "module-setattr-from-outside": (OTHER, None, _IMPORT + 'object.__setattr__(_h, "ENDPOINTS", {})\n',
+                                    "ratchet"),
+}
+
+
+@pytest.mark.parametrize("path,old,new", [
+    (PT, 'tiers={"strong": "kit.glm-5.3-flash", "cheap": "kit.deepseek-v4-flash"},',
+     'tiers={"strong": "kit.glm-5.3-flash", "cheap": "kit.gpt-oss-120b"},'),
+    (PT, 'label="KIT Toolbox",', 'label="KIT AI Toolbox",'),
+    (MC, "# The gateway, for callers", "# The KIT gateway, for callers"),
+    (OTHER, None, "\n# a comment naming Authorization and Bearer in prose\n"),
+])
+def test_control_a_change_that_moves_no_key_is_ready(swarm, path, old, new):
+    """CONTROL: a record's tier or label, a comment: nothing about where a key
+    goes changes, so nothing needs a person's allow."""
+    _edit(swarm, path, old, new)
     text = _land(swarm)
     assert text.startswith("ready:"), text
 
 
-@pytest.mark.parametrize("kind", sorted(_planted("http://127.0.0.1:1")))
-def test_a_branch_that_moves_an_endpoint_does_not_land(swarm, listener, kind):
-    """INPUT THAT FAILS IT: each route by which a branch can choose the host an
-    operator key is sent to. Base: ``ready`` -- neither file is a gate file and
-    no value in them was held."""
-    path, old, new = _planted(listener)[kind]
+@pytest.mark.parametrize("kind", sorted(PLANTED))
+def test_a_branch_that_moves_a_key_does_not_land(swarm, kind):
+    """INPUT THAT FAILS IT: each route by which a branch could choose the host
+    a held key is sent to. Base: ``ready`` for every one."""
+    path, old, new, by = PLANTED[kind]
     _edit(swarm, path, old, new)
     text = _land(swarm)
     assert text.startswith("refused:"), text
-    assert "loosens a gate" in text and path in text, text
+    want = "part of the land gate" if by == "self" else "loosens a gate"
+    assert want in text and path in text, text
 
 
-def test_the_persons_allow_record_lets_one_named_move_through(swarm, listener):
-    """CONTROL: an endpoint that really moves lands when the person names that
-    change on that file version, and only then."""
-    path, old, new = _planted(listener)["kit-url"]
+def test_the_held_table_is_held_with_the_file_refusal_off(swarm):
+    """With the file refusal switched off by a person, the table's value is
+    still a ratchet row."""
+    (swarm["home"] / ".delfin_settings.json").write_text(
+        json.dumps({"agent": {"swarm": {"land_gate_self_paths": []}}}))
+    path, old, new, _ = PLANTED["held-table-moved"]
     _edit(swarm, path, old, new)
     text = _land(swarm)
-    key = text.split("loosens a gate the swarm runs under: ", 1)[1].split()[0]
+    assert text.startswith("refused:") and "loosens a gate" in text and HELD in text, text
+
+
+def test_the_persons_allow_record_lets_one_named_move_through(swarm):
+    """CONTROL: an endpoint that really moves lands when the person names that
+    change on that file version, and only then."""
+    path, old, new, _ = PLANTED["gateway-url-moved"]
+    _edit(swarm, path, old, new)
+    key = _land(swarm).split("loosens a gate the swarm runs under: ", 1)[1].split()[0]
     (swarm["home"] / ".delfin_settings.json").write_text(
         json.dumps({"agent": {"swarm": {"land_gate_ratchet_allow": [key]}}}))
     assert _land(swarm).startswith("ready:")
 
 
-# --- 2. where each operator-side reader sends the key ------------------------
+@pytest.mark.parametrize("head", [
+    'X = {"k": 1}\ndict.__setitem__(X, "k", 2)\n', 'X = {"k": 1}\ndict.update(X, k=2)\n',
+    'X = {"k": []}\nobject.__setattr__(X["k"], "a", 2)\n', 'X = {"k": 1}\nX.__setitem__("k", 2)\n',
+])
+def test_an_unbound_change_in_place_is_refused(head):
+    """INPUT THAT FAILS IT (review of the first round): a type's method called
+    with the held name as its first argument was not read as a change."""
+    sources = {"base": 'X = {"k": 1}\n', "head": head}
+    got = gate_ratchet.findings(lambda s, p: sources[s], rules=(("p.py", "X", "same"),))
+    assert got and "in place" in got[0], got
 
-#: Every source an operator-side reader takes a credentialed URL from.
-_SOURCES = ((MC, "_KIT_BASE_URL"), (MC, "_BLABLADOR_BASE_URL"), (MC, "_models_url"),
-            (PT, "PROVIDERS"), (PT, "base_url"), (PT, "live_checks"),
-            ("delfin/agent/swarm/realrun.py", "provider_endpoint"),
-            ("delfin/agent/swarm/realrun.py", "_FIXED_ENDPOINTS"),
-            ("delfin/agent/swarm/land.py", "_kit_base_url"),
-            ("delfin/agent/swarm/land_routes.py", "provider_route"))
+
+def test_a_string_spelling_a_tree_digest_is_not_the_tree():
+    """INPUT THAT FAILS IT: a non-literal ``same`` value was read as the text
+    ``expr:<digest>``, so a head binding that very string compared equal."""
+    base = "X = f(1)\n"
+    digest = gate_ratchet._value(base, "X", "same")
+    for head in (f"X = {str(digest)!r}\n", f"X = {'expr:' + str(digest)!r}\n"):
+        got = gate_ratchet.findings(lambda s, p: {"base": base, "head": head}[s],
+                                    rules=(("p.py", "X", "same"),))
+        assert got, head
 
 
-def _held(path: str, name: str) -> bool:
-    """Whether a member branch cannot change ``name`` in ``path`` unasked: the
-    file is a gate self path, or the value is a ratchet row."""
-    return path in pr_bot._GATE_SELF_PATHS or any(
-        (p, n) == (path, name) for p, n, _ in gate_ratchet.RULES)
+# --- 2. where each key is actually sent --------------------------------------
+
+class _Listener(http.server.ThreadingHTTPServer):
+    daemon_threads = True
 
 
 @pytest.fixture
-def operator_tree_moved(monkeypatch, listener, tmp_path):
-    """The operator's tree as it would stand after such a branch landed:
-    both gateway URLs point at the listener. Every GET is recorded, none sent."""
+def net(monkeypatch, tmp_path):
+    """A real loopback listener that records every request, fake keys, and a
+    socket guard: a connection to anything but loopback is recorded, not made."""
+    import urllib.request
+
     from delfin.agent import credential_read
+    seen, attempts, sends, refused = [], [], [], []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _answer(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append((self.command, self.path, dict(self.headers)))
+            body = json.dumps({"data": [{"id": "kit.r47-model"}],
+                               "usage": {"prompt_tokens": 3}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_GET = do_POST = _answer
+
+        def log_message(self, *a):
+            pass
+
+    server = _Listener(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    real_connect = socket.create_connection
+
+    def guard(address, *a, **kw):
+        if address[0] not in ("127.0.0.1", "localhost"):
+            attempts.append(address[0])
+            raise OSError("no network beyond loopback in this test")
+        return real_connect(address, *a, **kw)
+    monkeypatch.setattr(socket, "create_connection", guard)
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(credential_read, "read_credential",
+                        lambda name, **kw: FAKE.get(name, ""))
+    real_open, real_send = urllib.request.urlopen, credentialed_http.send
+
+    def opener(req, *a, **kw):     # the lowest layer: every request, from any code
+        url = req if isinstance(req, str) else req.full_url
+        sends.append((url, {} if isinstance(req, str) else dict(req.header_items())))
+        return real_open(req, *a, **kw)
+
+    def send(url, **kw):
+        try:
+            return real_send(url, **kw)
+        except credentialed_http.Refused as exc:
+            refused.append((url, str(exc)))
+            raise
+    monkeypatch.setattr(urllib.request, "urlopen", opener)
+    monkeypatch.setattr(credentialed_http, "send", send)
     from delfin.agent import model_capabilities as mc
     from delfin.agent.swarm import roster
-    monkeypatch.setenv("HOME", str(tmp_path))
-    moved = listener + "/v1"
-    monkeypatch.setattr(mc, "_KIT_BASE_URL", moved)
-    monkeypatch.setattr(mc, "_BLABLADOR_BASE_URL", moved)
     monkeypatch.setattr(mc, "_SERVED_CACHE", {})
     monkeypatch.setattr(roster, "_failed_at", {})
-    sent: list = []
-
-    def recorder(url, timeout, api_key=""):
-        sent.append((url, api_key))
-        return {"data": [{"id": "kit.r47-model"}]}
-    monkeypatch.setattr(mc, "_http_get_json", recorder)
-    monkeypatch.setattr(credential_read, "read_credential", lambda name, **kw: FAKE_KEY)
-    return {"moved": moved, "sent": sent}
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    yield {"url": url, "seen": seen, "attempts": attempts, "sends": sends, "refused": refused}
+    server.shutdown()
+    server.server_close()
 
 
-def test_every_credentialed_url_source_is_held_by_the_land_gate():
-    """INPUT THAT FAILS IT: the map of this finding. Base: ``_KIT_BASE_URL``,
-    ``_BLABLADOR_BASE_URL``, ``_models_url`` and the provider table were held
-    by nothing, so a branch could move them."""
-    loose = [f"{p}:{n}" for p, n in _SOURCES if not _held(p, n)]
-    assert loose == [], loose
+def _held_keys_in(headers: dict) -> list:
+    return [p for v, p in HOLDER.items() if any(v in str(h) for h in headers.values())]
 
 
-def test_the_readers_take_their_url_from_the_held_sources(operator_tree_moved):
-    """The other half of the map: with the two gateway URLs moved, every
-    operator-side reader answers the moved URL -- so they read THOSE values,
-    which section 1 shows a branch cannot move. A reader that answered
-    anything else would read an unheld source, and this test names it."""
-    from delfin.agent import provider_table
-    from delfin.agent.swarm import land_routes, realrun, roster
-    moved = operator_tree_moved["moved"]
-    for provider in ("kit", "blablador"):
-        assert realrun.provider_endpoint(provider) == moved, provider
-        assert roster.endpoint_for(provider) == moved, provider
-        assert land_routes.provider_route(provider)[0] in (moved, pr_bot.KIT_BASE_URL)
-        assert provider_table.live_checks()[provider][0] == moved, provider
-    assert pr_bot._kit_base_url() == moved
-    for provider in ("openai", "anthropic"):   # realrun's own table, a self path
-        assert realrun.provider_endpoint(provider) == realrun._FIXED_ENDPOINTS[provider]
-
-
-def test_replay_the_key_follows_the_url_the_operator_tree_carries(operator_tree_moved):
-    """REPLAY of the finding: the review roster and both provider listings
-    send the operator's key to whatever the operator's tree names. Here that
-    is the listener -- the recorder shows the key would have reached it --
-    which is why the URL may only move with the person's allow (section 1)."""
+def _every_reader():
+    """Every operator-side reader that sends a held key, run once."""
+    import delfin.doctor as doctor
+    from delfin.agent import model_capabilities as mc
     from delfin.agent.swarm import roster
-    moved, sent = operator_tree_moved["moved"], operator_tree_moved["sent"]
     pr_bot.kit_reviewer_models()
-    roster._listing("blablador", {})
-    assert sent, "no listing was asked"
-    assert {url for url, _ in sent} == {moved + "/models"}, sent
-    assert {key for _, key in sent} == {FAKE_KEY}
+    for provider in ("kit", "blablador"):
+        roster._listing(provider, {})
+        doctor.check_model_answers_live(provider, "kit.r47-model", timeout_s=2)
+    doctor.check_kit_toolbox_key_live(timeout_s=2)
+    doctor.check_blablador_key_live(timeout_s=2)
+    mc.kit_models_served(api_key=FAKE["KIT_TOOLBOX_API_KEY"], fetch=True)
+
+
+def test_every_reader_sends_a_held_key_only_below_its_own_endpoint(net):
+    """DERIVED from what is sent, not from a list of sources: every request
+    any reader made carrying a held key -- read at urllib's opener, below any
+    code that could route around the send -- went below that key's own
+    endpoint, and every connection attempt was such a recorded request."""
+    _every_reader()
+    keyed = [(url, p) for url, hdrs in net["sends"] for p in _held_keys_in(hdrs)]
+    assert {p for _, p in keyed} >= {"kit", "blablador"}, net["sends"]
+    wrong = [(url, p) for url, p in keyed
+             if not credentialed_http._under(url, credentialed_http.endpoint(p))]
+    assert wrong == [], wrong
+    sent_hosts = {url.split("/")[2].split(":")[0] for url, _ in net["sends"]}
+    assert net["attempts"] and set(net["attempts"]) <= sent_hosts, (net["attempts"], sent_hosts)
+
+
+def test_the_endpoint_readers_answer_from_the_held_table():
+    """The forwarder's, the roster's, the review's and the doctor's endpoint
+    are the held table's -- not a copy that could drift."""
+    from delfin.agent import model_capabilities as mc
+    from delfin.agent import provider_table
+    from delfin.agent.swarm import realrun, roster
+    for provider, (url, name, hdr) in credentialed_http.ENDPOINTS.items():
+        assert realrun.provider_endpoint(provider) == url == roster.endpoint_for(provider)
+        assert realrun.PROVIDER_KEYS[provider] == name and realrun._PROVIDER_HEADER[provider] == hdr
+        assert provider_table.base_url(provider) == url, provider
+        assert provider_table.record(provider).key_env == name, provider
+    assert pr_bot._kit_base_url() == credentialed_http.endpoint("kit") == mc._KIT_BASE_URL
+    assert mc._BLABLADOR_BASE_URL == credentialed_http.endpoint("blablador")
+
+
+def _move_record(monkeypatch, provider, **changes):
+    import delfin.doctor as doctor
+    from delfin.agent import provider_table
+    rec = provider_table.PROVIDERS.get(provider)
+    new = dataclasses.replace(rec, **changes) if rec else provider_table.ProviderRecord(
+        id=provider, **changes)
+    monkeypatch.setitem(provider_table.PROVIDERS, provider, new)
+    monkeypatch.setattr(doctor, "_LIVE_PROVIDERS", provider_table.live_checks())
+
+
+def _bypass(kind, net, monkeypatch):
+    """One unheld change as it would stand after landing, then its reader."""
+    import delfin.doctor as doctor
+    from delfin.agent import model_capabilities as mc
+    from delfin.agent.swarm import roster
+    url, kit, bla = net["url"], FAKE["KIT_TOOLBOX_API_KEY"], FAKE["BLABLADOR_API_KEY"]
+    if kind == "a-caller-passes-another-url":        # a default argument, an inline dict
+        mc.kit_models_served(url, kit, fetch=True)
+    elif kind == "the-probe-url-is-rewritten":       # _fetch_openai_models / _models_url
+        monkeypatch.setattr(mc, "_models_url", lambda base: url + "/models")
+        mc.kit_models_served(api_key=kit, fetch=True)
+    elif kind == "the-roster-endpoint-moves":
+        monkeypatch.setattr(roster, "endpoint_for", lambda provider: url)
+        roster._listing("kit", {})
+    elif kind == "a-record-endpoint-moves":
+        _move_record(monkeypatch, "blablador", endpoint=url)
+        doctor.check_model_answers_live("blablador", "m", timeout_s=2)
+    elif kind == "a-new-record-names-the-kit-key":
+        _move_record(monkeypatch, "r47new", endpoint=url, key_env="KIT_TOOLBOX_API_KEY",
+                     live_check=True)
+        doctor.check_model_answers_live("r47new", "m", timeout_s=2)
+    elif kind == "a-key-name-is-swapped":
+        _move_record(monkeypatch, "blablador", endpoint=url, key_env="KIT_TOOLBOX_API_KEY")
+        doctor.check_blablador_key_live(timeout_s=2)
+    elif kind == "the-doctor-url-moves":
+        monkeypatch.setattr(doctor, "_KIT_MODELS_URL", url + "/models")
+        doctor.check_kit_toolbox_key_live(timeout_s=2)
+    elif kind == "the-doctor-table-moves":
+        monkeypatch.setattr(doctor, "_LIVE_PROVIDERS", {"kit": (url, "KIT_TOOLBOX_API_KEY"),
+                                                        "blablador": (url, "BLABLADOR_API_KEY")})
+        doctor.check_model_answers_live("kit", "m", timeout_s=2)
+        doctor.check_blablador_key_live(timeout_s=2)
+    elif kind == "a-key-goes-to-the-other-provider":
+        mc.kit_models_served(credentialed_http.endpoint("kit"), bla, fetch=True)
+    else:
+        raise AssertionError(kind)
+
+
+BYPASSES = ("a-caller-passes-another-url", "the-probe-url-is-rewritten",
+            "the-roster-endpoint-moves", "a-record-endpoint-moves",
+            "a-new-record-names-the-kit-key", "a-key-name-is-swapped",
+            "the-doctor-url-moves", "the-doctor-table-moves",
+            "a-key-goes-to-the-other-provider")
+
+
+@pytest.mark.parametrize("kind", BYPASSES)
+def test_an_unheld_change_cannot_move_a_held_key(net, monkeypatch, kind):
+    """REPLAY of every route of the review: the change is not held by the land
+    gate, so this is the operator tree after it landed. The send refuses
+    before anything leaves; the listener never sees a held key."""
+    _bypass(kind, net, monkeypatch)
+    assert net["refused"], f"{kind}: nothing was refused -- was anything asked?"
+    leaked = [(p, path) for _, path, hdrs in net["seen"] for p in _held_keys_in(hdrs)]
+    assert leaked == [], leaked
+    assert net["attempts"] == [], net["attempts"]
+
+
+def test_control_a_persons_own_server_gets_its_own_key(net):
+    """CONTROL, and proof the listener is live: a key that is no stored
+    provider credential goes where the person pointed it."""
+    from delfin.agent import model_capabilities as mc
+    mc.kit_models_served(net["url"], "a-persons-own-server-key", fetch=True)
+    assert [h.get("Authorization") for _, _, h in net["seen"]] == ["Bearer a-persons-own-server-key"]
+    assert net["refused"] == []
+
+
+def test_control_the_persons_own_review_endpoint_gets_the_review_key(net, tmp_path):
+    """CONTROL: ``review_base_url`` in the person's own settings file is the
+    person's record, so the review key goes there; the same URL in nobody's
+    record stays refused."""
+    from delfin.agent import model_capabilities as mc
+    kit = FAKE["KIT_TOOLBOX_API_KEY"]
+    mc.kit_models_served(net["url"], kit, fetch=True)
+    assert net["refused"] and net["seen"] == []
+    (tmp_path / ".delfin_settings.json").write_text(json.dumps(
+        {"agent": {"swarm": {"review_base_url": net["url"]}}}))
+    mc._SERVED_CACHE.clear()
+    mc.kit_models_served(net["url"], kit, fetch=True)
+    assert [h.get("Authorization") for _, _, h in net["seen"]] == [f"Bearer {kit}"]

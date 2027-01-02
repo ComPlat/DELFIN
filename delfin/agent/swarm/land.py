@@ -112,7 +112,8 @@ _GATE_SELF_PATHS = (
     "delfin/agent/swarm/member_files.py",
     "delfin/agent/swarm/realrun.py",
     "delfin/agent/swarm/stages.py",
-    "delfin/agent/swarm/wave.py",
+    "delfin/agent/swarm/wave.py",  # below: where and how a held provider key is sent
+    "delfin/agent/credentialed_http.py", "delfin/agent/swarm/roster.py",
     # The gate's own secret SEARCH. ``credential_refusal`` calls
     # ``secret_in``/``redact_secret`` from here, so a branch that changed it
     # changed what the search means and was judged by its own version of it.
@@ -2542,8 +2543,8 @@ def check(wt: Path, base: str = "origin/main", *, run: str = "", tid: str = "") 
 #: The KIT reviewer's endpoint (OpenAI-compatible). Other ids go where their
 #: provider serves them, never to a per-token one (``land_routes.review_route``).
 def _kit_base_url() -> str:
-    from delfin.agent.model_capabilities import _KIT_BASE_URL
-    return _KIT_BASE_URL
+    from delfin.agent.credentialed_http import endpoint
+    return endpoint("kit")
 
 
 KIT_BASE_URL = str(_S.get("review_base_url") or _kit_base_url())

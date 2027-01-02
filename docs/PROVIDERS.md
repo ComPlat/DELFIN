@@ -29,7 +29,7 @@ still has the value its callers import, but is now the table's answer.
 | 5 | `NON_BILLING_PROVIDERS` | `delfin/agent/pricing.py` | whether the provider bills USD per call (a fact, not a fallback) | derived |
 | 6 | `MODEL_PREFERENCE_BY_PROVIDER` | `delfin/agent/model_capabilities.py` | **per-model**: the ranked fallback roster per provider | kept per-model, see below |
 | 7 | `_LIVE_PROVIDERS` | `delfin/doctor.py` | endpoint and key name the live check probes | derived |
-| 8 | `_FIXED_ENDPOINTS` | `delfin/agent/swarm/realrun.py` | the URL a caged run must reach | **not yet derived**: still a literal, spelt `anthropic` where the table's id is `claude` |
+| 8 | `PROVIDER_KEYS`, `_PROVIDER_HEADER` | `delfin/agent/swarm/realrun.py` | the key name, header and URL (`provider_endpoint`) a caged run is forwarded with | derived from the held endpoint table `credentialed_http.ENDPOINTS` (RT-47), which the provider table's `endpoint`/`key_env`/`header` fields read too |
 
 ### Lists the brief did not name, found by the census
 

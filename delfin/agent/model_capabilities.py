@@ -199,17 +199,22 @@ _KIT_RETIRED: frozenset[str] = frozenset({
 # Below this window a KIT model is not worth the agent regardless of tools.
 _KIT_MIN_WINDOW = 32_000
 
-# The gateway, for callers that ask what KIT serves without holding a
-# base_url of their own (``kit_best_model``). The client passes its own when
-# it has one; this is the default the rest of the code already hardcodes.
-_KIT_BASE_URL = "https://ki-toolbox.scc.kit.edu/api/v1"
+def _held_endpoint(provider: str) -> str:
+    """A base URL from the held table a key is checked against (ratcheted)."""
+    from delfin.agent.credentialed_http import endpoint
+    return endpoint(provider)
+
+
+# The gateway, for callers that ask what KIT serves without a base_url of
+# their own (``kit_best_model``); the client passes its own when it has one.
+_KIT_BASE_URL = _held_endpoint("kit")
 
 # Helmholtz Blablador (Forschungszentrum Jülich), OpenAI-compatible. Its
 # model ids are server-side aliases (alias-fast, alias-code, ...) that
 # point at changing concrete models, so the alias is what DELFIN stores
 # and what the user picks; the list is read from /models rather than
 # shipped, because a hardcoded concrete name goes stale silently.
-_BLABLADOR_BASE_URL = "https://api.blablador.fz-juelich.de/v1"
+_BLABLADOR_BASE_URL = _held_endpoint("blablador")
 
 # Network timeouts (seconds). Tags is a cheap liveness probe; show parses
 # metadata; models is the OpenAI-compatible list. The hosted KIT Toolbox
@@ -613,12 +618,9 @@ def _ollama_root(base_url: str) -> str:
 
 
 def _http_get_json(url: str, timeout: float, api_key: str = "") -> Any:
-    headers = {"Accept": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-        return json.loads(resp.read().decode("utf-8"))
+    """GET *url* through the one send that holds a provider key to its endpoint."""
+    from delfin.agent import credentialed_http
+    return credentialed_http.send(url, timeout_s=timeout, api_key=api_key)
 
 
 def _http_post_json(url: str, payload: dict, timeout: float) -> Any:
