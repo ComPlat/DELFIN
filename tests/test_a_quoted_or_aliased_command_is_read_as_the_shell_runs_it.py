@@ -66,6 +66,12 @@ WRITTEN = [
     ("git config --global alias.r 'reset --hard'", "git reset --hard"),
     ("git config --file alias.cfg alias.s stash", "git stash"),
     ("git config alias.s '!git st''ash'", "git stash"),
+    # A word after the value is a value-pattern, not a read: git writes.
+    ("git config alias.s stash list && git s", "git stash"),
+    # The value is the word after the key, a leading git option included.
+    ("git config alias.s '-c x.y=z stash'", "git stash"),
+    # A ``!`` value is read through the tier's own views.
+    ("git config alias.s '!r\"\"m -rf build'", "rm -rf build"),
 ]
 
 #: Alias forms whose verb is not read here: refused.

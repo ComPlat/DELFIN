@@ -50,6 +50,9 @@ ALLOWED = {
         "configures its own transport; the user's credentials must work",
     "delfin/agent/api_client.py:_git_value_runs":
         "a word list handed to the bash gate's analyser; nothing runs",
+    "delfin/agent/shell_expand.py:_git_alias_views":
+        "the text of the git call an alias expands to, yielded as a view "
+        "for the deny patterns to read; nothing runs",
     "delfin/agent/doctor.py:_check_push":
         "ls-remote from an empty temporary directory with discovery stopped "
         "above it (no repository configuration applies) and in its own "
