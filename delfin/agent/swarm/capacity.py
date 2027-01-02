@@ -1016,12 +1016,11 @@ def measure(since: float, until: float, live: list[dict] | None = None,
         if str(name):
             row(str(name))
     slow_ms = float(auto["slow_s"]) * 1000.0
-    #: model -> the ``(run, member)`` pairs that stalled, from both sources:
-    #: the turn records here and the ledger's zero-byte rows below. ``stalls``
-    #: is the size of the union, so a member is one stall however many of its
-    #: turns -- or its delegates' turns -- stalled and however many of its
-    #: requests were cut.
+    #: model -> the ``(run, member)`` pairs that stalled, from the turn records
+    #: here and the ledger's zero-byte rows below; ``stalls`` is the union's size,
+    #: one per member however many turns (or delegates' turns) stalled or cut.
     stalled: dict = {}
+    waited = autoscale.slot_waiters(autoscale.gate_witnesses(since, until))
     for e in autoscale.member_records(since, until, index):
         member = autoscale.member_key(e)
         who = index.get(member, {})
@@ -1040,7 +1039,7 @@ def measure(since: float, until: float, live: list[dict] | None = None,
             r["calls"] += int(e.get("tool_calls") or 0)
         except (TypeError, ValueError):
             pass
-        kind = autoscale.kind_of(e, slow_ms)
+        kind = autoscale.kind_of(e, slow_ms, waited)   # a slot wait is no stall
         if kind == "stall":
             stalled.setdefault(model, set()).add(member)
         elif kind == "slow":

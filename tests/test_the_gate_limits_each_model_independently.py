@@ -11,7 +11,9 @@ congestion and the limit fell to 1 for hours. This suite locks the fix:
   * the limit recovers on its own by +1 after a quiet period without a
     congestion signal (no "quick success" needs to occur -- under load none
     ever does, which is why the limit stayed down before);
-  * the halving floor is 2 per model;
+  * the halving floor is 2 per model with the headless floor set to 1 (the
+    headless floor itself: test_the_gate_halves_once_per_burst_and_keeps_a_
+    headless_floor.py);
   * the endpoint still has a TOTAL cap when per-model limits are on, so many
     models at their own high limits cannot together overwhelm the endpoint;
   * waiting for a local slot never counts as a congestion signal.
@@ -48,6 +50,7 @@ def runtime(monkeypatch, tmp_path):
     monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(rt))
     monkeypatch.delenv("DELFIN_ENDPOINT_MAX_CONCURRENCY", raising=False)
     monkeypatch.delenv("DELFIN_ENDPOINT_PER_MODEL_LIMIT", raising=False)
+    monkeypatch.setenv("DELFIN_ENDPOINT_HEADLESS_FLOOR", "1")   # legacy floor 2
     monkeypatch.setattr("delfin.user_settings.load_settings", lambda: {})
     return rt
 
@@ -102,6 +105,10 @@ def test_the_fast_model_keeps_its_slots(runtime):
     g_fast, d_fast = _gate_with_limit(runtime, "fast", 8)
     for _ in range(6):
         G.report_result(g_slow, exception=_stall())
+        # Each its own burst: one halving per burst window.
+        st = json.loads((d_slow / "state.json").read_text())
+        st["last_halve_ts"] = time.monotonic() - G._HALVE_COOLDOWN_S - 1.0
+        (d_slow / "state.json").write_text(json.dumps(st))
     assert g_slow.current_limit(d_slow) == 2       # 8 -> 4 -> 2 -> 2... (floor)
     assert g_fast.current_limit(d_fast) == 8       # still full, not halved
 

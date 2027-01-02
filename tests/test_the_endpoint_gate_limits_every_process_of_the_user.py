@@ -31,6 +31,10 @@ def runtime(monkeypatch, tmp_path):
     monkeypatch.setenv("DELFIN_RUNTIME_DIR", str(rt))
     monkeypatch.delenv("DELFIN_ENDPOINT_MAX_CONCURRENCY", raising=False)
     monkeypatch.delenv("DELFIN_ENDPOINT_PER_MODEL_LIMIT", raising=False)
+    # The legacy floor of 2: this suite pins the sharing and the AIMD steps;
+    # the headless floor has its own suite
+    # (test_the_gate_halves_once_per_burst_and_keeps_a_headless_floor.py).
+    monkeypatch.setenv("DELFIN_ENDPOINT_HEADLESS_FLOOR", "1")
     monkeypatch.setattr("delfin.user_settings.load_settings", lambda: {})
     return rt
 
@@ -95,7 +99,7 @@ def test_a_lower_setting_clamps_at_once_and_raising_climbs_back(
         "no byte from the endpoint in 300s"))
     assert g.current_limit(d) == 2     # 4//2=2, the floor
     monkeypatch.setenv("DELFIN_ENDPOINT_MAX_CONCURRENCY", "16")
-    for _ in range(G._QUICK_SUCCESS_RUN):
+    for _ in range(G._SUCCESS_RUN // 2):         # a quick answer earns two
         G.report_result(g, first_byte_s=0.5)
     assert g.current_limit(d) == 3     # climbing again, ceiling now 16
 
@@ -146,36 +150,42 @@ def test_a_deterministic_failure_is_no_signal(runtime):
 
 def test_quick_successes_climb_back(runtime):
     g, d = _gate_with_limit(runtime, 8)
-    for _ in range(G._QUICK_SUCCESS_RUN):
+    for _ in range(G._SUCCESS_RUN // 2):
         G.report_result(g, first_byte_s=1.0)
     assert g.current_limit(d) == 9
-    for _ in range(G._QUICK_SUCCESS_RUN):
+    for _ in range(G._SUCCESS_RUN // 2):
         G.report_result(g, first_byte_s=1.0)
     assert g.current_limit(d) == 10
 
 
-def test_a_slow_success_does_not_climb(runtime):
+def test_a_slow_success_climbs_at_half_the_pace(runtime):
+    """A slow answer is still an answer without a congestion signal: a
+    thinking model never answers "quickly", and when only quick answers
+    counted its limit climbed by time alone (2027-01-02)."""
     g, d = _gate_with_limit(runtime, 8)
-    for _ in range(G._QUICK_SUCCESS_RUN * 2):
+    for _ in range(G._SUCCESS_RUN // 2):
         G.report_result(g, first_byte_s=60.0)
     assert g.current_limit(d) == 8
+    for _ in range(G._SUCCESS_RUN // 2):
+        G.report_result(g, first_byte_s=60.0)
+    assert g.current_limit(d) == 9
 
 
 def test_a_congestion_signal_resets_the_climb(runtime):
     g, d = _gate_with_limit(runtime, 8)
-    for _ in range(G._QUICK_SUCCESS_RUN - 1):
-        G.report_result(g, first_byte_s=1.0)
+    for _ in range(G._SUCCESS_RUN - 1):
+        G.report_result(g, first_byte_s=60.0)
     G.report_result(g, exception=TimeoutError(
         "no byte from the endpoint in 300s"))
     # 8 -> 4, and the near-complete climb is gone.
     assert g.current_limit(d) == 4
-    assert json.loads((d / "state.json").read_text())["quick_run"] == 0
+    assert json.loads((d / "state.json").read_text())["success_run"] == 0
 
 
 def test_the_climb_never_passes_the_configured_max(runtime, monkeypatch):
     g, d = _gate_with_limit(runtime, 15)
     monkeypatch.setenv("DELFIN_ENDPOINT_MAX_CONCURRENCY", "16")
-    for _ in range(G._QUICK_SUCCESS_RUN * 10):
+    for _ in range(G._SUCCESS_RUN * 10):
         G.report_result(g, first_byte_s=0.5)
     assert g.current_limit(d) == 16
 
