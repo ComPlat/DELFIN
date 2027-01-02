@@ -57,8 +57,25 @@ REFUSED_COMMANDS = frozenset({
 # Size fields the browser legitimately sends; everything else is dropped.
 _SIZE_KEYS = ("height", "width", "winheight", "winwidth")
 # Never handed to the CLI: the dashboard's own access token. Same user,
-# but nothing the CLI or the commands it runs needs.
-_DROP_ENV = ("JUPYTER_TOKEN", "JPY_API_TOKEN")
+# but nothing the CLI or the commands it runs needs. Every name the launcher
+# or a hub carries it under: ``DELFIN_VOILA_TOKEN`` survives into the server
+# when ``--token`` is also given (cli_voila pops it only otherwise).
+_DROP_ENV = ("JUPYTER_TOKEN", "JPY_API_TOKEN", "JUPYTERHUB_API_TOKEN",
+             "DELFIN_VOILA_TOKEN")
+
+
+def _without_dashboard_token(env: dict[str, str]) -> dict[str, str]:
+    """``env`` without the dashboard token, under any name.
+
+    The named carriers go, and so does any other variable holding the same
+    value: the token is the credential, whatever variable a launcher or a
+    wrapper copied it into.
+    """
+    tokens = {env.get(k, "") for k in _DROP_ENV} | {
+        os.environ.get(k, "") for k in _DROP_ENV}
+    tokens = {t for t in tokens if len(t) >= 8}
+    return {k: v for k, v in env.items()
+            if k not in _DROP_ENV and v not in tokens}
 
 
 def refusal(command: str) -> str:
@@ -155,9 +172,7 @@ def _manager_class():
         def make_term_env(self, *args: Any, **kwargs: Any) -> dict[str, str]:
             kwargs.pop("extra_env", None)
             env = super().make_term_env(*args, **kwargs)
-            for key in _DROP_ENV:
-                env.pop(key, None)
-            return env
+            return _without_dashboard_token(env)
 
     # The name the launcher's dotted path and the server's logs use.
     OneCommandTerminalManager.__qualname__ = "OneCommandTerminalManager"
