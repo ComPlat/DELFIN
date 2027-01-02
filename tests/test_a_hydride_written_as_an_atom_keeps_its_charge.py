@@ -75,12 +75,13 @@ def test_a_hydride_written_as_an_atom_reads_as_its_bracket_form(written, bracket
 @pytest.mark.parametrize("smiles", [
     FE_BRACKET, FE_H_ATOM, "[H-].[Na+]", "[BH4-]", "[2H-]->[Fe+2]", "[Fe+2]<-[H-]->[Fe+2]",
     "[H]C([H])([H])[H]", "[H][H]", "[Hf+4].[Cl-].[Cl-].[Cl-].[Cl-]", "[Hg](C)C",
-    "N->[Pt+2](<-N)(Cl)Cl", "[H][C@@](F)(Cl)Br", "c1ccncc1",
+    "N->[Pt+2](<-N)(Cl)Cl", "[H][C@@](F)(Cl)Br", "c1ccncc1", "[H-][C+](C)C",
     "C1=CC2=CC=CC3=C2[N+](=C1)[Pd-2]1([Se]3)[Se]C2=C3C(=CC=C2)C=CC=[N+]31",
 ])
 def test_every_other_smiles_reads_exactly_as_the_default_parse(smiles):
     # [FeH+], [H][Fe+] and a free [H-] were read right before and stay byte for byte;
-    # an isotope or a bridging H is kept as an atom, as the default parse keeps it
+    # an isotope or a bridging H is kept as an atom, as the default parse keeps it, and an H
+    # on a non-metal is read as RDKit reads it
     default, read = Chem.MolFromSmiles(smiles), mol_keeping_hydride_charge(smiles)
     assert Chem.MolToMolBlock(read) == Chem.MolToMolBlock(default)
     assert _sig(read) == _sig(default)
